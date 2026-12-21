@@ -5,11 +5,9 @@ use crate::manifest::require_recoverable;
 use crate::runtime::LedgerOperation;
 use crate::runtime::ToolExecutionResult;
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
-use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
 use crate::runtime::checkpoint::owner::{CheckpointOwner, DurableBranchFacts};
 use crate::runtime::continuation::runtime_manifest_error;
-use crate::runtime::driver::execution::canonicalize_tool_execution;
 use crate::runtime::durable::session::validate_session_operation_id;
 use crate::runtime::durable::turn_recovery::recovery_telemetry;
 use crate::runtime::durable::{
@@ -26,7 +24,7 @@ use crate::{
     RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
 };
 use plakous_model::{
-    Digest, DigestDomain, EntryId, HistorySegment, ToolCallBlock, ToolResultBlock, ToolResultKind,
+    Digest, DigestDomain, EntryId, ToolCallBlock, ToolResultBlock, ToolResultKind,
 };
 use plakous_tools::{
     FrozenToolRegistryDescriptor, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
@@ -111,11 +109,7 @@ impl DurableSessionRuntime {
             EffectEvidencePreparation::Conflict => Ok(
                 DurableEffectEvidenceRecoveryOutcome::RecoveryRequired(source),
             ),
-            EffectEvidencePreparation::Publish {
-                history,
-                ledger,
-                lifecycle,
-            } => {
+            EffectEvidencePreparation::Publish { ledger, lifecycle } => {
                 let branch = DurableBranchFacts::new(
                     Arc::clone(&self.store),
                     rows.session.head,
@@ -128,7 +122,8 @@ impl DurableSessionRuntime {
                         SuccessorFacts {
                             checkpoint_id: identity.evidence_checkpoint,
                             lifecycle,
-                            history,
+                            // The ledger retains the evidence. History admits only whole exchanges.
+                            history: checkpoint.canonical().history().clone(),
                             ledger,
                             jobs: checkpoint.jobs().clone(),
                             named_state: checkpoint.named_state().clone(),
@@ -327,29 +322,8 @@ fn prepare_effect_evidence_publication(
     let execution = terminal_tool_execution(call, request)?;
     let completed = CallReport::Effect {
         result_entry: result_entry_id,
-        result: Ok(Box::new(execution.clone())),
+        result: Ok(Box::new(execution)),
     };
-    let item = canonicalize_tool_execution(
-        result_entry_id,
-        execution,
-        &mut crate::runtime::observation::budget::ObservationBudget::default(),
-    )?;
-    let kind = history_segment_kind(std::slice::from_ref(&item));
-    let history = checkpoint
-        .canonical()
-        .history()
-        .append(HistorySegment::new(kind, vec![item]).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "canonical history rejected recovered tool evidence",
-            )
-        })?)
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "canonical history rejected recovered tool evidence",
-            )
-        })?;
     // An operator's evidence that a claimed effect ran crosses its dispatch
     // fence in this commit; nothing is executed here.
     let dispatch = (matches!(
@@ -368,11 +342,7 @@ fn prepare_effect_evidence_publication(
         )
         .map_err(runtime_manifest_error)?;
     let lifecycle = working_lifecycle(*turn_id, &ledger)?;
-    Ok(EffectEvidencePreparation::Publish {
-        history,
-        ledger,
-        lifecycle,
-    })
+    Ok(EffectEvidencePreparation::Publish { ledger, lifecycle })
 }
 
 fn effect_obligation_is_evidence_required(lifecycle: &RuntimeLifecycle, operation_id: u64) -> bool {

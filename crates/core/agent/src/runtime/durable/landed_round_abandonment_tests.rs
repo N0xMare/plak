@@ -335,6 +335,83 @@ async fn text_only_landed_round_keeps_its_recovery_rule() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn operator_evidence_uses_recovery_capacity_without_appending_a_partial_exchange()
+-> TestResult {
+    use crate::runtime::durable::{
+        DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
+    };
+    use crate::session::rows::RowDelta;
+
+    let directory = tempfile::tempdir()?;
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = ArtifactModel::new(
+        descriptor.clone(),
+        artifact_authority(&descriptor, 1)?,
+        0,
+        0xE8D_000,
+        false,
+    )
+    .with_tool_first();
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let agent = sessions
+        .create(
+            "create:operator-evidence",
+            session_update_builder(workspace, Arc::new(model), one_mutating_tool_registry()?)?,
+        )
+        .await?;
+    agent.prompt("run the tool").await?.result().await?;
+    agent.shutdown().await?;
+    let (cut, op) = lock_mutex(&store.accepted_commits)
+        .iter()
+        .find_map(|(head, _)| {
+            head.ledger()
+                .operations()
+                .into_iter()
+                .find(|record| {
+                    matches!(record.kind(), DurableOperationKind::Effect { .. })
+                        && record.class() == OperationClass::Prepared
+                })
+                .map(|effect| (Arc::clone(head), effect.operation_id()))
+        })
+        .ok_or("prepared mutation")?;
+    store.rewind(cut.id())?;
+    let topology = cut.topology();
+    let request = DurableEffectEvidenceRecoveryRequest::new(
+        "evidence:prepared",
+        DurableSessionAddress::new(topology.session_id, topology.branch_id, cut.id()),
+        op,
+        None,
+        true,
+        ToolExecutorId::new("probe.executor")?,
+        ToolOutcome::success_text("confirmed")?,
+    )?;
+    let receipt = sessions.recover_effect_evidence(request).await?;
+    assert!(matches!(
+        receipt,
+        DurableEffectEvidenceRecoveryOutcome::Finalized { .. }
+    ));
+    let commits = lock_mutex(&store.accepted_commits);
+    let (head, _) = commits.last().ok_or("publication")?;
+    assert_eq!(head.canonical().history(), cut.canonical().history());
+    assert!(
+        head.ledger()
+            .operation(op)
+            .ok_or("retained effect")?
+            .is_folded()
+    );
+    let state = lock_mutex(&store.state);
+    let (last, live) = state.changes.split_last().ok_or("commits")?;
+    assert!(last.2.contains(&RowDelta::RecoveryAdmission));
+    assert!(
+        live.iter()
+            .all(|(_, _, rows)| !rows.contains(&RowDelta::RecoveryAdmission))
+    );
+    Ok(())
+}
+
 pub(in crate::runtime::durable) async fn completed_tool_round_cut(
     mode: SessionUpdateFixtureMode,
     reopen: bool,
@@ -401,6 +478,14 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut(
         };
         let report = reopened.abandoned_turn().ok_or("abandonment report")?;
         assert_eq!(report.tool_round_completed(), !completed_debt);
+        assert!(
+            lock_mutex(&store.state)
+                .changes
+                .last()
+                .ok_or("closure")?
+                .2
+                .contains(&crate::session::rows::RowDelta::RecoveryAdmission)
+        );
         assert!(!report.nothing_started());
         let head = reopened.checkpoint();
         // The closure drops the closed turn's calls from the ledger; their

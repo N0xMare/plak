@@ -7,8 +7,8 @@ use crate::{
     RuntimeLifecycle, RuntimeOperationLedger,
 };
 use plakous_model::{
-    BranchId, CanonicalHistory, ConversationItem, Digest, HistorySegment, PreparedCallRecord,
-    RunId, SessionId, TurnId,
+    BranchId, ConversationItem, Digest, HistorySegment, PreparedCallRecord, RunId, SessionId,
+    TurnId,
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 use std::fmt;
@@ -181,7 +181,6 @@ pub(in crate::runtime) enum EffectEvidencePreparation {
     NotRequired,
     Conflict,
     Publish {
-        history: CanonicalHistory,
         ledger: RuntimeOperationLedger,
         lifecycle: RuntimeLifecycle,
     },
