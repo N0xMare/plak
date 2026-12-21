@@ -574,10 +574,8 @@ pub(super) async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailu
             },
         )
     };
-    // Enrolled Responses-Lite Codex models do not advertise ParallelTools and
-    // require parallel: false. Prefer parallel: false so every release-enrolled
-    // Lite model configures in one call; configure again with the behavior the
-    // catalog row admits only when it rejects that choice.
+    // Query the admitted row's parallel capability from the single catalog
+    // read so both Lite and full Codex models configure in one pass.
     let catalog = match codex_catalog {
         Some(catalog) => catalog,
         None => GatewayCodexCatalog::read_shared(
@@ -590,19 +588,15 @@ pub(super) async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailu
         .await
         .map_err(subscription_failure)?,
     };
-    let selected = build(false, tools)?;
-    match catalog.configure(&selected).await {
-        Ok(configured) => Ok(subscription_ports(configured)),
-        Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
-            let selected = build(true, selected.behavior().tools.clone())?;
-            catalog
-                .configure(&selected)
-                .await
-                .map(subscription_ports)
-                .map_err(subscription_failure)
-        }
-        Err(error) => Err(subscription_failure(error)),
-    }
+    let parallel = catalog
+        .supports_parallel_tools(model)
+        .map_err(subscription_failure)?;
+    let selected = build(parallel, tools)?;
+    catalog
+        .configure(&selected)
+        .await
+        .map(subscription_ports)
+        .map_err(subscription_failure)
 }
 
 /// `SuperGrok` subscription Responses for a catalog-admitted model, stateless

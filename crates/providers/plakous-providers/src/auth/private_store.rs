@@ -286,10 +286,10 @@ impl PrivateCredentialStore {
         })
     }
 
-    #[cfg(any(
-        feature = "anthropic-native-auth",
-        feature = "openai-native-auth",
-        feature = "xai-native-auth"
+    #[cfg(all(
+        feature = "dispatch",
+        feature = "auth-refresh",
+        not(target_arch = "wasm32")
     ))]
     pub(crate) fn snapshot(
         &self,

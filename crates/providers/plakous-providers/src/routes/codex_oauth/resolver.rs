@@ -284,6 +284,9 @@ impl CodexModelResolutionEvidence {
     pub const fn tool_mode(&self) -> Option<CodexCatalogToolMode> {
         Some(self.row.tool_mode)
     }
+    pub const fn supports_parallel_tools(&self) -> bool {
+        !self.row.lite
+    }
     pub fn validated_descriptor(
         &self,
     ) -> Result<&ResolvedModelDescriptor, ProviderConfigurationError> {

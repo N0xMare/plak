@@ -729,12 +729,14 @@ impl<H: LineHost> LineActor<H> {
             self.drop_link(link);
             return Ok(None);
         };
-        // Only a retained result or error needs an acknowledgement. Other
-        // terminal frames settle the key without one.
+        // A retained result, error, or NotSeen tombstone holds a runner waiter
+        // until acknowledged so the runner can release its idle hold while
+        // keeping suppression intact. Other terminal frames settle without one.
         let retained = match answer {
-            RunnerFrame::Result { .. } | RunnerFrame::Error { .. } => true,
-            RunnerFrame::NotSeen { .. }
-            | RunnerFrame::StaleRequest { .. }
+            RunnerFrame::Result { .. }
+            | RunnerFrame::Error { .. }
+            | RunnerFrame::NotSeen { .. } => true,
+            RunnerFrame::StaleRequest { .. }
             | RunnerFrame::Spent { .. }
             | RunnerFrame::Expired { .. } => false,
             _ => return Ok(Some(answer)),

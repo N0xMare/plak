@@ -280,6 +280,31 @@ impl CredentialCustodian for AdmittedLogin {
     }
 }
 
+#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+impl crate::dispatch::CatalogLogin for AdmittedLogin {
+    fn fence(&self) -> ExpectedFence {
+        self.receipt().fence()
+    }
+
+    fn gate(&self) -> Option<Arc<dyn SubscriptionRequestGate>> {
+        self.gate.clone()
+    }
+
+    fn revalidate<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        checked: u64,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = Result<AccountFacts, plakous_model::RuntimeModelAuthorityError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(Self::revalidate(self, slot, checked))
+    }
+}
+
 /// One credential-fenced GET of a subscription login's model catalog.
 pub(crate) struct CatalogFetch<'a> {
     pub custodian: &'a dyn CredentialCustodian,

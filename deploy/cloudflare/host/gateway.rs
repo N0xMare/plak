@@ -100,6 +100,8 @@ impl HttpTransport for GatewayBindingTransport {
                 request.body_bytes(),
             )
             .map_err(|_| error(&GATEWAY, Kind::InvalidRequest))?;
+            drop(headers);
+            drop(request);
             respond(exchange, &GATEWAY).await
         })
     }
@@ -124,6 +126,8 @@ impl HttpTransport for McpFetchTransport {
                 request.body_bytes(),
             )
             .map_err(|_| error(&MCP, Kind::InvalidRequest))?;
+            drop(headers);
+            drop(request);
             respond(exchange, &MCP).await
         })
     }
@@ -146,6 +150,8 @@ impl HttpTransport for PublicFetchTransport {
                 request.body_bytes(),
             )
             .map_err(|_| error(&FETCH, Kind::InvalidRequest))?;
+            drop(headers);
+            drop(request);
             respond(exchange, &FETCH).await
         })
     }

@@ -293,6 +293,7 @@ LAUNCH_DIRECTORY_NAMES = frozenset({"Services", "Home", "launch_directory"})
 PROCESS_SITES: set[SourceKey] = {
     ("plakd-gateway", "src/secret_line.rs"),
     ("plakd-runner", "src/machine.rs"),
+    ("plakd-runner", "src/machine/stop.rs"),
     ("plakd-runner", "src/machine_id.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/jj.rs"),

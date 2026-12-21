@@ -193,6 +193,7 @@ private_intra_doc_links = "allow"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 allow_attributes_without_reason = "warn"
+collection_is_never_read = "warn"
 large_futures = "warn"
 dbg_macro = "deny"
 expect_used = "deny"

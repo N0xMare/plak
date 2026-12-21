@@ -5,6 +5,10 @@
 //! fence, so a credential that moved or rotated refuses unsent in
 //! [`Admitted::fields`]. Only a 401 moves it, through the one claimed refresh.
 
+#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+use std::future::Future;
+#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+use std::pin::Pin;
 use std::sync::Arc;
 
 use plakous_model::subscription_limit::{
@@ -39,6 +43,25 @@ pub enum GuardError {
     StillRejected,
 }
 
+/// Catalog-admitted login boundary kept inside `dispatch` so `dispatch` does
+/// not depend on `routes`.
+#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+pub(crate) trait CatalogLogin: CredentialCustodian + Send + Sync {
+    fn fence(&self) -> ExpectedFence;
+    fn gate(&self) -> Option<Arc<dyn SubscriptionRequestGate>>;
+    fn revalidate<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        checked: u64,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<AccountFacts, plakous_model::RuntimeModelAuthorityError>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
 /// Admits the physical attempts of one logical call against one custodied
 /// slot. Make one per call with [`DispatchGuard::for_call`]: the single
 /// refresh after a 401 is counted per guard.
@@ -50,7 +73,7 @@ pub struct DispatchGuard {
     refreshed_after_rejection: bool,
     identity: Option<Arc<AccountFacts>>,
     #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-    login: Option<Arc<crate::routes::custodied::AdmittedLogin>>,
+    login: Option<Arc<dyn CatalogLogin>>,
     prepared: Option<ExpectedFence>,
     expiry: Option<(Arc<dyn plakous_model::Clock>, plakous_model::Timestamp)>,
 }
@@ -83,20 +106,19 @@ impl DispatchGuard {
         Self {
             refreshed_after_rejection: false,
             #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-            prepared: self.login.as_ref().map(|login| login.receipt().fence()),
+            prepared: self.login.as_ref().map(|login| login.fence()),
             ..self.clone()
         }
     }
 
     #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-    pub(crate) fn catalog(
-        login: crate::routes::custodied::AdmittedLogin,
-        slot: CustodySlot,
-    ) -> Self {
+    pub(crate) fn catalog<L: CatalogLogin + 'static>(login: L, slot: CustodySlot) -> Self {
         let login = Arc::new(login);
+        let gate = login.gate();
+        let custodian: Arc<dyn CredentialCustodian> = login.clone();
         Self {
-            login: Some(login.clone()),
-            ..Self::new(login.clone(), slot, login.gate.clone())
+            login: Some(login),
+            ..Self::new(custodian, slot, gate)
         }
     }
 

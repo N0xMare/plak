@@ -34,6 +34,8 @@ use plakous_model::{
 };
 
 use activity::Activity;
+#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+pub(crate) use guard::CatalogLogin;
 pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
 use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
 

@@ -514,11 +514,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(false)
             }
             // The same instance proves the key never ran, and tombstoned it.
-            RunnerFrame::NotSeen { .. } if same => self.next_step(id, host, false),
+            RunnerFrame::NotSeen { .. } if same => {
+                let outcome = self.next_step(id, host, false)?;
+                let _ = link.send(&HostFrame::Ack { request_id });
+                Ok(outcome)
+            }
             RunnerFrame::StaleRequest { .. } => self.next_step(id, host, false),
-            RunnerFrame::NotSeen { .. }
-            | RunnerFrame::Spent { .. }
-            | RunnerFrame::Expired { .. } => match intent.class {
+            RunnerFrame::NotSeen { .. } => match intent.class {
+                VcsStageClass::Reproducible => {
+                    let outcome = self.next_step(id, host, true)?;
+                    let _ = link.send(&HostFrame::Ack { request_id });
+                    Ok(outcome)
+                }
+                VcsStageClass::Ambiguous => {
+                    let reason = "the runner can no longer tell whether it ran";
+                    self.fault(id, &intent, reason, host)?;
+                    let _ = link.send(&HostFrame::Ack { request_id });
+                    Ok(false)
+                }
+            },
+            RunnerFrame::Spent { .. } | RunnerFrame::Expired { .. } => match intent.class {
                 VcsStageClass::Reproducible => self.next_step(id, host, true),
                 VcsStageClass::Ambiguous => {
                     let reason = "the runner can no longer tell whether it ran";

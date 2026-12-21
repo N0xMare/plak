@@ -163,10 +163,12 @@ where
             result,
             Err(StoreCallError::Store(SessionStoreError::StorageFull))
         ) {
+            drop(waiting);
             return result;
         }
         waiting.get_or_insert_with(|| pause.enter());
         if !pause.retry(&externally_cancelled).await {
+            drop(waiting);
             return result;
         }
     }

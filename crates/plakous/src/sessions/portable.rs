@@ -112,13 +112,8 @@ impl PortableSessionHistory {
         mut self,
         values: std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<Self, AgentSessionsError> {
-        let mut state = plakous_agent::internal::NamedState::default();
-        for (key, value) in values {
-            state = state
-                .put(key, &value)
-                .map_err(|error| invalid_history(&error))?;
-        }
-        self.named_state = state;
+        self.named_state = plakous_agent::internal::NamedState::from_json_values(values)
+            .map_err(|error| invalid_history(&error))?;
         Ok(self)
     }
 

@@ -27,7 +27,7 @@ transport = [
 auth = [
     "dep:base64", "dep:getrandom", "plakous-model/private-fs", "dep:rustix",
     "dep:secrecy", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle",
-    "dep:thiserror", "dep:url", "dep:zeroize",
+    "dep:thiserror", "dep:zeroize",
 ]
 # Native tokio always carries `net` (target table below); wasm32 builds the
 # custodied subscription surface without local refresh, sockets or JWKS.
@@ -40,7 +40,7 @@ gateway-client = ["transport", "gateway-protocol", "dep:getrandom", "futures-uti
 gateway-server = ["transport", "gateway-protocol", "dep:subtle", "hyper/server", "tokio/io-util"]
 dispatch = [
     "auth", "transport", "dep:futures-channel", "futures-util/sink",
-    "dep:httpdate", "serde_json/raw_value", "tokio/macros",
+    "dep:httpdate", "serde_json/raw_value", "tokio/macros", "dep:url",
 ]
 responses = ["dispatch"]
 messages = ["dispatch"]

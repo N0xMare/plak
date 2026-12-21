@@ -608,15 +608,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Ok(record) = tree.node(node) else {
                 return Ok(None);
             };
-            // Home owns the private request fields. Inspect the internal message
-            // before loading a baseline; rendering still owns cursor validation.
-            let request = encode(read)?;
-            let history = decode::<Option<HistoryRead>>(&request["history"])?;
-            let cursor = tree.revision.to_string();
-            let baseline = history.is_none()
-                && (!request["id"].is_null()
-                    || !request["seed"].is_null()
-                    || request["cursor"].as_str() != Some(cursor.as_str()));
+            let history = read.history();
+            let baseline = read.needs_baseline(tree.revision);
             let SessionViews { state, rows, .. } =
                 if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
                     Self::attachment(tx, tree, node)?
@@ -630,12 +623,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             && let Some(body) = rows::transcript_row(
                                 tx,
                                 &id,
-                                row,
+                                *row,
                                 node == tree.root_agent_id,
                                 views.state.truncated,
                             )?
                         {
-                            views.rows.insert(row, body);
+                            views.rows.insert(*row, body);
                         }
                     }
                     views

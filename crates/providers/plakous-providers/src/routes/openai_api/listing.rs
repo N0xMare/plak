@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use super::{Arc, RouteTransport, platform_credential_for_generation};
 use super::{
     CredentialReference, EndpointOrigin, ErrorPhase, ModelErrorKind, OPENAI_PLATFORM_ORIGIN,

@@ -30,13 +30,23 @@ use super::sql::map_error as sqlite;
 pub(super) const APPLICATION_ID: i64 = 0x504c_4b36;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Releases the advisory lock immediately on drop so a concurrently forked
+/// child waiting on `exec` cannot prolong lock ownership past store close.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// One process's handle to a row store. Opening takes the next writer
 /// generation; a file store also holds `<database>.lock` until dropped, so
 /// a second process is refused with `StoreOwned`.
 pub struct SqliteRowStore {
     connection: Mutex<Connection>,
     meta: Meta,
-    _lock: Option<File>,
+    _lock: Option<StoreLock>,
 }
 
 impl std::fmt::Debug for SqliteRowStore {
@@ -83,10 +93,10 @@ fn regular_file(path: &Path) -> Result<File, SessionStoreError> {
     Ok(file)
 }
 
-fn take_lock(database: &Path) -> Result<File, SessionStoreError> {
+fn take_lock(database: &Path) -> Result<StoreLock, SessionStoreError> {
     let file = regular_file(&lock_path(database))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(StoreLock(file)),
         Err(TryLockError::WouldBlock) => Err(SessionStoreError::StoreOwned),
         Err(TryLockError::Error(_)) => Err(SessionStoreError::BackendUnavailable),
     }

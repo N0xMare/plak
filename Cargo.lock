@@ -1613,7 +1613,6 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "url",
- "uuid",
  "webpki-roots",
 ]
 
@@ -1704,7 +1703,6 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff",
  "plakd-accounts",
- "plakd-wire-types",
  "plakous",
  "plakous-offline-crash-harness",
  "rustix",
@@ -1852,7 +1850,6 @@ dependencies = [
  "plakous-tools",
  "rmcp",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -1936,7 +1933,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
- "tracing",
  "url",
  "uuid",
  "webpki-roots",
@@ -1963,10 +1959,8 @@ dependencies = [
  "plakous-model",
  "plakous-tools",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
 ]
 

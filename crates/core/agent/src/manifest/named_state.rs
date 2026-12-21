@@ -118,6 +118,22 @@ impl NamedState {
         Self::validated_values(values)
     }
 
+    /// Builds a validated snapshot from portable JSON values in one pass.
+    pub fn from_json_values(entries: BTreeMap<String, Value>) -> Result<Self, StateError> {
+        if entries.len() > MAX_STATE_KEYS {
+            return Err(StateError::TooManyKeys);
+        }
+        let mut values = BTreeMap::new();
+        for (key, value) in entries {
+            validate_state_key(&key)?;
+            validate_numbers(&value)?;
+            let bytes = serde_json_canonicalizer::to_vec(&value).map_err(StateError::from)?;
+            validate_state_value(&bytes)?;
+            values.insert(key, bytes.into());
+        }
+        Self::validated_values(values)
+    }
+
     /// Removes a key without modifying this snapshot.
     pub fn drop_key(&self, key: &str) -> Result<Self, StateError> {
         validate_state_key(key)?;

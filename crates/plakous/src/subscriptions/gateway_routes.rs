@@ -412,6 +412,16 @@ impl GatewayCodexCatalog {
         Ok(codex_tool_mode(&evidence))
     }
 
+    /// Whether the catalog row for `model` admits parallel tool calls.
+    ///
+    /// # Errors
+    /// Refuses a model the catalog does not admit, as [`Self::configure`]
+    /// does.
+    pub fn supports_parallel_tools(&self, model: &str) -> Result<bool> {
+        let (_, evidence, _, _) = self.resolver.resolve_with_retrieval(model)?;
+        Ok(evidence.supports_parallel_tools())
+    }
+
     /// Configures `selected`, the catalog-admitted Codex subscription route
     /// of [`gateway_route_selection`], from this read: Responses dispatch
     /// over the gateway, and each turn's inference permits from its own

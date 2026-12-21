@@ -36,6 +36,29 @@ pub struct AttachmentRead {
     pub(in crate::hosted::cloud::home) seed: Option<LineDelta>,
 }
 
+impl AttachmentRead {
+    /// Scoped history continuation requested by this attachment read, if any.
+    #[must_use]
+    pub(in crate::hosted::cloud) const fn history(&self) -> Option<&HistoryRead> {
+        self.history.as_ref()
+    }
+
+    /// Whether this read requires a full baseline viewport against `revision`.
+    #[must_use]
+    pub(crate) fn needs_baseline(&self, revision: u64) -> bool {
+        if self.history.is_some() {
+            return false;
+        }
+        self.id.is_some()
+            || self.seed.is_some()
+            || self
+                .cursor
+                .as_deref()
+                .and_then(|value| value.parse::<u64>().ok())
+                != Some(revision)
+    }
+}
+
 /// The Line's unkeyed live projection.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
