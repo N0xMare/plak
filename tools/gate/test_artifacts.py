@@ -1,33 +1,31 @@
-"""Executable fixtures from one Cargo workspace test-build JSON capture."""
+"""Resolve the gateway used by the hosted offline smoke test."""
 
 import json
 import os
+import sys
 from pathlib import Path
 
 
-def fixture_paths(manifest: str) -> dict[str, str]:
-    records = [json.loads(line) for line in manifest.splitlines() if line.strip()]
-    found = {}
-    for variable, binary in (
-        ("PLAK_MCP_SERVER", "mcp-fake-server"),
-        ("PLAK_TEST_BINARY", "plak-gateway"),
-    ):
+def gateway() -> Path:
+    value = os.environ.get("PLAK_TEST_BINARY")
+    if value is None:
         paths = {
             row["executable"]
-            for row in records
+            for row in map(json.loads, sys.stdin)
             if row.get("reason") == "compiler-artifact"
-            and row.get("target", {}).get("name") == binary
+            and row.get("target", {}).get("name") == "plak-gateway"
             and "bin" in row.get("target", {}).get("kind", [])
             and row.get("executable")
             and not row.get("profile", {}).get("test")
         }
         if len(paths) != 1:
-            raise SystemExit(f"test artifacts: expected exactly one built {binary} executable")
-        try:
-            path = Path(paths.pop()).resolve(strict=True)
-        except OSError as error:
-            raise SystemExit(f"{variable} requires a built executable: {error}") from error
-        if not path.is_file() or not os.access(path, os.X_OK):
-            raise SystemExit(f"{variable} requires a built executable: {path}")
-        found[variable] = str(path)
-    return found
+            raise SystemExit("expected exactly one built plak-gateway executable")
+        value = paths.pop()
+    path = Path(value).resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise SystemExit(f"PLAK_TEST_BINARY requires a built executable: {path}")
+    return path
+
+
+if __name__ == "__main__":
+    print(gateway())

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/gate"))
 
-import check_workspace as checker  # noqa: E402
+import check_workspace as checker
 
 
 class CheckWorkspacePolicyTests(unittest.TestCase):

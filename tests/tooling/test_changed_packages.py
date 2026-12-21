@@ -21,7 +21,7 @@ assert SPEC and SPEC.loader
 CHANGED = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = CHANGED
 SPEC.loader.exec_module(CHANGED)
-from run_tooling_tests import TREE_READERS, selected_modules  # noqa: E402
+from run_tooling_tests import TREE_READERS, selected_modules
 
 # A cleared environment whose PATH holds only the directory of this
 # process's git, so no GIT_* or PLAK_* variable reaches the helper.
@@ -187,27 +187,12 @@ class TouchedPackagesTests(unittest.TestCase):
             ["plakous-mcp-fake-server"],
         )
 
-    def test_runtime_edges_add_consumers_of_changed_runtime_binaries(self):
-        packages = [
-            {"name": "dependency", "dependencies": []},
-            {
-                "name": "plakous-mcp-fake-server",
-                "dependencies": [{"name": "dependency"}],
-            },
-            *({"name": name, "dependencies": []} for name in ("plak-gateway", "plakous-model")),
-        ]
-        for producer, consumers in (
-            ("dependency", " | package(=plakous)"),
-            ("plak-gateway", ""),
-            ("plakous-mcp-fake-server", " | package(=plakous)"),
-        ):
-            with self.subTest(producer=producer):
-                self.assertEqual(
-                    CHANGED.batch_filter([producer], packages), f"rdeps(={producer}){consumers}"
-                )
-        self.assertEqual(CHANGED.batch_filter(["plakous-model"], packages), "rdeps(=plakous-model)")
-        self.assertEqual(CHANGED.batch_filter(["--workspace"], packages), "all()")
-        self.assertEqual(CHANGED.batch_filter([], packages), "none()")
+    def test_batch_uses_only_cargo_reverse_dependencies(self):
+        self.assertEqual(
+            CHANGED.batch_filter(["plakous-mcp-fake-server"]), "rdeps(=plakous-mcp-fake-server)"
+        )
+        self.assertEqual(CHANGED.batch_filter(["--workspace"]), "all()")
+        self.assertEqual(CHANGED.batch_filter([]), "none()")
 
     def test_rust_only_batches_keep_tree_readers_and_inputs_trigger_full_tooling(self):
         scoped = selected_modules(["bin/plak-gateway/src/main.rs", "toolshed/unrelated.py"])

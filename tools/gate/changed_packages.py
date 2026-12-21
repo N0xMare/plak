@@ -7,9 +7,8 @@ the workspace.
 A file belongs to the package whose
 directory is its longest prefix. A change to a workspace-wide Cargo input
 (the root manifest, the lockfile, toolchain, lint or nextest config) touches
-every package. The
-batch filter adds consumers of runtime binaries beyond Cargo's graph. Other
-files outside any package, such as docs and Python tooling, touch none.
+every package. Other files outside any package, such as docs and Python
+tooling, touch none.
 
 Usage:
   changed_packages.py            # one package name per line, or `--workspace`
@@ -28,7 +27,7 @@ import sys
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import vcs_listing  # noqa: E402
+import vcs_listing
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = "--workspace"
@@ -52,12 +51,6 @@ WORKSPACE_INPUTS = {
 WORKSPACE_PREFIXES = (".cargo/",)
 # A fixture crate is a normal package input; loose shared fixtures are not.
 SHARED_TEST_PREFIX = "tests/fixtures/"
-# These binaries and protocols can affect tests without a Cargo dependency
-# edge. Keep the consumer list aligned with the fixture env injection in
-# dev-check.sh (PLAK_MCP_SERVER).
-RUNTIME_EDGES = {
-    "plakous-mcp-fake-server": ("plakous",),
-}
 
 
 def workspace_packages(root: Path = REPO_ROOT) -> list[dict]:
@@ -71,13 +64,11 @@ def workspace_packages(root: Path = REPO_ROOT) -> list[dict]:
     return json.loads(metadata.stdout)["packages"]
 
 
-def package_dirs(root: Path = REPO_ROOT, packages: list[dict] | None = None) -> dict[str, str]:
+def package_dirs(root: Path = REPO_ROOT) -> dict[str, str]:
     """Repository-relative package directory -> package name."""
-    if packages is None:
-        packages = workspace_packages(root)
     return {
         Path(package["manifest_path"]).parent.relative_to(root).as_posix(): package["name"]
-        for package in packages
+        for package in workspace_packages(root)
     }
 
 
@@ -129,20 +120,10 @@ def touched_packages(paths: list[str], dirs: dict[str, str]) -> list[str]:
     return sorted(touched)
 
 
-def batch_filter(touched: list[str], packages: list[dict]) -> str:
+def batch_filter(touched: list[str]) -> str:
     if touched == [WORKSPACE]:
         return "all()"
-    cargo_scope = reverse_dependencies(touched, packages)
-    runtime_scope: set[str] = set()
-    pending = list(cargo_scope)
-    while pending:
-        for consumer in RUNTIME_EDGES.get(pending.pop(), ()):
-            if consumer not in runtime_scope:
-                runtime_scope.add(consumer)
-                pending.append(consumer)
-    extra = sorted(runtime_scope.difference(touched))
-    terms = [f"rdeps(={name})" for name in touched] + [f"package(={name})" for name in extra]
-    return " | ".join(terms) or "none()"
+    return " | ".join(f"rdeps(={name})" for name in touched) or "none()"
 
 
 # Gate files that build, pin or run the hosted gate outside any package.
@@ -208,8 +189,7 @@ def main(argv: list[str]) -> int:
         if paths is None:
             print("all()")
             return 0
-        packages = workspace_packages()
-        print(batch_filter(touched_packages(paths, package_dirs(packages=packages)), packages))
+        print(batch_filter(touched_packages(paths, package_dirs())))
         return 0
     paths = argv or changed_paths()
     for name in touched_packages(paths, package_dirs()):

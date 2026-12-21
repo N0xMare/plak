@@ -18,9 +18,7 @@ coverage:
 test-timing *ARGS:
     tools/perf/nextest_timing.py {{ARGS}}
 
-# Trial layout: the serial and durability lanes on several threads with
-# per-test weights, from a generated copy of .config/nextest.toml. Not a gate.
-[doc("serial and durability lanes on weighted threads; a trial, not a gate")]
+[doc("trial serial and durability widths; overwrites their JUnit reports")]
 weighted-lanes *ARGS:
     tools/dev/weighted-lanes.py {{ARGS}}
 

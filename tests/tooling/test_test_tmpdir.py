@@ -369,37 +369,7 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 self.assertIn("--unset-names", source)
                 self.assertNotIn("PLAK_TEST_SESSION_LEASE_SECONDS", source)
 
-    def test_weighted_lanes_select_both_non_test_fixture_artifacts(self):
-        spec = importlib.util.spec_from_file_location(
-            "weighted_lanes", ROOT / "tools/dev/weighted-lanes.py"
-        )
-        lanes = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(lanes)
-        records, expected = [], {}
-        for variable, binary in (
-            ("PLAK_MCP_SERVER", "mcp-fake-server"),
-            ("PLAK_TEST_BINARY", "plak-gateway"),
-        ):
-            executable = self.base / binary
-            executable.touch()
-            executable.chmod(0o700)
-            expected[variable] = str(executable)
-            for is_test in (True, False):
-                records.append(
-                    json.dumps(
-                        {
-                            "reason": "compiler-artifact",
-                            "target": {"name": binary, "kind": ["bin"]},
-                            "profile": {"test": is_test},
-                            "executable": str(executable) + ("-harness" if is_test else ""),
-                        }
-                    )
-                )
-        self.assertEqual(lanes.fixture_paths("\n".join(records)), expected)
-        with self.assertRaisesRegex(SystemExit, "plak-gateway executable"):
-            lanes.fixture_paths("\n".join(records[:-2]))
-
-    def test_coverage_requires_and_forwards_both_fixture_paths(self):
+    def test_coverage_needs_no_external_fixtures(self):
         (self.checkout / "tools/dev").mkdir()
         shutil.copyfile(ROOT / "tools/dev/coverage.sh", self.checkout / "tools/dev/coverage.sh")
         (self.checkout / "tools/gate/dev-tools-prefix.sh").write_text(
@@ -416,34 +386,20 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 "#!" + sys.executable + "\n"
                 "import json, os, sys\n"
                 "with open(os.environ['COVERAGE_CALLS'], 'a') as log:\n"
-                "    log.write(json.dumps([sys.argv[1:], "
-                "{name: os.environ.get(name) for name in "
-                "('PLAK_MCP_SERVER', 'PLAK_TEST_BINARY')}]) + '\\n')\n"
+                "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             )
             executable.chmod(0o700)
         calls = self.base / "coverage-calls.jsonl"
-        variables = ("PLAK_MCP_SERVER", "PLAK_TEST_BINARY")
-        env = {key: value for key, value in os.environ.items() if key not in variables}
-        env['COVERAGE_CALLS'] = str(calls)
+        env = dict(os.environ, COVERAGE_CALLS=str(calls))
         command = ['bash', str(self.checkout / 'tools/dev/coverage.sh')]
-        result = subprocess.run(command, env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        for name in variables:
-            self.assertIn(name, result.stderr)
-        self.assertFalse(calls.exists())
 
         shutil.copyfile(ROOT / "tools/gate/test-env.sh", self.checkout / "tools/gate/test-env.sh")
         (self.checkout / "tools/gate/test-env.sh").chmod(0o700)
-        env.update({name: str(bin_dir / "cargo") for name in variables})
         env['PLAK_TEST_TMPDIR'] = str(self.base / "coverage-tmp")
         result = subprocess.run(command, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        lanes = [
-            row for row in map(json.loads, calls.read_text().splitlines()) if "nextest" in row[0]
-        ]
+        lanes = [row for row in map(json.loads, calls.read_text().splitlines()) if "nextest" in row]
         self.assertEqual(len(lanes), 2)
-        for _, fixtures in lanes:
-            self.assertEqual(fixtures, {name: env[name] for name in variables})
 
     def test_weighted_lanes_build_without_overrides_or_provider_keys(self):
         spec = importlib.util.spec_from_file_location(

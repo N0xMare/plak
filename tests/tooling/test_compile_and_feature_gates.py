@@ -101,6 +101,10 @@ class FeatureClosureCacheTests(unittest.TestCase):
                 ),
             ):
                 baseline = feature_gate.cache_digest(root)
+                with mock.patch.dict(os.environ, CARGO_BUILD_TARGET="different-triple"):
+                    self.assertNotEqual(feature_gate.cache_digest(root), baseline)
+                with mock.patch.dict(os.environ, CARGO_BUILD_JOBS="57"):
+                    self.assertEqual(feature_gate.cache_digest(root), baseline)
                 for name in paths:
                     with self.subTest(input=name):
                         path = root / name

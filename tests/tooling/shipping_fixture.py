@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/build"))
-import artifact_manifest as manifests  # noqa: E402
+import artifact_manifest as manifests
 
 REVISION = "1" * 40
 LINUX = "x86_64-unknown-linux-musl"

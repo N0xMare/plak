@@ -38,7 +38,7 @@ case "${1:-}" in
       selection=${selection%,cloudflare}
       dropped_checks=$'cloudflare group (native-only qualification image)\n'
     fi ;;
-  --soak) tier=soak; selection=tests-serial,tests-durability; shift ;;
+  --soak) tier=soak; selection=tests-serial; shift ;;
   --steps)
     tier=steps; selection="${2:-}"; shift
     if [[ $# -gt 0 ]]; then shift; fi ;;
@@ -174,335 +174,21 @@ case "$target_dir" in
 esac
 jobs="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
-mcp_server=''
-plak_host=''
 prepare_tests() {
-  if [[ -n "$plak_host" ]]; then return; fi
-  fixture_manifest="$(mktemp "$TMPDIR/plakd-fixture-build.XXXXXX")"
-  trap 'rm -f "$fixture_manifest"' EXIT
-  if [[ "${PLAK_MCP_SERVER+x}" == x && "${PLAK_TEST_BINARY+x}" == x ]]; then
-    fixture_mode=explicit
-    fixture_input=''
-  else
-    fixture_mode=built
+  local fixture_manifest="$group_spool/test-build.json"
+  if [[ -z "${PLAK_TEST_BINARY+x}" ]]; then
     # The fixtures come out of the test build itself. A `cargo build` would
     # leave dev-dependency features off and compile a second variant of the
     # graph; this way nextest finds everything built and the tests run these.
-    cargo test --no-run --locked --workspace --all-features --message-format=json ${target_args[@]+"${target_args[@]}"} >"$fixture_manifest"
-    fixture_input="$fixture_manifest"
-  fi
-  fixture_paths="$(python3 - "$fixture_mode" "$fixture_input" <<'PY_FIXTURES'
-import json
-import os
-from pathlib import Path
-import sys
-
-mode, manifest = sys.argv[1:]
-records = ([json.loads(line) for line in Path(manifest).read_text().splitlines() if line.strip()]
-           if mode == "built" else [])
-executables = [("PLAK_MCP_SERVER", "mcp-fake-server"), ("PLAK_TEST_BINARY", "plak-gateway")]
-for variable, binary in executables:
-    if variable in os.environ:
-        value = os.environ[variable]
-    else:
-        paths = {row["executable"] for row in records
-                 if row.get("reason") == "compiler-artifact"
-                 and row.get("target", {}).get("name") == binary
-                 and "bin" in row.get("target", {}).get("kind", []) and row.get("executable")
-                 and not row.get("profile", {}).get("test")}
-        if len(paths) != 1:
-            raise SystemExit(f"gate requires exactly one built {binary} executable")
-        value = paths.pop()
-    if not value:
-        raise SystemExit(f"{variable} must name an executable file")
-    try:
-        path = Path(value).resolve(strict=True)
-    except OSError as error:
-        raise SystemExit(f"{variable} must name an executable: {error}") from error
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise SystemExit(f"{variable} must name an executable")
-    print(path)
-PY_FIXTURES
-  )"
-  mcp_server="$(printf '%s\n' "$fixture_paths" | sed -n '1p')"
-  plak_host="$(printf '%s\n' "$fixture_paths" | sed -n '2p')"
-  rm -f "$fixture_manifest"
-  trap - EXIT
-}
-
-# Rustflags Cargo would take from config for this triple, space-separated.
-# Empty when none are configured. Cargo keeps a single rustflags source, so a
-# later `RUSTFLAGS=-D warnings` would drop a configured linker; callers copy
-# this value into that variable instead. The same config path is read once.
-# `CARGO_BUILD_RUSTFLAGS` merges with the file's `build.rustflags`, as Cargo does.
-configured_rustflags() {
-  python3 - "$1" "$PWD" <<'PY'
-import os
-import subprocess
-import sys
-from pathlib import Path
-
-try:
-    import tomllib
-except ImportError:
-    raise SystemExit("python 3.11+ is required to read Cargo rustflags")
-
-triple, cwd = sys.argv[1], Path(sys.argv[2])
-
-def load(path):
-    try:
-        with path.open("rb") as handle:
-            return tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-
-def flags_of(table):
-    if not isinstance(table, dict) or "rustflags" not in table:
-        return None
-    value = table["rustflags"]
-    if isinstance(value, str):
-        return value.split()
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return list(value)
-    raise SystemExit(f"rustflags must be a string or array of strings, not {value!r}")
-
-def configs():
-    found = []
-    seen = set()
-
-    def consider(path):
-        if not path.is_file():
-            return
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        if resolved in seen:
-            return
-        seen.add(resolved)
-        found.append(load(path))
-
-    home = os.environ.get("CARGO_HOME")
-    if not home:
-        user = os.environ.get("HOME")
-        home = str(Path(user) / ".cargo") if user else ""
-    if home:
-        directory = Path(home)
-        toml = directory / "config.toml"
-        legacy = directory / "config"
-        if toml.is_file():
-            consider(toml)
-        elif legacy.is_file():
-            consider(legacy)
-    ancestors = []
-    current = cwd
-    while True:
-        ancestors.append(current)
-        if current.parent == current:
-            break
-        current = current.parent
-    for directory in reversed(ancestors):
-        cargo = directory / ".cargo"
-        toml = cargo / "config.toml"
-        legacy = cargo / "config"
-        if toml.is_file():
-            consider(toml)
-        elif legacy.is_file():
-            consider(legacy)
-    return found
-
-def rustc_cfg():
-    if not triple:
-        return set(), {}
-    result = subprocess.run(
-        ["rustc", "--target", triple, "--print", "cfg"],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    atoms, pairs = set(), {}
-    if result.returncode != 0:
-        return atoms, pairs
-    for line in result.stdout.splitlines():
-        if "=" not in line:
-            atoms.add(line.strip())
-            continue
-        key, value = line.split("=", 1)
-        pairs[key.strip()] = value.strip().strip('"')
-    return atoms, pairs
-
-class Parser:
-    def __init__(self, text):
-        self.text = text
-        self.index = 0
-
-    def parse(self):
-        self.skip()
-        if not self.take("cfg"):
-            raise SystemExit(f"target rustflags key must be cfg(...): {self.text}")
-        self.skip()
-        self.expect("(")
-        node = self.expr()
-        self.expect(")")
-        self.skip()
-        if self.index != len(self.text):
-            raise SystemExit(f"unparsed target cfg: {self.text}")
-        return node
-
-    def expr(self):
-        self.skip()
-        if self.take("all"):
-            return ("all", self.group())
-        if self.take("any"):
-            return ("any", self.group())
-        if self.take("not"):
-            self.skip()
-            self.expect("(")
-            node = self.expr()
-            self.expect(")")
-            return ("not", node)
-        name = self.ident()
-        self.skip()
-        if self.take("="):
-            self.skip()
-            return ("eq", name, self.string())
-        return ("atom", name)
-
-    def group(self):
-        self.skip()
-        self.expect("(")
-        nodes = []
-        while True:
-            nodes.append(self.expr())
-            self.skip()
-            if self.take(","):
-                continue
-            break
-        self.expect(")")
-        return nodes
-
-    def ident(self):
-        start = self.index
-        while self.index < len(self.text) and (self.text[self.index].isalnum() or self.text[self.index] == "_"):
-            self.index += 1
-        if start == self.index:
-            raise SystemExit(f"expected cfg identifier in {self.text}")
-        return self.text[start:self.index]
-
-    def string(self):
-        self.expect('"')
-        start = self.index
-        while self.index < len(self.text) and self.text[self.index] != '"':
-            self.index += 1
-        value = self.text[start:self.index]
-        self.expect('"')
-        return value
-
-    def expect(self, token):
-        if not self.take(token):
-            raise SystemExit(f"expected {token!r} in target cfg {self.text}")
-
-    def take(self, token):
-        if self.text.startswith(token, self.index):
-            self.index += len(token)
-            return True
-        return False
-
-    def skip(self):
-        while self.index < len(self.text) and self.text[self.index].isspace():
-            self.index += 1
-
-def matches(node, atoms, pairs):
-    kind = node[0]
-    if kind == "atom":
-        return node[1] in atoms
-    if kind == "eq":
-        return pairs.get(node[1]) == node[2]
-    if kind == "not":
-        return not matches(node[1], atoms, pairs)
-    if kind == "all":
-        return all(matches(child, atoms, pairs) for child in node[1])
-    if kind == "any":
-        return any(matches(child, atoms, pairs) for child in node[1])
-    raise SystemExit(f"unknown cfg form {node!r}")
-
-atoms, pairs = rustc_cfg()
-target_flags = []
-build_flags = []
-saw_target = False
-for document in configs():
-    target = document.get("target")
-    if isinstance(target, dict):
-        for key, table in target.items():
-            if not isinstance(key, str):
-                continue
-            selected = key == triple or (
-                key.startswith("cfg(") and matches(Parser(key).parse(), atoms, pairs)
-            )
-            if not selected:
-                continue
-            parsed = flags_of(table)
-            if parsed is None:
-                continue
-            saw_target = True
-            target_flags.extend(parsed)
-    build = document.get("build")
-    parsed = flags_of(build) if isinstance(build, dict) else None
-    if parsed:
-        build_flags.extend(parsed)
-# CARGO_BUILD_RUSTFLAGS is the env form of build.rustflags; Cargo merges it
-# after the file value. Target rustflags, including their env form, still win.
-build_env = os.environ.get("CARGO_BUILD_RUSTFLAGS")
-if build_env is not None:
-    build_flags = build_flags + build_env.split()
-chosen = target_flags if saw_target else build_flags
-if any(any(character.isspace() for character in flag) for flag in chosen):
-    raise SystemExit(
-        "configured rustflags contain whitespace; list them as separate strings so warning denial can keep them"
-    )
-sys.stdout.write(" ".join(chosen))
-PY
-}
-
-# Deny rustc warnings on one build. Cargo uses one rustflags source, in order:
-# CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS, then all matching target.<triple> and
-# target.<cfg> rustflags including CARGO_TARGET_<triple>_RUSTFLAGS (that env
-# form merges with the file's target rustflags), then build.rustflags.
-# `-D warnings` is appended to the source Cargo will use. Copying configured
-# flags into RUSTFLAGS keeps a configured linker; the addition is process-local,
-# so the all-features test build keeps its own artifact set. Registry crates
-# are capped at allow; only workspace crates fail closed.
-run_build_denying_warnings() {
-  local key="" triple="${CARGO_BUILD_TARGET:-}"
-  if [[ -z "$triple" ]]; then triple="$(rustc -vV | sed -n 's/^host: //p' || true)"; fi
-  if [[ -n "$triple" ]]; then
-    key="CARGO_TARGET_$(printf '%s' "$triple" | tr '[:lower:]-' '[:upper:]_')_RUSTFLAGS"
-  fi
-  if [[ -n "${CARGO_ENCODED_RUSTFLAGS+x}" ]]; then
-    env "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS}"$'\x1f'"-D"$'\x1f'"warnings" "$@"
-  elif [[ -n "${RUSTFLAGS+x}" ]]; then
-    if [[ -n "$RUSTFLAGS" ]]; then
-      env "RUSTFLAGS=${RUSTFLAGS} -D warnings" "$@"
-    else
-      env RUSTFLAGS="-D warnings" "$@"
-    fi
-  elif [[ -n "$key" && -n "${!key+x}" ]]; then
-    local current="${!key}"
-    if [[ -n "$current" ]]; then
-      env "$key=$current -D warnings" "$@"
-    else
-      env "$key=-D warnings" "$@"
-    fi
+    cargo test --no-run --locked --workspace --all-features --message-format=json-render-diagnostics ${target_args[@]+"${target_args[@]}"} >"$fixture_manifest"
   else
-    local configured=""
-    configured="$(configured_rustflags "$triple")"
-    if [[ -n "$configured" ]]; then
-      env "RUSTFLAGS=${configured} -D warnings" "$@"
-    else
-      env RUSTFLAGS="-D warnings" "$@"
-    fi
+    : >"$fixture_manifest"
   fi
+  python3 tools/gate/test_artifacts.py <"$fixture_manifest" >"$group_spool/gateway"
+}
+
+run_build_denying_warnings() {
+  python3 tools/gate/cargo_diagnostics.py "$@" --message-format=json
 }
 
 # One nextest lane: a profile from .config/nextest.toml plus extra arguments.
@@ -514,17 +200,16 @@ run_lane() {
   case "$profile" in
     offline|durability) set -- ${nextest_partition[@]+"${nextest_partition[@]}"} "$@" ;;
   esac
-  PLAK_HOME="$isolated_home" PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" python3 tools/gate/test-processes.py -- cargo nextest run --locked --workspace --all-features \
+  PLAK_HOME="$isolated_home" python3 tools/gate/test-processes.py -- cargo nextest run --locked --workspace --all-features \
     --profile "$profile" ${target_args[@]+"${target_args[@]}"} "$@"
 }
 
-run_weighted_lane() {
-  local profile=$1 config threads
+run_capped_lane() {
+  local profile=$1 threads
   shift
-  config="$TMPDIR/nextest-$profile.toml"
-  threads="$(python3 tools/gate/nextest_layout.py .config/nextest.toml "$config" --profile "$profile")" || return
+  threads="$(python3 tools/gate/nextest_layout.py --profile "$profile")" || return
   echo "-- $profile pool: $threads slots --"
-  run_lane "$profile" --config-file "$config" --test-threads="$threads" "$@"
+  run_lane "$profile" --test-threads="$threads" "$@"
 }
 
 # The rustc target for the portable-crate library check.
@@ -567,14 +252,12 @@ run_wasm_portability_checks() {
     action=check
     if [[ "$crate" == plakd-cloudflare ]]; then action=build; fi
     echo "== wasm: ${crate}${feature:+/${feature}} (${triple}) =="
-    # Override the process target for this command only, including the rustflags
-    # the warning-denial helper selects for that triple.
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
       nice -n 5 cargo "$action" --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
   done <<<"$crates"
 }
 
-feature_target="$target_dir/feature-check"
+feature_target="$target_dir/standalone"
 standalone_started=false
 
 run_static_tree_checks() {
@@ -622,7 +305,6 @@ begin_static() {
       # Both check independent resolutions, not a shared feature graph.
       # Sequence them in one target so Cargo can reuse matching dependency
       # units, while the workspace Clippy and test build use their own target.
-      feature_target="$target_dir/standalone"
       standalone_started=true
       structure_jobs=$((jobs / 3))
     fi
@@ -667,10 +349,16 @@ finish_static() {
 run_group() {
   case "$1" in
     standalone)
-      export CARGO_TARGET_DIR="$target_dir/standalone"
+      export CARGO_TARGET_DIR="$feature_target"
       local packages package targets standalone_failed=0
       packages="$(python3 tools/gate/check_workspace.py --standalone-packages)"
       [[ -n "$packages" ]] || { echo 'standalone: empty package list' >&2; return 1; }
+      local budget=${CARGO_BUILD_JOBS:-$jobs} wasm_pid=''
+      if ((budget > 1)); then
+        CARGO_BUILD_JOBS=$((budget / 2)) CARGO_TARGET_DIR="$target_dir/wasm-check" run_wasm_portability_checks &
+        wasm_pid=$!
+        export CARGO_BUILD_JOBS=$((budget - budget / 2))
+      fi
       while IFS= read -r package; do
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
@@ -682,7 +370,11 @@ run_group() {
         nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${target_args[@]+"${target_args[@]}"} -- -D warnings \
           || standalone_failed=1
       done <<<"$packages"
-      run_wasm_portability_checks || standalone_failed=1
+      if [[ -n "$wasm_pid" ]]; then
+        wait "$wasm_pid" || standalone_failed=1
+      else
+        CARGO_TARGET_DIR="$target_dir/wasm-check" run_wasm_portability_checks || standalone_failed=1
+      fi
       return "$standalone_failed" ;;
     builds)
       echo "== release resolution (default plak, gateway and runner features) =="
@@ -720,21 +412,12 @@ run_group() {
       fi
       return "$serial_status" ;;
     tests-durability)
-      echo "-- nextest: durability lane (profile durability, host-scaled weighted crash matrices) --"
-      local durability_status=0
-      if [[ "$tier" != soak ]]; then
-        local filter=()
-        if [[ -n "$mac_scope" ]]; then filter=(--no-tests=pass -E "$mac_scope"); fi
-        run_weighted_lane durability ${filter[@]+"${filter[@]}"} || durability_status=$?
-      fi
-      if [[ "$tier" == full || "$tier" == soak ]]; then
-        echo "-- nextest: full indexed retirement soak (ignored evidence, one thread) --"
-        run_lane durability --test-threads=1 --run-ignored only \
-          -E 'test(soak_ledger_retirement_)' || durability_status=$?
-      fi
-      return "$durability_status" ;;
+      echo "-- nextest: durability lane (profile durability, host-capped crash matrices) --"
+      local filter=()
+      if [[ -n "$mac_scope" ]]; then filter=(--no-tests=pass -E "$mac_scope"); fi
+      run_capped_lane durability ${filter[@]+"${filter[@]}"} ;;
     tests-install)
-      run_weighted_lane install ;;
+      run_capped_lane install ;;
     contracts)
       echo "== crates.io cohort packaging rehearsal =="
       nice -n 5 python3 tools/release/crates_registry.py
@@ -743,7 +426,7 @@ run_group() {
     tooling)
       local tooling_status=0 binding_status=0
       echo "== structure: checker tests =="
-      PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
+      PLAK_GATE_INVENTORY=1 \
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
@@ -772,29 +455,17 @@ record_group_result() {
   fi
 }
 run_timed() {
-  local group=$1 state=${2:-} started status fixture_state skips
+  local group=$1 state=${2:-} started status skips
   echo "== group: $group =="
   started=$SECONDS
   skip_record="$(mktemp)"
-  # A subshell keeps set -e fail-fast inside the group; the parent records the
-  # status and goes on to the next group. Prepared fixture paths survive a
-  # failed lane so later lanes reuse the same build.
-  fixture_state="$(mktemp)"
-  printf '%s\n' "$mcp_server" "$plak_host" >"$fixture_state"
   set +e
   (
     set -Ee
-    mcp_server="$(sed -n '1p' "$fixture_state")"
-    plak_host="$(sed -n '2p' "$fixture_state")"
-    trap 'printf "%s\n" "$mcp_server" "$plak_host" >"$fixture_state"' ERR
     run_group "$group"
-    printf '%s\n' "$mcp_server" "$plak_host" >"$fixture_state"
   )
   status=$?
   set -e
-  mcp_server="$(sed -n '1p' "$fixture_state")"
-  plak_host="$(sed -n '2p' "$fixture_state")"
-  rm -f "$fixture_state"
   skips="$(cat "$skip_record")"
   rm -f "$skip_record"
   echo "== time: $group $((SECONDS - started)) s =="
@@ -887,7 +558,11 @@ if [[ "$test_build_needed" == true ]]; then
   else
     CARGO_BUILD_JOBS=$test_jobs run_timed test-build
   fi
-  if [[ -z "$plak_host" ]]; then test_build_ok=false; fi
+  if [[ -s "$group_spool/gateway" ]]; then
+    plak_host="$(cat "$group_spool/gateway")"
+  else
+    test_build_ok=false
+  fi
 fi
 
 if [[ "$standalone_started" == true ]]; then replay_group standalone; fi

@@ -49,11 +49,11 @@ cloudflare-host:
 regenerate *PARTS:
     python3 tools/gate/regenerate.py "$@"
 
-[doc("release candidate: every group and the long soaks")]
+[doc("release candidate: every group and the long-turn soak")]
 full:
     tools/gate/dev-check.sh --full
 
-[doc("opt-in long-turn and full indexed retirement evidence (also included in full)")]
+[doc("opt-in long-turn retirement evidence (also included in full)")]
 soak:
     tools/gate/dev-check.sh --soak
 
@@ -73,21 +73,16 @@ clippy:
     tools/gate/clippy.sh
 
 # cargo nextest with the isolated test environment (spec 05 §1).
-# Auto-exports built debug fixture executables from CARGO_TARGET_DIR/target
-# when unset so ad-hoc targeted runs work in one command without hunting for
-# env vars.
+# Inner loop: just nextest -p PKG --all-features --profile offline -E 'test(name)'
 # Positional arguments: an unquoted {{ARGS}} splice breaks on `-E 'package(x)'`.
 [positional-arguments]
-[doc("isolated cargo nextest; auto-exports built debug fixture executables when present")]
+[doc("isolated cargo nextest")]
 nextest *ARGS:
     root="$(pwd -P)"; \
     source tools/gate/dev-tools-prefix.sh; \
     export PATH="$(plak_dev_tools_prefix "$root")/bin:$PATH"; \
     tools/gate/dev-tools.sh check-nextest; \
-    td="${CARGO_TARGET_DIR:-$root/target}"; \
-    bin_dir="$td/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug"; \
-    [[ -n "${PLAK_MCP_SERVER:-}" || ! -x "$bin_dir/mcp-fake-server" ]] || export PLAK_MCP_SERVER="$bin_dir/mcp-fake-server"; \
-    [[ -n "${PLAK_TEST_BINARY:-}" || ! -x "$bin_dir/plak-gateway" ]] || export PLAK_TEST_BINARY="$bin_dir/plak-gateway"; \
+    if [[ "${1:-}" == -p ]]; then set -- run "$@"; fi; \
     tools/gate/test-env.sh -- python3 tools/gate/test-processes.py -- cargo nextest "$@"
 
 [doc("exact-tree install gate")]

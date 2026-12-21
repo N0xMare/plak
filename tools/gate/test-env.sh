@@ -42,41 +42,61 @@ done
 # Route every cache invocation through the same environment, including
 # daemon auto-start after an idle timeout. Explicit Cargo wrapper overrides
 # win; otherwise use Cargo's configured wrapper, if any.
-if [[ -n "${RUSTC_WRAPPER+x}" || -n "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]]; then
-  wrapper="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER}}"
-else
-  wrapper="$(python3 - <<'PY_CONFIG'
+wrapper="$(python3 - <<'PY_CONFIG'
 import os
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
 cwd = Path.cwd()
 cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+configs = []
 for directory in (*(path / ".cargo" for path in (cwd, *cwd.parents)), cargo_home):
     for name in ("config", "config.toml"):
         path = directory / name
         if not path.is_file():
             continue
         with path.open("rb") as source:
-            wrapper = tomllib.load(source).get("build", {}).get("rustc-wrapper")
-        if isinstance(wrapper, str):
-            if "/" in wrapper:
-                wrapper = str(directory.parent / wrapper)
-            print(wrapper)
-            raise SystemExit
+            configs.append((directory.parent, tomllib.load(source)))
         break
-print("")
+
+def configured(section, key):
+    for base, config in configs:
+        table = config
+        for part in section:
+            table = table.get(part, {})
+        if key in table:
+            value = table[key]
+            if key != "target" and "/" in value:
+                return str(base / value)
+            return value
+    return ""
+
+wrapper = os.environ.get("RUSTC_WRAPPER", os.environ.get("CARGO_BUILD_RUSTC_WRAPPER",
+                         configured(["build"], "rustc-wrapper")))
+if wrapper and not shutil.which(wrapper):
+    raise SystemExit(f"configured compiler wrapper {wrapper} is unavailable; install it or set RUSTC_WRAPPER='' explicitly")
+print(wrapper)
+
+# Check exact triples only. Cargo resolves cfg selectors and rustflags.
+target = os.environ.get("CARGO_BUILD_TARGET") or configured(["build"], "target")
+if not target and (any("target" in config for _, config in configs) or
+                   any(key.startswith("CARGO_TARGET_") and key.endswith("_LINKER") for key in os.environ)):
+    target = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+for triple in target if isinstance(target, list) else [target]:
+    key = "CARGO_TARGET_" + triple.upper().replace("-", "_") + "_LINKER"
+    linker = os.environ.get(key, configured(["target", triple], "linker"))
+    if linker and not shutil.which(linker):
+        raise SystemExit(f"configured linker {linker} is unavailable; install it or set {key} explicitly")
 PY_CONFIG
 )"
-fi
 sccache=''
 if [[ "${wrapper##*/}" == sccache ]]; then
-  sccache="$(command -v -- "$wrapper" || true)"
-  if [[ -n "$sccache" ]]; then
-    [[ "$sccache" == /* ]] || sccache="$PWD/$sccache"
-    export PLAK_GATE_SCCACHE="$sccache"
-    export RUSTC_WRAPPER="$here/sccache-wrapper.sh"
-  fi
+  sccache="$(command -v -- "$wrapper")"
+  [[ "$sccache" == /* ]] || sccache="$PWD/$sccache"
+  export PLAK_GATE_SCCACHE="$sccache"
+  export RUSTC_WRAPPER="$here/sccache-wrapper.sh"
 fi
 
 # bash, not a direct exec: callers copy the selector without its executable bit.

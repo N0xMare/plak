@@ -41,9 +41,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import vcs_listing  # noqa: E402
+import vcs_listing
+from cargo_diagnostics import compiler_diagnostics
 
-from plakous_policy import (  # noqa: E402
+from plakous_policy import (
     ABOVE_FACADE_LAYERS,
     Workspace,
     blank_rust_non_code,
@@ -70,6 +71,9 @@ def cache_digest(root: Path = ROOT) -> str:
         if Path(name).parent.name == ".cargo" and Path(name).name.startswith("config")
     )
     paths.update(path.relative_to(root) for path in root.glob(".cargo/config*") if path.is_file())
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    for directory in (cargo_home, *(parent / ".cargo" for parent in root.parents)):
+        paths.update(directory / name for name in ("config", "config.toml"))
     paths.update(
         map(
             Path,
@@ -82,7 +86,25 @@ def cache_digest(root: Path = ROOT) -> str:
         )
     )
     # Metadata contains absolute manifest paths, so it cannot cross checkouts.
-    digest = hashlib.sha256(json.dumps([str(root.resolve()), version]).encode())
+    config = {
+        key: value
+        for key, value in os.environ.items()
+        if key.startswith(
+            (
+                "CARGO_TARGET_",
+                "CARGO_BUILD_",
+                "CARGO_NET_",
+                "CARGO_RESOLVER_",
+                "RUSTC",
+                "RUSTFLAGS",
+                "CARGO_ENCODED_RUSTFLAGS",
+            )
+        )
+        and key not in {"CARGO_BUILD_JOBS", "CARGO_TARGET_DIR"}
+    }
+    digest = hashlib.sha256(
+        json.dumps([str(root.resolve()), version, config], sort_keys=True).encode()
+    )
     for path in sorted(paths):
         content = (root / path).read_bytes() if (root / path).is_file() else None
         digest.update(
@@ -793,43 +815,6 @@ def cargo_command(
     return command
 
 
-def compiler_diagnostics(stdout: str) -> list[str]:
-    """Return the rendered rustc warnings and errors in Cargo's JSON messages."""
-    rendered = []
-    for line in stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(message, dict) or message.get("reason") != "compiler-message":
-            continue
-        diagnostic = message.get("message") or {}
-        if diagnostic.get("level") in {"warning", "error"} and not macos_unwind_size_note(
-            diagnostic
-        ):
-            rendered.append(diagnostic.get("rendered") or diagnostic.get("message") or "")
-    return rendered
-
-
-def macos_unwind_size_note(diagnostic: dict[str, object]) -> bool:
-    """Whether this warning carries only Apple ld's compact-unwind size note.
-
-    rustc forwards the linker's whole stderr through the `linker_messages`
-    lint, which `-D warnings` does not deny. The note reports an unwind-table
-    encoding limit of a large debug binary, not a defect in the code; a
-    warning holding any other linker line still fails.
-    """
-    code = diagnostic.get("code")
-    lint = code.get("code") if isinstance(code, dict) else None
-    if diagnostic.get("level") != "warning" or lint != "linker_messages":
-        return False
-    text = str(diagnostic.get("message") or "").removeprefix("linker stderr: ")
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return bool(lines) and all(
-        "__eh_frame section too large" in line and "compact unwind" in line for line in lines
-    )
-
-
 def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
     """The compile resolutions for one library, named and as Cargo arguments.
 
@@ -901,7 +886,7 @@ def check_library_profiles(
     profiles = library_compile_commands(package)
     for name, command in profiles:
         result = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
-        diagnostics = compiler_diagnostics(result.stdout)
+        diagnostics = compiler_diagnostics(result.stdout, result.stderr)
         for diagnostic in diagnostics:
             sys.stderr.write(diagnostic)
         if result.returncode:

@@ -26,8 +26,8 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import vcs_listing  # noqa: E402
-from plakous_policy import (  # noqa: E402
+import vcs_listing
+from plakous_policy import (
     ABOVE_FACADE_LAYERS,
     PACKAGE_CLASSES,
     Package,

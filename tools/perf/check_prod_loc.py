@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gate"))
 
-from plakous_policy import (  # noqa: E402
+from plakous_policy import (
     ABOVE_FACADE_LAYERS,
     BELOW_FACADE_LAYERS,
     L0_LAYERS,

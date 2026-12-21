@@ -11,7 +11,7 @@ dir = "target/nextest"
 # The four lane profiles partition the default suite:
 #   offline     parallel lane: everything not assigned to another lane
 #   serial      wall-clock assertions
-#   durability  core crash-law witnesses in a weighted pool
+#   durability  core crash-law witnesses in a host-capped pool
 #   install     additional families in nextest-install.toml
 # Edit the owning filter and run python3 tools/gate/nextest_layout.py --sync.
 # tests/tooling/test_nextest_lanes.py checks the generated partition.
@@ -128,6 +128,12 @@ not (
   | test(runner_restart_sibling_races_floor_owner)
   | test(crash_after_takeover_before_transfer)
   | test(gateway::durability::)
+  | test(=direct_route_reopens_at_turn_and_effect_boundaries)
+  | test(=parallel_effect_claims_publish_as_one_crash_fence)
+  | test(=a_cut_inside_a_running_process_session_is_abandoned_and_the_orphan_is_reported)
+  | test(=clipped_growth_survives_reopen_without_replaying_the_effect)
+  | test(=an_interrupted_paid_fold_reopens_the_source_without_redispatch)
+  | test(=a_cut_inside_an_effect_decision_frame_has_one_contract)
   | test(subscriptions::custody::tests::durability::))
 | ((test(placement_hold_cut_)))
 )
@@ -196,8 +202,7 @@ default-filter = '''
   | test(deadline_bounds_the_wait_behind_an_in_flight_fetch)
 '''
 
-# This is the reviewed 16-slot reference layout. The gate renders a copy for
-# min(16, available_parallelism), floor 1, scaling integer reservations upward.
+# The gate caps the reference width at the host's available parallelism.
 # Internally parallel campaigns use the same Rust available_parallelism API.
 [profile.durability]
 test-threads = 16
@@ -214,6 +219,12 @@ default-filter = '''
   | test(runner_restart_sibling_races_floor_owner)
   | test(crash_after_takeover_before_transfer)
   | test(gateway::durability::)
+  | test(=direct_route_reopens_at_turn_and_effect_boundaries)
+  | test(=parallel_effect_claims_publish_as_one_crash_fence)
+  | test(=a_cut_inside_a_running_process_session_is_abandoned_and_the_orphan_is_reported)
+  | test(=clipped_growth_survives_reopen_without_replaying_the_effect)
+  | test(=an_interrupted_paid_fold_reopens_the_source_without_redispatch)
+  | test(=a_cut_inside_an_effect_decision_frame_has_one_contract)
   | test(subscriptions::custody::tests::durability::)
 '''
 

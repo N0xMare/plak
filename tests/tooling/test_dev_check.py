@@ -51,6 +51,7 @@ BUILDS = [
         '--bins',
         '--target',
         'host-triple',
+        '--message-format=json',
     ],
 ]
 
@@ -105,9 +106,13 @@ class DevCheckWorkerTests(unittest.TestCase):
         (self.root / "tools/gate").mkdir(parents=True)
         binding_test = self.root / "deploy/cloudflare/host/tests/offline.sh"
         binding_test.parent.mkdir(parents=True)
-        binding_test.write_text("test -n \"$PLAK_TEST_BINARY\"\n")
+        binding_test.write_text(
+            'test -x "$PLAK_TEST_BINARY" && test "${PLAK_TEST_BINARY#/}" != "$PLAK_TEST_BINARY"\n'
+        )
         for name in (
             "dev-check.sh",
+            "cargo_diagnostics.py",
+            "test_artifacts.py",
             "dev-tools.sh",
             "dev-tools-prefix.sh",
             "test-tmpdir.sh",
@@ -144,7 +149,6 @@ class DevCheckWorkerTests(unittest.TestCase):
             GATE_SYSROOT=str(self.sysroot),
             GATE_REAL_RUSTC=real_rustc or '',
         )
-        self.env.pop('PLAK_MCP_SERVER', None)
         self.env.pop('PLAK_TEST_BINARY', None)
         self.env.pop('PLAK_NEXTEST_PARTITION', None)
         self.env.pop('PLAK_BATCH_BASE', None)
@@ -177,7 +181,6 @@ if args[:2] == ['nextest', 'list']:
 with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(args=args,
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
-                             mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                              test_binary=os.environ.get('PLAK_TEST_BINARY'),
                              target=os.environ.get('CARGO_BUILD_TARGET'),
                              target_dir=os.environ.get('CARGO_TARGET_DIR'),
@@ -197,6 +200,8 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
 if args[0] == 'build' and os.environ.get('GATE_VERIFY_CACHE'):
     import subprocess
     subprocess.run([os.environ['RUSTC_WRAPPER'], 'rustc', '--version'], check=True)
+if args[0] == 'build' and os.environ.get('GATE_WARN'):
+    print('warning: fixture@1.0.0: generated bindings are stale', file=sys.stderr)
 test_build = args[0] == 'test' and '--no-run' in args
 if test_build and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     import time
@@ -231,11 +236,6 @@ if test_build:
     print(json.dumps(dict(reason='compiler-artifact', executable=str(worker) + '-harness',
                          target=dict(name='plak-gateway', kind=['bin']), profile=dict(test=True))))
     if '--bin' not in args:
-        mcp_server = worker.with_name('mcp-fake-server')
-        mcp_server.write_text('#!/bin/sh\nexit 0\n')
-        mcp_server.chmod(0o700)
-        print(json.dumps(dict(reason='compiler-artifact', executable=str(mcp_server),
-                             target=dict(name='mcp-fake-server', kind=['bin']), profile=dict(test=False))))
         print(json.dumps(dict(reason='compiler-artifact', executable=str(worker),
                              target=dict(name='plak-gateway', kind=['bin']), profile=dict(test=False))))
 ''',
@@ -260,12 +260,11 @@ if sys.argv[1].endswith('test-processes.py'):
     if sys.argv[2:5] == ['--', 'cargo', 'nextest']:
         os.execvp('cargo', sys.argv[3:])
     raise SystemExit('unexpected process-guard invocation')
-if sys.argv[1] == '-':
+if sys.argv[1] == '-' or sys.argv[1].endswith(('cargo_diagnostics.py', 'test_artifacts.py')):
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(python=sys.argv[1:], git_global=os.environ.get('GIT_CONFIG_GLOBAL'),
                               jobs=os.environ.get('CARGO_BUILD_JOBS'),
-                              mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                               test_binary=os.environ.get('PLAK_TEST_BINARY'),
                               tooling_binary=os.environ.get('PLAK_TOOLING_BINARY'),
                               target_dir=os.environ.get('CARGO_TARGET_DIR'),
@@ -353,6 +352,7 @@ os.execv(real, [real, *sys.argv[1:]])
         )
 
     def test_builds_and_rustdoc_keep_the_compiler_wrapper(self):
+        self.executable('custom-compiler-cache', 'pass')
         self.env['RUSTC_WRAPPER'] = 'custom-compiler-cache'
         result, calls, _ = self.run_gate('--steps', 'builds,rustdoc')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -361,6 +361,28 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertTrue(all(call['rustc_wrapper'] == 'custom-compiler-cache' for call in builds))
         rustdoc = next(call for call in calls if call['args'][0] == 'doc')
         self.assertEqual(rustdoc['rustc_wrapper'], 'custom-compiler-cache')
+
+    def test_missing_configured_tools_fail_before_compilation(self):
+        (self.root / '.cargo').mkdir()
+        for config in (
+            '[build]\nrustc-wrapper="missing/sccache"',
+            '[target.host-triple]\nlinker="missing/mold"',
+        ):
+            (self.root / '.cargo/config.toml').write_text(config)
+            result, calls, _ = self.run_gate('--steps', 'builds')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('unavailable', result.stderr)
+            self.assertFalse(any(c['args'][0] == 'build' for c in calls))
+
+    def test_cargo_keeps_flags_and_build_script_warnings_fail(self):
+        self.env['CARGO_ENCODED_RUSTFLAGS'] = '-C\x1ftarget-cpu=native'
+        self.env['GATE_WARN'] = '1'
+        result, calls, _ = self.run_gate('--steps', 'builds')
+        self.assertNotEqual(result.returncode, 0)
+        build = next(c for c in calls if c['args'][0] == 'build')
+        self.assertEqual(build['encoded_rustflags'], self.env['CARGO_ENCODED_RUSTFLAGS'])
+        self.assertIsNone(build['rustflags'])
+        self.assertIn('generated bindings are stale', result.stdout + result.stderr)
 
     def test_builds_use_the_gate_shim_for_configured_sccache(self):
         cache_log = self.root / 'cache-invocations'
@@ -428,7 +450,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             for c in DevCheckWorkerTests.lanes(calls)
         ]
 
-    def test_batch_builds_once_and_passes_the_exact_artifacts_to_all_lanes(self):
+    def test_batch_builds_once_and_keeps_the_gateway_out_of_nextest(self):
         result, calls, _ = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [c for c in calls if self.is_test_build(c)]
@@ -437,39 +459,21 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(builds[0]['target_dir'], self.env['CARGO_TARGET_DIR'])
         lanes = [c for c in calls if c['args'][:2] == ['nextest', 'run']]
         self.assertEqual(len(lanes), 3)
-        self.assertTrue(all(c['test_binary'] == str(self.worker.resolve()) for c in lanes))
-        self.assertTrue(
-            all(
-                c['mcp_server'] == str(self.worker.with_name('mcp-fake-server').resolve())
-                for c in lanes
-            )
-        )
+        self.assertTrue(all(c['test_binary'] is None for c in lanes))
         self.assert_nextest_home_is_isolated(calls)
 
     def test_explicit_relative_fixtures_are_resolved_without_building(self):
         self.worker.parent.mkdir(parents=True)
         self.worker.write_text('#!/bin/sh\nexit 0\n')
         self.worker.chmod(0o700)
-        self.env['PLAK_MCP_SERVER'] = str(self.worker.relative_to(self.root))
         self.env['PLAK_TEST_BINARY'] = str(self.worker.relative_to(self.root))
         result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-serial')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(c['args'][0] == 'test' for c in calls))
         lanes = [c for c in calls if c['args'][:2] == ['nextest', 'run']]
-        self.assertEqual([c['mcp_server'] for c in lanes], [str(self.worker.resolve())] * 2)
-        self.assertEqual([c['test_binary'] for c in lanes], [str(self.worker.resolve())] * 2)
+        self.assertEqual(len(lanes), 2)
 
-    def test_built_mode_honors_relative_product_override(self):
-        product = self.root / 'custom product'
-        product.write_text('#!/bin/sh\nexit 0\n')
-        product.chmod(0o700)
-        self.env['PLAK_TEST_BINARY'] = product.name
-        result, calls, _ = self.run_gate('--steps', 'tests-parallel')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(any(c['args'][0] == 'test' for c in calls))
-        self.assertEqual([c['test_binary'] for c in self.lanes(calls)], [str(product.resolve())])
-
-    def test_built_mode_rejects_invalid_product_override(self):
+    def test_invalid_gateway_override_fails_before_building(self):
         ordinary = self.root / 'non-executable'
         ordinary.write_text('not executable')
         for value in ('', 'missing', str(self.root), str(ordinary)):
@@ -479,57 +483,20 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 result, calls, _ = self.run_gate('--steps', 'tests-parallel')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('PLAK_TEST_BINARY', result.stderr)
-                self.assertTrue(any(c['args'][0] == 'test' for c in calls))
+                self.assertFalse(any(c['args'][0] == 'test' for c in calls))
                 self.assertEqual(self.lanes(calls), [])
 
-    def test_tooling_with_both_overrides_skips_build_and_normalizes_paths(self):
+    def test_tooling_with_gateway_override_skips_build_and_normalizes_paths(self):
         product = self.root / 'custom product'
         product.write_text('#!/bin/sh\nexit 0\n')
         product.chmod(0o700)
-        for variable in ('PLAK_MCP_SERVER', 'PLAK_TEST_BINARY'):
-            self.env[variable] = product.name
+        self.env['PLAK_TEST_BINARY'] = product.name
         result, calls, _ = self.run_gate('--steps', 'tooling')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(c['args'][0] == 'test' for c in calls))
         tooling = [c for c in self.python_calls if c['python'][0].endswith('run_tooling_tests.py')]
         self.assertEqual(len(tooling), 1)
-        for key in ('mcp_server', 'test_binary'):
-            self.assertEqual(tooling[0][key], str(product.resolve()))
         self.assertIsNone(tooling[0]['tooling_binary'])
-
-    def test_invalid_product_fixture_override_fails_before_any_test_lane(self):
-        self.worker.parent.mkdir(parents=True)
-        self.worker.write_text('#!/bin/sh\nexit 0\n')
-        self.worker.chmod(0o700)
-        self.env['PLAK_MCP_SERVER'] = str(self.worker)
-        for value in ('', 'missing', str(self.root)):
-            with self.subTest(value=value):
-                self.env['PLAK_TEST_BINARY'] = value
-                self.log.unlink(missing_ok=True)
-                result, calls, _ = self.run_gate('--steps', 'tests-parallel')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('PLAK_TEST_BINARY', result.stderr)
-                self.assertFalse(any(c['args'][:2] == ['nextest', 'run'] for c in calls))
-
-    def test_invalid_override_fails_before_any_test_build_or_lane(self):
-        directory = self.root / 'directory'
-        directory.mkdir()
-        ordinary = self.root / 'non-executable'
-        ordinary.write_text('not executable')
-        self.worker.parent.mkdir(parents=True)
-        self.worker.write_text('#!/bin/sh\nexit 0\n')
-        self.worker.chmod(0o700)
-        self.env['PLAK_TEST_BINARY'] = str(self.worker)
-        for value in ('', 'missing', str(directory), str(ordinary)):
-            with self.subTest(value=value):
-                self.env['PLAK_MCP_SERVER'] = value
-                self.log.unlink(missing_ok=True)
-                result, calls, _ = self.run_gate()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('PLAK_MCP_SERVER', result.stdout + result.stderr)
-                self.assertFalse(
-                    any(self.is_test_build(c) or c['args'][:2] == ['nextest', 'run'] for c in calls)
-                )
 
     def test_failed_build_cannot_run_worker_tests(self):
         self.env['GATE_BUILD_FAIL'] = '1'
@@ -624,6 +591,9 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         for check in standalone:
             self.assertEqual(check['target_dir'], features['target_dir'])
             self.assertLess(records.index(features), records.index(check))
+        wasm = next(row for row in records if row.get('args', [])[:1] == ['check'])
+        self.assertNotEqual(wasm['target_dir'], features['target_dir'])
+        self.assertEqual(int(wasm['jobs']) + int(standalone[0]['jobs']), int(features['jobs']))
 
     def test_contracts_overlap_the_test_build_and_finish_before_tooling(self):
         # The fake test build waits for contracts, proving the overlap.
@@ -715,7 +685,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             ],
         )
         self.assertTrue(
-            all('-D warnings' in c['rustflags'] for c in calls if self.is_wasm_check(c))
+            all('--message-format=json' in c['args'] for c in calls if self.is_wasm_check(c))
         )
         self.assertEqual(self.profiles(calls), ['offline', 'durability', 'serial'])
         self.assertEqual(self.filtersets(calls), [self.env['GATE_BATCH_FILTER'], None, None])
@@ -735,151 +705,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.profiles(calls), profiles)
                 self.assertEqual(self.filtersets(calls), [None] * len(profiles))
-
-    def test_feature_builds_deny_warnings_on_the_flags_cargo_will_use(self):
-        self.env['RUSTFLAGS'] = '-C link-arg=-fuse-ld=mold'
-        result, calls, _ = self.run_gate('--steps', 'builds,tests-parallel')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['-C link-arg=-fuse-ld=mold -D warnings'] * len(BUILDS),
-        )
-        for call in calls:
-            if call['args'][0] == 'build' or self.is_wasm_check(call):
-                continue
-            self.assertEqual(call['rustflags'], '-C link-arg=-fuse-ld=mold', call['args'][:3])
-
-        self.log.unlink()
-        self.env['CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS'] = '-C link-arg=-fuse-ld=mold'
-        self.env['RUSTFLAGS'] = 'should-not-be-used'
-        result, calls, _ = self.run_gate('--steps', 'builds,tests-parallel')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['should-not-be-used -D warnings'] * len(BUILDS),
-        )
-        self.assertTrue(all(c['target_rustflags'] == '-C link-arg=-fuse-ld=mold' for c in builds))
-        for call in calls:
-            if call['args'][0] == 'build' or self.is_wasm_check(call):
-                continue
-            self.assertEqual(
-                call['target_rustflags'], '-C link-arg=-fuse-ld=mold', call['args'][:3]
-            )
-            self.assertEqual(call['rustflags'], 'should-not-be-used')
-
-        self.log.unlink()
-        self.env['CARGO_ENCODED_RUSTFLAGS'] = 'linker\x1fmold'
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['encoded_rustflags'] for c in builds],
-            ['linker\x1fmold\x1f-D\x1fwarnings'] * len(BUILDS),
-        )
-        self.assertTrue(all(c['rustflags'] == 'should-not-be-used' for c in builds))
-        self.assertTrue(all(c['target_rustflags'] == '-C link-arg=-fuse-ld=mold' for c in builds))
-        self.env.pop('CARGO_ENCODED_RUSTFLAGS')
-
-        # No rustflags environment variable: configured target rustflags (not
-        # build.rustflags) are copied through, and an explicit RUSTFLAGS still
-        # replaces them.
-        self.log.unlink()
-        self.env.pop('RUSTFLAGS', None)
-        self.env.pop('CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS', None)
-        cargo_home = self.root / 'cargo-home'
-        cargo_home.mkdir()
-        (cargo_home / 'config.toml').write_text(
-            '[build]\nrustflags = ["-C", "link-arg=-fuse-ld=gold"]\n',
-            encoding='utf-8',
-        )
-        (self.root / '.cargo').mkdir()
-        (self.root / '.cargo' / 'config.toml').write_text(
-            '[target.host-triple]\n'
-            'rustflags = ["-C", "link-arg=-B/opt/mold/bin", "-C", "link-arg=-fuse-ld=mold"]\n'
-            '[build]\n'
-            'rustflags = ["-C", "link-arg=-fuse-ld=bfd"]\n',
-            encoding='utf-8',
-        )
-        self.env['CARGO_HOME'] = str(cargo_home)
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['-C link-arg=-B/opt/mold/bin -C link-arg=-fuse-ld=mold -D warnings'] * len(BUILDS),
-        )
-        self.log.unlink()
-        (self.root / '.cargo' / 'config.toml').write_text(
-            '[target.\'cfg(target_os = "other")\']\nrustflags = ["-C", "link-arg=-fuse-ld=lld"]\n',
-            encoding='utf-8',
-        )
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['-C link-arg=-fuse-ld=gold -D warnings'] * len(BUILDS),
-        )
-        self.log.unlink()
-        self.env['RUSTFLAGS'] = '-C link-arg=-fuse-ld=lld'
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['-C link-arg=-fuse-ld=lld -D warnings'] * len(BUILDS),
-        )
-        # An empty RUSTFLAGS is set, so it replaces configured rustflags.
-        self.log.unlink()
-        self.env['RUSTFLAGS'] = ''
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual([c['rustflags'] for c in builds], ['-D warnings'] * len(BUILDS))
-
-    def test_configured_rustflags_are_read_once_and_build_env_is_build_rustflags(self):
-        cargo = self.root / '.cargo'
-        cargo.mkdir()
-        (cargo / 'config.toml').write_text(
-            '[build]\n'
-            'rustflags = ["-C", "link-arg=-B/opt/mold/bin", "-C", "link-arg=-fuse-ld=mold"]\n',
-            encoding='utf-8',
-        )
-        # CARGO_HOME is also an ancestor `.cargo` of the gate's cwd.
-        self.env['CARGO_HOME'] = str(cargo)
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        once = '-C link-arg=-B/opt/mold/bin -C link-arg=-fuse-ld=mold -D warnings'
-        self.assertEqual([c['rustflags'] for c in builds], [once] * len(BUILDS))
-
-        self.log.unlink()
-        self.env['CARGO_BUILD_RUSTFLAGS'] = '-C link-arg=-fuse-ld=lld'
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            [
-                '-C link-arg=-B/opt/mold/bin -C link-arg=-fuse-ld=mold -C link-arg=-fuse-ld=lld -D warnings'
-            ]
-            * len(BUILDS),
-        )
-
-        self.log.unlink()
-        (cargo / 'config.toml').write_text(
-            '[target.host-triple]\nrustflags = ["-C", "link-arg=-fuse-ld=gold"]\n',
-            encoding='utf-8',
-        )
-        result, calls, _ = self.run_gate('--steps', 'builds')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'build']
-        self.assertEqual(
-            [c['rustflags'] for c in builds],
-            ['-C link-arg=-fuse-ld=gold -D warnings'] * len(BUILDS),
-        )
 
     def test_full_runs_both_doc_resolutions_before_tests(self):
         result, calls, _ = self.run_gate('--full')
@@ -980,7 +805,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 with self.subTest(args=args):
                     self.assertEqual(args[args.index('--target') + 1], 'wasm32-unknown-unknown')
                     self.assertEqual(call['target'], 'wasm32-unknown-unknown')
-                    self.assertIn('-D warnings', call.get('rustflags') or '')
+                    self.assertIn('--message-format=json', args)
                 continue
             if args[0] in {'clippy', 'build', 'check', 'doc', 'test'} or args[:2] == [
                 'nextest',
@@ -996,7 +821,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 0, result.stderr)
         wasm = [call for call in calls if self.is_wasm_check(call)]
         self.assertEqual(len(wasm), 1)
-        self.assertIn('-D warnings', wasm[0]['rustflags'])
+        self.assertIn('--message-format=json', wasm[0]['args'])
         for call in calls:
             if self.is_wasm_check(call):
                 self.assertEqual(
@@ -1064,7 +889,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(self.filtersets(calls), [None])
 
     def test_fast_tier_without_rust_changes_still_runs_static(self):
-        self.env['PLAK_MCP_SERVER'] = 'missing'
         self.env['PLAK_TEST_BINARY'] = 'missing'
         result, calls, _ = self.run_gate('--fast')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1113,7 +937,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         features = next(
             row for row in after_fetch if row.get('python') == ['tools/gate/check_features.py']
         )
-        self.assertTrue(features['target_dir'].endswith('feature-check'), features)
+        self.assertTrue(features['target_dir'].endswith('standalone'), features)
         self.assertCountEqual(
             [row['args'][0] for row in after_fetch if 'args' in row], ['fmt', *CLIPPIES]
         )
@@ -1158,18 +982,17 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertNotIn('clippy:packages', result.stdout)
         self.assertFalse(any(call['args'][0] == 'clippy' for call in calls))
 
-    def test_full_runs_two_ignored_soaks(self):
+    def test_full_runs_the_ignored_soak(self):
         full, calls, _ = self.run_gate('--full')
         self.assertEqual(full.returncode, 0, full.stderr)
         self.assertEqual(
             self.profiles(calls),
-            ['offline', 'durability', 'durability', 'serial', 'serial', 'install'],
+            ['offline', 'durability', 'serial', 'serial', 'install'],
         )
         soaks = [call for call in calls if '--run-ignored' in call['args']]
         self.assertEqual(
             [call['args'][-4:] for call in soaks],
             [
-                ['--run-ignored', 'only', '-E', 'test(soak_ledger_retirement_)'],
                 ['--run-ignored', 'only', '-E', 'test(ledger_retirement_5000_)'],
             ],
         )
@@ -1286,15 +1109,11 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
     def test_soak_runs_only_ignored_long_turn_evidence_with_real_workers(self):
         result, calls, _ = self.run_gate('--soak')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.profiles(calls), ['durability', 'serial'])
+        self.assertEqual(self.profiles(calls), ['serial'])
         for lane in self.lanes(calls):
             self.assertIn('--test-threads=1', lane['args'])
         self.assertEqual(
             self.lanes(calls)[0]['args'][-4:],
-            ['--run-ignored', 'only', '-E', 'test(soak_ledger_retirement_)'],
-        )
-        self.assertEqual(
-            self.lanes(calls)[1]['args'][-4:],
             ['--run-ignored', 'only', '-E', 'test(ledger_retirement_5000_)'],
         )
         self.assertEqual(
@@ -1364,4 +1183,4 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         width = 4 if os.uname().sysname == 'Linux' else 1
         self.assertIn(f'--test-threads={width}', self.lanes(calls)[1]['args'])
         self.assertIn('--test-threads=10', self.lanes(calls)[0]['args'])
-        self.assertIn('--config-file', self.lanes(calls)[0]['args'])
+        self.assertNotIn('--config-file', self.lanes(calls)[0]['args'])

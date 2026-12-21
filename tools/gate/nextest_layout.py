@@ -1,10 +1,8 @@
-"""Generate nextest membership and scale weighted profiles for the host."""
+"""Generate nextest membership and cap profile widths for the host."""
 
 from __future__ import annotations
 
 import argparse
-import copy
-import math
 import os
 from pathlib import Path
 import re
@@ -14,7 +12,7 @@ import tomllib
 CONFIG = Path(__file__).resolve().parents[2] / ".config/nextest.toml"
 INSTALL_CATALOG = "nextest-install.toml"
 SPECIAL_LANES = ("serial", "durability", "install")
-WEIGHTED_PROFILES = ("durability", "install")
+CAPPED_PROFILES = ("durability", "install")
 
 
 def install_catalog(config: Path = CONFIG) -> dict:
@@ -52,45 +50,6 @@ def sync_membership(source: str, families: dict) -> str:
         source, "offline", f"default-filter = '''\nnot (\n{excluded}\n)\n'''\n"
     )
     return generated_block(synced, "install", generated)
-
-
-def scaled_profile(profile: dict, available: int) -> dict:
-    result = copy.deepcopy(profile)
-    maximum = profile["test-threads"]
-    width = max(1, min(maximum, available))
-    result["test-threads"] = width
-    for rule in result.get("overrides", []):
-        weight = rule.get("threads-required")
-        if isinstance(weight, int):
-            rule["threads-required"] = max(1, math.ceil(weight * width / maximum))
-    return result
-
-
-def render(source: str, available: int, profile: str = "durability") -> tuple[str, int]:
-    expected = tomllib.loads(source)
-    base = expected["profile"][profile]
-    scaled = scaled_profile(base, available)
-    expected["profile"][profile] = scaled
-    section = ""
-    lines = []
-    for line in source.splitlines(keepends=True):
-        header = re.fullmatch(r"\[{1,2}([\w.-]+)\]{1,2}\s*", line)
-        if header:
-            section = header[1]
-        if section == f"profile.{profile}" and line.startswith("test-threads ="):
-            line = f'test-threads = {scaled["test-threads"]}\n'
-        elif section == f"profile.{profile}.overrides":
-            weight = re.fullmatch(r"threads-required = (\d+)\s*", line)
-            if weight:
-                value = max(
-                    1, math.ceil(int(weight[1]) * scaled["test-threads"] / base["test-threads"])
-                )
-                line = f"threads-required = {value}\n"
-        lines.append(line)
-    rendered = "".join(lines)
-    if tomllib.loads(rendered) != expected:
-        raise ValueError(f"{profile} layout changed settings outside its pool and reservations")
-    return rendered, scaled["test-threads"]
 
 
 def _parse_cgroup_v2_cpu_max(text: str) -> int | None:
@@ -158,7 +117,7 @@ def _cgroup_cpu_quota(
     return limit
 
 
-def available_parallelism(_target: Path | None = None) -> int:
+def available_parallelism() -> int:
     """Host CPU slots available to this process (respecting Linux affinity and cgroup quotas)."""
     slots: int | None = None
     if hasattr(os, "sched_getaffinity"):
@@ -177,25 +136,22 @@ def available_parallelism(_target: Path | None = None) -> int:
     return max(1, slots)
 
 
+def capped_width(profile: dict, available: int) -> int:
+    return max(1, min(profile["test-threads"], available))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, nargs="?")
-    parser.add_argument("output", type=Path, nargs="?")
-    parser.add_argument("--profile", choices=WEIGHTED_PROFILES, default="durability")
+    parser.add_argument("--profile", choices=CAPPED_PROFILES, default="durability")
     parser.add_argument("--sync", action="store_true", help="regenerate the committed lane filters")
     args = parser.parse_args()
+    config = args.source or CONFIG
     if args.sync:
-        config = args.source or CONFIG
-        if args.output:
-            parser.error("--sync edits the source in place")
         config.write_text(sync_membership(config.read_text(), install_catalog(config)))
         return
-    if not args.source or not args.output:
-        parser.error("rendering requires source and output")
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "gate-native-tools"
-    source, width = render(args.source.read_text(), available_parallelism(target), args.profile)
-    args.output.write_text(source)
-    print(width)
+    profile = tomllib.loads(config.read_text())["profile"][args.profile]
+    print(capped_width(profile, available_parallelism()))
 
 
 if __name__ == "__main__":
