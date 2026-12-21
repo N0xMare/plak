@@ -271,10 +271,6 @@ impl CodeModeLine {
     /// and told to `observer`.
     /// A cell calls `direct` by their own names; it calls every other tool
     /// through the surface's projection.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "each input is one distinct fact of the line's cells"
-    )]
     pub fn new(
         tools: CodeModeTools,
         journal: Arc<dyn CellStore>,

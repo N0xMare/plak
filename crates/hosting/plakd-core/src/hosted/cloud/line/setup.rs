@@ -123,10 +123,6 @@ pub fn host_error(message: impl Into<String>) -> HostError {
 /// the custody client; nothing falls back to a direct request. The settings
 /// template supplies effort, the prompt and the turn bounds; the route
 /// supplies the output bound; the tree supplies the granted tools.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the line's host inputs are distinct and each is used once"
-)]
 pub async fn configure<H: SetupHost>(
     host: &H,
     binding: &LineBinding,

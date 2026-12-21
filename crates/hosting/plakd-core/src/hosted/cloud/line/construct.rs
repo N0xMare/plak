@@ -285,10 +285,6 @@ pub struct LinePlan {
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
 /// not compile.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each input is one distinct fact of the line's construction"
-)]
 pub fn harness_plan(
     line: &LineSettings,
     subagents: bool,

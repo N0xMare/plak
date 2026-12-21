@@ -401,10 +401,6 @@ fn validate_workspace_path(path: &str) -> Result<(), (WorkspaceRefusalKind, Opti
 /// runner without one keeps the paired default, ready, as when the deployment
 /// binds no relay. `accounts` is `None` when the gateway did not answer: the
 /// answer then lists no accounts and evaluates no template.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each input is one distinct source of the answer"
-)]
 pub fn options(
     id: RequestId,
     extended: bool,

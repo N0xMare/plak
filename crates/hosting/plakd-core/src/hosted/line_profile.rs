@@ -27,10 +27,6 @@ use plakous::tools::CompiledSurface;
 /// # Errors
 /// Refuses an unsupported native provider or a profile that does not
 /// validate.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each argument is one independent line fact"
-)]
 pub(crate) fn line_profile(
     account: &AccountRef,
     composition: CompositionSelection,

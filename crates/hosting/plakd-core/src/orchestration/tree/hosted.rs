@@ -1166,10 +1166,6 @@ impl ProductAgentTree {
     /// corrective round left of its native 1+1 submit-harness
     /// budget, within its template's `max_turns`: the coordinator then
     /// stages it.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one terminal fact's fields, as the projection reads them"
-    )]
     pub(crate) fn hosted_terminal(
         &mut self,
         node: &str,

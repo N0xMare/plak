@@ -680,10 +680,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.control_with_images(identity, msg_id, tree_id, request, now, draft, None, effect)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the staged images extend the control inputs without a wrapper"
-    )]
     fn control_with_images(
         &self,
         identity: &IngressIdentity,
