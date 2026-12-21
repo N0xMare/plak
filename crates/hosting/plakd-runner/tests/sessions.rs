@@ -101,7 +101,7 @@ fn literal(script: &str, keep_stdin_open: bool) -> JoinedProcessStartRequest {
 /// through the loopback, behind one async surface.
 enum Sessions {
     Direct(JoinedProcessSessions),
-    Runner(RunnerSessions),
+    Runner(Box<RunnerSessions>),
 }
 
 impl Sessions {
@@ -273,7 +273,7 @@ async fn process_sessions_behave_through_the_loopback_as_direct() {
     let root = tempfile::tempdir().unwrap();
     let (loopback, environment) = loopback(root.path(), RunnerLimits::default()).await;
     let sessions = RunnerSessions::new(&loopback.backend(), &environment, owner(1, 1));
-    assert_eq!(suite(&Sessions::Runner(sessions)).await, expected);
+    assert_eq!(suite(&Sessions::Runner(Box::new(sessions))).await, expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

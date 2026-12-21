@@ -168,6 +168,22 @@ fn a_custodied_mcp_bearer_reaches_only_its_pinned_url_audited_and_kill_switchabl
     let refused = runtime.block_on(post(&elsewhere, &url)).unwrap_err();
     assert!(refused.contains("does not pin this URL"), "{refused}");
 
+    // The kill switch refuses the account's next relay.
+    admin(
+        &address,
+        &AdminRequest::Disable {
+            target: DisableTarget::Account {
+                account: GatewayAccount::new(account.clone()).unwrap(),
+            },
+            cut: false,
+        },
+    );
+    let disabled = runtime.block_on(post(&transport, &url)).unwrap_err();
+    assert!(disabled.contains("disabled"), "{disabled}");
+
+    // Drain the fixture so the background audit writer flushes before reading.
+    drop(gateway);
+
     // The relay is audited with its account and upstream, never the key.
     let lines =
         crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
@@ -182,17 +198,4 @@ fn a_custodied_mcp_bearer_reaches_only_its_pinned_url_audited_and_kill_switchabl
         }),
         "no relay record: {joined}"
     );
-
-    // The kill switch refuses the account's next relay.
-    admin(
-        &address,
-        &AdminRequest::Disable {
-            target: DisableTarget::Account {
-                account: GatewayAccount::new(account.clone()).unwrap(),
-            },
-            cut: false,
-        },
-    );
-    let disabled = runtime.block_on(post(&transport, &url)).unwrap_err();
-    assert!(disabled.contains("disabled"), "{disabled}");
 }

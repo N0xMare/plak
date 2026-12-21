@@ -44,8 +44,14 @@ pub(crate) struct UpstreamFailure {
     pub http2_reason: Option<u32>,
 }
 
+enum AuditMessage {
+    Event(Box<AuditEvent>),
+    #[cfg(test)]
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
 pub(crate) struct Audit {
-    sender: Option<std::sync::mpsc::SyncSender<AuditEvent>>,
+    sender: Option<std::sync::mpsc::SyncSender<AuditMessage>>,
     thread: Option<std::thread::JoinHandle<()>>,
     overflow: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -88,25 +94,33 @@ impl Audit {
             .name("gateway-audit".into())
             .spawn(move || {
                 let mut failures = 0;
-                for event in receiver {
-                    let lost = dropped.swap(0, std::sync::atomic::Ordering::Relaxed);
-                    failures += lost;
-                    if lost > 0 {
-                        let _ = writeln!(
-                            std::io::stderr(),
-                            "plak-gateway: dropped {lost} audit events"
-                        );
+                for message in receiver {
+                    match message {
+                        AuditMessage::Event(event) => {
+                            let lost = dropped.swap(0, std::sync::atomic::Ordering::Relaxed);
+                            failures += lost;
+                            if lost > 0 {
+                                let _ = writeln!(
+                                    std::io::stderr(),
+                                    "plak-gateway: dropped {lost} audit events"
+                                );
+                            }
+                            if let Err(error) = writer.append(&event) {
+                                failures += 1;
+                                let _ = writeln!(
+                                    std::io::stderr(),
+                                    "plak-gateway: audit append failed ({failures} so far): {error}"
+                                );
+                            } else if lost == 0 {
+                                continue;
+                            }
+                            writer.publish(failures);
+                        }
+                        #[cfg(test)]
+                        AuditMessage::Flush(done) => {
+                            let _ = done.send(());
+                        }
                     }
-                    if let Err(error) = writer.append(&event) {
-                        failures += 1;
-                        let _ = writeln!(
-                            std::io::stderr(),
-                            "plak-gateway: audit append failed ({failures} so far): {error}"
-                        );
-                    } else if lost == 0 {
-                        continue;
-                    }
-                    writer.publish(failures);
                 }
                 writer.publish(failures + dropped.load(std::sync::atomic::Ordering::Relaxed));
             })?;
@@ -119,10 +133,22 @@ impl Audit {
 
     pub(crate) fn record(&self, event: &AuditEvent) {
         if let Some(sender) = &self.sender
-            && sender.try_send(event.clone()).is_err()
+            && sender
+                .try_send(AuditMessage::Event(Box::new(event.clone())))
+                .is_err()
         {
             self.overflow
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush(&self) {
+        if let Some(sender) = &self.sender {
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            if sender.send(AuditMessage::Flush(tx)).is_ok() {
+                let _ = rx.recv();
+            }
         }
     }
 }

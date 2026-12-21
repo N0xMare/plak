@@ -213,18 +213,30 @@ fn signal_holder(file: &File, _: &Path, pid: i32) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 fn signal_holder(file: &File, path: &Path, pid: i32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
+    // macOS lsof prints `l ` (without `W`) for BSD flock(2) locks, so confirm
+    // that `pid` holds a writable descriptor (`aw` or `au`) on this exact
+    // private lock inode while our `flock` probe confirms the lock is held.
     let info = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-Ffl"])
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-Ffa"])
         .arg(path)
         .output()?;
     let lock = file.metadata()?;
     let current = path.symlink_metadata()?;
+    let stdout = String::from_utf8_lossy(&info.stdout);
+    let mut has_fd = false;
+    let mut has_writable_fd = false;
+    for line in stdout.lines() {
+        if let Some(fd) = line.strip_prefix('f') {
+            has_fd = !fd.is_empty() && fd.bytes().all(|byte| byte.is_ascii_digit());
+        } else if has_fd && matches!(line, "aw" | "au") {
+            has_writable_fd = true;
+            break;
+        }
+    }
     if !info.status.success()
         || lock.dev() != current.dev()
         || lock.ino() != current.ino()
-        || !String::from_utf8_lossy(&info.stdout)
-            .lines()
-            .any(|line| line == "lW")
+        || !has_writable_fd
         || !held(file)?
     {
         return Err(io::Error::other(

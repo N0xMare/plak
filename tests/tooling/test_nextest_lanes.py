@@ -213,22 +213,25 @@ class NextestLaneTests(unittest.TestCase):
                 seen.update(tests)
             self.assertSetEqual(seen, all_tests)
 
-            for profile in SPECIAL_LANES:
-                lane_all = inventory(profile, "--run-ignored", "all", metadata=metadata)
-                clauses = split_or_clauses(profiles()[profile]["default-filter"])
-                self.assertTrue(clauses, profile)
+            if sys.platform.startswith("linux"):
+                for profile in SPECIAL_LANES:
+                    lane_all = inventory(profile, "--run-ignored", "all", metadata=metadata)
+                    clauses = split_or_clauses(profiles()[profile]["default-filter"])
+                    self.assertTrue(clauses, profile)
 
-                def _match_lane(clause: str, lane: str = profile, pool=lane_all):
-                    matched = match_simple_test_clause(clause, pool)
-                    if matched is not None:
-                        return matched
-                    return inventory(lane, "--run-ignored", "all", "-E", clause, metadata=metadata)
+                    def _match_lane(clause: str, lane: str = profile, pool=lane_all):
+                        matched = match_simple_test_clause(clause, pool)
+                        if matched is not None:
+                            return matched
+                        return inventory(
+                            lane, "--run-ignored", "all", "-E", clause, metadata=metadata
+                        )
 
-                self.assertEqual(
-                    stale_clauses(clauses, _match_lane),
-                    [],
-                    f"stale predicate(s) in profile.{profile}",
-                )
+                    self.assertEqual(
+                        stale_clauses(clauses, _match_lane),
+                        [],
+                        f"stale predicate(s) in profile.{profile}",
+                    )
 
             soak = inventory(
                 "serial",

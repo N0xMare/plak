@@ -110,6 +110,7 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
         call::decode::<Cancelled>(&reply),
         Ok(Cancelled::NotStarted)
     ));
+    state.audit.flush();
     let lines =
         crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
     assert!(lines.iter().any(|line| line.contains("relay_cancel")));
@@ -363,6 +364,7 @@ mod active {
         crate::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
         drop(release);
         upstream.await.unwrap();
+        state.audit.flush();
         let lines =
             crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
         assert!(
@@ -410,6 +412,7 @@ mod active {
                 .any(|window| window == PAYLOAD.as_bytes())
         );
 
+        state.audit.flush();
         let lines =
             crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
         assert!(lines.iter().all(|line| !line.contains(ticket.id.as_str())
