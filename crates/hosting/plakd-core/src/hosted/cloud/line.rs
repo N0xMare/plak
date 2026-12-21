@@ -104,6 +104,8 @@ pub struct LineBinding {
     pub spawned_child: bool,
     /// Reasoning effort named by the node's binding.
     pub effort: Option<String>,
+    /// Profile override on a root line, absent on legacy creates.
+    pub composition: Option<plakd_wire_types::CompositionSelection>,
     /// The node's occupancy tier: a `read_only` or `execute` node cannot
     /// write files through the coding tools.
     pub tier: Tier,
@@ -117,6 +119,7 @@ impl LineBinding {
     fn from_create(tree: &str, account: String, model: String, request: &str) -> Result<Self> {
         let Ok(LineControl::Create {
             node,
+            composition,
             settings_revision,
             template,
             runner,
@@ -134,6 +137,7 @@ impl LineBinding {
             runner,
             spawned_child: node.parent_agent_id.is_some(),
             effort: node.effort,
+            composition,
             tier: node.tier,
             tools,
             label: format!("{tree}/agent:{}", node.agent_id),
@@ -146,6 +150,7 @@ impl LineBinding {
 fn create_identity(control: &LineControl) -> Option<impl PartialEq + '_> {
     let LineControl::Create {
         line,
+        composition,
         operation_id,
         node,
         home_id,
@@ -160,6 +165,7 @@ fn create_identity(control: &LineControl) -> Option<impl PartialEq + '_> {
     };
     Some((
         line,
+        composition,
         operation_id,
         (&node.agent_id, &node.attempt_id),
         (&node.account, &node.tuple_id, &node.effort),

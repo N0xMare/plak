@@ -211,11 +211,11 @@ pub async fn configure<H: SetupHost>(
     // A line keeps the composition it first resolved. Until it records one,
     // `plakous-default` follows the model row's tool mode, which a Codex
     // row reads from the account's catalog.
-    let follows_row = template
-        .and_then(|name| settings.templates.get(name))
-        .is_some_and(|template| {
-            matches!(template.composition, CompositionSelection::FollowCatalog)
-        });
+    let follows_row = binding.composition.or_else(|| {
+        template
+            .and_then(|name| settings.templates.get(name))
+            .map(|template| template.composition)
+    }) == Some(CompositionSelection::FollowCatalog);
     // The Codex route configures from the catalog read for the row, so one
     // configure reads it once.
     let mut codex_catalog = None;
@@ -287,35 +287,13 @@ pub async fn configure<H: SetupHost>(
         replay_safe.insert(registration.name().as_str().to_owned());
         line_registry.register(registration).map_err(refused)?;
     }
-    // The optional packs' and MCP servers' tools, each under its deferred
-    // namespace; the line's exposure decides which it presents.
-    let mut candidates = Vec::new();
-    // The external agent tools' names.
-    let mut amp_names = std::collections::BTreeSet::new();
-    // Root lines may read the home's session history; spawned children stay
-    // scoped to their delegated task without cross-session history exposure.
-    if !binding.spawned_child {
-        for registration in history::history_registrations(history).map_err(refused)? {
-            candidates.push(DeferredTool::new("sessions", registration).returning_json());
-        }
-    }
-    // A root line whose template opts in may hand work to Amp with the
-    // gateway's `amp` token; the line holds no token. Registration sends
-    // nothing: each call reads the account's facts, so a gateway without a
-    // ready token answers that call alone and the line starts as before.
-    if external_agents {
-        let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
-        let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
-        if let Some(mode) = line_tools.external_agent_default_mode() {
-            pack = pack.with_default_agent_mode(mode);
-        }
-        for registration in pack.registrations().map_err(refused)? {
-            // The line's menu presents nested-eligible tools.
-            let registration = registration.nested_eligible();
-            amp_names.insert(registration.name().as_str().to_owned());
-            candidates.push(DeferredTool::new("amp", registration).returning_json());
-        }
-    }
+    let (mut candidates, amp_names) = registry_candidates(
+        binding.spawned_child,
+        history,
+        external_agents,
+        &gateway,
+        line_tools,
+    )?;
     // A line on its runner gets the coding tools, which run there.
     let on_runner = runner.runner.is_some();
     if on_runner {
@@ -614,6 +592,46 @@ pub async fn configure<H: SetupHost>(
 /// Unix path, absolute when rooted; `std` calls no path absolute on wasm32.
 struct RunnerValidated;
 
+#[inline(never)]
+fn registry_candidates(
+    spawned_child: bool,
+    history: &HistoryPort,
+    external_agents: bool,
+    gateway: &GatewayCustody,
+    line_tools: &LineTools,
+) -> Result<(Vec<DeferredTool>, std::collections::BTreeSet<String>), ConfigureFailure> {
+    // The optional packs' and MCP servers' tools, each under its deferred
+    // namespace; the line's exposure decides which it presents.
+    let mut candidates = Vec::new();
+    // The external agent tools' names.
+    let mut amp_names = std::collections::BTreeSet::new();
+    // Root lines may read the home's session history; spawned children stay
+    // scoped to their delegated task without cross-session history exposure.
+    if !spawned_child {
+        for registration in history::history_registrations(history).map_err(refused)? {
+            candidates.push(DeferredTool::new("sessions", registration).returning_json());
+        }
+    }
+    // A root line whose template opts in may hand work to Amp with the
+    // gateway's `amp` token; the line holds no token. Registration sends
+    // nothing: each call reads the account's facts, so a gateway without a
+    // ready token answers that call alone and the line starts as before.
+    if external_agents {
+        let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
+        let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
+        if let Some(mode) = line_tools.external_agent_default_mode() {
+            pack = pack.with_default_agent_mode(mode);
+        }
+        for registration in pack.registrations().map_err(refused)? {
+            // The line's menu presents nested-eligible tools.
+            let registration = registration.nested_eligible();
+            amp_names.insert(registration.name().as_str().to_owned());
+            candidates.push(DeferredTool::new("amp", registration).returning_json());
+        }
+    }
+    Ok((candidates, amp_names))
+}
+
 impl WorkspaceProbe for RunnerValidated {
     fn canonicalize(
         &self,
@@ -638,6 +656,7 @@ impl WorkspaceProbe for RunnerValidated {
 /// and image ports exist only once the route is configured over the frozen
 /// registry, so the wrappers and `image_gen` call through deferred ports the
 /// route connects.
+#[inline(never)]
 fn register_optional_tools(
     optional: &[OptionalTool],
     vertical: Vertical,

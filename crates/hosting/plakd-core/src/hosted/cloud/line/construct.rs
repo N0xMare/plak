@@ -223,7 +223,7 @@ pub fn resolve(
         template,
         account,
         binding.runner.as_deref().unwrap_or_default(),
-        None,
+        binding.composition,
         binding.spawned_child,
         followed,
     )

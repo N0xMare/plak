@@ -202,7 +202,7 @@ fn settings() -> HostedSettings {
                 model: "gpt-6.3-astra".to_owned(),
                 effort: Some("medium".to_owned()),
                 processing_tier: None,
-                composition: CompositionSelection::CodeModeJs,
+                composition: CompositionSelection::Direct,
                 protocol: plakd_wire_types::ProtocolSelection::Auto,
                 description: String::new(),
                 max_tier: Tier::Mutate,
@@ -260,6 +260,7 @@ async fn a_native_host_configures_a_line_up_to_its_gateway() {
         cells: Cell::new(0),
     };
     let binding = LineBinding {
+        composition: Some(CompositionSelection::CodeModePy),
         account: "openai".into(),
         model: "gpt-6.3-astra".into(),
         settings_revision: 1,
@@ -275,6 +276,26 @@ async fn a_native_host_configures_a_line_up_to_its_gateway() {
     let (history, _history) = history::history_port();
     let tools =
         LineTools::resolve(HostedLineTools::default(), &|_| None, CellHeap::default()).unwrap();
+    let mut invalid = settings();
+    invalid.templates.get_mut("lead").unwrap().effort = Some("ultra".into());
+    assert!(matches!(
+        configure(
+            &host,
+            &binding,
+            &invalid,
+            &topology,
+            &history,
+            RunnerTools { runner: None },
+            None,
+            &tools,
+            false,
+            &SetupTimes::default()
+        )
+        .await,
+        Err(ConfigureFailure::Refused(_))
+    ));
+    assert_eq!(host.sent.load(Ordering::SeqCst), 0);
+    host.cells.set(0);
     let configured = configure(
         &host,
         &binding,
@@ -302,6 +323,6 @@ async fn a_native_host_configures_a_line_up_to_its_gateway() {
     );
     assert_eq!(
         composition::pinned(&host.db).unwrap(),
-        Some(CompositionSelection::CodeModeJs)
+        Some(CompositionSelection::CodeModePy)
     );
 }

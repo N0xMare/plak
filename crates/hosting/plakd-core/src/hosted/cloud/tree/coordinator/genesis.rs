@@ -287,6 +287,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 home_id: context.home_id,
                 settings_revision: context.settings_revision,
                 seed: (id == tree.root_agent_id).then_some(context.seed).flatten(),
+                composition: if id == tree.root_agent_id {
+                    Some(rows::root_session(tx, tree)?.composition)
+                } else {
+                    None
+                },
                 template,
                 runner,
                 tools,

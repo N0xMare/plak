@@ -466,6 +466,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
         for (tool, served) in OptionalTool::ALL.into_iter().zip(served) {
             let settings = tool_settings(account, model, &[tool.name()])?;
             let binding = LineBinding {
+                composition: None,
                 account: account.to_owned(),
                 model: model.to_owned(),
                 settings_revision: 1,
@@ -502,6 +503,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
         &["image_gen", "fetch_url", "x_search", "web_search"],
     )?;
     let binding = LineBinding {
+        composition: None,
         account: "grok".to_owned(),
         model: "grok-code".to_owned(),
         settings_revision: 1,

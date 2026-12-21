@@ -12,15 +12,15 @@ pub(crate) fn storage_pressure_message(
     let detail = pressure.map_or_else(|| "a retention bound".to_owned(), |p| p.to_string());
     if pressure.is_some_and(|pressure| pressure.subordinate()) {
         return format!(
-            "session store is past the mark where child agents' new work stops ({detail}) - this agent's new work is refused so that the root keeps the rest for its own turn, compaction and cleanup; reclaim superseded history, then remove unneeded sessions\n{raw}"
+            "session store is past the mark where child agents' new work stops ({detail}) - this agent's new work is refused so that the root keeps the rest for its own turn, compaction and cleanup; reclaim superseded history on this line\n{raw}"
         );
     }
     match pressure.map(|pressure| pressure.admission()) {
         Some(SessionStoreAdmission::Settlement | SessionStoreAdmission::Recovery) => format!(
-            "session store reserve is exhausted ({detail}) - a running turn could not record its outcome and needs recovery; reclaim superseded history, remove unneeded sessions, then explicitly recover\n{raw}"
+            "session store reserve is exhausted ({detail}) - a running turn could not record its outcome and needs recovery; reclaim superseded history on this line, then explicitly recover\n{raw}"
         ),
         _ => format!(
-            "session store is full ({detail}) - new work is refused so the reserve can finish and recover running turns; reclaim superseded history, then remove unneeded sessions; a fresh conversation, compaction and recovery do not reclaim it\n{raw}"
+            "session store is full ({detail}) - new work is refused so the reserve can finish and recover running turns; reclaim superseded history on this line; a fresh conversation, compaction and recovery do not reclaim it\n{raw}"
         ),
     }
 }
@@ -47,7 +47,8 @@ mod tests {
                 .starts_with("session store is full (")
         );
         assert!(message.contains("reclaim superseded history"));
-        assert!(message.contains("remove unneeded sessions"));
+        assert!(!message.contains("remove unneeded sessions"));
+        assert!(message.contains("on this line"));
         assert!(!message.contains("plakd session"));
         assert!(message.contains("prompt was not admitted"));
         assert!(!message.contains("needs recovery"));

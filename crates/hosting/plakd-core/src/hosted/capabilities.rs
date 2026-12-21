@@ -7,6 +7,7 @@
 
 use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
 use plakous::model::HostedRetrievalTable;
+use plakous::model::HostedRetrievalTool::{self, WebFetch, WebSearch, XSearch};
 use plakous::subscriptions::NativeProvider;
 
 #[cfg(target_arch = "wasm32")]
@@ -38,6 +39,9 @@ pub enum RouteKind {
 #[derive(Debug)]
 pub struct RouteCapability {
     pub(crate) hosted_retrieval: Option<HostedRetrievalTable>,
+    /// Absent without a qualified image port; otherwise whether it takes size.
+    pub(crate) image_size: Option<bool>,
+    pub(crate) retrieval_ports: &'static [HostedRetrievalTool],
     /// Authentication and model-construction family, never a fallback order.
     pub kind: RouteKind,
     /// `OpenRouter` resolves its wire from the explicit selection instead.
@@ -65,41 +69,57 @@ pub(crate) static CODEX: RouteCapability = RouteCapability {
     kind: RouteKind::Native(NativeProvider::Codex),
     protocol: Some(ResolvedProtocol::Responses),
     hosted_retrieval: Some(CODEX_HOSTED_RETRIEVAL),
+    image_size: Some(true),
+    retrieval_ports: &[WebSearch],
 };
 pub(crate) static GROK: RouteCapability = RouteCapability {
     kind: RouteKind::Native(NativeProvider::Xai),
     protocol: Some(ResolvedProtocol::Responses),
     hosted_retrieval: Some(SUPERGROK_HOSTED_RETRIEVAL),
+    image_size: Some(false),
+    retrieval_ports: &[WebSearch, XSearch],
 };
 pub(crate) static CLAUDE: RouteCapability = RouteCapability {
     kind: RouteKind::Native(NativeProvider::Claude),
     protocol: Some(ResolvedProtocol::Messages),
     hosted_retrieval: Some(CLAUDE_OAUTH_HOSTED_RETRIEVAL),
+    image_size: None,
+    retrieval_ports: &[WebSearch, WebFetch],
 };
 pub(crate) static OPENAI: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::OpenAi),
     protocol: Some(ResolvedProtocol::Responses),
     hosted_retrieval: Some(OPENAI_API_HOSTED_RETRIEVAL),
+    image_size: Some(true),
+    retrieval_ports: &[WebSearch],
 };
 pub(crate) static XAI: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::Xai),
     protocol: Some(ResolvedProtocol::Responses),
     hosted_retrieval: Some(XAI_API_HOSTED_RETRIEVAL),
+    image_size: Some(false),
+    retrieval_ports: &[WebSearch, XSearch],
 };
 pub(crate) static ANTHROPIC: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::Anthropic),
     protocol: Some(ResolvedProtocol::Messages),
     hosted_retrieval: Some(ANTHROPIC_API_HOSTED_RETRIEVAL),
+    image_size: None,
+    retrieval_ports: &[WebSearch, WebFetch],
 };
 pub(crate) static OPENROUTER: RouteCapability = RouteCapability {
     kind: RouteKind::OpenRouter,
     protocol: None,
     hosted_retrieval: Some(OPENROUTER_HOSTED_RETRIEVAL),
+    image_size: None,
+    retrieval_ports: &[WebSearch],
 };
 pub(crate) static OPENAI_COMPAT: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
     protocol: Some(ResolvedProtocol::Chat),
     hosted_retrieval: None,
+    image_size: None,
+    retrieval_ports: &[],
 };
 
 #[cfg(test)]

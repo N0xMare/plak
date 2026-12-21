@@ -480,7 +480,7 @@ pub struct LineSettings {
     pub account: AccountRef,
     /// Exact model literal.
     pub model: ModelId,
-    /// Explicit effort, including explicit `none`, or omission.
+    /// Effective effort, including an explicit `none` or a subscription default.
     pub effort: Option<ReasoningEffort>,
     /// Model's exact wire family.
     pub protocol: ResolvedProtocol,
@@ -545,23 +545,15 @@ impl LineSettings {
 /// models, each `code_mode_only` in the Codex `rust-v0.177.4` reference
 /// catalog. An API key reads no authenticated catalog, so this table is the
 /// row's tool mode; `plakous-default` binds such a row to `code-mode-js`.
-pub const OPENAI_API_CODE_MODE_ONLY: &[&str] = &[
-    "gpt-6.3-astra",
-    "gpt-6.2-sol",
-    "gpt-6.2-astra",
-    "gpt-6-luna",
-    "gpt-6-sol",
-    "gpt-5.6-luna",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
-];
-
+///
 /// The tool mode of `model`'s row on a route that reads no authenticated
 /// catalog: the OpenAI API table's, else Direct. A Codex row's mode comes
 /// from its live catalog.
 #[must_use]
 pub fn api_row_mode(vertical: Vertical, model: &str) -> NativeToolMode {
-    if vertical == Vertical::OpenAi && OPENAI_API_CODE_MODE_ONLY.contains(&model) {
+    if vertical == Vertical::OpenAi
+        && plakous::openai::OpenAiPlatformModelFacts::from_model_id(model).is_some()
+    {
         NativeToolMode::CodeModeOnly
     } else {
         NativeToolMode::Direct
@@ -671,7 +663,12 @@ pub fn resolve_line(
             super::effort::reasoning_effort(value)
                 .ok_or_else(|| "unsupported template effort".to_owned())
         })
-        .transpose()?;
+        .transpose()?
+        .or(match vertical {
+            Vertical::Codex => Some(ReasoningEffort::High),
+            Vertical::Grok | Vertical::Claude => Some(ReasoningEffort::Low),
+            _ => None,
+        });
     if optional_tools.contains(&OptionalTool::WebSearch)
         && let Some(option) = unsupported_web_search_option(vertical, &settings.tools)
     {

@@ -109,6 +109,7 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
 /// `OpenAI` Platform Responses for a reviewed model, stateless and without
 /// provider storage, bounded by the model's own output limit and its working
 /// window, or its full input window under `[api] full_window`.
+#[inline(never)]
 pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
@@ -122,14 +123,17 @@ pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFail
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| refused("model is not a reviewed OpenAI Platform model"))?;
+    let listing = plakous::openai::openai_api_bundled_listing().map_err(refused)?;
+    let listed = plakous::openai::openai_api_models(&listing)
+        .map_err(refused)?
+        .into_iter()
+        .find(|listed| listed.id() == model)
+        .ok_or_else(|| refused("model has no reviewed OpenAI row"))?;
+    if effort.is_some_and(|level| !listed.efforts().contains(&level)) {
+        return Err(refused("OpenAI model does not publish this effort"));
+    }
     let window = if full_window {
-        let listing = plakous::openai::openai_api_bundled_listing().map_err(refused)?;
-        plakous::openai::openai_api_models(&listing)
-            .map_err(refused)?
-            .into_iter()
-            .find(|listed| listed.id() == model)
-            .map(|listed| listed.max_input_tokens())
-            .ok_or_else(|| refused("model has no reviewed full input window"))?
+        listed.max_input_tokens()
     } else {
         facts.context_window()
     };
@@ -183,8 +187,7 @@ pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFail
     let selected = authority
         .selected_configuration(behavior)
         .map_err(refused)?;
-    let retrieval_effort =
-        effort.and_then(|effort| plakous::openai::lowest_responses_effort(&[effort]));
+    let retrieval_effort = plakous::openai::lowest_responses_effort(listed.efforts());
     let (model, retrieval, images) = plakous::openai::configured_with_gateway_and_ports(
         gateway,
         utc,
@@ -193,7 +196,10 @@ pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFail
         retrieval_effort,
     )
     .await
-    .map_err(transient)?;
+    .map_err(|error| match error {
+        plakous::openai::OpenAiPlatformBuildError::Configuration => refused(error),
+        _ => transient(error),
+    })?;
     Ok((model, RoutePorts::hosted(retrieval, Some(Arc::new(images)))))
 }
 
@@ -250,6 +256,7 @@ fn api_key_behavior(
 /// output limit and its input
 /// window below the long-context price threshold, or its full input window
 /// under `[api] full_window`.
+#[inline(never)]
 pub(super) async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
@@ -309,6 +316,7 @@ pub(super) async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureF
 /// reasoning replay, bounded by its reserved output and its input window
 /// below the long-context price threshold, or its full input window under
 /// `[api] full_window`.
+#[inline(never)]
 pub(super) async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
@@ -376,7 +384,10 @@ pub(super) async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure
         retrieval_effort,
     )
     .await
-    .map_err(transient)?;
+    .map_err(|error| match error {
+        plakous::xai::XaiPlatformBuildError::Configuration => refused(error),
+        _ => transient(error),
+    })?;
     Ok((
         configured,
         RoutePorts::hosted(retrieval, Some(Arc::new(images))),
@@ -481,6 +492,7 @@ struct SubscriptionShape {
 /// Claude subscription Messages for an enrolled model, with required prompt
 /// caching and parallel tool calls, bounded by the model's enrolled output
 /// limit.
+#[inline(never)]
 pub(super) async fn claude(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
@@ -526,6 +538,7 @@ pub(super) async fn claude(route: Route<'_>) -> Result<Configured, ConfigureFail
 
 /// Codex subscription Responses for a catalog-admitted model, stateless with
 /// encrypted reasoning replay; the route carries no output bound.
+#[inline(never)]
 pub(super) async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
@@ -577,11 +590,11 @@ pub(super) async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailu
         .await
         .map_err(subscription_failure)?,
     };
-    let selected = build(false, tools.clone())?;
+    let selected = build(false, tools)?;
     match catalog.configure(&selected).await {
         Ok(configured) => Ok(subscription_ports(configured)),
         Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
-            let selected = build(true, tools)?;
+            let selected = build(true, selected.behavior().tools.clone())?;
             catalog
                 .configure(&selected)
                 .await
@@ -594,6 +607,7 @@ pub(super) async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailu
 
 /// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
 /// with encrypted reasoning replay, bounded by its enrolled output limit.
+#[inline(never)]
 pub(super) async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     /// The product's Responses output ceiling for subscription routes.
     const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
@@ -646,6 +660,7 @@ pub(super) async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailur
 /// `plakd` ran it, for a discovered model one of whose endpoints admits the
 /// complete request and the template's effort, bounded by the route's
 /// reported output and input limits for that wire.
+#[inline(never)]
 pub(super) async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     use plakous::openrouter::{
         OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
@@ -688,7 +703,13 @@ pub(super) async fn openrouter(route: Route<'_>) -> Result<Configured, Configure
     .map_err(refused)?;
     // Discovery reads OpenRouter through the gateway, which may recover;
     // what the discovered model admits is the settings' to change.
-    let evidence = router.discover_exact(model).await.map_err(transient)?;
+    let evidence = router
+        .discover_exact(model)
+        .await
+        .map_err(|error| match error {
+            plakous::openrouter::OpenRouterChatDiscoveryError::InvalidLiteral => refused(error),
+            _ => transient(error),
+        })?;
     let enumerated = evidence
         .reasoning()
         .and_then(|reasoning| reasoning.supported_efforts());
@@ -788,6 +809,7 @@ pub(super) async fn openrouter(route: Route<'_>) -> Result<Configured, Configure
 /// itself: every exchange relays through the gateway. The gateway must pin
 /// this exact endpoint, and it alone holds the optional bearer. The model is
 /// a literal bounded by the operator's declared window and output.
+#[inline(never)]
 pub(super) async fn openai_compat(
     route: Route<'_>,
     compat: Option<&OpenAiCompatRoute>,

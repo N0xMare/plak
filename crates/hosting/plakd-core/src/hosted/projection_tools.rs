@@ -3,6 +3,11 @@
 use std::fmt::Write as _;
 
 use super::projection_text::redact_text_preview;
+use plakd_wire_types::views::{ToolOperation as Op, presentation::ActivityKind};
+
+fn operation(name: &str) -> Op {
+    Op::classify(name, None, ActivityKind::Tool, None, None)
+}
 
 pub(crate) fn process_label(name: &str, args: &serde_json::Value) -> Option<&'static str> {
     plakd_wire_types::views::ToolOperation::process_operation(name, None, args)
@@ -105,16 +110,9 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
         keys.iter()
             .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_u64))
     };
-    match name {
-        "exec_command"
-        | "run_process"
-        | "run_terminal_cmd"
-        | "run_terminal_command"
-        | "Bash"
-        | "bash"
-        | "Shell"
-        | "process_session_start" => first_str(&["cmd", "command"]),
-        "read" | "read_file" | "view_file" | "inspect_image" | "view_image" | "Read" => {
+    match operation(name) {
+        Op::Run => first_str(&["cmd", "command"]),
+        Op::Read => {
             let path = first_str(&[
                 "path",
                 "file",
@@ -138,8 +136,7 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
                 _ => path,
             })
         }
-        "search_repository" | "grep" | "Grep" | "glob" | "Glob" | "codebase_search"
-        | "file_search" => {
+        Op::Search => {
             let pattern = first_str(&["query", "pattern", "regex"])?;
             let scope = first_str(&["path", "dir", "directory", "glob"]);
             Some(match scope {
@@ -147,28 +144,19 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
                 None => format!("\"{pattern}\""),
             })
         }
-        "list_dir" | "list_directory" | "ls" => {
-            first_str(&["path", "dir", "directory", "target_directory"])
-        }
-        "web_fetch" | "WebFetch" | "fetch" | "fetch_url" | "open_url" => {
-            first_str(&["url"]).map(|url| url_host(&url).to_owned())
-        }
-        "web__run" => first_str(&["url", "query", "prompt"]),
-        "image_gen" => {
+        Op::List => first_str(&["path", "dir", "directory", "target_directory"]),
+        Op::Fetch if name != "web__run" => first_str(&["url"]).map(|url| url_host(&url).to_owned()),
+        Op::Fetch => first_str(&["url", "query", "prompt"]),
+        Op::GenerateImage => {
             let path = first_str(&["path"])?;
             Some(match first_str(&["size"]) {
                 Some(size) => format!("{path} ({size})"),
                 None => path,
             })
         }
-        "web_search" | "WebSearch" | "x_search" => {
-            first_str(&["query"]).map(|query| format!("\"{query}\""))
-        }
-        name if plakd_wire_types::views::presentation::McpCall::parse(name).is_some() => {
-            mcp_arguments_subject(obj)
-        }
-        "edit" | "search_replace" | "edit_file" | "write_file" | "create_file" | "Edit"
-        | "Write" | "write" => {
+        Op::WebSearch | Op::XSearch => first_str(&["query"]).map(|query| format!("\"{query}\"")),
+        Op::Mcp => mcp_arguments_subject(obj),
+        Op::Edit | Op::Write if name != "apply_patch" => {
             let path = first_str(&["file_path", "path", "target_file"])?;
             let added = obj
                 .get("new_text")
@@ -188,78 +176,82 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
                 _ => path,
             })
         }
-        "todo_write" | "update_plan" | "merge_plan" => plan_header_subject(obj),
-        // §5.9: a subagent row names the class it spawned and its brief.
-        "spawn_agent" => {
-            let class = first_str(&["class"]);
-            let brief = first_str(&["description", "prompt", "name"]);
-            match (class, brief) {
-                (Some(class), Some(brief)) => Some(format!("{class} · {brief}")),
-                (Some(only), None) | (None, Some(only)) => Some(only),
-                (None, None) => None,
+        Op::Plan => plan_header_subject(obj),
+        _ => match name {
+            // §5.9: a subagent row names the class it spawned and its brief.
+            "spawn_agent" => {
+                let class = first_str(&["class"]);
+                let brief = first_str(&["description", "prompt", "name"]);
+                match (class, brief) {
+                    (Some(class), Some(brief)) => Some(format!("{class} · {brief}")),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
             }
-        }
-        // The three read-side topology tools carry §5.2 subjects too. Left
-        // to the generic fallback they rendered as a bare tool name, because
-        // none of their arguments is `path`/`query`/`prompt`/`url`.
-        "wait_agents" => {
-            let ids = obj
-                .get("agent_ids")
-                .and_then(serde_json::Value::as_array)
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .filter(|id| !plakd_wire_types::topology::is_process_task_id(id))
-                        .collect::<Vec<_>>()
-                        .join(",")
+            // The three read-side topology tools carry §5.2 subjects too. Left
+            // to the generic fallback they rendered as a bare tool name, because
+            // none of their arguments is `path`/`query`/`prompt`/`url`.
+            "wait_agents" => {
+                let ids = obj
+                    .get("agent_ids")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .filter(|id| !plakd_wire_types::topology::is_process_task_id(id))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .filter(|ids| !ids.is_empty())?;
+                Some(match first_u64(&["timeout_ms"]) {
+                    Some(ms) => format!("{ids} · up to {}", format_wait_bound(ms)),
+                    None => ids,
                 })
-                .filter(|ids| !ids.is_empty())?;
-            Some(match first_u64(&["timeout_ms"]) {
-                Some(ms) => format!("{ids} · up to {}", format_wait_bound(ms)),
-                None => ids,
-            })
-        }
-        "list_agents" => Some("agents".to_owned()),
-        "message_agent" | "recover_agent" => first_str(&["agent_id"]),
-        "stop_agent" => first_str(&["agent_id"]).map(|id| match first_str(&["mode"]) {
-            Some(mode) if mode == "close" => format!("{id} · close"),
-            _ => id,
-        }),
-        "apply_agent_changes" => first_str(&["agent_id"]).map(|id| match first_str(&["action"]) {
-            Some(action) => format!("{id} · {action}"),
-            None => id,
-        }),
-        // A `wait*` continuation names the cell it resumes and the bound it
-        // waits under; the Compose row keeps the counts.
-        "wait" | "wait_js" | "wait_py" => {
-            let cell = first_str(&["cell_id"])
-                .or_else(|| first_u64(&["cell_id"]).map(|id| id.to_string()));
-            let bound =
-                first_u64(&["yield_time_ms"]).map(|ms| format!("up to {}", format_wait_bound(ms)));
-            let terminate = obj
-                .get("terminate")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let mut parts = Vec::new();
-            if let Some(cell) = cell {
-                parts.push(format!("cell {cell}"));
             }
-            if terminate {
-                parts.push("terminate".to_owned());
-            } else if let Some(bound) = bound {
-                parts.push(bound);
+            "list_agents" => Some("agents".to_owned()),
+            "message_agent" | "recover_agent" => first_str(&["agent_id"]),
+            "stop_agent" => first_str(&["agent_id"]).map(|id| match first_str(&["mode"]) {
+                Some(mode) if mode == "close" => format!("{id} · close"),
+                _ => id,
+            }),
+            "apply_agent_changes" => {
+                first_str(&["agent_id"]).map(|id| match first_str(&["action"]) {
+                    Some(action) => format!("{id} · {action}"),
+                    None => id,
+                })
             }
-            (!parts.is_empty()).then(|| parts.join(" · "))
-        }
-        "apply_patch" => {
-            let patch = obj
-                .get("patch")
-                .or_else(|| obj.get("input"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            Some(patch_subject(patch))
-        }
-        _ => first_str(&["path", "query", "prompt", "url", "name", "cmd", "command"]),
+            // A `wait*` continuation names the cell it resumes and the bound it
+            // waits under; the Compose row keeps the counts.
+            "wait" | "wait_js" | "wait_py" => {
+                let cell = first_str(&["cell_id"])
+                    .or_else(|| first_u64(&["cell_id"]).map(|id| id.to_string()));
+                let bound = first_u64(&["yield_time_ms"])
+                    .map(|ms| format!("up to {}", format_wait_bound(ms)));
+                let terminate = obj
+                    .get("terminate")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let mut parts = Vec::new();
+                if let Some(cell) = cell {
+                    parts.push(format!("cell {cell}"));
+                }
+                if terminate {
+                    parts.push("terminate".to_owned());
+                } else if let Some(bound) = bound {
+                    parts.push(bound);
+                }
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            }
+            "apply_patch" => {
+                let patch = obj
+                    .get("patch")
+                    .or_else(|| obj.get("input"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                Some(patch_subject(patch))
+            }
+            _ => first_str(&["path", "query", "prompt", "url", "name", "cmd", "command"]),
+        },
     }
 }
 
@@ -267,18 +259,11 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
 /// subject: the runtime's generic one would be a raw query, a whole URL or
 /// one argument.
 pub(crate) fn is_web_or_mcp_row(name: &str) -> bool {
-    matches!(
-        name,
-        "web_fetch"
-            | "WebFetch"
-            | "fetch"
-            | "fetch_url"
-            | "open_url"
-            | "web_search"
-            | "WebSearch"
-            | "x_search"
-            | "image_gen"
-    ) || plakd_wire_types::views::presentation::McpCall::parse(name).is_some()
+    name != "web__run"
+        && matches!(
+            operation(name),
+            Op::Fetch | Op::WebSearch | Op::XSearch | Op::GenerateImage | Op::Mcp
+        )
 }
 
 /// The host a fetch row names: never the scheme, credentials, path, query

@@ -48,18 +48,14 @@ pub(crate) fn line_profile(
         CompositionSelection::CodeModePy => "code-mode-py",
     };
     let (base_id, defaults) = if let Some(provider) = vertical.capability().native_provider() {
-        let (default_effort, cache) = match provider {
-            NativeProvider::Codex => (ReasoningEffort::High, CachePreferenceStrategy::Disabled),
-            NativeProvider::Xai => (ReasoningEffort::Low, CachePreferenceStrategy::Disabled),
-            NativeProvider::Claude => (
-                ReasoningEffort::Low,
-                CachePreferenceStrategy::PreferStablePrefix,
-            ),
+        let cache = match provider {
+            NativeProvider::Codex | NativeProvider::Xai => CachePreferenceStrategy::Disabled,
+            NativeProvider::Claude => CachePreferenceStrategy::PreferStablePrefix,
             _ => return Err("native provider is unsupported".to_owned()),
         };
         (
             format!("plakous.plak.{}.{composition_name}.v1", provider.as_str()),
-            Some((default_effort, cache)),
+            Some(cache),
         )
     } else {
         let wire_name = match wire {
@@ -80,7 +76,6 @@ pub(crate) fn line_profile(
     } else {
         base_id
     };
-    let effort = effort.or(defaults.map(|(effort, _)| effort));
     let selected_effort = effort.map(plakous::prompts::identity::product_effort_label);
     let instructions = target_instructions(
         crate::hosted::prompt_inputs::prompt_composition(composition),
@@ -90,7 +85,7 @@ pub(crate) fn line_profile(
         selected_effort.as_deref(),
     );
     let (provenance, continuation, cache) = match defaults {
-        Some((_, cache)) => (
+        Some(cache) => (
             HarnessProfileProvenance::Recommended,
             ContinuationPreferenceStrategy::PreferNative,
             cache,

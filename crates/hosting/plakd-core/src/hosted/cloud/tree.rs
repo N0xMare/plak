@@ -161,6 +161,9 @@ pub enum LineControl {
         settings_revision: u64,
         /// Exact expected portable history, or none for clean genesis.
         seed: Option<HistorySeed>,
+        /// The root profile's choice. Older creates follow the template.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        composition: Option<CompositionSelection>,
         /// The settings template the line binds from: the node's own, or
         /// the root template of its epoch. None for an explicit root bind.
         #[serde(default)]

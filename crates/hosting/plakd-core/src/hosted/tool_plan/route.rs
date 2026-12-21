@@ -16,7 +16,10 @@ use crate::hosted::account::{Vertical, VerticalRoute as _};
 /// shaped from this, and the line refuses a connected port that disagrees.
 #[must_use]
 pub const fn image_gen_takes_size(vertical: Vertical) -> bool {
-    matches!(vertical, Vertical::Codex | Vertical::OpenAi)
+    matches!(
+        crate::hosted::account::route(vertical).image_size,
+        Some(true)
+    )
 }
 
 /// Whether `vertical` serves `tool`, as the native host qualified it: a
@@ -25,24 +28,17 @@ pub const fn image_gen_takes_size(vertical: Vertical) -> bool {
 /// has a live-qualified image port, and the Plak-run `fetch_url`
 /// on every route.
 pub(super) fn qualifies(vertical: Vertical, tool: OptionalTool) -> bool {
-    use Vertical::{Anthropic, Claude, Codex, Grok, OpenAi, OpenAiCompat, OpenRouter, XaiApi};
-    use plakous::model::HostedRetrievalTool::{WebFetch, WebSearch, XSearch};
+    let route = vertical.capability();
     let Some(retrieval) = tool.hosted_retrieval() else {
         // Release-owned image qualification requires a live receipt.
         return tool == OptionalTool::FetchUrl
-            || (tool == OptionalTool::ImageGen
-                && matches!(vertical, Codex | Grok | OpenAi | XaiApi));
+            || (tool == OptionalTool::ImageGen && route.image_size.is_some());
     };
-    let Some(table) = vertical.capability().hosted_retrieval else {
+    let Some(table) = route.hosted_retrieval else {
         return false;
     };
-    let has_port = match vertical {
-        Claude | Anthropic => matches!(retrieval, WebSearch | WebFetch),
-        Codex | OpenRouter | OpenAi => retrieval == WebSearch,
-        Grok | XaiApi => matches!(retrieval, WebSearch | XSearch),
-        OpenAiCompat => false,
-    };
-    has_port && table.support(retrieval) == HostedRetrievalSupport::Supported
+    route.retrieval_ports.contains(&retrieval)
+        && table.support(retrieval) == HostedRetrievalSupport::Supported
 }
 
 pub(crate) fn unsupported_web_search_option(

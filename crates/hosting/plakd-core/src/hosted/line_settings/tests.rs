@@ -899,11 +899,8 @@ fn a_codex_root_with_the_external_agent_tools_follows_a_code_mode_only_row() {
 /// The OpenAI API table names only reviewed API models.
 #[test]
 fn the_openai_api_code_mode_rows_are_reviewed_api_models() {
-    for model in OPENAI_API_CODE_MODE_ONLY {
-        assert!(
-            plakous::openai::OpenAiPlatformModelFacts::from_model_id(model).is_some(),
-            "{model}"
-        );
+    for facts in plakous::openai::OpenAiPlatformModelFacts::ALL {
+        let model = facts.model_id();
         assert_eq!(
             api_row_mode(Vertical::OpenAi, model),
             NativeToolMode::CodeModeOnly
@@ -917,4 +914,32 @@ fn the_openai_api_code_mode_rows_are_reviewed_api_models() {
         api_row_mode(Vertical::Anthropic, "gpt-6.2-sol"),
         NativeToolMode::Direct
     );
+}
+
+#[test]
+fn omitted_subscription_effort_is_shared_but_none_is_explicit() {
+    let settings = settings();
+    let mut template = settings.templates.values().next().unwrap().clone();
+    template.tools.clear();
+    template.processing_tier = None;
+    for (account, level) in [
+        ("codex", ReasoningEffort::High),
+        ("grok", ReasoningEffort::Low),
+    ] {
+        template.account = account.into();
+        for (input, expected) in [(None, level), (Some("none"), ReasoningEffort::None)] {
+            template.effort = input.map(str::to_owned);
+            let line = resolve_line(
+                &settings,
+                &template,
+                account.parse().unwrap(),
+                "runner",
+                None,
+                true,
+                row(NativeToolMode::Direct),
+            )
+            .unwrap();
+            assert_eq!(line.effort, Some(expected));
+        }
+    }
 }
