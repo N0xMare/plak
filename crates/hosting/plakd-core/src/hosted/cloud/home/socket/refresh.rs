@@ -9,6 +9,7 @@ use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 use super::intake::Change;
 use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
@@ -100,16 +101,16 @@ pub(super) struct Live {
 struct Stream {
     revision: u64,
     /// The batch; none for one too large to send.
-    batch: Option<Batch>,
-    prefix: Option<Prefix>,
+    batch: Option<Rc<Batch>>,
+    prefix: Option<Rc<Prefix>>,
 }
 
 /// A line's live batch: keyed observations a client applies, or chunks it
 /// cannot, such as live text, which a client takes from a baseline.
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 enum Batch {
-    Keyed(Vec<v14::Observation>),
+    Keyed(Vec<frames::Keyed>),
     Other(Vec<Value>),
 }
 
@@ -121,6 +122,7 @@ struct Prefix {
     turn: String,
     segment: Option<i64>,
     settled: bool,
+    frozen: bool,
     text: String,
 }
 
@@ -171,17 +173,17 @@ enum Observed {
     /// The client needs a baseline; a prefix lets it reseed its live row.
     Snapshot {
         revision: Option<u64>,
-        prefix: Option<Prefix>,
+        prefix: Option<Rc<Prefix>>,
     },
     Deltas {
         revision: u64,
-        batch: Batch,
-        prefix: Option<Prefix>,
+        batch: Rc<Batch>,
+        prefix: Option<Rc<Prefix>>,
     },
 }
 
 impl Observed {
-    fn prefix(&self) -> Option<&Prefix> {
+    fn prefix(&self) -> Option<&Rc<Prefix>> {
         match self {
             Self::Snapshot { prefix, .. } | Self::Deltas { prefix, .. } => prefix.as_ref(),
             Self::Unchanged => None,
@@ -316,14 +318,22 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             kept.waits.insert(key, wait, LIVE_STREAM_LIMIT);
             return Ok("applied");
         }
-        let previous = kept.streams.get(&key);
-        if previous.is_some_and(|held| revision <= held.revision) {
+        let previous = kept
+            .streams
+            .0
+            .iter_mut()
+            .find(|(k, _)| k == &key)
+            .map(|(_, v)| v);
+        if previous
+            .as_ref()
+            .is_some_and(|held| revision <= held.revision)
+        {
             return Ok("unchanged");
         }
         let oversized = deltas.len() > LIVE_BATCH_BYTES;
-        let text = first.as_ref().filter(|chunk| {
-            !oversized && chunks.len() == 1 && chunk.kind.as_deref() == Some("text")
-        });
+        let text = first
+            .as_ref()
+            .filter(|chunk| chunks.len() == 1 && chunk.kind.as_deref() == Some("text"));
         let prefix = text.and_then(|chunk| {
             let text = chunk.text.as_ref()?.as_str()?;
             let turn = chunk.turn.as_ref()?.as_str()?;
@@ -337,35 +347,39 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             // predates segments: a commit absorbs the text it sent before.
             let segment = chunk.segment.as_ref().and_then(safe_integer);
             let settled = chunk.settled.as_ref() == Some(&Value::Bool(true));
-            let prior = previous.and_then(|held| Some((held.revision, held.prefix.as_ref()?)));
-            Some(match prior {
-                Some((held, prior))
-                    if prior.turn == turn
-                        && prior.segment == segment
-                        && revision == held + 1
-                        && prior.text.len() + text.len() <= LIVE_BATCH_BYTES =>
-                {
-                    Prefix {
-                        start: prior.start,
+            let mut prefix = previous
+                .filter(|held| held.revision.checked_add(1) == Some(revision))
+                .and_then(|held| held.prefix.take())
+                .filter(|prior| prior.turn == turn && prior.segment == segment)
+                .unwrap_or_else(|| {
+                    Rc::new(Prefix {
+                        start: revision,
                         turn: turn.to_owned(),
                         segment,
                         settled,
-                        text: prior.text.clone() + text,
-                    }
-                }
-                _ => Prefix {
-                    start: revision,
-                    turn: turn.to_owned(),
-                    segment,
-                    settled,
-                    text: text.to_owned(),
-                },
-            })
+                        frozen: false,
+                        text: String::new(),
+                    })
+                });
+            let current = Rc::make_mut(&mut prefix);
+            current.settled = settled;
+            if !current.frozen {
+                let end =
+                    text.floor_char_boundary(text.len().min(LIVE_BATCH_BYTES - current.text.len()));
+                current.text.push_str(&text[..end]);
+                current.frozen = end < text.len() || current.text.len() == LIVE_BATCH_BYTES;
+            }
+            Some(prefix)
         });
         let stream = Stream {
             revision,
-            batch: (!oversized)
-                .then(|| serde_json::from_str(deltas).map_or(Batch::Other(chunks), Batch::Keyed)),
+            batch: (!oversized).then(|| {
+                Rc::new(if prefix.is_some() {
+                    Batch::Other(chunks)
+                } else {
+                    serde_json::from_str(deltas).map_or(Batch::Other(chunks), Batch::Keyed)
+                })
+            }),
             prefix,
         };
         kept.streams.insert(key, stream, LIVE_STREAM_LIMIT);
@@ -388,7 +402,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         let mut read = match &observed {
             Observed::Unchanged => return json!({"kind": "unchanged"}).to_string(),
             Observed::Snapshot { .. } => json!({"kind": "snapshot_required"}),
-            Observed::Deltas { batch, .. } => json!({"kind": "deltas", "deltas": batch}),
+            Observed::Deltas { batch, .. } => json!({"kind": "deltas", "deltas": batch.as_ref()}),
         };
         if let Observed::Snapshot {
             revision: Some(revision),
@@ -425,7 +439,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         else {
             return "refused";
         };
-        let Ok(key) = serde_json::to_string(&view) else {
+        let Ok(key) = self.preview(view) else {
             return "refused";
         };
         if self.remember_queue(tree, line, mark, key) {
@@ -435,15 +449,31 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         }
     }
 
+    fn preview(&self, view: QueueView) -> Result<String> {
+        use crate::hosted::cloud::sql::{Sql, sql_i64};
+        let counts = self.run(|home| {
+            let mut counts = std::collections::BTreeMap::new();
+            home.protocol().sql().visit(
+                concat!(
+                    "SELECT command_id,",
+                    sql_i64!("count(*)"),
+                    " FROM home_blob WHERE chunk_idx=0 GROUP BY command_id"
+                ),
+                &[],
+                |row| {
+                    counts.insert(row.text(0)?.to_owned(), row.i64(1)?.unsigned_abs() as usize);
+                    Ok(())
+                },
+            )?;
+            Ok(counts)
+        })?;
+        Ok(frames::queue_preview(view, &counts)?)
+    }
+
     fn remember_queue(&self, tree: &str, line: &str, mark: Mark, key: String) -> bool {
         let mut kept = self.live.borrow_mut();
         let line = line.to_owned();
         if !mark.later_than(kept.queues.get(&line).map(|held| &held.mark)) {
-            return false;
-        }
-        kept.queues.remove(&line);
-        // A view too large for its frame is not kept; clients keep theirs.
-        if key.len() as u64 > MAX_OUTPUT / 2 {
             return false;
         }
         let queue = Queue {
@@ -509,7 +539,11 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             connection.checked = Some(generation);
             // Home's alarm starts a new chain of calls, so the queue the
             // client needs is read from its line there.
-            connection.retry = unread.then_some(now);
+            connection.retry = if unread {
+                Some(now)
+            } else {
+                connection.retry.filter(|at| *at > now)
+            };
             true
         } else {
             connection.retry = Some(self.host.now_ms() + REFRESH_RETRY_MS);
@@ -694,7 +728,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
 
     /// The attached line's numbered live segment while it still streams,
     /// with the live revision it was read at.
-    fn streaming(&self, node: &Attached) -> Option<(Prefix, u64)> {
+    fn streaming(&self, node: &Attached) -> Option<(Rc<Prefix>, u64)> {
         node.turn.as_ref()?;
         let observed = self
             .sockets
@@ -774,17 +808,16 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         observed: &Observed,
         woke: bool,
     ) -> Result<bool> {
-        let Observed::Deltas {
-            batch: Batch::Keyed(deltas),
-            ..
-        } = observed
-        else {
+        let Observed::Deltas { batch, .. } = observed else {
+            return Ok(false);
+        };
+        let Batch::Keyed(deltas) = batch.as_ref() else {
             return Ok(false);
         };
         if woke {
             return Ok(false);
         }
-        let Ok(frames) = frames::live(node.attachment, node.seq, deltas.clone()) else {
+        let Ok(frames) = frames::live(node.attachment, node.seq, deltas) else {
             return Ok(false);
         };
         if self.send(&frames)? {
@@ -836,13 +869,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             return Ok(true);
         }
         if read {
-            let Ok(Some(view)) = self.sockets.host.queue(&line).await else {
+            let Some(view) = self.sockets.host.queue(&line).await? else {
                 return Ok(false);
             };
-            let Ok(view) = serde_json::from_str::<QueueRead>(&view) else {
-                return Ok(false);
-            };
-            let read = serde_json::to_string(&view.view)?;
+            let view = serde_json::from_str::<QueueRead>(&view)?;
+            let read = self.sockets.preview(view.view)?;
             // A view the line sent after this read is the later one.
             let tree = format!("tree:{}", node.tree_id);
             let kept = view.mark.is_some_and(|mark| {
@@ -863,10 +894,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             return Ok(false);
         }
         let seq = node.seq + 1;
-        let frame = frames::queue_snapshot(node.attachment, seq, &key)?;
-        if frame.len() as u64 > MAX_OUTPUT / 2 {
-            return Ok(false);
-        }
+        let frame = frames::queue_snapshot(node.attachment, seq, &key, self.connection.extended())?;
         if self.send(&[frame])? {
             node.seq = seq;
             node.queue = Some(digest);
@@ -881,7 +909,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         if !node.root() {
             return Ok(());
         }
-        let Ok(Some(tree)) = self.sockets.host.topology(&node.tree_id).await else {
+        let Some(tree) = self.sockets.host.topology(&node.tree_id).await? else {
             return Ok(());
         };
         self.send_topology(node, &tree, force)
@@ -957,6 +985,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     /// A read of `node`'s transcript from what the client was last sent.
     pub(super) fn read(&self, node: &Attached) -> AttachmentRead {
         AttachmentRead {
+            extensions: self.connection.extended(),
             attachment: node.attachment,
             generation: self.connection.generation.clone().unwrap_or_default(),
             id: None,
@@ -1059,7 +1088,67 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         self.sockets.save(self.socket, self.connection)?;
         let published = self.publish_queue(&mut node, true, unheld).await;
         self.connection.node = Some(node);
-        published.map(drop)
+        if published.is_err() {
+            let retry = self.sockets.host.now_ms() + REFRESH_RETRY_MS;
+            self.connection.retry = Some(retry);
+            self.sockets.host.arm(retry).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn queue_item(
+        &mut self,
+        attachment: AttachmentId,
+        id: String,
+        revision: u64,
+        offset: u64,
+    ) -> Result<()> {
+        let Some(node) = self.root(attachment)? else {
+            return Ok(());
+        };
+        let Some(line) = node.line() else {
+            self.refused()?;
+            return Ok(());
+        };
+        let Some(raw) = self.sockets.host.queue(line).await? else {
+            self.refused()?;
+            return Ok(());
+        };
+        let view: QueueRead = serde_json::from_str(&raw)?;
+        let Some(item) = view
+            .view
+            .items
+            .into_iter()
+            .find(|item| item.id == id && item.revision == revision)
+        else {
+            self.answer(frames::draft_refusal(
+                self.request_id()?,
+                v14::RequestRefusalV14::QueueItemChanged,
+            )?)?;
+            return Ok(());
+        };
+        let Some(start) = usize::try_from(offset)
+            .ok()
+            .filter(|start| item.text.is_char_boundary(*start))
+        else {
+            self.malformed_input()?;
+            return Ok(());
+        };
+        let end = item
+            .text
+            .floor_char_boundary((start + 32768).min(item.text.len()));
+        self.answer(frames::answer(
+            self.request_id()?,
+            v14::AnswerV14::QueueItem {
+                id,
+                revision,
+                offset,
+                end: end as u64,
+                last: end == item.text.len(),
+                text: item.text[start..end].to_owned(),
+            },
+        )?)?;
+        Ok(())
     }
 
     /// Applies `edit` to the attached root's queue; the new revisions land
@@ -1080,6 +1169,10 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             self.refused()?;
             return Ok(());
         };
+        if !applied && edited_item(&edit).is_none() {
+            self.refused()?;
+            return Ok(());
+        }
         if !self.ok(wire::Answer::Accepted { duplicate: false })? {
             return Ok(());
         }
@@ -1245,6 +1338,7 @@ fn edited_item(edit: &QueueEdit) -> Option<&str> {
 
 fn seed(prefix: &Prefix, text: &str) -> LineDelta {
     LineDelta::Text(LiveText {
+        start: prefix.start,
         turn: prefix.turn.clone(),
         text: text.to_owned(),
     })

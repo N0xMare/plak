@@ -2693,6 +2693,17 @@ async fn queue_edits_reach_the_roots_line_and_the_verdict_follows_the_new_queue(
         }
     }
     // A line that does not take the edit refuses it; a child cannot edit.
+    host.edit_applies.set(Some(false));
+    sockets
+        .route(
+            &0,
+            &intent(8, &json!({"kind":"resume_queue_drain"}), &[]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(reply(&sockets)["outcome"]["refused"].is_object());
     host.edit_applies.set(None);
     sockets
         .route(&0, &intent(9, &edits_intent(), &[]), false, false)
@@ -2749,6 +2760,24 @@ async fn a_child_transcript_opens_on_the_root_and_resyncs_from_a_baseline() {
         "mark": null}])
     );
 
+    let history =
+        |agent: &str| json!({"op":"agent_history","agent":agent,"attachment":2,"cursor":"opaque"});
+    host.answer("wire_attach", Some(json!({"frames":["{}"]})));
+    sockets
+        .route(&0, &request(11, &history("c1")), false, false)
+        .await
+        .unwrap();
+    assert_eq!(host.object_reads.take()[0].1[1], "c1");
+    assert_eq!(saved(&sockets)["node"]["agent_id"], TREE);
+    sent(&sockets);
+    sockets
+        .route(&0, &request(12, &history("c2")), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "unknown_node"
+    );
     // An agent resync reads a baseline; a resync of another agent is unknown.
     let resync = |id, scope: Value| {
         intent(
@@ -2809,7 +2838,24 @@ async fn a_child_transcript_opens_on_the_root_and_resyncs_from_a_baseline() {
     assert_eq!(saved(&sockets)["node"]["agent"]["id"], "c1");
 }
 
-/// Projects one live text chunk of `turn` from line `l1`.
+#[test]
+fn live_overflow_freezes_the_utf8_prefix_until_a_new_segment() {
+    let sockets = attached(Some(TURN));
+    let prefix = "a".repeat(32767);
+    text(&sockets, 1, TURN, 0, &prefix);
+    text(&sockets, 2, TURN, 0, &prefix);
+    text(&sockets, 3, TURN, 0, "☕");
+    text(&sockets, 4, TURN, 0, "x");
+    let read = || {
+        serde_json::from_str::<Value>(&sockets.live_deltas(&format!("tree:{TREE}"), "l1", Some(0)))
+            .unwrap()
+    };
+    assert_eq!(read()["prefix"]["text"], prefix.repeat(2));
+    assert_eq!(read()["prefix"]["start"], 1);
+    text(&sockets, 5, TURN, 1, "new");
+    assert_eq!(read()["prefix"]["start"], 5);
+}
+
 fn text(sockets: &HomeSockets<Host>, revision: u64, turn: &str, segment: u64, text: &str) {
     let chunk = json!([{"kind": "text", "turn": turn, "segment": segment, "text": text}]);
     let kind = sockets
@@ -2847,7 +2893,7 @@ async fn live_text_appends_only_the_unsent_bytes_of_its_segment() {
     let (_, read) = host.object_reads.take().remove(0);
     assert_eq!(
         read[2]["seed"],
-        json!({"kind": "text", "turn": TURN, "text": "Café"})
+        json!({"kind": "text", "turn": TURN, "text": "Café","start":1})
     );
     sent(&sockets);
     // The next chunks append from the bytes already sent: "Café" is 5.
@@ -3116,6 +3162,11 @@ async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everythi
         "baseline": true, "frames": []})),
     );
     host.now.set(NOW + 500);
+    // The committed read recovered but the queue RPC is still failing.
+    assert!(!sockets.refreshed(&0, Noted::default()).await.unwrap());
+    assert_eq!(saved(&sockets)["retry"], NOW + 1000);
+    host.answer("queue", Some(queue_view(&[])));
+    host.now.set(NOW + 1000);
     assert!(sockets.refreshed(&0, Noted::default()).await.unwrap());
     let state = saved(&sockets);
     assert!(state.get("retry").is_none(), "{state}");
@@ -3523,6 +3574,14 @@ async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
         racing.host().reads(),
         ["close_for_delete", "forget", "release_import"]
     );
+    // Neither cleanup RPC answered. Recovery must retry both without
+    // attempting another close against the already tombstoned session.
+    assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap().len(), 1);
+    racing.host().answer("forget", None);
+    racing.host().answer("release_import", None);
+    racing.retry().await.unwrap();
+    assert_eq!(racing.host().reads(), ["forget", "release_import"]);
+    assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap(), []);
     assert!(
         racing
             .run(|home| home.find_session("s1"))
@@ -3817,7 +3876,7 @@ async fn a_failing_platform_call_fails_the_request_after_any_answer() {
     assert_eq!(rename.run(|home| home.lifecycle_work()).unwrap().len(), 1);
     rename.host().fails.borrow_mut().clear();
     rename.retry().await.unwrap();
-    assert!(rename.run(|home| home.lifecycle_work()).unwrap().is_empty());
+    assert_eq!(rename.run(|home| home.lifecycle_work()).unwrap(), []);
 
     // A bye whose close fails fails the message.
     let bye = sockets(json!({"generation": "1"}));
@@ -3994,6 +4053,66 @@ async fn a_message_queued_while_a_refresh_fails_is_still_answered() {
     drain.await;
     assert_eq!(saved(&sockets)["retry"], NOW + 500);
     assert_eq!(sent(&sockets), [[pong(1)]]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_extended_queue_budgets_escaped_text_and_reads_by_revision() {
+    let sockets = attached(None);
+    sockets
+        .route(
+            &0,
+            &request(1, &json!({"op":"enable_extensions"})),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "accepted");
+    let text = "\n☕".repeat(9000);
+    let mut view = queue_view(&[("q", 3, text.as_str()); 34]);
+    for i in 0..34 {
+        view["items"][i]["id"] = json!(format!("q{i}"));
+    }
+    view["paused"] = json!(true);
+    sockets
+        .queue_changed(
+            &format!("tree:{TREE}"),
+            "l1",
+            r#"{"generation":"1","seq":1}"#,
+            &view.to_string(),
+        )
+        .unwrap();
+    sockets
+        .refreshed(
+            &0,
+            Noted {
+                queue: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    let frame = &sent(&sockets)[0][0];
+    assert!(frame.to_string().len() < 1_048_576);
+    let body = &frame["observation"]["body"];
+    assert_eq!(body["items"][33]["id"], "q33");
+    assert_eq!(body["items"][33]["truncated"], true);
+    assert_eq!(body["drain"], "restored_paused");
+    sockets.host().answer("queue", Some(view));
+    for revision in [2, 3] {
+        let op = json!({"op":"queue_item_read","attachment":2,"id":"q33","revision":revision,"offset":32768});
+        sockets
+            .route(&0, &request(revision, &op), false, false)
+            .await
+            .unwrap();
+        let outcome = &reply(&sockets)["outcome"];
+        if revision == 2 {
+            assert_eq!(outcome["refused"]["refusal"], "queue_item_changed");
+        } else {
+            assert_eq!(outcome["ok"]["text"], text[32768..]);
+            assert_eq!(outcome["ok"]["last"], true);
+        }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

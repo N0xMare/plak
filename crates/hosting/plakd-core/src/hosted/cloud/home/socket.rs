@@ -329,6 +329,12 @@ pub struct Connection {
     pub rest: Map<String, Value>,
 }
 
+impl Connection {
+    fn extended(&self) -> bool {
+        self.rest.get("extensions") == Some(&Value::Bool(true))
+    }
+}
+
 /// The node a connection is attached to.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Attached {
@@ -666,6 +672,36 @@ struct Exchange<'a, 'c, H: HomeHost + HomeBinding> {
 impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     async fn serve(&mut self, request: Request) -> Result<()> {
         match request {
+            Request::EnableExtensions => {
+                self.connection
+                    .rest
+                    .insert("extensions".into(), Value::Bool(true));
+                self.ok(wire::Answer::Accepted { duplicate: false })?;
+            }
+            Request::Lookup(session) => {
+                let Some(tree) = self.session_tree(&session)? else {
+                    self.refuse(RequestRefusal::UnknownSession)?;
+                    return Ok(());
+                };
+                let rows = self
+                    .sockets
+                    .run(|home| home.directory_rows(Some(&tree), true))?;
+                self.answer(frames::list(
+                    self.request_id()?,
+                    rows,
+                    &frames::DirectoryRead {
+                        runner: None,
+                        workspace: None,
+                        include_archived: true,
+                    },
+                )?)?;
+            }
+            Request::QueueItemRead {
+                attachment,
+                id,
+                revision,
+                offset,
+            } => self.queue_item(attachment, id, revision, offset).await?,
             Request::Reply { text, discard } => {
                 self.discard(&discard)?;
                 self.send(&[text])?;
@@ -737,7 +773,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             Request::Create(request) => {
                 let identity = self.identity();
                 let result = self.sockets.host.new_session(&identity, &request).await?;
-                self.answer(frames::creation(self.request_id()?, result)?)?;
+                self.answer(frames::creation(
+                    self.request_id()?,
+                    result,
+                    self.connection.extended(),
+                )?)?;
             }
             Request::Stop { session } => self.named_session(&session, false).await?,
             Request::Release { session } => self.named_session(&session, true).await?,
@@ -856,7 +896,9 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 }
             }
             Request::List(read) => {
-                let directory = self.sockets.run(|home| home.directory())?;
+                let directory = self
+                    .sockets
+                    .run(|home| home.directory_rows(None, self.connection.extended()))?;
                 let frame = frames::list(self.request_id()?, directory, &read)?;
                 self.send(&[frame])?;
             }
@@ -880,6 +922,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 })?;
                 let frame = frames::options(
                     self.request_id()?,
+                    self.connection.extended(),
                     settings.as_ref(),
                     &pins,
                     &presence,
@@ -962,10 +1005,21 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     sent?;
                 }
             }
-            Request::History { attachment, read } => {
-                let Some(node) = self.attached(attachment, &[])?.cloned() else {
+            Request::History {
+                attachment,
+                read,
+                agent,
+            } => {
+                let Some(mut node) = self.attached(attachment, &[])?.cloned() else {
                     return Ok(());
                 };
+                if let Some(agent) = agent {
+                    if node.agent.as_ref().is_none_or(|open| open.id != agent) {
+                        self.refuse(RequestRefusal::UnknownNode)?;
+                        return Ok(());
+                    }
+                    node.agent_id = agent;
+                }
                 let mut request = self.read(&node);
                 request.id = Some(self.request_id()?.to_string());
                 request.history = Some(read);
@@ -1112,7 +1166,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 }
             }
             result => {
-                self.answer(frames::creation(id, result)?)?;
+                self.answer(frames::creation(id, result, self.connection.extended())?)?;
             }
         }
         Ok(())
@@ -1298,14 +1352,8 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         {
             return Ok(None);
         }
-        let directory = self.sockets.run(|home| home.directory())?;
-        Ok(directory.into_iter().find_map(|row| {
-            let body = row.body?;
-            if body.get("session")?.as_str()? != session {
-                return None;
-            }
-            Some(body.get("node")?.get("tree_id")?.as_str()?.to_owned())
-        }))
+        self.sockets
+            .run(|home| Ok(home.find_session(session)?.map(|(_, tree, _)| tree)))
     }
 
     /// Ends this connection's attachment to `tree` and tells the others
@@ -1576,7 +1624,21 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         let Some(watch) = self.connection.watch.clone() else {
             return Ok(());
         };
-        let directory = self.sockets.run(|home| home.directory())?;
+        let directory = self.sockets.run(|home| {
+            let extended = self.connection.extended();
+            let rows = home.directory_rows(changed.as_deref(), extended)?;
+            if changed.is_some()
+                && !rows.iter().any(|row| {
+                    row.body
+                        .as_ref()
+                        .is_some_and(|body| watch.include_archived || body["archived"] != true)
+                })
+            {
+                home.directory_rows(None, extended)
+            } else {
+                Ok(rows)
+            }
+        })?;
         let frame = frames::watch(
             directory,
             &DirectoryWatch {

@@ -3,7 +3,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::hosted::cloud::line::QueueView;
 use plakd_wire_types::observation::{
-    Delivery, ObservationClass, QueueDrainState, QueueItem, TurnLifecycle, TurnPhase,
+    Delivery, ObservationClass, QueueDrainState, TurnLifecycle, TurnPhase,
 };
 use plakd_wire_types::v14;
 use plakd_wire_types::views::TreeView;
@@ -22,6 +22,8 @@ use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 /// Internal request for an exact attachment and last delivered cursor.
 #[derive(Deserialize, Serialize)]
 pub struct AttachmentRead {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::hosted::cloud::home) extensions: bool,
     pub(in crate::hosted::cloud::home) attachment: AttachmentId,
     pub(in crate::hosted::cloud::home) generation: String,
     pub(in crate::hosted::cloud::home) id: Option<String>,
@@ -45,13 +47,21 @@ pub enum LineDelta {
 /// Text before it is assigned to a v14 presentation row.
 #[derive(Deserialize, Serialize)]
 pub struct LiveText {
+    #[serde(default)]
+    pub(in crate::hosted::cloud::home) start: u64,
     pub(in crate::hosted::cloud::home) turn: String,
     pub(in crate::hosted::cloud::home) text: String,
 }
 
 // Native provisional rows also use the upper half of the key space, away
 // from committed feed sequence numbers.
-const LIVE_ROW: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
+impl LiveText {
+    fn key(&self) -> Result<RowKey, WireError> {
+        let digest = crate::hosted::sessions::digest_parts(&[&self.turn, &self.start.to_string()]);
+        let ordinal = u32::from_str_radix(&digest[..8], 16).map_err(|_| invalid())?;
+        Ok(RowKey::new(1 << 63, Lane::Runtime, ordinal))
+    }
+}
 
 /// One read scoped to the active attachment.
 #[derive(Deserialize, Serialize)]
@@ -149,12 +159,12 @@ impl Viewport<'_> {
                 let mut page = page(&self.rows, None, &token)?;
                 let live_rows = if let Some(seed) = live {
                     page.items.push(v14::PageItem {
-                        key: LIVE_ROW,
+                        key: seed.key()?,
                         row: FramedTranscriptRow(TranscriptRow::assistant(seed.text.clone())),
                         truncated_bytes: None,
                     });
                     vec![v14::LiveRowLength {
-                        row: LIVE_ROW,
+                        row: seed.key()?,
                         len: seed.text.len() as u64,
                     }]
                 } else {
@@ -173,6 +183,35 @@ impl Viewport<'_> {
                     older_cursor: page.cursor,
                     live_rows,
                 }))?);
+            }
+            if !replay || id.is_some() {
+                // Only the newest prompt has an admission record here.
+                // Never infer a steer identity from its position or text.
+                if read.extensions
+                    && let Some(latest) = self
+                        .latest
+                        .filter(|last| last.history_seen && last.prompt.is_some())
+                    && let Ok(client_id) = latest.command_id.parse::<ClientDraftId>()
+                    && let Some((&row, TranscriptRow::User { text, .. })) =
+                        self.rows.iter().rev().find(|(_, row)| {
+                            matches!(
+                                row,
+                                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+                            )
+                        })
+                    && latest.prompt.as_ref() == Some(text)
+                {
+                    seq += 1;
+                    frames.push(event_frame(
+                        read.attachment,
+                        seq,
+                        ObservationClass::State,
+                        v14::Observation::Draft(v14::ObservationV14::TranscriptAdmission {
+                            row,
+                            client_id,
+                        }),
+                    )?);
+                }
                 if let Some(binding) = self.binding {
                     seq += 1;
                     frames.push(event(read.attachment, seq, binding)?);
@@ -289,6 +328,12 @@ impl Viewport<'_> {
                 ])
             }
             HistoryRead::Row { row, offset } => {
+                if row.anchor >= 1 << 63 {
+                    return Ok(vec![super::draft_refusal(
+                        id,
+                        v14::RequestRefusalV14::CursorExpired,
+                    )?]);
+                }
                 let result = self.rows.get(row).and_then(body).and_then(|body| {
                     let start = usize::try_from(*offset).ok()?;
                     if !body.is_char_boundary(start) {
@@ -657,37 +702,52 @@ pub fn call_detail(attachment: AttachmentId, seq: u64, answer: &str) -> Result<S
     }
 }
 
-/// Frame bounded Line deltas; malformed delta batches require a baseline.
-pub fn live(
+/// Only the two stream events can be forwarded without a baseline.
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(in crate::hosted::cloud::home) enum Keyed {
+    TranscriptStream(v14::TranscriptStream),
+    TranscriptToolStream {
+        scope: TranscriptScope,
+        tool: Box<plakd_wire_types::wire::WireToolItem>,
+    },
+}
+
+pub(in crate::hosted::cloud::home) fn live(
     attachment: AttachmentId,
     mut seq: u64,
-    deltas: Vec<v14::Observation>,
+    deltas: &[Keyed],
 ) -> Result<Vec<String>, WireError> {
+    #[derive(Serialize)]
+    #[serde(tag = "frame", rename = "event")]
+    struct Event<'a> {
+        attachment: AttachmentId,
+        seq: u64,
+        class: ObservationClass,
+        observation: &'a Keyed,
+        blobs: [String; 0],
+    }
     deltas
-        .into_iter()
+        .iter()
         .map(|observation| {
-            if !matches!(
-                &observation,
-                v14::Observation::Draft(
-                    v14::ObservationV14::TranscriptStream(_)
-                        | v14::ObservationV14::TranscriptToolStream { .. }
-                )
-            ) {
-                return Err(invalid());
-            }
-            if let v14::Observation::Draft(v14::ObservationV14::TranscriptStream(delta)) =
-                &observation
+            if let Keyed::TranscriptStream(delta) = observation
                 && delta.offset.checked_add(delta.text.len() as u64) != Some(delta.end)
             {
                 return Err(invalid());
             }
             seq += 1;
-            event_frame(
+            text(&Event {
                 attachment,
                 seq,
-                ObservationClass::Event(Delivery::Droppable),
+                class: ObservationClass::Event(Delivery::Droppable),
                 observation,
-            )
+                blobs: [],
+            })
         })
         .collect()
 }
@@ -726,7 +786,7 @@ pub fn live_text(
         ObservationClass::Event(Delivery::Droppable),
         v14::Observation::Draft(v14::ObservationV14::TranscriptStream(
             v14::TranscriptStream {
-                row: LIVE_ROW,
+                row: delta.key()?,
                 offset,
                 end,
                 text: delta.text,
@@ -757,42 +817,84 @@ fn invalid() -> WireError {
 
 const MAX_QUEUE_ITEM_PREVIEW_BYTES: usize = 32_768;
 
-fn truncate_queue_text(text: String) -> String {
-    if text.len() <= MAX_QUEUE_ITEM_PREVIEW_BYTES {
-        return text;
+#[derive(Serialize, Deserialize)]
+struct Preview {
+    items: Vec<v14::QueueItem>,
+    paused: bool,
+}
+
+pub(in crate::hosted::cloud::home) fn queue_preview(
+    view: QueueView,
+    counts: &BTreeMap<String, usize>,
+) -> Result<String, WireError> {
+    // Reserve the envelope, separators, IDs and both optional fields before
+    // dividing the remaining encoded bytes among all preview strings.
+    let mut budget = 1_048_576usize - 512;
+    let mut items = Vec::with_capacity(view.items.len());
+    for item in view.items {
+        let mut preview = v14::QueueItem {
+            image_count: counts.get(&item.id).copied().unwrap_or_default(),
+            id: item.id,
+            revision: item.revision,
+            text: String::new(),
+            truncated: true,
+            images: Vec::new(),
+            rejected: false,
+        };
+        budget = budget
+            .checked_sub(text(&preview)?.len() + 4)
+            .ok_or_else(invalid)?;
+        preview.text = item.text;
+        items.push(preview);
     }
-    let mut end = MAX_QUEUE_ITEM_PREVIEW_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let share = budget / items.len().max(1);
+    for item in &mut items {
+        let mut end = item
+            .text
+            .floor_char_boundary(MAX_QUEUE_ITEM_PREVIEW_BYTES.min(item.text.len()));
+        while text(&&item.text[..end])?.len() > share + 2 {
+            end = item.text.floor_char_boundary(end / 2);
+        }
+        item.truncated = end < item.text.len();
+        if item.truncated {
+            item.text.truncate(end);
+            item.text.push('…');
+        }
     }
-    format!("{}…", &text[..end])
+    text(&Preview {
+        items,
+        paused: view.paused,
+    })
 }
 
 /// Replace the attachment's queue view with the Line's queued follow-ups.
 /// A drain held after an interrupt, failure or recovery shows as paused
 /// until the operator resumes it.
-pub fn queue_snapshot(attachment: AttachmentId, seq: u64, view: &str) -> Result<String, WireError> {
-    let QueueView { items, paused } = serde_json::from_str(view).map_err(|_| invalid())?;
-    event(
+pub fn queue_snapshot(
+    attachment: AttachmentId,
+    seq: u64,
+    view: &str,
+    extended: bool,
+) -> Result<String, WireError> {
+    let Preview { mut items, paused } = serde_json::from_str(view).map_err(|_| invalid())?;
+    if !extended {
+        for item in &mut items {
+            item.image_count = 0;
+            item.truncated = false;
+        }
+    }
+    event_frame(
         attachment,
         seq,
-        SessionObservation::QueueSnapshot {
-            items: items
-                .into_iter()
-                .map(|item| QueueItem {
-                    rejected: false,
-                    id: item.id,
-                    revision: item.revision,
-                    text: truncate_queue_text(item.text),
-                    images: Vec::new(),
-                })
-                .collect(),
+        ObservationClass::State,
+        v14::Observation::Draft(v14::ObservationV14::QueueSnapshot {
+            items,
             drain: if paused {
                 QueueDrainState::RestoredPaused
             } else {
                 QueueDrainState::LiveAutoDrain
             },
-        },
+        }),
     )
 }
 
@@ -877,11 +979,19 @@ fn page(
         cursor: None,
     };
     let mut size = 0;
+    let mut complete = false;
     for (&key, row) in rows
         .range((Unbounded, before.map_or(Unbounded, Excluded)))
         .rev()
     {
-        if size < v14::PAGE_TARGET_BYTES {
+        if complete {
+            page.older_rows += 1;
+            page.older_bytes += body(row).map_or(0, |body| body.len() as u64);
+        } else {
+            let starts_turn = matches!(
+                row,
+                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+            );
             let mut row = row.clone();
             let truncated_bytes = body_mut(&mut row).and_then(|body| {
                 let end = body.floor_char_boundary((24 * 1024).min(body.len()));
@@ -895,10 +1005,10 @@ fn page(
                 truncated_bytes,
             };
             size += text(&item)?.len();
+            // Prefer whole turns. Keep a physical ceiling even when the
+            // retained history has no boundary or one huge turn.
+            complete = (starts_turn && size >= v14::PAGE_TARGET_BYTES) || size >= 512 * 1024;
             page.items.push(item);
-        } else {
-            page.older_rows += 1;
-            page.older_bytes += body(row).map_or(0, |body| body.len() as u64);
         }
     }
     if page.older_rows != 0
@@ -941,6 +1051,71 @@ pub fn body_mut(row: &mut TranscriptRow) -> Option<&mut String> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn history_starts_with_a_whole_turn_past_the_byte_target() {
+        let mut rows = BTreeMap::from([
+            (key(1), TranscriptRow::user("older")),
+            (key(2), TranscriptRow::user("newer")),
+        ]);
+        for i in 3..16 {
+            rows.insert(key(i), TranscriptRow::assistant("x".repeat(24 * 1024)));
+        }
+        let newer = page(&rows, None, "test").unwrap();
+        assert_eq!(newer.items[0].key, key(2));
+        assert_eq!(newer.older_rows, 1);
+        assert_eq!(
+            page(&rows, Some(key(2)), "test").unwrap().items[0].key,
+            key(1)
+        );
+    }
+
+    #[test]
+    fn replay_still_replaces_binding_usage_and_admission() {
+        let last = LastRootTurn {
+            turn_id: "turn".into(),
+            command_id: "00000000-0000-4000-8000-000000000001".into(),
+            outcome: None,
+            prompt: Some("prompt".into()),
+            history_seen: true,
+            committed_after_prompt: false,
+        };
+        let view = Viewport {
+            scope: TranscriptScope::Root,
+            revision: 3,
+            line: None,
+            node_key: "tree:root",
+            active: None,
+            latest: Some(&last),
+            rows: BTreeMap::from([(key(1), TranscriptRow::user("prompt"))]),
+            binding: Some(SessionObservation::Binding {
+                session_id: None,
+                account: None,
+                model: Some("A".into()),
+                effort: None,
+                extra: None,
+                composition: plakd_wire_types::CompositionSelection::Direct,
+                protocol: plakd_wire_types::ProtocolSelection::Auto,
+                effective_presentation: "A".into(),
+            }),
+            usage: Some(v14::SessionUsageView::default()),
+        };
+        let token = view.token("2", "committed").unwrap();
+        let read=serde_json::from_value(json!({"extensions":true,"attachment":1,"generation":"2","seq":0,"id":"1","retained":{"host_generation":2,"revision":3,"token":token}})).unwrap();
+        let result = view.render(&read).unwrap();
+        assert!(!result.baseline);
+        let frames: Vec<Value> = result
+            .frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).unwrap())
+            .collect();
+        assert_eq!(
+            frames[1]["observation"]["body"]["client_id"],
+            last.command_id
+        );
+        assert_eq!(frames[2]["observation"]["body"]["model"], "A");
+        assert_eq!(frames[3]["observation"]["kind"], "session_usage");
+    }
 
     #[test]
     fn a_seed_is_only_applied_to_its_current_turn_and_is_not_replayable() {

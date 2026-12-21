@@ -276,8 +276,10 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
                     Err(_) => continue,
                 }
             }
-            self.cleanup(&tree, self.release_peers("", &tree).is_ok())
-                .await?;
+            if self.run(|home| home.tombstoned(&format!("tree:{tree}")))? {
+                self.cleanup(&tree, self.release_peers("", &tree).is_ok())
+                    .await?;
+            }
         }
         let mut due = Vec::new();
         for socket in self.host.sockets()? {

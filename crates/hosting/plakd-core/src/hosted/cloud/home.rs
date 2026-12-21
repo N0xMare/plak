@@ -294,44 +294,89 @@ impl<S: Sql> HomeTransaction<'_, S> {
 
     /// Current rows for W15 directory reads. Tombstones, including deleted sessions, are not visible.
     pub fn directory(&self) -> Result<Vec<DirectoryProjection>> {
-        let overrides = self.load_overrides()?;
+        self.directory_rows(None, false)
+    }
+
+    fn directory_rows(
+        &self,
+        tree: Option<&str>,
+        extended: bool,
+    ) -> Result<Vec<DirectoryProjection>> {
+        let key = tree.map(|tree| format!("tree:{tree}"));
+        let mut query = String::from(
+            "SELECT d.tree,d.revision,d.row,n.settings_revision,
+            json_extract(n.request,'$[1].profile'),json_extract(n.request,'$[1].template'),
+            o.title,CAST(o.title_set AS TEXT),CAST(o.archived AS TEXT)
+            FROM home_directory d LEFT JOIN home_new_session n ON n.tree_id=substr(d.tree,6)
+            LEFT JOIN home_session_override o ON o.tree=d.tree WHERE d.row IS NOT NULL",
+        );
+        if key.is_some() {
+            query.push_str(" AND d.tree=?1");
+        }
+        query.push_str(" ORDER BY d.tree");
         let mut rows = Vec::new();
-        self.object.sql().visit(
-            "SELECT tree,revision,row FROM home_directory WHERE row IS NOT NULL ORDER BY tree",
-            &[],
-            |row| {
+        self.object
+            .sql()
+            .visit(&query, key.as_deref().map(Text).as_slice(), |row| {
                 rows.push((
                     row.text(0)?.to_owned(),
                     row.u64(1)?,
                     row.text(2)?.to_owned(),
+                    if row.is_null(3)? {
+                        None
+                    } else {
+                        Some(row.u64(3)?)
+                    },
+                    !row.is_null(4)?,
+                    if row.is_null(5)? {
+                        None
+                    } else {
+                        Some(row.text(5)?.to_owned())
+                    },
+                    if row.is_null(6)? {
+                        None
+                    } else {
+                        Some(row.text(6)?.to_owned())
+                    },
+                    !row.is_null(7)? && row.text(7)? == "1",
+                    !row.is_null(8)? && row.text(8)? == "1",
                 ));
                 Ok(())
-            },
-        )?;
+            })?;
         let mut out = Vec::with_capacity(rows.len());
         let mut defaults = BTreeMap::new();
-        for (src, revision, row) in rows {
-            let ov = overrides.get(&src);
+        for (src, revision, row, settings, profile, template, title, title_set, archived) in rows {
             let mut body: Value = serde_json::from_str(&row)?;
-            if let Some(object) = body.as_object_mut()
-                && let Some(name) = self.created_profile(
-                    &src,
-                    object.get("profile").is_none_or(Value::is_null),
-                    &mut defaults,
-                )?
-            {
-                object.insert("profile".to_owned(), Value::String(name));
-            }
-            if let (Some(ov), Some(object)) = (ov, body.as_object_mut()) {
-                if ov.title_set {
-                    object.insert(
-                        "title".to_owned(),
-                        ov.title
-                            .as_ref()
-                            .map_or(Value::Null, |title| Value::String(title.clone())),
-                    );
+            if let Some(object) = body.as_object_mut() {
+                if let Some(settings) = settings {
+                    if extended {
+                        object.insert("settings_revision".into(), settings.into());
+                        object.insert(
+                            "source_kind".into(),
+                            if template.is_some() {
+                                "template"
+                            } else {
+                                "profile"
+                            }
+                            .into(),
+                        );
+                    }
+                    let name = if template.is_none()
+                        && !profile
+                        && object.get("profile").is_none_or(Value::is_null)
+                    {
+                        self.created_profile(settings, &mut defaults)?
+                    } else {
+                        template
+                    };
+                    if let Some(name) = name {
+                        object.insert("profile".into(), Value::String(name));
+                    }
                 }
-                if ov.archived {
+                if title_set {
+                    object.insert("title".into(), title.into());
+                }
+                if archived {
                     object.insert("archived".to_owned(), Value::Bool(true));
                 }
             }
@@ -358,39 +403,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// directory read.
     fn created_profile(
         &self,
-        tree_key: &str,
-        unnamed: bool,
+        revision: u64,
         names: &mut BTreeMap<u64, Option<String>>,
     ) -> Result<Option<String>> {
-        let Some(tree_id) = tree_key.strip_prefix("tree:") else {
-            return Ok(None);
-        };
-        let Some((revision, profile, template)) = self.object.sql().optional(
-            "SELECT settings_revision,json_extract(request,'$[1].profile'),
-                    json_extract(request,'$[1].template')
-             FROM home_new_session WHERE tree_id=?1",
-            &[Text(tree_id)],
-            |row| {
-                Ok((
-                    row.u64(0)?,
-                    !row.is_null(1)?,
-                    if row.is_null(2)? {
-                        None
-                    } else {
-                        Some(row.text(2)?.to_owned())
-                    },
-                ))
-            },
-        )?
-        else {
-            return Ok(None);
-        };
-        if template.is_some() {
-            return Ok(template);
-        }
-        if profile || !unnamed {
-            return Ok(None);
-        }
         if let Some(name) = names.get(&revision) {
             return Ok(name.clone());
         }

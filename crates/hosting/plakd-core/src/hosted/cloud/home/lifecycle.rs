@@ -329,38 +329,6 @@ pub fn valid_image_bytes(media_type: &str, bytes: &[u8]) -> bool {
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
-    pub(super) fn load_overrides(&self) -> Result<BTreeMap<String, SessionOverride>> {
-        let mut map = BTreeMap::new();
-        self.object.sql().visit(
-            concat!(
-                "SELECT tree,title,",
-                sql_i64!("title_set"),
-                ",",
-                sql_i64!("archived"),
-                " FROM home_session_override"
-            ),
-            &[],
-            |row| {
-                let tree = row.text(0)?.to_owned();
-                let title = if row.is_null(1)? {
-                    None
-                } else {
-                    Some(row.text(1)?.to_owned())
-                };
-                map.insert(
-                    tree,
-                    SessionOverride {
-                        title,
-                        title_set: row.i64(2)? != 0,
-                        archived: row.i64(3)? != 0,
-                    },
-                );
-                Ok(())
-            },
-        )?;
-        Ok(map)
-    }
-
     pub(super) fn session_override(&self, tree_id: &str) -> Result<Option<SessionOverride>> {
         let key = format!("tree:{tree_id}");
         Ok(self.object.sql().optional(
@@ -394,16 +362,12 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         let mut found = None;
         self.object.sql().visit(
-            "SELECT tree,row FROM home_directory WHERE row IS NOT NULL",
-            &[],
+            "SELECT tree,row FROM home_directory WHERE row IS NOT NULL AND json_extract(row,'$.session')=?1 LIMIT 1",
+            &[Text(session)],
             |row| {
-                if found.is_some() {
-                    return Ok(());
-                }
                 let tree = row.text(0)?;
                 let raw = row.text(1)?;
                 if let Ok(value) = serde_json::from_str::<Value>(raw)
-                    && value.get("session").and_then(Value::as_str) == Some(session)
                     && let Some(tree_id) = tree.strip_prefix("tree:")
                 {
                     found = Some((tree.to_owned(), tree_id.to_owned(), value));
@@ -585,8 +549,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         })
     }
 
-    /// Whether Home deleted this tree: its directory row is a tombstone.
-    /// Trees never project one themselves.
+    /// Admission closes before the remote close, but a busy tree can still
+    /// project history until the tombstone commits.
     pub(super) fn tree_deleted(&self, tree_id: &str) -> Result<bool> {
         Ok(self
             .object
@@ -595,6 +559,18 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NULL
                  UNION ALL SELECT tree FROM home_session_override WHERE tree=?1 AND deleted<>0 LIMIT 1",
                 &[Text(&format!("tree:{tree_id}"))],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
+    pub(super) fn tombstoned(&self, tree: &str) -> Result<bool> {
+        Ok(self
+            .object
+            .sql()
+            .optional(
+                "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NULL",
+                &[Text(tree)],
                 |_| Ok(()),
             )?
             .is_some())

@@ -22,15 +22,14 @@ use crate::hosted::cloud::home::{DirectoryProjection, RunnerPin};
 use crate::hosted::line_settings::default_profile_name;
 use crate::hosted::sessions::RunnerDisplay;
 
-const ROW_LIMIT: usize = 256;
 const RECENT_WORKSPACE_LIMIT: usize = 20;
 
 /// List filters, applied before the directory row bound.
 #[derive(Deserialize, serde::Serialize)]
 pub struct DirectoryRead {
-    pub(super) runner: Option<String>,
-    pub(super) workspace: Option<String>,
-    pub(super) include_archived: bool,
+    pub(in crate::hosted::cloud::home) runner: Option<String>,
+    pub(in crate::hosted::cloud::home) workspace: Option<String>,
+    pub(in crate::hosted::cloud::home) include_archived: bool,
 }
 
 /// Directory publication cursor and, for a delta, the changed Tree.
@@ -50,6 +49,8 @@ struct ProjectionRow {
     workspace: String,
     runner: RunnerDisplay,
     profile: Option<String>,
+    source_kind: Option<v14::SessionSource>,
+    settings_revision: Option<u64>,
     status: NodeStatus,
     created_at: u64,
     updated_at: u64,
@@ -103,6 +104,8 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                 archived: row.archived,
                 superseded_by: None,
                 profile: row.profile,
+                source_kind: row.source_kind,
+                settings_revision: row.settings_revision,
                 differences: Vec::new(),
                 created_at: row.created_at / 1000,
                 updated_at,
@@ -141,9 +144,15 @@ pub fn list(
     projections: Vec<DirectoryProjection>,
     read: &DirectoryRead,
 ) -> Result<String, WireError> {
-    let mut rows = rows(projections, read);
-    rows.truncate(ROW_LIMIT);
-    answer(id, v14::AnswerV14::Sessions { rows })
+    let rows = rows(projections, read);
+    let frame = answer(id, v14::AnswerV14::Sessions { rows })?;
+    if frame.len() > 1_048_576 {
+        return super::unavailable(
+            id,
+            "directory exceeds one frame; filter the list or use session_lookup",
+        );
+    }
+    Ok(frame)
 }
 
 /// On a tombstone, overflow or activation change the binding sends a full
@@ -160,10 +169,10 @@ pub fn watch(
             include_archived: watch.include_archived,
         },
     );
-    let snapshot = watch.changed.as_ref().is_none_or(|changed| {
-        rows.len() > ROW_LIMIT || !rows.iter().any(|row| &row.node.tree_id == changed)
-    });
-    rows.truncate(ROW_LIMIT);
+    let snapshot = watch
+        .changed
+        .as_ref()
+        .is_none_or(|changed| !rows.iter().any(|row| &row.node.tree_id == changed));
     if !snapshot {
         rows.retain(|row| Some(&row.node.tree_id) == watch.changed.as_ref());
     }
@@ -233,6 +242,7 @@ fn kind_accounts(accounts: &[GatewayAccount]) -> Vec<KindAccounts> {
 fn build_templates(
     settings: Option<&HostedSettings>,
     accounts: Option<&[KindAccounts]>,
+    extended: bool,
 ) -> Vec<TemplateRow> {
     let Some(settings) = settings else {
         return Vec::new();
@@ -260,6 +270,7 @@ fn build_templates(
             });
             TemplateRow {
                 name: name.clone(),
+                runner: template.runner.clone().filter(|_| extended),
                 account: template.account.clone(),
                 model: template.model.clone(),
                 effort: template.effort.clone(),
@@ -325,9 +336,6 @@ fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
             account_kinds: account_kinds.into_iter().collect(),
         });
     }
-    if current.is_none() {
-        current = rows.first().map(|row| row.id.clone());
-    }
     ProfilesView {
         rows,
         current,
@@ -372,6 +380,7 @@ fn validate_workspace_path(path: &str) -> Result<(), (WorkspaceRefusalKind, Opti
 )]
 pub fn options(
     id: RequestId,
+    extended: bool,
     settings: Option<&HostedSettings>,
     pins: &[(String, RunnerPin)],
     presence: &BTreeMap<String, RunnerPresence>,
@@ -450,7 +459,7 @@ pub fn options(
 
     let profiles = build_profiles(settings);
     let accounts = accounts.map(kind_accounts);
-    let templates = build_templates(settings, accounts.as_deref());
+    let templates = build_templates(settings, accounts.as_deref(), extended);
     let workspace = workspace.map(|probe| {
         let paired = pins
             .iter()
@@ -508,6 +517,43 @@ mod tests {
             "created_at":1000,"updated_at":updated,"archived":archived}}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_large_directory_keeps_older_sessions() {
+        let projections = || {
+            (0..300)
+                .map(|i| row(&format!("s{i}"), i * 1000, false))
+                .collect()
+        };
+        let list: Value = serde_json::from_str(
+            &list(
+                1,
+                projections(),
+                &DirectoryRead {
+                    runner: None,
+                    workspace: None,
+                    include_archived: false,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let watch: Value = serde_json::from_str(
+            &watch(
+                projections(),
+                &DirectoryWatch {
+                    attachment: 1,
+                    seq: 1,
+                    include_archived: false,
+                    changed: None,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list["outcome"]["ok"]["rows"], watch["rows"]);
+        assert_eq!(watch["rows"][299]["session"], "s0");
     }
 
     #[test]
@@ -634,6 +680,7 @@ mod tests {
         let valid: Value = serde_json::from_str(
             &options(
                 7,
+                true,
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
@@ -646,6 +693,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(valid["frame"], "response");
+        let mut custom = settings.clone();
+        custom.default_profile.working_set.clear();
+        assert_eq!(build_profiles(Some(&custom)).current, None);
+        custom.templates.get_mut("coder").unwrap().runner = Some("runner".into());
+        let eligible = build_templates(Some(&custom), None, true);
+        assert_eq!(
+            eligible
+                .iter()
+                .find(|t| t.name == "coder")
+                .unwrap()
+                .runner
+                .as_deref(),
+            Some("runner")
+        );
         assert_eq!(valid["id"], 7);
         assert_eq!(valid["outcome"]["ok"]["answer"], "options");
         assert_eq!(
@@ -737,6 +798,7 @@ mod tests {
         let non_canonical: Value = serde_json::from_str(
             &options(
                 8,
+                true,
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
@@ -778,6 +840,7 @@ mod tests {
         let invalid: Value = serde_json::from_str(
             &options(
                 9,
+                true,
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
@@ -804,6 +867,7 @@ mod tests {
         let refused: Value = serde_json::from_str(
             &options(
                 10,
+                true,
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
@@ -840,7 +904,7 @@ mod tests {
         }))
         .unwrap();
         let reply: Value = serde_json::from_str(
-            &options(1, None, &pins, &presence, None, Vec::new(), None, 99).unwrap(),
+            &options(1, true, None, &pins, &presence, None, Vec::new(), None, 99).unwrap(),
         )
         .unwrap();
         let runners = &reply["outcome"]["ok"]["options"]["runners"];

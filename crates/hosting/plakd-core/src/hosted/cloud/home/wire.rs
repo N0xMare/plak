@@ -24,9 +24,10 @@ pub(in crate::hosted::cloud) use viewport::{
     AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,
 };
 pub use viewport::{
-    AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, live, live_text,
+    AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, live_text,
     prompt_correlation_reset, queue_edit, queue_snapshot, request_wait, topology_snapshot,
 };
+pub(super) use viewport::{Keyed, live, queue_preview};
 use wire::WorkspaceProbe;
 
 type Answer = wire::Answer;
@@ -48,6 +49,14 @@ pub(super) struct ImageMeta {
 
 /// A decoded request, routed by [`super::socket::HomeSockets`].
 pub(super) enum Request {
+    EnableExtensions,
+    Lookup(String),
+    QueueItemRead {
+        attachment: AttachmentId,
+        id: String,
+        revision: u64,
+        offset: u64,
+    },
     /// Begin or resume an attachment against the owning Tree.
     Attach {
         node: NodeAddress,
@@ -69,7 +78,10 @@ pub(super) enum Request {
         agent: String,
     },
     /// Answer `text` at once, after refusing the blobs it discards.
-    Reply { text: String, discard: Vec<String> },
+    Reply {
+        text: String,
+        discard: Vec<String>,
+    },
     /// One uploaded binary chunk belonging to a forthcoming intent.
     Blob(Chunk),
     /// Submit or recover a submission receipt.
@@ -89,24 +101,42 @@ pub(super) enum Request {
         client_id: Option<wire::ClientDraftId>,
     },
     /// End the socket after sending `text`.
-    Close { text: String, code: u16 },
+    Close {
+        text: String,
+        code: u16,
+    },
     /// Subscribe to directory changes.
-    Watch { include_archived: bool },
+    Watch {
+        include_archived: bool,
+    },
     /// Cancel a directory subscription.
-    Unwatch { attachment: AttachmentId },
+    Unwatch {
+        attachment: AttachmentId,
+    },
     /// Release a single attachment.
-    Detach { attachment: AttachmentId },
+    Detach {
+        attachment: AttachmentId,
+    },
     /// Release the currently attached session.
-    Quit { attachment: AttachmentId },
+    Quit {
+        attachment: AttachmentId,
+    },
     /// Stop showing the open child transcript.
-    CloseAgent { attachment: AttachmentId },
+    CloseAgent {
+        attachment: AttachmentId,
+    },
     /// Request current delivery counters.
-    Status { attachment: AttachmentId },
+    Status {
+        attachment: AttachmentId,
+    },
     /// Re-send the committed tree even when its revision has not moved.
-    Topology { attachment: AttachmentId },
+    Topology {
+        attachment: AttachmentId,
+    },
     /// Read older transcript rows, or an exact row body slice.
     History {
         attachment: AttachmentId,
+        agent: Option<String>,
         read: HistoryRead,
     },
     /// Read one call's input and result from the root's or a child's history.
@@ -117,9 +147,13 @@ pub(super) enum Request {
         agent_id: Option<String>,
     },
     /// Guarded deletion of an idle session.
-    Delete { session: String },
+    Delete {
+        session: String,
+    },
     /// Compact the attached line's head once it is idle.
-    Compact { attachment: AttachmentId },
+    Compact {
+        attachment: AttachmentId,
+    },
     /// Fork the attached idle root into a new session.
     Fork {
         attachment: AttachmentId,
@@ -129,22 +163,33 @@ pub(super) enum Request {
     /// Read the directory.
     List(DirectoryRead),
     /// Read paired runners, profiles and optional workspace validation.
-    Options { workspace: Option<WorkspaceProbe> },
+    Options {
+        workspace: Option<WorkspaceProbe>,
+    },
     /// Rename or clear a session's user title override.
     Rename {
         session: String,
         title: Option<String>,
     },
     /// Archive or unarchive a session.
-    Archive { session: String, archived: bool },
+    Archive {
+        session: String,
+        archived: bool,
+    },
     /// Create or recover a creation receipt.
     Create(NewSession),
     /// Stop a named session even when it is not attached.
-    Stop { session: String },
+    Stop {
+        session: String,
+    },
     /// Release a named session, without interrupting it.
-    Release { session: String },
+    Release {
+        session: String,
+    },
     /// Interrupt the exact observed root turn.
-    Interrupt { attachment: AttachmentId },
+    Interrupt {
+        attachment: AttachmentId,
+    },
     /// Close a node allowed by the attached node's topology grant.
     CloseNode {
         attachment: AttachmentId,
@@ -156,7 +201,9 @@ pub(super) enum Request {
         target: String,
     },
     /// Close every non-root node that has not ended.
-    StopAll { attachment: AttachmentId },
+    StopAll {
+        attachment: AttachmentId,
+    },
     /// Stop one process, or every one, of the root (`agent` unset) or of a
     /// child. Home resolves the node's line through its Tree; the Line
     /// stops its own jobs.
@@ -239,9 +286,45 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
             }
             Request::Attach { node, retained }
         }
+        Op::Draft(OpV14::EnableExtensions) => Request::EnableExtensions,
+        Op::Draft(OpV14::SessionLookup { session }) => Request::Lookup(session),
+        Op::Draft(OpV14::QueueItemRead {
+            attachment,
+            id,
+            revision,
+            offset,
+        }) => Request::QueueItemRead {
+            attachment,
+            id,
+            revision,
+            offset,
+        },
+        Op::Draft(OpV14::AgentHistory {
+            attachment,
+            agent,
+            cursor,
+        }) => Request::History {
+            attachment,
+            agent: Some(agent),
+            read: HistoryRead::Older { cursor },
+        },
+        Op::Draft(OpV14::AgentTranscriptRow {
+            attachment,
+            agent,
+            row,
+            offset,
+        }) => Request::History {
+            attachment,
+            agent: Some(agent),
+            read: HistoryRead::Row { row, offset },
+        },
         Op::Draft(OpV14::OlderHistory { attachment, cursor }) => {
             let read = HistoryRead::Older { cursor };
-            return Ok((Some(id), Request::History { attachment, read }));
+            Request::History {
+                attachment,
+                read,
+                agent: None,
+            }
         }
         Op::Draft(OpV14::ReadTranscriptRow {
             attachment,
@@ -249,7 +332,11 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
             offset,
         }) => {
             let read = HistoryRead::Row { row, offset };
-            return Ok((Some(id), Request::History { attachment, read }));
+            Request::History {
+                attachment,
+                read,
+                agent: None,
+            }
         }
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
             return Ok((Some(id), Request::Status { attachment }));
@@ -572,8 +659,15 @@ pub(super) fn duplicate_pending(id: RequestId) -> Result<String, WireError> {
 }
 
 /// The answer to a creation receipt, of a new session or a fork.
-pub(super) fn creation(id: RequestId, result: SessionCreation) -> Result<String, WireError> {
+pub(super) fn creation(
+    id: RequestId,
+    result: SessionCreation,
+    extended: bool,
+) -> Result<String, WireError> {
     match result {
+        SessionCreation::Pending { .. } if extended => {
+            draft_refusal(id, v14::RequestRefusalV14::CreationPending)
+        }
         SessionCreation::Pending { .. } => unknown_outcome(id),
         SessionCreation::Refused { code, message } => match code {
             Some(code) => tree_refusal(id, code, message.as_deref()),
@@ -632,7 +726,10 @@ pub(super) fn control(
             Some(client_id) => refused(id, RequestRefusal::DraftPending { client_id }),
             None => unknown_outcome(id),
         },
-        SessionStop::Reserved => ok(id, Answer::Accepted { duplicate: false }),
+        SessionStop::Reserved => match client_id {
+            Some(client_id) => refused(id, RequestRefusal::DraftPending { client_id }),
+            None => ok(id, Answer::Accepted { duplicate: false }),
+        },
         SessionStop::Conflict => malformed(id, "request id is already bound to different input"),
         SessionStop::Full => refused(
             id,
@@ -775,7 +872,17 @@ pub(super) fn refused(id: RequestId, reason: RequestRefusal) -> Result<String, W
     })
 }
 
-fn answer(id: RequestId, answer: v14::AnswerV14) -> Result<String, WireError> {
+pub(super) fn draft_refusal(
+    id: RequestId,
+    reason: v14::RequestRefusalV14,
+) -> Result<String, WireError> {
+    text(&v14::HostFrameV14::Response {
+        id,
+        outcome: v14::Outcome::Refused(Box::new(v14::RequestRefusal::Draft(reason))),
+    })
+}
+
+pub(super) fn answer(id: RequestId, answer: v14::AnswerV14) -> Result<String, WireError> {
     text(&v14::HostFrameV14::Response {
         id,
         outcome: v14::Outcome::Ok(Box::new(v14::Answer::Draft(answer))),
@@ -796,7 +903,15 @@ mod tests {
             &queue_snapshot(
                 4,
                 7,
-                r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":false}"#,
+                &queue_preview(
+                    serde_json::from_str(
+                        r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":false}"#,
+                    )
+                    .unwrap(),
+                    &std::collections::BTreeMap::new(),
+                )
+                .unwrap(),
+                false,
             )
             .unwrap(),
         )
@@ -813,12 +928,22 @@ mod tests {
             &queue_snapshot(
                 4,
                 8,
-                r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":true}"#,
+                &queue_preview(
+                    serde_json::from_str(
+                        r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":true}"#,
+                    )
+                    .unwrap(),
+                    &std::collections::BTreeMap::from([("q".into(), 2)]),
+                )
+                .unwrap(),
+                true,
             )
             .unwrap(),
         )
         .unwrap();
         assert_eq!(paused["observation"]["body"]["drain"], "restored_paused");
+        assert_eq!(paused["observation"]["body"]["items"][0]["image_count"], 2);
+        serde_json::from_value::<v14::HostFrame>(paused).unwrap();
         let refused: Value =
             serde_json::from_str(&queue_edit(4, 8, "q".into(), false).unwrap()).unwrap();
         assert_eq!(
@@ -829,6 +954,18 @@ mod tests {
 
     #[test]
     fn pending_drafts_and_typed_tree_refusals_keep_the_native_outcome_shape() {
+        let pending = creation(
+            1,
+            SessionCreation::Pending {
+                tree_id: "tree".into(),
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&pending).unwrap()["outcome"]["refused"]["refusal"],
+            "creation_pending"
+        );
         let control = |result: Value| {
             let client = "00000000-0000-4000-8000-000000000001".parse().unwrap();
             let result = serde_json::from_value(result).unwrap();
@@ -837,7 +974,7 @@ mod tests {
         };
         assert_eq!(
             control(json!({"kind":"reserved"})),
-            json!({"ok":{"answer":"accepted","duplicate":false}})
+            control(json!({"kind":"pending"}))
         );
         assert_eq!(
             control(json!({"kind":"pending"}))["refused"]["refusal"],
@@ -852,7 +989,7 @@ mod tests {
             json!({"refused":{"refusal":"node_closed"}})
         );
         let refused = serde_json::from_value(json!({"kind":"refused","code":"capacity"})).unwrap();
-        let creation = creation(4, refused).unwrap();
+        let creation = creation(4, refused, true).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&creation).unwrap()["outcome"]["refused"]["refusal"],
             "backpressure"
@@ -868,7 +1005,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let frame =
-                serde_json::from_str::<Value>(&super::creation(5, refused).unwrap()).unwrap();
+                serde_json::from_str::<Value>(&super::creation(5, refused, true).unwrap()).unwrap();
             assert_eq!(
                 frame["outcome"]["refused"]["refusal"],
                 "session_unavailable"

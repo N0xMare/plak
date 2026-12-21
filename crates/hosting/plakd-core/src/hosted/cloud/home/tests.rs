@@ -447,6 +447,13 @@ fn a_session_is_listed_under_the_profile_or_template_it_was_created_from() {
         changed.default_profile.working_set = vec!["coder".into()];
         tx.put_settings(1, &changed)?;
         assert_eq!(listed(&tx)?, expected);
+        for (tree, kind) in [(TEMPLATE_TREE, "template"), (OTHER_TREE, "profile")] {
+            let rows = tx.directory_rows(Some(tree), true)?;
+            assert_eq!(rows.len(), 1);
+            let body = rows[0].body.as_ref().unwrap();
+            assert_eq!(body["source_kind"], kind);
+            assert_eq!(body["settings_revision"], 1);
+        }
         Ok(())
     });
 }
