@@ -2740,8 +2740,8 @@ pub struct AlarmWork {
     pub renew: bool,
     /// Ask the runner whether a promoted job ended.
     pub job_watch: bool,
-    /// Destinations whose outbox should be delivered.
-    pub redeliver: Vec<String>,
+    /// A Line has one outbound stream, to its Tree.
+    retry_head: Option<(String, i64)>,
     /// Commands whose staged attachments Home can reclaim.
     pub release_images: Vec<String>,
 }
@@ -2755,7 +2755,13 @@ pub fn take_due<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
     let mut work = AlarmWork::default();
     for timer in protocol.due_timers(now, 64)? {
         match &timer.effect {
-            super::DueTimer::Redelivery { dst, .. } => work.redeliver.push(dst.clone()),
+            super::DueTimer::Redelivery { dst, seq } => {
+                // The alarm always flushes. Move the due head out of the way
+                // now, but leave a retry in case the activation dies mid-RPC.
+                if protocol.retry_at(dst, *seq, now + FIRST_RETRY_MS)? {
+                    work.retry_head = Some((dst.clone(), *seq));
+                }
+            }
             super::DueTimer::Local {
                 kind: LocalTimerKind::ImageRelease,
                 key,

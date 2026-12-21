@@ -331,6 +331,11 @@ fn failed_redeliveries_back_off_to_the_cap_and_a_settled_one_resets() {
     for _ in 0..10 {
         let due = actor.host().now.get() + redelivery_delay(&actor);
         actor.host().now.set(due);
+        actor.take_alarm().unwrap();
+        assert!(
+            redelivery_delay(&actor) > 0,
+            "no overdue alarm during delivery"
+        );
         assert!(actor.flush().now_or_never().is_some());
         delays.push(redelivery_delay(&actor));
     }

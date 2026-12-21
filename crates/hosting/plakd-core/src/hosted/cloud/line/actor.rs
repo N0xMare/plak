@@ -724,7 +724,11 @@ impl<H: LineHost> LineActor<H> {
     pub fn take_alarm(&self) -> Result<AlarmWork> {
         self.published_alarm.set(AlarmPublication::Unknown);
         let now = self.host.now_ms();
-        self.transaction(|protocol| super::take_due(protocol, now))
+        let mut work = self.transaction(|protocol| super::take_due(protocol, now))?;
+        if let Some((tree, seq)) = work.retry_head.take() {
+            self.back_off_delivery(&tree, seq, now)?;
+        }
+        Ok(work)
     }
 
     /// Only a successful, idempotent Home deletion retires a release timer.
@@ -2136,6 +2140,10 @@ impl<H: LineHost> LineActor<H> {
         if !self.inspect(|protocol| protocol.redelivery_due(tree, now))? {
             return Ok(());
         }
+        self.back_off_delivery(tree, seq, now)
+    }
+
+    fn back_off_delivery(&self, tree: &str, seq: i64, now: i64) -> Result<()> {
         let failures = self.host.delivery_failed();
         let deadline = now + redelivery_delay_ms(failures);
         self.transaction(|protocol| protocol.retry_at(tree, seq, deadline).map(|_| ()))
