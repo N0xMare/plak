@@ -11,6 +11,7 @@ skip() {
 }
 command -v "$node" >/dev/null || skip "Node.js 22+ is not on PATH"
 "$node" -e 'if (+process.versions.node.split(".")[0] < 22 || typeof WebSocket !== "function") process.exit(1)' || skip "Node.js 22+ with WebSocket is required"
+"$node" "$here/reservations.mjs"
 command -v "$workerd" >/dev/null || skip "workerd $worker_version is not on PATH"
 [ "$("$workerd" --version)" = "workerd $worker_version" ] || skip "workerd $worker_version is required"
 exec "$node" "$here/workerd.mjs" "$(command -v "$workerd")"

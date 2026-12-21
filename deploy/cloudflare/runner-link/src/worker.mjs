@@ -1,4 +1,4 @@
-import { verifyAccess } from "../../host/src/access.mjs";
+import { KeysUnavailable, verifyAccess } from "../../host/src/access.mjs";
 
 const ROUTE = /^\/v1\/([a-z0-9-]{1,63})\/([a-f0-9]{64})\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ROLE = "plak-runner-role";
@@ -62,8 +62,8 @@ export default {
                 channels: role === "runner" && channel === null
                     ? declaredChannels(request.headers.get("plak-runner-channels")) : undefined,
             };
-        } catch {
-            return new Response(null, { status: 403 });
+        } catch (error) {
+            return new Response(null, { status: error instanceof KeysUnavailable ? 503 : 403 });
         }
         const link = env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(match[1] + "/" + match[2]));
         // No Access credentials or caller-provided internal headers cross into the object.
@@ -207,6 +207,16 @@ export class RunnerLink {
         });
     }
 
+    reservations(generation, now) {
+        const sockets = this.ctx.getWebSockets().filter(socket => this.live(socket))
+            .map(socket => [socket, socket.deserializeAttachment()])
+            .filter(([, tag]) => tag.generation === generation && tag.expires > now);
+        return {
+            runner: sockets.find(([, tag]) => tag.role === "runner" && tag.channel == null),
+            hosts: sockets.filter(([, tag]) => tag.role === "host" && tag.channel != null),
+        };
+    }
+
     // Hosted presence, admitted like a hosted leg but without one: whether
     // the runner's control leg for this route and generation is live, how
     // many hosted channels it carries, and the load it last reported.
@@ -223,15 +233,12 @@ export class RunnerLink {
         }
         const scope = await this.ctx.storage.get("scope");
         const now = Date.now();
-        const tags = scope?.route === admission.route && scope.generation === admission.generation
-            ? this.ctx.getWebSockets().filter(socket => this.live(socket))
-                .map(socket => socket.deserializeAttachment())
-                .filter(tag => tag.generation === admission.generation && tag.expires > now)
-            : [];
-        const runner = tags.find(tag => tag.role === "runner" && tag.channel == null);
+        const { runner: primary, hosts } = scope?.route === admission.route && scope.generation === admission.generation
+            ? this.reservations(admission.generation, now) : { hosts: [] };
+        const runner = primary?.[1];
         return Response.json({
             online: runner !== undefined,
-            channels: new Set(tags.filter(tag => tag.channel != null).map(tag => tag.channel)).size,
+            channels: hosts.length,
             cap: runner === undefined ? null : channelCap(this.env, runner),
             load: runner?.load ?? null,
             checked_at: now,
@@ -245,20 +252,17 @@ export class RunnerLink {
     // runner would never make.
     channel(admission) {
         const { role, generation, expires, channel } = admission;
-        const live = this.ctx.getWebSockets().filter(socket => this.live(socket));
-        const tags = live.map(socket => [socket, socket.deserializeAttachment()]);
+        const { runner, hosts } = this.reservations(generation, Date.now());
         let peer;
         if (role === "host") {
-            // Legs admitted before channels existed carry no channel field.
-            const runner = tags.find(([, tag]) => tag.role === "runner" && tag.channel == null
-                && tag.expires > Date.now());
             if (!runner) return new Response(null, { status: 503 });
-            const used = tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length;
+            const used = hosts.length;
             const cap = channelCap(this.env, runner[1]);
             if (used >= cap) return Response.json({ used, cap }, { status: 429 });
             peer = runner;
         } else {
-            peer = tags.find(([, tag]) => tag.role === "host" && tag.channel === channel && tag.peer === null);
+            peer = hosts.find(([, tag]) => tag.channel === channel && tag.peer === null
+                && runner && (tag.primary ?? runner[1].leg) === runner[1].leg);
             if (!peer) return new Response(null, { status: 404 });
         }
         const [client, server] = Object.values(new WebSocketPair());
@@ -266,7 +270,8 @@ export class RunnerLink {
         this.ctx.acceptWebSocket(server, [leg]);
         try {
             if (role === "host") {
-                server.serializeAttachment({ role, channel, generation, leg, peer: null, expires, pending: [] });
+                server.serializeAttachment({ role, channel, generation, leg, primary: peer[1].leg,
+                    peer: null, expires, pending: [] });
                 peer[0].send(OPEN + channel);
             } else {
                 const [hostSocket, hostTag] = peer;
@@ -277,6 +282,7 @@ export class RunnerLink {
                 server.send(READY);
             }
         } catch {
+            if (role === "runner") this.close(peer[0]);
             this.close(server);
             return new Response(null, { status: 409 });
         }
@@ -304,6 +310,16 @@ export class RunnerLink {
 
     close(socket) {
         if (!socket) return;
+        const tag = socket.deserializeAttachment();
+        if (tag?.role === "runner" && tag.channel == null) {
+            for (const waiting of this.ctx.getWebSockets()) {
+                const host = waiting.deserializeAttachment();
+                if (host?.role === "host" && host.channel != null && host.peer === null
+                    && host.generation === tag.generation && (host.primary ?? tag.leg) === tag.leg) {
+                    this.close(waiting);
+                }
+            }
+        }
         socket.serializeAttachment(null);
         try { socket.close(1008, "runner link closed"); } catch { /* Already closed. */ }
     }

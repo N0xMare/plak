@@ -9,7 +9,8 @@ the replacement. Host pairing, inspection, and qualification send
 `Plak-Runner-No-Replace: 1` and receive HTTP 409 when the host leg is
 occupied. Owner binds and reconnects can replace the live pair.
 
-Copy this directory outside the repository and set the account,
+Copy this directory and its sibling dependency `../host/src/access.mjs`
+outside the repository, preserving their relative paths. Set the account,
 hostname and routes there. Protect the hostname with a Cloudflare Access
 **Service Auth** policy using distinct service tokens for the two roles.
 Do not use a bypass policy. Configure `ACCESS_ISSUER` as the exact team
