@@ -128,14 +128,14 @@ metadata and presentation. Native routes do not imply Code Mode. The
 or credential, and also builds for
 `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
-implementation is not a public auth feature. Manifest edges own the
-remaining closure inventory.
+implementation is not a public auth feature. The [facade manifest](../../crates/plakous/Cargo.toml)
+defines feature closures.
 
 Provider selectors enable only their wire codecs; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
 standalone compile witness. The host binds it only when locally configured.
 
-The facade's optional `runner-protocol` feature, included in `full`, exposes
+The facade's optional `runner-protocol` feature exposes
 only the portable `plakous-runner` protocol. The native execution service
 belongs to the repository-only `plakd-runner` crate.
 

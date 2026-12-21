@@ -615,8 +615,9 @@ Prune and delete remove rows in bounded batches; restart resumes pending
 reclamation. Feed retention and incremental vacuum run under the same writer
 fence. Open creates the schema in an empty file and otherwise checks its
 application id and schema revision; any other identity, including epoch 42,
-is `UnsupportedSchema` and moves only through export. Open refuses before it
-writes anything to the file. Wrong identity, a
+is `UnsupportedSchema`. Open refuses before writing to the file. Offline
+export/import carries no queue and refuses incompatible history or binding
+encodings ([persisted versions](00-overview.md#persisted-versions)). Wrong identity, a
 malformed file or a damaged expected schema is never permission to replace
 state. Failures log redacted SQLite or static categories, never paths, SQL,
 credentials or backend text.
@@ -5298,9 +5299,8 @@ policy. The product supplies signals, bounded secret input and browser
 launch. Isolated schedulers scope each agent in a concurrent process,
 not topology. Child prompts and pins stay outside L0.
 
-`crates/plakous/Cargo.toml` owns features; defaults are empty. Auth foundations
-imply no provider. `codemode` adds the in-process engines alone, not auth or
-transport.
+The [facade manifest](../../crates/plakous/Cargo.toml) owns feature closures.
+Defaults are empty. Auth foundations imply no provider.
 
 Independent native features select their provider, not API export or
 other tool features. Status, notice, login and frozen model vocabulary
@@ -5312,10 +5312,10 @@ auth/HTTP; MCP enables only the portable HTTP transport and builds for
 `wasm32-unknown-unknown`.
 Product owns parsing, named secrets, credential location and views.
 
-Store gates session workflows, feeds, portability and the SQLite engine;
-`sessions-sqlite` is an alias. Native builds bundle SQLite, file-backed or
-`:memory:`. On wasm32, `sessions-wasm-sql` adds the Durable Object store. The manifest defines the combined
-`full` closure. Hidden Unix child seal/reap is feature-independent and not
+Store gates session workflows, feeds, portability and the SQLite engine.
+Native builds bundle SQLite, file-backed or `:memory:`. On wasm32,
+`sessions-wasm-sql` adds the Durable Object store.
+Hidden Unix child seal/reap is feature-independent and not
 supported API.
 
 The Durable Object store requires durability; the `Line` object is its

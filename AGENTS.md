@@ -88,17 +88,19 @@ are not prerequisites or authority for current behavior.
   Bump the runtime epoch only when persisted runtime encoding changes.
   Read the current and previous epoch in place on non-cut bumps. Epoch 43
   is the last declared cut; an epoch-42 or older store is refused in place.
-  Session export and the credential gateway support the current and
-  previous version of their own formats; additive in-place store revisions
-  remain supported. Running host upgrades stay within a cut; sessions cross
-  a declared format cut offline.
+  Recognize current and previous session export envelopes. Support current
+  and previous gateway formats and additive in-place store revisions. Host upgrades
+  stay within a cut. Offline export/import carries settled sessions without
+  queues across a cut only when history and binding encodings remain
+  compatible. Otherwise refuse restoration cleanly.
 - Settled invariants: a single-owner driver with one terminal result per
   admitted root turn, single-agent L0, a single-writer session store whose
   history and feed rows are insert-only, turn-boundary crash recovery that
   never replays a mutating tool, exact-URL auth without fallback across routes, single-dispatch paid
-  compaction, wire protocol 14, and the three-way trust split: Cloudflare
-  Durable Objects hold no secrets, the gateway holds credentials, the runner
-  holds the workspace. Amend the owning rule if it changes; do not
+  compaction, wire protocol 14, and the three-way trust split: the gateway
+  holds provider credentials, which never reach the Cloudflare host, and
+  the runner holds the workspace. Keep Worker deployment secrets out of
+  Durable Object storage. Amend the owning rule if it changes; do not
   re-litigate these invariants in another change.
 - Choose the simplest implementation that meets the architecture. Grow from
   a working end-to-end path; never trade it for unfinished work. Prefer

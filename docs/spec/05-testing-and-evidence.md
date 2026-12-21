@@ -25,9 +25,10 @@ rows, original failures or external unavailability.
 
 Restart tests within a cut retained promoted jobs on local and paired runners
 (including changed triples) and no replay of stopped foreground work.
-Across a cut prove portable history, named state and paused queue in a
-fresh successor, not exact reopen. Test overrides do not establish
-cross-version evidence. Use actual producer/consumer builds at cuts.
+At a format cut use actual producer and consumer builds. If history and
+binding encodings remain compatible, prove offline restoration of settled
+history and named state without the queue. Otherwise prove clean refusal
+([persisted versions](00-overview.md#persisted-versions)).
 
 Install evidence runs the deployed predecessor and candidate with real
 daemons and isolated stores: admit work under old, restart under new.
@@ -78,9 +79,7 @@ head and exact later publication (not a disk-fill or IOERR-as-quota test).
 Drive authority clock, not elapsed sleeps.
 
 Native process fixtures compare truthful schemas, not prompt byte
-copies. Grok multi-await has one deadline and consumes only terminals;
-Claude TaskStop takes only a task id and reads output through the issued
-Read path. Platform scans distinguish missed observation from proof.
+copies. Platform scans distinguish missed observation from proof.
 Serial PTY and durability cuts stay outside offline parallel (§§2.3, 6.4).
 
 ## 1. Gate layers
@@ -726,15 +725,10 @@ aggregate. Renew then commit, at most one bounded pressure reclaim first.
 Branch lifecycle reads don't materialize heads; idle/deleted/repeated close
 must not clone/write unrelated work. Large store benches are opt-in.
 
-### 5.4 Operator console and runner evidence
+### 5.4 Wire and runner evidence
 
-Drive real sockets/WS for exact wire version, private principal/consent,
-advisory lifecycle and handoff boundaries. Credentials/challenges stay
-write-only; effect witness latches on real dispatch, not invalid paste.
-Files/Changes no-follow and authority checks precede work; verify cursor/
-revision/generation binding, exact bytes, honest omissions, guard release
-and budgets. Config cuts prove old-or-new bytes, and response/sync loss
-is not no-effect. Local defaults and remote Use now preserve provenance.
+Drive real sockets and WebSockets for exact wire version, principal and
+consent checks, advisory lifecycle and handoff boundaries.
 
 A job running across a runner restart ends unknown at the host and never
 runs twice. Across a runner protocol upgrade each end refuses the other

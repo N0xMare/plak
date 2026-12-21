@@ -867,7 +867,7 @@ authenticated `/wire` WebSocket (section 4.5). Wire values belong to
 shared envelope to its `wire` module;
 they are vocabulary, not authority. Home decodes each text message exactly
 as one protocol 14 frame (`crates/hosting/plakd-core/src/hosted/cloud/home/wire.rs`)
-and the Worker's socket code in `deploy/cloudflare/host/src/wire.mjs` carries
+and the Worker's [socket code](../../deploy/cloudflare/host/src/home.mjs) carries
 the frames. The [protocol 14 contract](../protocol/14/README.md) describes
 newest-first history, retained replay, keyed appends, addressed repair and
 attachment loss accounting.
@@ -1451,9 +1451,10 @@ actors and is not a second runtime.
 ## 5. External client boundary
 
 The product ships one client, the `plak` command line, over the
-repository-only `plak-client` crate, and no terminal or web UI. `plak`
-reaches only operations the host serves to a browser principal and holds no
-authority a browser lacks. Other clients are maintained independently and
+repository-only `plak-client` crate, and no terminal or web UI. On `/wire`,
+`plak` has the same authority as a browser principal. Diagnostics, export and
+import use the separate owner credential (`--admin-file`) on admin routes.
+Other clients are maintained independently and
 speak wire protocol 14 (section 4.4); a deployment may serve an
 operator-supplied web build behind the same ingress (section 4.5).
 
@@ -1595,38 +1596,20 @@ line, and presents it with the reader its composition compiles.
 
 ### 6.2 The identity tail and the working agreements
 
-The identity tail is identical across every provider, every composition and
-after a rebind. Verbatim, with the substitutions in braces:
+Every provider and composition uses the same [identity templates](../../crates/plakous/src/prompt_impl/identity.rs),
+including after rebind. The current turn identifies the model; earlier
+messages are history. Render only the resolved profile's explicit reasoning
+effort, preserving a token budget as a budget.
 
-```text
-Workspace root: {root}. cwd: {cwd}. OS: {os}.
-You are {model}. This turn's prompts/instructions identify you; earlier messages show session/agent history.
-Selected reasoning effort: {effort}.
-This harness runs the tools you call directly against this workspace. By default nothing pauses a call to ask the user first, so read a command before you run it.
-Commit or push only when the user asks.
-```
+Use the node's resolved workspace root and working directory and the
+execution runner's OS, never the prompt renderer's OS. Children on the same
+runner share its OS tag. Use `unknown` for an unrecorded OS and `/` for both
+paths without a runner. Rendering adds no separate binding input.
 
-`{root}` and `{cwd}` are the node's resolved workspace paths on its runner,
-and `{os}` is the OS tag of the execution backend its tools run on: the
-runner's descriptor OS, not the OS of whatever renders the prompt. A hosted
-line names the runner OS when the deployment records it, and `unknown`
-otherwise; a line without a runner names `/` for both paths. A child placed
-on the parent's runner gets the same tag. The tag is part of the rendered
-instructions and adds no binding input beyond those facts.
-
-The sentence about earlier messages exists because a session may have been
-bound to another model before: the current turn's instructions identify the
-model, and the transcript is history rather than identity.
-
-The effort line renders only when the resolved profile names a reasoning
-effort, and a token budget is spelled out rather than reduced to a level it
-does not correspond to.
-
-The execution sentence states the harness's truth once, after the base. It
-is rendered unconditionally on every route, so it says only what is true on
-every host at every moment of a session: it claims no containment, and it
-says nothing pauses a call *by default*, for the reasons section 3.2 gives.
-The containment descriptor, not a sentence in a prompt, is the authority.
+After the base, state once that tools run directly and calls do not pause
+for approval by default (§3.2). Require reading commands before execution
+and an explicit user request to commit or push. Only the containment
+descriptor establishes containment.
 
 The base instruction carries the working agreements on every route: work
 from tool results and do not claim an effect finished unless the result

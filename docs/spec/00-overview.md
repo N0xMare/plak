@@ -147,28 +147,17 @@ in process under `codemode`. Releases ship `plak`, `plak-runner` and
 
 `plakous` default features are empty. The embedder-safe workflow surface —
 agent, construction, model, tools, profiles, `VERSION` — is always on, and
-`application` on native targets; `crates/plakous/Cargo.toml` owns the
-feature closures.
+`application` on native targets. The [facade manifest](../../crates/plakous/Cargo.toml)
+defines feature closures, including `full`. The [embedding guide](../user-guide/embedding.md)
+describes the supported surface.
 
-| Feature | Gates |
-| --- | --- |
-| `openai`, `xai`, `anthropic`, `openrouter`, `openai-compat` | The curated provider surface `plakous::<name>` (`plakous::openai_compat`) over `plakous-providers`. Provider internals, not a presentation surface |
-| `auth` | `plakous::auth` secret, credential-store, OAuth, pin, and account-binding foundations; enables no provider |
-| `web-fetch` | The independent Plak-run `fetch_url` HTTP tool and HTML-to-Markdown converter; enables no provider |
-| `codemode` | `plakous::codemode`: the in-process djs and micro-monty engines with bounded resources and durable suspend and resume; pure Rust, builds for `wasm32-unknown-unknown` |
-| `codex`, `grok`, `claude` | Each selects exactly its native subscription implementation, without a provider re-export or evaluator. Subscription vocabulary remains readable without any route |
-| `mcp` | The MCP client (Streamable HTTP over the portable `HttpTransport`, native stdio, and the tool pack) through `plakous::mcp`; it builds for `wasm32-unknown-unknown`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. It enables only `plakous-providers/transport` of the provider crate |
-| `coding-tools` | The native files and process packs and the standard coding menus in `plakous::tools` |
-| `image-decode` | The tool-result image normalizer `plakous::tools::ToolImageDecoder` |
-| `external-agents` | `plakous::external_agents`: the external cloud agent seam, the Amp Threads client and its tool pack; builds for `wasm32-unknown-unknown` |
-| `gateway-client` | The credential gateway caller (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, the relay client and the remote custodian. Implies `auth`; enables no provider and no JWT crypto. The host enables it |
-| `gateway` | `gateway-client` plus the relay server core. Enables no provider and no JWT crypto. `plakd-gateway` enables it |
-| `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for the host and native runner |
-| `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the SQLite session store, file-backed or `:memory:` on native targets |
-| `sessions-sqlite` | Alias of `store` |
-| `sessions-wasm-sql` | The Durable Object SQLite session store on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
-| `wasm-runtime` | `plakous::runtime::WasmRuntime`, the JavaScript-host runtime on wasm32. Not in `full` |
-| `full` | Every feature above except `sessions-wasm-sql` and `wasm-runtime`, including the unsupported `gateway` and `runner-protocol` integrations |
+Provider adapters, native subscriptions and evaluators are independent
+choices. Auth, web fetch and MCP select no provider. Frozen subscription
+and MCP vocabulary stays readable without the corresponding implementation.
+Code Mode, MCP and external agents support `wasm32-unknown-unknown`.
+The hidden gateway and portable runner integrations remain unsupported
+even under `full`. Neither gateway feature selects a provider or JWT crypto.
+See [feature isolation](01-plakous-library.md#121-feature-closures).
 
 ## Persisted versions
 

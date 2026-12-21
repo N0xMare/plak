@@ -57,16 +57,9 @@ rendering and binding all take authority from that same digested roster.
 Every effective orchestration bound is part of epoch authority. Only the home's settings
 document sets orchestration bounds (chapter 07).
 
-Creation can freeze write-once root template/working-set names and the
-selected tuple without freezing bodies. The shared roster source receives
-each session's saved root profile with its root binding. The roster, root
-tools and genesis resolve those names through that session's trusted
-workspace selection configuration, never another session's roster or a
-mutable global profile; missing names refuse. Unspecified names
-select the home-default path and fill the profile once. Remote paths never
-cause host-side project discovery. Embedded NewSession selects the home
-default without a payload. A new API or native root acquires its reserved
-topology, not the source's hub.
+Home resolves the selected profile against the settings revision pinned at
+creation. Missing templates refuse creation. Later settings changes affect
+new sessions only. Remote paths never cause host-side project discovery.
 
 The caller's epoch owns spawn authority. A child inherits the caller's
 epoch at spawn and keeps its own card, tier and turn bound for
@@ -77,55 +70,11 @@ and per-prompt attempt bound; housekeeping uses that epoch. Open verifies all re
 epoch references. A spawn on a frozen card that names a runner refuses
 `mint_unavailable`; the spawn's `machine` places a child (section 2).
 
-Configuration edits do not rewrite epochs on restart or reload. New sessions
-and explicit profile switches take new settings. Explicit rebind may carry
-committed session-owned named JSON state with unchanged-binding replay
-validation. Startup/open settle existing carry intents under their saved
-identity without root fallback; a terminal launch does not create one.
-Nonterminal persisted children refuse carry even without a root face. The
-post-reload comparison uses effective settings and all template fields,
-including default changes and clamped bounds. The comparison excludes only
-the stored digest; exact reopen continues when it is the only change. Compare with
-the epoch the previous build actually kept. Unreadable configuration/tree
-skips apply with notice, and a cross-state import is not carried twice. After
-canonical carry creation, an incomplete publication keeps and selects the
-successor with a repair notice; it never authorizes a second carry.
-
-An append keeps genesis and prunes unreferenced successor epochs, then moves
-the root alone without lifting an admission stop. It refuses a root spawn
-mid-reservation, an invalid digest or more referenced epochs than
-`MAX_REFERENCED_EPOCHS` in `plakd-core` allows. A child spawn does not block
-it. Finished and closed rows still pin their epoch until removed; the bound's
-remedy is a new session, not closing them. A quiescent roster apply replaces
-a root-only current epoch; otherwise append. Switch preserves live
-descendants and commits the workflow with exact pending epoch bytes before
-runtime publication. The new root compiles against a detached copy with that
-epoch appended. Its feed fact publishes the product successor, root head and
-append and removes the pending record in one custody-fenced transaction
-(section 14.3). A tuple-only Switch moves the root binding as a line-head
-view, even with live descendants. A quiescent model rebind that appends on
-the same tree keeps its working set, cards, bounds and root template, and
-changes only the root's account, model and
-effort. It never rereads the home roster.
-
-Profile Fork opens a separate tree seeded by the requested profile,
-leaves the source's checkpoint, epoch and children untouched, and refuses
-live descendants. Only explicit Set as default changes the home default.
-Before a plain fork or fork-then-compact dispatches the runtime fork, save
-the seed through the tree store. Key it by the fork's session id and name its
-root agent the same. Use the source's current epoch bytes as genesis and
-record the exact source node, line, branch and epoch. No other nodes, mail,
-candidates, operations, workspaces or epochs travel. Compile on the detached
-seed; attach then takes custody. Job inheritance follows chapter 01 section
-5.6. Refuse a live descendant or spawn mid-mint; a treeless source leaves
-genesis to attach. If the runtime build fails, the fork is interrupted
-before dispatch, or the runtime refuses it outright, remove the seed by
-revision CAS. Seed save and deletion each take custody. On open, withdraw an
-unsettled fork request (chapter 02 section 2.6), then remove only an
-unpublished root-only fork seed or its custody-only
-reservation, never a seed with a product record. Follow a predecessor's tree
-only while the product record still refers to its node; a record that owns a
-new root resolves its own tree.
+A hosted fork seeds a separate root-only tree from the source line's exact
+head and history commitment. It keeps the source's frozen profile, account,
+settings revision, runner and workspace. Children, mail and candidates stay
+with the source. A different profile requires a new session. Compaction is
+a separate operation. A library rebind does not select a new hosted profile.
 
 Product binding admits each card's account and model at the product
 boundary. The tree classifies an account by kind and keeps the full named
@@ -263,14 +212,10 @@ Clear, fork, rebind and reopen retain that selection across tuple changes. A
 route that cannot serve it refuses rebind before durable work, naming the
 tool and fresh-session remedy. Live template edits affect new sessions only.
 
-Exact reopen uses the runtime's frozen outer and nested presentations, not
-current definitions or a parent's data. Fork keeps that presentation while
-rereading instructions; compaction keeps it too. New children and explicit
-Switch/rebind compile current definitions while inheriting applicable skills
-and pending epoch. Executors are current, independently identity-checked
-code; old schema inputs are not upgraded in place. Suggest operator
-recovery or explicit rebind without changing the held turn or operation
-guards.
+Exact reopen and compaction keep the runtime's frozen outer and nested
+presentations. A fork builds its new root from the pinned profile. New
+children use their frozen cards. Executors are current, independently
+identity-checked code; old schema inputs are not upgraded in place.
 
 ### 3.1 The spawn graph is the capability grant
 
@@ -1186,4 +1131,3 @@ independent build state, not an isolation guarantee.
 JJ copies mint, seal, adopt and reclaim, with these limits: refresh is
 skipped (section 6.7) and cross-runner transfer is Git only (section 16). A
 checkout with both `.git` and `.jj` is treated as JJ.
-

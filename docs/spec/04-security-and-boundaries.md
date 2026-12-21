@@ -394,10 +394,10 @@ principal may read the names of directories inside a paired runner's
 consent roots (chapter 02 §4.5). That read reaches no file content, no
 path outside the roots and nothing through a link, and grants no
 workspace: creation still validates the chosen path on the runner. The web static build is an operator-supplied artifact deployed
-with the Worker, never checked into the repository. A preview deployment
-may name one Access service token as a browser principal for a scripted
-client and may stage a runner pin without pairing proof through the admin
-route; production configuration refuses both.
+with the Worker, never checked into the repository. Any deployment may name
+one Access service token for a scripted browser client. Its service principal
+must also appear in the home's allowlist. Only preview deployments may enable
+`HOME_TEST_HOOKS` to stage a runner pin without pairing proof via admin ingress.
 
 **Admin ingress.** The admin route is home-owner authority, equivalent to
 editing the home's settings document, including its principals, and its
