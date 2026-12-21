@@ -55,11 +55,45 @@ impl EventPipeline {
             && let Some(turn) = context.turn_id
         {
             let mut state = lock(&self.hub.inner.state);
-            if terminal && state.view.retire_unpublished_turn(turn) {
+            let mut discontinuity = None;
+            if !state.closed && terminal && state.view.retire_unpublished_turn(turn) {
                 state.turn_parents.remove(&turn);
                 state.attempt_parents.retain(|(owner, _), _| *owner != turn);
                 state.call_parents.retain(|(owner, _, _), _| *owner != turn);
                 state.turn_evicted_through.remove(&turn);
+                // Retiring a turn without an event breaks contiguous replay;
+                // advance the sequence and clear retention so existing tails
+                // and resumed cursors reattach to a fresh snapshot.
+                while let Some(evicted) = state.retained.pop_front() {
+                    if let Some(turn_id) = evicted.turn_id
+                        && (state
+                            .view
+                            .attach
+                            .turns
+                            .binary_search_by_key(
+                                &turn_id,
+                                crate::event::projection::TurnView::turn_id,
+                            )
+                            .is_ok()
+                            || state.turn_subscribers.contains_key(&turn_id))
+                    {
+                        state
+                            .turn_evicted_through
+                            .entry(turn_id)
+                            .and_modify(|sequence| {
+                                *sequence = (*sequence).max(evicted.branch_sequence.0);
+                            })
+                            .or_insert(evicted.branch_sequence.0);
+                    }
+                }
+                state.retained_bytes = 0;
+                if let Some(next) = state.branch_sequence.checked_add(1) {
+                    state.branch_sequence = next;
+                    discontinuity = Some(next);
+                } else {
+                    state.closed = true;
+                    discontinuity = Some(state.branch_sequence);
+                }
             }
             let failure = state
                 .turn_subscribers
@@ -69,6 +103,9 @@ impl EventPipeline {
             drop(publication);
             if let Some(failure) = failure {
                 failure.send_replace(Some(error));
+            }
+            if let Some(sequence) = discontinuity {
+                self.hub.inner.changed.send_replace(sequence);
             }
         }
     }

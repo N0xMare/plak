@@ -28,12 +28,12 @@ fn attach_starts_at_the_current_epoch() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn failed_terminal_observation_frees_the_only_running_slot() -> TestResult {
+#[tokio::test]
+async fn failed_terminal_observation_frees_the_only_running_slot() -> TestResult {
     let fixture = fixture(1, 64 * 1024)?;
     publish_started(&fixture)?;
     let pipeline = EventPipeline::new(fixture.hub.clone());
-    let before = fixture.hub.attach(ViewRequest::metadata())?.snapshot;
+    let (before, mut stale_tail) = fixture.hub.attach(ViewRequest::metadata())?.into_parts();
     // An attempt-scoped terminal is rejected without exhausting the ID source.
     pipeline.observe(
         EventContext::attempt(fixture.turn_id, fixture.attempt_id),
@@ -41,9 +41,24 @@ fn failed_terminal_observation_frees_the_only_running_slot() -> TestResult {
             usage: TurnUsage::default(),
         },
     );
-    let after = fixture.hub.attach(ViewRequest::metadata())?.snapshot;
-    assert_eq!(after.cursor(), before.cursor());
+    let (after, mut fresh_tail) = fixture.hub.attach(ViewRequest::metadata())?.into_parts();
+    assert!(after.cursor().sequence() > before.cursor().sequence());
     assert_eq!(after.turns(), []);
+    assert_eq!(
+        stale_tail.recv().await,
+        Err(SubscriptionEnd::SubscriberLagged {
+            last_delivered: before.cursor(),
+            next_available: EventSequence(after.cursor().sequence().get() + 1),
+        })
+    );
+    let ResumeOutcome::RangeUnavailable(resumed) = fixture
+        .hub
+        .resume(before.cursor(), ViewRequest::metadata())?
+    else {
+        panic!("resuming across an unpublished terminal must require a fresh snapshot");
+    };
+    assert_eq!(resumed.snapshot().turns(), []);
+    assert_eq!(resumed.snapshot().cursor(), after.cursor());
     {
         let state = lock(&fixture.hub.inner.state);
         assert!(state.turn_parents.is_empty());
@@ -52,6 +67,15 @@ fn failed_terminal_observation_frees_the_only_running_slot() -> TestResult {
     }
     let next = TurnId::try_from(Uuid::from_u128(7))?;
     pipeline.publish(EventContext::turn(next), AgentEventKind::TurnStarted)?;
+    let started = fresh_tail.recv().await?;
+    let mut reducer = AgentViewReducer::from_snapshot(after);
+    reducer.apply(&started)?;
+    assert_eq!(reducer.snapshot().turns().len(), 1);
+    assert_eq!(reducer.snapshot().turns()[0].turn_id(), next);
+    assert_eq!(
+        reducer.snapshot().turns()[0].state(),
+        TurnViewState::Running
+    );
     Ok(())
 }
 
