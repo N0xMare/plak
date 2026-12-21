@@ -102,13 +102,12 @@ pub(super) struct FeedChanges {
 }
 
 impl FeedChanges {
-    /// Resolves once a mutation was acknowledged after the last resolution.
-    pub(super) async fn changed(&mut self) {
+    /// Leaves the signal pending until the corresponding tail read succeeds.
+    pub(super) async fn pending(&self) -> u64 {
         poll_fn(|context| {
             let mut state = self.channel.lock();
             if state.generation != self.seen {
-                self.seen = state.generation;
-                return Poll::Ready(());
+                return Poll::Ready(state.generation);
             }
             if !state
                 .wakers
@@ -119,7 +118,11 @@ impl FeedChanges {
             }
             Poll::Pending
         })
-        .await;
+        .await
+    }
+
+    pub(super) fn acknowledge(&mut self, generation: u64) {
+        self.seen = generation;
     }
 }
 

@@ -246,7 +246,8 @@ impl FeedSubscription {
 
     /// Resolves with the newest tail once the store acknowledged a mutation
     /// that moved it past [`Self::seen`]. Changes coalesce: several commits
-    /// may resolve one call.
+    /// may resolve one call. Cancelling a tail read or receiving a read
+    /// error leaves the notification pending for the next call.
     ///
     /// # Errors
     ///
@@ -254,13 +255,14 @@ impl FeedSubscription {
     /// failure.
     pub async fn changed(&mut self) -> Result<FeedSeq, AgentSessionsError> {
         loop {
-            self.changes.changed().await;
+            let generation = self.changes.pending().await;
             let tail = self
                 .store
                 .feed_tail(self.session_id)
                 .await
                 .map_err(|error| store_error(error).for_session(self.session_id))?
                 .tail();
+            self.changes.acknowledge(generation);
             if tail > self.seen {
                 self.seen = tail;
                 return Ok(tail);

@@ -219,6 +219,11 @@ impl SqliteRowStore {
         self.generation
     }
 
+    #[cfg(test)]
+    pub(in crate::sessions) async fn block_reads(&self) -> impl Drop + '_ {
+        self.database.lock().await
+    }
+
     fn with<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError> + Send + 'static,

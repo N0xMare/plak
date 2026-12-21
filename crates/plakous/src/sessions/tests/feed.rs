@@ -89,7 +89,11 @@ async fn completed_with(
 async fn subscribe_feed_wakes_after_each_acknowledged_mutation() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
+    let store = Arc::new(SqliteRowStore::in_memory(MemoryStoreLimits::default())?);
+    let sessions = AgentSessions::new(SessionBackend::from_store(
+        store.clone(),
+        RuntimeDurability::Disabled,
+    ))?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:feed-subscribe")?,
@@ -114,6 +118,13 @@ async fn subscribe_feed_wakes_after_each_acknowledged_mutation() -> TestResult {
     assert!(changed <= terminal);
 
     let released = session.release().await?;
+    // Cancel after the release woke the subscription but before the tail
+    // read can finish. No further mutation will wake the retry.
+    {
+        let _blocked = store.block_reads().await;
+        let mut changed = std::pin::pin!(subscription.changed());
+        assert!(futures::poll!(&mut changed).is_pending());
+    }
     let changed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let tail = subscription.changed().await?;
