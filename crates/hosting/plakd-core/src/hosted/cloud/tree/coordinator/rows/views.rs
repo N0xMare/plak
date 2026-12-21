@@ -22,6 +22,74 @@ pub(in super::super) fn view_state(
     .transpose()
 }
 
+pub(in super::super) fn call_preview(
+    tx: &impl Sql,
+    id: &str,
+    call: &str,
+) -> Result<Option<TranscriptRow>> {
+    let row = tx.optional(
+        "SELECT row FROM transcript_rows WHERE session_id=?1 AND call_id=?2",
+        &[Text(id), Text(call)],
+        |row| Ok(row.clone()),
+    )?;
+    if let Some(row) = row {
+        return Ok(Some(decode(&cells::text(tx, &row, 0)?)?));
+    }
+    // A fork's bounded imports predate its own feed. They have no call index
+    // and disappear once the retained floor advances past anchor zero.
+    let imports = cells::scan(
+        tx,
+        "SELECT row FROM operator_notices WHERE session_id=?1 AND anchor=0 ORDER BY ordinal",
+        &[Text(id)],
+    )?;
+    if !imports.is_empty() && !view_state(tx, id)?.is_some_and(|(_, state)| state.truncated) {
+        for row in imports {
+            let preview: TranscriptRow = decode(&cells::text(tx, &row, 0)?)?;
+            if preview.call_id() == Some(call) {
+                return Ok(Some(preview));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(in super::super) fn transcript_row(
+    tx: &impl Sql,
+    id: &str,
+    key: RowKey,
+    root: bool,
+    truncated: bool,
+) -> Result<Option<TranscriptRow>> {
+    let Ok(anchor) = i64::try_from(key.anchor) else {
+        return Ok(None);
+    };
+    let params = &[
+        Text(id),
+        Bind::I64(anchor),
+        Bind::I64(key.lane.number().into()),
+        Bind::I64(key.ordinal.into()),
+    ];
+    // Product notices overlay imported rows, except below the retained floor.
+    if root && key.lane == Lane::Product {
+        let notice = tx.optional(
+            "SELECT row FROM operator_notices WHERE session_id=?1 AND anchor=?2 AND ordinal=?3",
+            &[params[0], params[1], params[3]],
+            |row| Ok(row.clone()),
+        )?;
+        if let Some(notice) = notice {
+            let below_floor = truncated && tx.optional(
+                "SELECT 'below' WHERE (?2,?3,?4) < (SELECT anchor,lane,ordinal FROM transcript_rows WHERE session_id=?1 AND (anchor,lane,ordinal) > (0,0,0) ORDER BY anchor,lane,ordinal LIMIT 1)",
+                params, |_| Ok(()))?.is_some();
+            if !below_floor {
+                return Ok(Some(decode(&cells::text(tx, &notice, 0)?)?));
+            }
+        }
+    }
+    let row = tx.optional("SELECT row FROM transcript_rows WHERE session_id=?1 AND anchor=?2 AND lane=?3 AND ordinal=?4", params, |row| Ok(row.clone()))?;
+    row.map(|row| decode(&cells::text(tx, &row, 0)?))
+        .transpose()
+}
+
 pub(in super::super) fn transcript(
     tx: &impl Sql,
     id: &str,

@@ -3791,7 +3791,10 @@ fn fork_carries_projected_transcript_into_wire_attach() {
         tree_id: ID.to_owned(),
         session_id: ID.to_owned(),
         settings_revision: source.settings_revision,
-        profile: source.profile.clone(),
+        profile: TreeProfile {
+            composition: plakd_wire_types::CompositionSelection::CodeModePy,
+            ..source.profile.clone()
+        },
         runner: source.runner.clone(),
         seed: Some(HistorySeed {
             source_line: line_for_node("other-tree", "other-tree").unwrap(),
@@ -3808,6 +3811,14 @@ fn fork_carries_projected_transcript_into_wire_attach() {
         3,
     );
 
+    let delivery = fork.alarm(3).unwrap().pop().unwrap();
+    assert!(matches!(
+        decode::<LineControl>(&delivery.envelope.body).unwrap(),
+        LineControl::Create {
+            composition: Some(plakd_wire_types::CompositionSelection::CodeModePy),
+            ..
+        }
+    ));
     // Immediately on attach (even before the forked Line finishes seeding),
     // wire_attach renders the carried transcript rows in order.
     let read: AttachmentRead = serde_json::from_value(json!({
@@ -3823,6 +3834,36 @@ fn fork_carries_projected_transcript_into_wire_attach() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["row"]["text"], "hello fork");
     assert_eq!(items[1]["row"]["text"], "DIAG_FORK_OK");
+
+    // Neither a held cursor nor a point read may decode the unrelated row.
+    fork.store
+        .read_with(|tx| {
+            tx.run(
+                r#"UPDATE operator_notices SET row='{"kind":"unknown"}' WHERE ordinal=1"#,
+                &[],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(fork.wire_attach(ID, &read).is_err());
+    let held = serde_json::from_value(json!({
+        "attachment": 1, "generation": "2", "seq": 1, "cursor": view["cursor"],
+    }))
+    .unwrap();
+    let unchanged = encode(fork.wire_attach(ID, &held).unwrap()).unwrap();
+    assert_eq!(unchanged["frames"], json!([]));
+    let point = serde_json::from_value(json!({
+        "attachment": 1, "generation": "2", "seq": 1, "id": "2",
+        "history": {"kind":"row", "row":items[0]["key"], "offset":6},
+    }))
+    .unwrap();
+    let answer = encode(fork.wire_attach(ID, &point).unwrap()).unwrap();
+    assert!(
+        answer["frames"][0]
+            .as_str()
+            .unwrap()
+            .contains("\"text\":\"fork\"")
+    );
 }
 
 #[test]

@@ -304,7 +304,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .store
                 .inspect(|_, tree| Ok(tree.and_then(|tree| tree.vcs_stage(id))))?
             else {
-                return self.store.update_with(|tx, _| self.disarm(tx, id));
+                return self.store.read_with(|tx| self.disarm(tx, id));
             };
             let Some(route) = host.route(&intent.runner) else {
                 return self.unreachable(id, host);
@@ -321,7 +321,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         }
         let now = host.now_ms();
-        self.store.update_with(|tx, _| self.arm(tx, id, now))
+        self.store.read_with(|tx| self.arm(tx, id, now))
     }
 
     /// A runner that could not be reached: the stage waits, backing off.
@@ -510,7 +510,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             RunnerFrame::InProgress { .. } => {
                 let now = host.now_ms();
                 self.store
-                    .update_with(|tx, _| self.arm(tx, id, now.saturating_add(IN_PROGRESS_MS)))?;
+                    .read_with(|tx| self.arm(tx, id, now.saturating_add(IN_PROGRESS_MS)))?;
                 Ok(false)
             }
             // The same instance proves the key never ran, and tombstoned it.

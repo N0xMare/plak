@@ -270,7 +270,12 @@ fn delete_missing<R: Row>(
 ) -> Result<(), TreeStoreError> {
     let mut sql = None;
     if let Some(old) = old {
-        for key in old.keys().filter(|key| !rows.contains_key(*key)) {
+        let mut incoming = rows.keys().peekable();
+        for key in old.keys() {
+            while incoming.next_if(|candidate| *candidate < key).is_some() {}
+            if incoming.next_if(|candidate| *candidate == key).is_some() {
+                continue;
+            }
             delete_row::<R>(
                 tx,
                 sql.get_or_insert_with(|| R::TABLE.delete_sql()),
@@ -289,10 +294,15 @@ fn write_changed<R: Row>(
     rows: &BTreeMap<R::Key, R>,
 ) -> Result<(), TreeStoreError> {
     let mut statement = None;
+    let mut previous = old.into_iter().flatten().peekable();
     for (key, row) in rows {
-        if old
-            .and_then(|map| map.get(key))
-            .is_some_and(|prior| prior.same_row(row))
+        while previous
+            .next_if(|(candidate, _)| *candidate < key)
+            .is_some()
+        {}
+        if previous
+            .next_if(|(candidate, _)| *candidate == key)
+            .is_some_and(|(_, prior)| prior.same_row(row))
         {
             continue;
         }

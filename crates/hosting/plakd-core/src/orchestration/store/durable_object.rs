@@ -162,11 +162,26 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         &self,
         update: impl FnOnce(&D::Tx<'_>, &mut Option<ProductAgentTree>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
+        self.coordinate_if_applied(|tx, baseline, draft| {
+            *draft = baseline.cloned().map(PersistedTree::into_rows);
+            update(tx, draft)
+        })
+    }
+
+    /// Protocol duplicates and fences can finish without taking a mutable copy.
+    pub(crate) fn coordinate_if_applied<T>(
+        &self,
+        update: impl FnOnce(
+            &D::Tx<'_>,
+            Option<&PersistedTree>,
+            &mut Option<ProductAgentTree>,
+        ) -> Result<T, TreeStoreError>,
+    ) -> Result<T, TreeStoreError> {
         let tree_id = &self.tree_id;
         self.transaction(tree_id, |tx, cached| {
             Self::refresh(tx, tree_id, cached)?;
-            let mut tree = cached.clone().map(PersistedTree::into_rows);
-            let result = update(tx, &mut tree)?;
+            let mut tree = None;
+            let result = update(tx, cached.as_ref(), &mut tree)?;
             if let Some(tree) = tree
                 && cached
                     .as_ref()

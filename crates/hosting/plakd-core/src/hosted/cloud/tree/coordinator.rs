@@ -135,9 +135,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         let mut replies = Vec::with_capacity(batch.len());
         for envelope in batch {
-            let delivery = self.store.coordinate(|tx, tree| {
+            let delivery = self.store.coordinate_if_applied(|tx, baseline, tree| {
                 let protocol = self.object.bind(tx)?;
-                let revision = tree.as_ref().map(|tree| tree.revision);
+                let revision = baseline.map(|tree| tree.rows().revision);
                 let delivery = protocol.receive(
                     envelope,
                     ack,
@@ -146,7 +146,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             .tree_revision
                             .is_none_or(|value| Some(value) == revision))
                     },
-                    |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
+                    |_, frame, _| {
+                        *tree = baseline.map(|old| old.rows().clone());
+                        self.apply(tx, tree, frame, now).map_err(operation)
+                    },
                 )?;
                 // What the frame committed may owe the runner a seal or a
                 // reclamation; it is recorded in the same transaction.
@@ -435,10 +438,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Reconcile the exact outbox head and its product effect receipt in
     /// one publication. A fenced command is never queued again.
     pub fn acknowledge(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
-        self.store.update_with(|tx, tree| {
+        self.store.coordinate_if_applied(|tx, baseline, draft| {
+            let baseline = baseline
+                .ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?;
             let protocol = self.object.bind(tx)?;
             // The protocol supplies the exact committed head only after matching the receipt.
             Ok(protocol.acknowledge(receipt, now, |_, frame, receipt| {
+                let tree = draft.get_or_insert_with(|| baseline.rows().clone());
                 if frame.body.get("op").is_some() {
                     return self
                         .reconcile_control(tx, tree, frame, receipt, now)
@@ -593,7 +599,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         node: &str,
         read: &crate::hosted::cloud::home::wire::AttachmentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
-        use crate::hosted::cloud::home::wire::Viewport;
+        use crate::hosted::cloud::home::wire::{HistoryRead, Viewport};
         use plakd_wire_types::views::transcript::TranscriptScope;
         self.store.inspect(|tx, tree| {
             let Some(tree) = tree else {
@@ -602,7 +608,38 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Ok(record) = tree.node(node) else {
                 return Ok(None);
             };
-            let SessionViews { state, rows, .. } = Self::attachment(tx, tree, node)?;
+            // Home owns the private request fields. Inspect the internal message
+            // before loading a baseline; rendering still owns cursor validation.
+            let request = encode(read)?;
+            let history = decode::<Option<HistoryRead>>(&request["history"])?;
+            let cursor = tree.revision.to_string();
+            let baseline = history.is_none()
+                && (!request["id"].is_null()
+                    || !request["seed"].is_null()
+                    || request["cursor"].as_str() != Some(cursor.as_str()));
+            let SessionViews { state, rows, .. } =
+                if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
+                    Self::attachment(tx, tree, node)?
+                } else {
+                    let mut views = SessionViews::empty();
+                    if let Some(id) = Self::conversation(tx, tree, node)? {
+                        if let Some((_, state)) = rows::view_state(tx, &id)? {
+                            views.state = state;
+                        }
+                        if let Some(HistoryRead::Row { row, .. }) = history
+                            && let Some(body) = rows::transcript_row(
+                                tx,
+                                &id,
+                                row,
+                                node == tree.root_agent_id,
+                                views.state.truncated,
+                            )?
+                        {
+                            views.rows.insert(row, body);
+                        }
+                    }
+                    views
+                };
             Viewport {
                 scope: if node == tree.root_agent_id {
                     TranscriptScope::Root
@@ -619,7 +656,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .effective_presentation
                     .as_deref()
                     .and_then(|presentation| binding(record, presentation)),
-                usage: Some(Self::session_usage(tx, tree, node)?),
+                usage: baseline
+                    .then(|| Self::session_usage(tx, tree, node))
+                    .transpose()?,
             }
             .render(read)
             .map(Some)
@@ -690,10 +729,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(Some(CallTarget::no_session_yet()));
             };
             let preview = if agent.is_none() {
-                Self::attachment(tx, tree, node)?
-                    .rows
-                    .into_values()
-                    .find_map(|row| match row {
+                Self::conversation(tx, tree, node)?
+                    .map(|id| rows::call_preview(tx, &id, call_id))
+                    .transpose()?
+                    .flatten()
+                    .and_then(|row| match row {
                         TranscriptRow::Tool(tool) if tool.call_id == call_id => {
                             Some(Box::new(tool))
                         }
