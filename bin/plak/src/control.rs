@@ -130,7 +130,7 @@ async fn session_op(
     connection
         .call(op(row.session.clone()))
         .await
-        .map_err(|error| Failure::from_error(what, &error))?;
+        .map_err(|error| Failure::after_send(what, &error))?;
     Ok(row.session)
 }
 
@@ -145,7 +145,7 @@ async fn session_intent(
     connection
         .control(&view, intent)
         .await
-        .map_err(|error| Failure::from_error(what, &error))?;
+        .map_err(|error| Failure::after_send(what, &error))?;
     Ok(row.session)
 }
 
@@ -237,7 +237,7 @@ pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<
     connection
         .control(&view, SessionIntent::Interrupt)
         .await
-        .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
+        .map_err(|error| Failure::after_send("interrupt the turn", &error))?;
     until_idle(&mut connection, &mut view, &row.session, "interrupt").await?;
     Ok(done(out, "interrupted", "interrupted", &row.session))
 }
@@ -258,7 +258,7 @@ pub async fn until_idle(
     let finished = connection
         .wait(view, None, Some(deadline), &mut |_| {})
         .await
-        .map_err(|error| Failure::from_error("wait for the turn to end", &error))?;
+        .map_err(|error| Failure::after_send("wait for the turn to end", &error))?;
     if finished.outcome == Outcome::Deadline {
         return Err(Failure::new(
             Exit::Timeout,
@@ -291,7 +291,7 @@ pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
     let node = connection
         .fork(&view)
         .await
-        .map_err(|error| Failure::from_error("fork the session", &error))?;
+        .map_err(|error| Failure::after_send("fork the session", &error))?;
     // The fork answers its node; the directory names its session.
     let fork = connection
         .sessions(true)
@@ -455,7 +455,7 @@ pub async fn queue(out: &Out, host: Option<&str>, args: QueueArgs) -> Result<Exi
     let applied = connection
         .edit_queue(&mut view, intent, &id)
         .await
-        .map_err(|error| Failure::from_error("edit the queue", &error))?;
+        .map_err(|error| Failure::after_send("edit the queue", &error))?;
     if !applied {
         return Err(Failure {
             refusal: Some("queue_edit_refused".to_owned()),
@@ -723,7 +723,7 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
     connection
         .control(&view, intent)
         .await
-        .map_err(|error| Failure::from_error(&format!("control agent {target}"), &error))?;
+        .map_err(|error| Failure::after_send(&format!("control agent {target}"), &error))?;
     if out.json {
         out.object(&json!({"type": "agent_control", "session": row.session, "agent": target, "control": verb}));
     } else {

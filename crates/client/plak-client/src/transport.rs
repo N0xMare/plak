@@ -182,7 +182,7 @@ async fn send(
         let response = sender
             .send_request(request)
             .await
-            .map_err(|error| failed(error.into()))?;
+            .map_err(|error| Error::Closed(error.to_string()))?;
         let status = response.status().as_u16();
         let etag = response
             .headers()
@@ -193,18 +193,61 @@ async fn send(
             .into_body()
             .collect()
             .await
-            .map_err(|error| failed(error.into()))?
+            .map_err(|error| Error::Closed(error.to_string()))?
             .to_bytes()
             .to_vec();
         Ok(Reply { status, etag, body })
     };
     let reply = tokio::time::timeout(Duration::from_secs(60), exchange)
         .await
-        .map_err(|_| failed(timed_out("the request").into()))??;
+        .map_err(|_| Error::Timeout("the HTTP response"))??;
     if matches!(reply.status, 401 | 403) {
         return Err(Error::Auth {
             status: reply.status,
         });
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[tokio::test]
+    async fn lost_http_answer_is_not_a_dial_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = Host::new(
+            "test".into(),
+            serde_json::from_value(serde_json::json!({
+                "url": format!("http://{}", listener.local_addr().unwrap())
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let body = serde_json::json!({});
+        let write = || crate::routes::post(&host, "/api/gateway/status", &body);
+        for response in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{",
+            "HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\n{}",
+        ] {
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n{}") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let ((), result) = tokio::join!(serve, write());
+            if response.starts_with("HTTP/1.1 503") {
+                assert!(matches!(result, Err(Error::Http { status: 503, .. })));
+            } else {
+                assert!(matches!(result, Err(Error::Closed(_))));
+            }
+        }
+        drop(listener);
+        assert!(matches!(write().await, Err(Error::Connect { .. })));
+    }
 }

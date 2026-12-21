@@ -204,7 +204,7 @@ pub async fn rm(out: &Out, host: Option<&str>, args: RmArgs) -> Result<Exit, Fai
     )
     .await
     .map_err(|error| {
-        let failure = Failure::from_error("delete the session", &error);
+        let failure = Failure::after_send("delete the session", &error);
         match &error {
             Error::Refused(refusal) if refusal.busy() => failure.hint(format!(
                 "plak interrupt {0}, or plak rm {0} --wait",

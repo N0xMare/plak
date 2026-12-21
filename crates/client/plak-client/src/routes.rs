@@ -42,7 +42,8 @@ pub async fn get(host: &Host, path: &str) -> Result<Value> {
 pub async fn post(host: &Host, path: &str, body: &Value) -> Result<Value> {
     let reply =
         transport::http(host, "POST", path, &[], Some(body.to_string().into_bytes())).await?;
-    json(path, &reply, &[200, 503])
+    // A gateway refresh can take effect before the gateway becomes unreachable.
+    json(path, &reply, &[200])
 }
 
 /// The settings document and its revision: `{"revision", "document"}`.

@@ -27,8 +27,8 @@ pub const BINARY_ID: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
     about = "Drive sessions on a Plak host.",
     after_help = "Example: plak run \"run the tests and summarize failures\"\n\
                   Exit codes: 0 completed, 1 turn error, 2 bad arguments, 3 refused,\n\
-                  4 interrupted, 5 timed out, 6 could not connect (nothing was sent),\n\
-                  7 outcome unknown (the prompt may have been delivered; do not resend)."
+                  4 interrupted, 5 timed out, 6 connection or authentication failed,\n\
+                  7 outcome unknown (the host may have applied the request; check before retrying)."
 )]
 struct Cli {
     /// The configured host to use.
@@ -196,7 +196,7 @@ pub enum Exit {
     Interrupted = 4,
     Timeout = 5,
     Connect = 6,
-    /// The prompt may have been delivered: read the transcript, never resend.
+    /// The host may have applied the write.
     Unknown = 7,
 }
 
@@ -228,6 +228,38 @@ impl Failure {
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
+    }
+
+    fn with_create_id(mut self, id: uuid::Uuid) -> Self {
+        if self.exit == Exit::Unknown {
+            let _ = write!(self.message, "; create request ID: --request-id {id}");
+        }
+        self
+    }
+
+    /// A write can take effect before its answer arrives. Dial errors and
+    /// explicit refusals still have a known outcome.
+    pub fn after_send(what: &str, error: &Error) -> Self {
+        let mut failure = Self::from_error(what, error);
+        if matches!(
+            error,
+            Error::Socket(_)
+                | Error::Closed(_)
+                | Error::Timeout(_)
+                | Error::Decode(_)
+                | Error::Protocol(_)
+                | Error::Http {
+                    status: 500..=599,
+                    ..
+                }
+        ) {
+            failure.exit = Exit::Unknown;
+            failure.hint = None;
+            failure
+                .message
+                .push_str("; outcome unknown, check before retrying");
+        }
+        failure
     }
 
     /// A client error while doing `what`.
@@ -501,6 +533,44 @@ mod tests {
     use std::time::Duration;
 
     use super::duration;
+
+    #[test]
+    fn lost_creation_answer_reports_the_id_for_recovery() {
+        let id = uuid::Uuid::new_v4();
+        let failure =
+            super::Failure::after_send("create the session", &super::Error::Closed("lost".into()))
+                .with_create_id(id);
+        assert_eq!(failure.exit, super::Exit::Unknown);
+        assert!(failure.message.contains(&format!("--request-id {id}")));
+    }
+
+    #[test]
+    fn only_an_unanswered_write_has_an_unknown_outcome() {
+        use super::{Error, Exit, Failure};
+        let http = |status| Error::Http {
+            status,
+            path: "/admin/import".into(),
+            body: String::new(),
+        };
+        for error in [
+            Error::Closed("lost".into()),
+            Error::Timeout("answer"),
+            Error::Decode("bad body".into()),
+            http(503),
+        ] {
+            assert_eq!(Failure::after_send("import", &error).exit, Exit::Unknown);
+            assert_ne!(Failure::from_error("read", &error).exit, Exit::Unknown);
+        }
+        let dial = Error::Connect {
+            url: "host".into(),
+            source: "unreachable".into(),
+        };
+        assert_eq!(Failure::after_send("import", &dial).exit, Exit::Connect);
+        assert_eq!(
+            Failure::after_send("import", &http(409)).exit,
+            Exit::Refused
+        );
+    }
 
     #[test]
     fn blank_session_is_a_usage_error() {

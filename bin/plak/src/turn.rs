@@ -46,7 +46,7 @@ pub struct NewArgs {
     pub title: Option<String>,
     /// Creation is idempotent on this UUID.
     #[arg(long, value_name = "UUID")]
-    pub request_id: Option<String>,
+    pub request_id: Option<uuid::Uuid>,
 }
 
 #[derive(Args)]
@@ -235,12 +235,7 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
             })
         })
         .collect::<Result<_, _>>()?;
-    let request_id = match &args.request_id {
-        Some(id) => uuid::Uuid::parse_str(id)
-            .map(|id| id.to_string())
-            .map_err(|_| Failure::usage(format!("{id} is not a UUID")))?,
-        None => uuid::Uuid::new_v4().to_string(),
-    };
+    let request_id = args.request_id.unwrap_or_else(uuid::Uuid::new_v4);
     let profile = if args.template.is_some() {
         None
     } else {
@@ -255,7 +250,7 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
     })?;
     let (session, node) = connection
         .create(NewSession {
-            request_id,
+            request_id: request_id.to_string(),
             runner,
             workspace,
             profile: profile.clone(),
@@ -264,7 +259,9 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
             accounts,
         })
         .await
-        .map_err(|error| Failure::from_error("create the session", &error))?;
+        .map_err(|error| {
+            Failure::after_send("create the session", &error).with_create_id(request_id)
+        })?;
     // Creation takes no title; the session is renamed once it exists.
     if let Some(title) = &args.title {
         connection
@@ -273,9 +270,13 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
                 title: Some(title.clone()),
             })
             .await
-            .map_err(|error| Failure::from_error(&format!("title session {session}"), &error))?;
+            .map_err(|error| {
+                Failure::after_send(&format!("title session {session}"), &error)
+                    .with_create_id(request_id)
+            })?;
     }
     Ok(Created {
+        request_id,
         session,
         node,
         machine,
@@ -285,6 +286,7 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
 
 /// A session `create` made.
 pub struct Created {
+    pub request_id: uuid::Uuid,
     pub session: String,
     pub node: wire::NodeAddress,
     pub machine: String,
@@ -298,6 +300,20 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
     let images = images(&args.image)?;
     let mut connection = crate::connect(&host).await?;
     let created = create(&mut connection, &args.new).await?;
+    let request_id = created.request_id;
+    run_created(out, connection, created, args, text, images)
+        .await
+        .map_err(|failure| failure.with_create_id(request_id))
+}
+
+async fn run_created(
+    out: &Out,
+    mut connection: Connection,
+    created: Created,
+    args: RunArgs,
+    text: String,
+    images: Vec<DraftImage>,
+) -> Result<Exit, Failure> {
     let session = created.session;
     if out.json {
         out.object(&json!({"type": "session", "session": session,
@@ -348,9 +364,9 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
                 out.note(&format!("deleted {session}"));
                 return result;
             }
-            (Err(error), Ok(_)) => return Err(Failure::from_error("delete the session", &error)),
+            (Err(error), Ok(_)) => return Err(Failure::after_send("delete the session", &error)),
             (Err(error), Err(mut failure)) => {
-                let _ = write!(failure.message, "; the session was not deleted: {error}");
+                let _ = write!(failure.message, "; deletion was not confirmed: {error}");
                 return Err(failure);
             }
         }

@@ -313,7 +313,7 @@ pub async fn accounts(
         Some(AccountsCommand::Refresh { account: None }) => {
             let reply = routes::post(&host, "/api/gateway/status", &json!({})).await;
             let reply =
-                reply.map_err(|error| Failure::from_error("refresh the accounts", &error))?;
+                reply.map_err(|error| Failure::after_send("refresh the accounts", &error))?;
             let rows = reply["accounts"].as_array().cloned();
             (reply, rows)
         }
@@ -324,7 +324,7 @@ pub async fn accounts(
             let reply = routes::post(&host, &path, &json!({}))
                 .await
                 .map_err(|error| {
-                    Failure::from_error(&format!("refresh {account}"), &error).hint("plak accounts")
+                    Failure::after_send(&format!("refresh {account}"), &error).hint("plak accounts")
                 })?;
             let rows = reply.get("account").map(|row| vec![row.clone()]);
             (reply, rows)
@@ -398,7 +398,7 @@ pub async fn settings(
             let revision = routes::put_settings(&host, &revision, &settings["document"])
                 .await
                 .map_err(|error| {
-                    Failure::from_error("push the settings", &error).hint("plak settings get")
+                    Failure::after_send("push the settings", &error).hint("plak settings get")
                 })?;
             if out.json {
                 out.object(&json!({"type": "settings", "revision": revision}));

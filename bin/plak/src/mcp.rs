@@ -812,12 +812,12 @@ async fn stop(
                 session: row.session.clone(),
             })
             .await
-            .map_err(|error| Failure::from_error("stop the session", &error))?;
+            .map_err(|error| Failure::after_send("stop the session", &error))?;
     } else {
         connection
             .control(&view, SessionIntent::Interrupt)
             .await
-            .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
+            .map_err(|error| Failure::after_send("interrupt the turn", &error))?;
     }
     crate::control::until_idle(&mut connection, &mut view, &row.session, mode).await?;
     Ok(json!({"session": row.session, "state": state(&view)}))

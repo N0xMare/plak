@@ -123,7 +123,7 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
     let host = crate::host(host)?;
     let reply = routes::import(&host, document)
         .await
-        .map_err(|error| Failure::from_error("import the session", &error))?;
+        .map_err(|error| Failure::after_send("import the session", &error))?;
     let tree = reply["tree_id"].as_str().unwrap_or_default();
     match reply["session"].as_str() {
         Some(session) if out.json => {

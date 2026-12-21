@@ -245,7 +245,9 @@ impl Connection {
             Some(
                 tokio::time::timeout(REQUEST_WAIT, wait)
                     .await
-                    .map_err(|_| Error::Closed("the host did not answer a request".into()))??,
+                    .map_err(|_| {
+                        Error::Closed("timed out waiting for the host's answer".into())
+                    })??,
             )
         };
         let Some(HostFrame::Draft(draft)) = frame else {
