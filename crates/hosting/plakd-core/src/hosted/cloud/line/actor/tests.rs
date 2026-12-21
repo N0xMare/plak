@@ -28,6 +28,8 @@ struct FakeHost {
     /// Builds the line's agent; without one, configuring fails transiently.
     builder: Option<Box<dyn Fn() -> AgentBuilder>>,
     flush_wakes: Cell<u32>,
+    alarm_writes: Cell<u32>,
+    deleted_images: RefCell<Vec<String>>,
     now: Cell<i64>,
     configures: Cell<u32>,
     /// Deliveries left to fail.
@@ -115,7 +117,13 @@ impl LineHost for FakeHost {
         self.live.borrow_mut().extend(deltas.body.iter().cloned());
     }
 
-    fn alarm(&self, _: Option<i64>) {}
+    fn alarm(&self, _: Option<i64>) {
+        self.alarm_writes.set(self.alarm_writes.get() + 1);
+    }
+
+    fn delete_command_images(&self, command: &str) {
+        self.deleted_images.borrow_mut().push(command.to_owned());
+    }
 
     fn report(&self, _: &str) {}
 
@@ -161,6 +169,8 @@ fn actor_with(
         live: RefCell::new(Vec::new()),
         builder,
         flush_wakes: Cell::new(0),
+        alarm_writes: Cell::new(0),
+        deleted_images: RefCell::default(),
         now: Cell::new(100),
         configures: Cell::new(0),
         failing: Cell::new(0),
@@ -180,6 +190,42 @@ fn actor_with(
     };
     actor.receive(&envelope, 0).unwrap();
     actor
+}
+
+#[test]
+fn only_a_recorded_steer_rejection_consumes_the_prompt_and_images() {
+    let actor = actor(oneshot::channel().1);
+    actor
+        .transaction(|tx| super::super::queue_line_steer(tx, "steer", "keep me", 100))
+        .unwrap();
+    let pending = || {
+        actor
+            .inspect(|tx| super::super::pending_steers(tx, "turn"))
+            .unwrap()
+    };
+    actor.settle_steer("steer", CommandAckDisposition::Rejected, None);
+    assert_eq!(pending()[0].text, "keep me");
+    assert!(actor.host.deleted_images.borrow().is_empty());
+    actor.settle_steer(
+        "steer",
+        CommandAckDisposition::Rejected,
+        Some(FeedSeq::new(7)),
+    );
+    assert_eq!(pending(), Vec::new());
+    assert_eq!(*actor.host.deleted_images.borrow(), ["steer"]);
+}
+
+#[test]
+fn reads_and_equal_deadlines_do_not_republish_the_alarm() {
+    let actor = actor(oneshot::channel().1);
+    let writes = actor.host.alarm_writes.get();
+    assert!(writes > 0);
+    actor.state().unwrap();
+    actor.queue().unwrap();
+    actor.transaction(|_| Ok(())).unwrap();
+    assert_eq!(actor.host.alarm_writes.get(), writes);
+    actor.take_alarm().unwrap();
+    assert_eq!(actor.host.alarm_writes.get(), writes + 1);
 }
 
 #[test]

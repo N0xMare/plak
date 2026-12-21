@@ -306,6 +306,12 @@ const MAX_REOPENS: u32 = 3;
 /// The bound runner connection and the platform that opened it.
 type HeldLink = (Rc<Link>, Rc<dyn RunnerHost>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AlarmPublication {
+    Unknown,
+    Published(Option<i64>),
+}
+
 /// One line object's actor for one admitted generation.
 pub struct LineActor<H: LineHost> {
     host: H,
@@ -317,7 +323,7 @@ pub struct LineActor<H: LineHost> {
     again: Cell<bool>,
     /// Tasks waiting for the running drive to end.
     drive_waiters: RefCell<Vec<std::task::Waker>>,
-    published_alarm: Cell<Option<Option<i64>>>,
+    published_alarm: Cell<AlarmPublication>,
     /// A user stop found no open session or held owner: the drive opens
     /// the idle line's session, whose newer owner the stop runs as.
     open_for_stop: Cell<bool>,
@@ -443,7 +449,7 @@ impl<H: LineHost> LineActor<H> {
             again: Cell::new(false),
             drive_waiters: RefCell::new(Vec::new()),
             open_for_stop: Cell::new(false),
-            published_alarm: Cell::new(None),
+            published_alarm: Cell::new(AlarmPublication::Unknown),
             flushing: Cell::new(false),
             flush_again: Cell::new(false),
             opens: Cell::new(0),
@@ -513,7 +519,8 @@ impl<H: LineHost> LineActor<H> {
             let value = operation(&protocol)?;
             Ok::<_, Error>((value, protocol.next_alarm()?))
         })?;
-        if self.published_alarm.replace(Some(alarm)) != Some(alarm) {
+        let next = AlarmPublication::Published(alarm);
+        if self.published_alarm.replace(next) != next {
             self.host.alarm(alarm);
         }
         Ok(value)
@@ -720,7 +727,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn take_alarm(&self) -> Result<AlarmWork> {
-        self.published_alarm.set(None);
+        self.published_alarm.set(AlarmPublication::Unknown);
         let now = self.host.now_ms();
         self.transaction(|protocol| super::take_due(protocol, now))
     }
@@ -1296,6 +1303,28 @@ impl<H: LineHost> LineActor<H> {
         let _ = select(live, pin!(answered)).await;
     }
 
+    fn settle_steer(
+        &self,
+        command: &str,
+        disposition: CommandAckDisposition,
+        receipt: Option<FeedSeq>,
+    ) {
+        // A recorded rejection consumes the command id. An unrecorded one
+        // leaves both the prompt and its images available for promotion.
+        if disposition == CommandAckDisposition::Rejected && receipt.is_none() {
+            self.host
+                .report("line steer rejected without a durable receipt");
+            return;
+        }
+        if let Err(error) =
+            self.transaction(|protocol| super::mark_steer_applied(protocol, command))
+        {
+            self.host.report(&format!("line mark steer: {error}"));
+        } else {
+            self.host.delete_command_images(command);
+        }
+    }
+
     async fn serve_steers(&self, agent: &Agent, turn_id: TurnId) {
         let turn_text = turn_id.to_string();
         loop {
@@ -1329,24 +1358,10 @@ impl<H: LineHost> LineActor<H> {
                     .await;
                 self.steering.set(false);
                 match sent {
-                    Ok(submission)
-                        if submission.acknowledgement().disposition()
-                            != CommandAckDisposition::Rejected
-                            || submission.acknowledgement().feed_seq().is_some() =>
-                    {
-                        if let Err(error) = self.transaction(|protocol| {
-                            super::mark_steer_applied(protocol, &steer.command)
-                        }) {
-                            self.host.report(&format!("line mark steer: {error}"));
-                        } else {
-                            self.host.delete_command_images(&steer.command);
-                        }
-                        // The steer's commit reaches the tree through
-                        // `serve_feed`, the turn's record publisher.
+                    Ok(submission) => {
+                        let ack = submission.acknowledgement();
+                        self.settle_steer(&steer.command, ack.disposition(), ack.feed_seq());
                     }
-                    Ok(_) => self
-                        .host
-                        .report("line steer rejected without a durable receipt"),
                     Err(error) => {
                         // Leave applied=0 so a subsequent wake or settle_turn promotes it
                         // cleanly without dropping the user's message.

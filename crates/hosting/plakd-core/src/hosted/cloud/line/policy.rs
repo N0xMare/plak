@@ -240,12 +240,12 @@ mod tests {
             Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass,
         };
         use plakous::tools::{
-            FilesToolPack, PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2,
+            PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2,
             ToolRegistryBuilder,
         };
 
         let mut builder = ToolRegistryBuilder::default();
-        super::super::construct::register_coding(FilesToolPack::default(), &mut builder).unwrap();
+        super::super::construct::register_coding(&mut builder).unwrap();
         let registry = builder.freeze();
         let effective: EffectiveProviderConfigurationId = serde_json::from_value(
             serde_json::to_value(

@@ -19,11 +19,11 @@ use plakous::prompts::identity::{ProductAgreementPack, PromptWorkspace};
 use plakous::prompts::skills::{SkillsPresentation, presented_source};
 use plakous::subscriptions::SubscriptionRequestLimits;
 use plakous::tools::{
-    CodingRole, CompiledSurface, DeferredCatalog, ExecutionBackendDescriptor, FilesToolPack,
-    FrozenToolRegistry, JobConfig, PassthroughPack, ProviderModelProjectionIdentityV2,
-    RegisteredToolId, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolOwnerClass,
-    ToolPack, ToolProjectionMap, ToolRegistration, ToolRegistryBuilder, ToolRuntimeError,
-    ToolRuntimeErrorKind, WorkspacePolicy, compile_over, standard_coding_menus,
+    CodingRole, CompiledSurface, DeferredCatalog, ExecutionBackendDescriptor, FrozenToolRegistry,
+    JobConfig, PassthroughPack, ProviderModelProjectionIdentityV2, RegisteredToolId, ToolExecutor,
+    ToolExecutorBindingIdentity, ToolExecutorId, ToolOwnerClass, ToolPack, ToolProjectionMap,
+    ToolRegistration, ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind, WorkspacePolicy,
+    compile_over, standard_coding_menus,
 };
 use serde_json::Value;
 
@@ -349,29 +349,16 @@ pub fn harness_plan(
     })
 }
 
-/// The standard coding packs a line registers on its runner: the files
-/// pack and process sessions over `/bin/sh`.
-///
-/// # Errors
-/// Refuses only if the fixed shell profile cannot be built.
-pub fn coding_packs(files: FilesToolPack) -> Result<Vec<Arc<dyn ToolPack>>, ToolRuntimeError> {
-    let process = Arc::new(plakous::tools::ProcessSessionTools::posix_sh()?);
-    Ok(plakous::tools::standard_coding_packs_with_files(
-        files, process,
-    ))
-}
-
 /// Registers the coding packs' tools on a line and returns what it
 /// registered.
 ///
 /// # Errors
-/// Refuses what [`coding_packs`] or the registry refuses.
+/// Refuses an invalid pack or registry definition.
 pub fn register_coding(
-    files: FilesToolPack,
     builder: &mut ToolRegistryBuilder,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     let mut registered = Vec::new();
-    for pack in coding_packs(files)? {
+    for pack in plakous::tools::standard_coding_packs_in_memory()? {
         for registration in pack.registrations()? {
             builder.register(registration.clone())?;
             registered.push(registration);

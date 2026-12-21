@@ -394,7 +394,7 @@ fn tool_settings(
 #[test]
 fn a_read_only_line_compiles_no_file_mutation() -> TestResult {
     let mut builder = ToolRegistryBuilder::default();
-    register_coding(FilesToolPack::default(), &mut builder)?;
+    register_coding(&mut builder)?;
     let registry = builder.freeze();
     let names = |role| -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let surface = prompt_surface(
@@ -811,7 +811,7 @@ fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
         assert_eq!(contracts.len(), tools, "{agent}");
         // The registry a Code Mode line's cells nest.
         let mut builder = ToolRegistryBuilder::default();
-        register_coding(FilesToolPack::default(), &mut builder)?;
+        register_coding(&mut builder)?;
         let topology = topology_registrations(&contracts, &port)?;
         for registration in &topology {
             builder.register(registration.clone())?;

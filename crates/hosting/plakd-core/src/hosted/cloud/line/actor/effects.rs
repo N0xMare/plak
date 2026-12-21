@@ -1081,8 +1081,7 @@ impl<H: LineHost> LineActor<H> {
 /// The executor identities of the tools whose calls reach the runner, which
 /// a runner call recovery may finalize: the coding tools.
 fn runner_executors() -> Result<Vec<ToolExecutorId>> {
-    let packs = super::super::construct::coding_packs(plakous::tools::FilesToolPack::default())
-        .map_err(failure)?;
+    let packs = plakous::tools::standard_coding_packs_in_memory().map_err(failure)?;
     let mut builder = plakous::tools::ToolRegistryBuilder::default();
     plakous::tools::register_packs(&packs, &mut builder).map_err(failure)?;
     let registry = builder.freeze();

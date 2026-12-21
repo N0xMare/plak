@@ -29,9 +29,9 @@ use plakous::tools::web::{
     RetrievalKind, RetrievalOptions, RetrievalPort, WebTool, WebToolPack,
 };
 use plakous::tools::{
-    DeferredCatalog, DeferredTool, ExecutionBackendDescriptor, FilesToolPack, JobConfig,
-    LocalJobHost, ProbeError, ToolPack as _, ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe,
-    deferred_for_role, partition_by_exposure,
+    DeferredCatalog, DeferredTool, ExecutionBackendDescriptor, JobConfig, LocalJobHost, ProbeError,
+    ToolPack as _, ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe, deferred_for_role,
+    partition_by_exposure,
 };
 
 use super::actor::{ConfigureFailure, HostError, LineHost, SetupTimes};
@@ -299,9 +299,7 @@ pub async fn configure<H: SetupHost>(
     if on_runner {
         // A cell calls them too; the line's runner journal answers a call id
         // it already ran with that run's answer.
-        for registration in
-            construct::register_coding(FilesToolPack::default(), line_registry).map_err(refused)?
-        {
+        for registration in construct::register_coding(line_registry).map_err(refused)? {
             replay_safe.insert(registration.name().as_str().to_owned());
             coding.insert(registration.name().as_str().to_owned());
             nested.push(super::codemode::runner_tool(&registration).map_err(refused)?);
@@ -463,18 +461,7 @@ pub async fn configure<H: SetupHost>(
     // Each route refuses what the settings fix and defers what the gateway,
     // its custody or discovery may recover.
     let since = now();
-    let configured = match account.vertical() {
-        Vertical::OpenAi => openai(route).await,
-        Vertical::Anthropic => anthropic(route).await,
-        Vertical::XaiApi => xai(route).await,
-        Vertical::Claude => claude(route).await,
-        Vertical::Codex => codex(route).await,
-        Vertical::Grok => grok(route).await,
-        Vertical::OpenRouter => openrouter(route).await,
-        Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref())
-            .await
-            .map(|model| (model, RoutePorts::default())),
-    };
+    let configured = provider_route(route, line.openai_compat.as_ref()).await;
     setup.add("route", since, now());
     let (configured, mut route_ports) = configured?;
     let reresolution = route_ports.reresolution.take();
@@ -592,6 +579,28 @@ pub async fn configure<H: SetupHost>(
 /// Unix path, absolute when rooted; `std` calls no path absolute on wasm32.
 struct RunnerValidated;
 
+// Only the selected provider needs space in the Wasm setup future.
+#[inline(never)]
+fn provider_route<'a>(
+    route: Route<'a>,
+    compat: Option<&'a crate::hosted::line_settings::OpenAiCompatRoute>,
+) -> LocalBoxFuture<'a, Result<super::routes::Configured, ConfigureFailure>> {
+    match route.account.vertical() {
+        Vertical::OpenAi => Box::pin(openai(route)),
+        Vertical::Anthropic => Box::pin(anthropic(route)),
+        Vertical::XaiApi => Box::pin(xai(route)),
+        Vertical::Claude => Box::pin(claude(route)),
+        Vertical::Codex => Box::pin(codex(route)),
+        Vertical::Grok => Box::pin(grok(route)),
+        Vertical::OpenRouter => Box::pin(openrouter(route)),
+        Vertical::OpenAiCompat => Box::pin(async move {
+            openai_compat(route, compat)
+                .await
+                .map(|model| (model, RoutePorts::default()))
+        }),
+    }
+}
+
 #[inline(never)]
 fn registry_candidates(
     spawned_child: bool,
@@ -617,7 +626,7 @@ fn registry_candidates(
     // nothing: each call reads the account's facts, so a gateway without a
     // ready token answers that call alone and the line starts as before.
     if external_agents {
-        let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
+        let amp = AmpExternalAgent::through_gateway(gateway).map_err(refused)?;
         let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
         if let Some(mode) = line_tools.external_agent_default_mode() {
             pack = pack.with_default_agent_mode(mode);
