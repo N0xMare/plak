@@ -758,6 +758,11 @@ impl Connection {
                 }
                 Err(Error::Refused(crate::Refusal(v14::RequestRefusal::Shared(reason))))
                     if matches!(reason.as_inner(), wire::RequestRefusal::Unsupported { .. }) => {}
+                // Early v14 hosts close on unknown operations. Retry only
+                // this read, once, using the original directory operation.
+                Err(Error::Closed(reason)) if reason == "1008 bad wire frame" => {
+                    *self = Self::open(self.host(), self.binary_id()).await?;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1304,7 +1309,10 @@ mod tests {
     async fn exact_lookup_lists_only_on_unsupported_hosts() {
         use futures_util::{SinkExt as _, StreamExt as _};
         use serde_json::{Value, json};
-        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::{
+            Message,
+            protocol::{CloseFrame, frame::coding::CloseCode},
+        };
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = crate::Host::new(
@@ -1316,7 +1324,7 @@ mod tests {
         )
         .unwrap();
         let session = "bdb27178-12fc-48f7-8591-b497b758825a";
-        let server = async {
+        let accept = async || {
             let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
                 .await
                 .unwrap();
@@ -1329,16 +1337,21 @@ mod tests {
                 ))
                 .await
                 .unwrap();
+            socket
+        };
+        let server = async {
+            let mut socket = accept().await;
             let row = json!({"session":session,"node":{"tree_id":"tree","agent_id":"agent"},
                 "workspace":"/work","runner":{"name":"runner","runner_id":"machine"},
                 "runner_status":{"status":"unknown"},"attention":[],"cost_root":{"status":"unknown"},
                 "cost_tree":{"cost":{"status":"unknown"},"complete":false},"activity_seq":1,
                 "archived":true,"superseded_by":null,"differences":[],"created_at":1,"updated_at":2,
                 "residency":"dormant","activity":"idle","live_work":v14::LiveWork::default(),"environment":"host"});
-            for id in 1..=4 {
+            for step in 1..=7 {
                 let msg = socket.next().await.unwrap().unwrap();
                 let request: Value = serde_json::from_slice(&msg.into_data()).unwrap();
-                if id == 3 {
+                let id = &request["id"];
+                if matches!(step, 3 | 6) {
                     assert_eq!(request["op"]["op"], "list_sessions");
                     assert_eq!(request["op"]["include_archived"], true);
                 } else {
@@ -1347,9 +1360,28 @@ mod tests {
                         json!({"op":"session_lookup","session":session})
                     );
                 }
-                let outcome = if id == 2 {
+                if matches!(step, 5 | 7) {
+                    let reason = if step == 5 {
+                        "bad wire frame"
+                    } else {
+                        "access revoked"
+                    };
+                    socket
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Policy,
+                            reason: reason.into(),
+                        }))
+                        .await
+                        .unwrap();
+                    if step == 7 {
+                        break;
+                    }
+                    socket = accept().await;
+                    continue;
+                }
+                let outcome = if step == 2 {
                     json!({"refused":{"refusal":"unsupported","detail":"session_lookup"}})
-                } else if id == 4 {
+                } else if step == 4 {
                     json!({"refused":{"refusal":"unknown_session"}})
                 } else {
                     json!({"ok":{"answer":"sessions","rows":[row]}})
@@ -1371,6 +1403,9 @@ mod tests {
                 connection.resolve(session).await,
                 Err(Error::Config(_))
             ));
+            assert_eq!(connection.resolve(session).await.unwrap().session, session);
+            assert!(matches!(connection.resolve(session).await,
+                Err(Error::Closed(reason)) if reason == "1008 access revoked"));
         };
         tokio::join!(server, client);
     }
