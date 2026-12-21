@@ -176,11 +176,7 @@ pub(crate) async fn start(
     origin: Origin,
     sleep: Sleep,
 ) -> Result<(ModelStream, Log), ModelError> {
-    let admitted = dispatch
-        .guard
-        .admit(dispatch.class, input_tokens(&dispatch.lowered))
-        .await
-        .map_err(|error| errors::guard_error(&error))?;
+    let started = Instant::now();
     let log = Log::default();
     let (events, receiver) = mpsc::channel(dispatch.limits.channel_capacity);
     let timeout = dispatch.limits.head_timeout;
@@ -197,7 +193,15 @@ pub(crate) async fn start(
         log: Arc::clone(&log),
         deadline_replayed: AtomicBool::new(false),
     };
-    let driver = drive(dispatch, call, admitted, events)
+    let admitted = preflight(
+        call.cancellation(),
+        call.head_deadline(started),
+        dispatch
+            .guard
+            .admit(dispatch.class, input_tokens(&dispatch.lowered)),
+    )
+    .await?;
+    let driver = drive(dispatch, call, admitted, events, started)
         .into_stream()
         .filter_map(|()| std::future::ready(None));
     Ok((
@@ -220,6 +224,11 @@ struct Call {
 }
 
 impl Call {
+    fn head_deadline(&self, started: Instant) -> Instant {
+        let deadline = started.checked_add(self.timeout).unwrap_or(started);
+        self.hard.map_or(deadline, |hard| hard.min(deadline))
+    }
+
     fn cancellation(&self) -> &CancellationToken {
         self.context.cancellation()
     }
@@ -236,7 +245,39 @@ enum End {
     Unauthorized(ModelError),
 }
 
-async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: Events) {
+pub(crate) async fn preflight<T>(
+    cancel: &CancellationToken,
+    deadline: Instant,
+    work: impl Future<Output = Result<T, GuardError>>,
+) -> Result<T, ModelError> {
+    let timeout = || {
+        errors::unsent(
+            ModelErrorKind::Timeout,
+            Rejection::Unavailable,
+            "credential admission timed out",
+        )
+    };
+    if cancel.is_cancelled() {
+        return Err(ModelError::cancelled());
+    }
+    if deadline <= Instant::now() {
+        return Err(timeout());
+    }
+    tokio::select! {
+        biased;
+        () = cancel.clone().cancelled() => Err(ModelError::cancelled()),
+        () = sleep(deadline.saturating_duration_since(Instant::now())) => Err(timeout()),
+        result = work => result.map_err(|error| errors::guard_error(&error)),
+    }
+}
+
+async fn drive(
+    mut dispatch: Dispatch,
+    call: Call,
+    first: Admitted,
+    mut events: Events,
+    mut started: Instant,
+) {
     let tokens = input_tokens(&dispatch.lowered);
     let turn_rooted = call.context.ordinary_round();
     let mut facts = AttemptFacts {
@@ -247,10 +288,10 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
     let mut admitted = first;
     let mut activity = Activity::default();
     loop {
-        let started = Instant::now();
         let (sent, end) = attempt(
             &dispatch,
             &call,
+            call.head_deadline(started),
             &mut admitted,
             &mut facts,
             &mut activity,
@@ -268,17 +309,30 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
                     && budget.permits_renewal(facts)
                 {
                     let guard = &mut dispatch.guard;
-                    guard
-                        .on_unauthorized(&settled, dispatch.class, tokens)
-                        .await
-                        .ok()
+                    started = Instant::now();
+                    Some(
+                        preflight(
+                            call.cancellation(),
+                            call.head_deadline(started),
+                            guard.on_unauthorized(&settled, dispatch.class, tokens),
+                        )
+                        .await,
+                    )
                 } else {
                     None
                 };
-                (
-                    Some(error),
-                    renewed.map(|next| (ModelDispatchRetry::Refused, next)),
-                )
+                match renewed {
+                    Some(Ok(next)) => (Some(error), Some((ModelDispatchRetry::Refused, next))),
+                    Some(Err(e))
+                        if matches!(
+                            e.kind(),
+                            ModelErrorKind::Cancelled | ModelErrorKind::Timeout
+                        ) =>
+                    {
+                        (Some(e), None)
+                    }
+                    _ => (Some(error), None),
+                }
             }
             End::Retry(error, failure) => {
                 let next = failure.dispatch_retry();
@@ -298,6 +352,7 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
                 {
                     (Some(ModelError::cancelled()), None)
                 } else {
+                    started = Instant::now();
                     match dispatch.guard.readmit(&settled, dispatch.class, tokens) {
                         Ok(admitted) => (Some(error), Some((next, admitted))),
                         Err(refusal) => (Some(errors::guard_error(&refusal)), None),
@@ -350,15 +405,16 @@ fn call_may_have_transmitted(log: &Log) -> bool {
 async fn attempt(
     dispatch: &Dispatch,
     call: &Call,
+    head_deadline: Instant,
     admitted: &mut Admitted,
     facts: &mut AttemptFacts,
     activity: &mut Activity,
     events: &mut Events,
 ) -> (TransmissionFact, End) {
     let unsent = |error| (TransmissionFact::NotStarted, End::Fail(error));
-    let mut fields = match admitted.fields().await {
+    let mut fields = match preflight(call.cancellation(), head_deadline, admitted.fields()).await {
         Ok(fields) => fields,
-        Err(error) => return unsent(errors::guard_error(&error)),
+        Err(error) => return unsent(error),
     };
     let hold = fields.take_hold();
     let Some(request) = request(dispatch, call, fields) else {
@@ -372,10 +428,6 @@ async fn attempt(
     facts.physical = facts.physical.saturating_add(1);
     activity.restart(Instant::now());
     let http = HttpCancellation::new();
-    let head_deadline = Instant::now() + call.timeout;
-    let head_deadline = call
-        .hard
-        .map_or(head_deadline, |hard| hard.min(head_deadline));
     #[cfg(not(target_arch = "wasm32"))]
     let (head_deadline, body_deadline) =
         (head_deadline.into_std(), call.hard.map(Instant::into_std));
@@ -460,6 +512,19 @@ async fn attempt(
 /// The sealed body at the route's exact path, its headers, and the
 /// credential fields as sensitive header values.
 fn request(dispatch: &Dispatch, call: &Call, fields: CredentialFields) -> Option<Request> {
+    let spec = dispatch.spec;
+    if !spec.pins.is_empty() {
+        let (origin, path) = dispatch
+            .endpoint
+            .as_ref()
+            .map_or((spec.origin, spec.path), |(origin, path)| {
+                (origin.as_str(), path.as_str())
+            });
+        let pin = pinned(spec.pins, "POST", origin.trim_end_matches('/'), path)?;
+        if !crate::registry::pins::matches_fields(pin, &fields) {
+            return None;
+        }
+    }
     let mut headers = HeaderMap::new();
     let has_content_type = dispatch
         .headers
@@ -674,7 +739,7 @@ pub(crate) async fn recover(
         response.close().await;
         return ModelJournalRecovery::Unknown;
     };
-    let mut feed = Feed::new(&limits);
+    let mut feed = Feed::new(&limits, spec.protocol);
     let mut out = Vec::new();
     loop {
         let chunk = match joined(response.next_data(), &cancellation, &http).await {
@@ -727,7 +792,12 @@ async fn error_response(
     head: Head,
     http: &HttpCancellation,
 ) -> End {
-    let bytes = error_body(head.body, call.cancellation(), http).await;
+    let Ok(bytes) = error_body(head.body, call.cancellation(), http).await else {
+        return End::Fail(ModelError::new(
+            ModelErrorKind::ResourceLimit,
+            "provider error body exceeded its bound",
+        ));
+    };
     let status = head.status.as_u16();
     // An opted-in route's 401 that wraps an upstream overload spends the
     // 503 budget: it never claims a refresh or names the credential.
@@ -754,6 +824,12 @@ async fn error_response(
     let mut error = errors::status_error(dispatch.codec, classified, &bytes);
     dispatch.attach_context(&mut error, Some(status));
     let disabled = retry_disabled(&head.headers);
+    if matches!(
+        error.kind(),
+        ModelErrorKind::QuotaExceeded | ModelErrorKind::Policy
+    ) {
+        return End::Fail(error);
+    }
     if classified == 401 && !disabled {
         return End::Unauthorized(error);
     }
@@ -763,7 +839,6 @@ async fn error_response(
         .and_then(|value| value.to_str().ok())
         .and_then(retry::retry_after);
     match RetryFailure::status(classified, advice, error.message().to_owned()) {
-        _ if errors::body_reports_usage_limit(&bytes) => End::Fail(error),
         Some(failure) if disabled => End::Retry(
             error,
             failure.with_decline(ModelRetryDeclineReason::RetryDisabled),
@@ -816,7 +891,7 @@ async fn stream(
         output_limit: dispatch.lowered.output_limit,
     };
     let mut decoder = (dispatch.decoder)(&dcx, request_id);
-    let mut feed = Feed::new(&dispatch.limits);
+    let mut feed = Feed::new(&dispatch.limits, dispatch.spec.protocol);
     let mut out = Vec::new();
     let mut loss = ModelRetryLoss::default();
     let mut delivered = false;
@@ -927,6 +1002,7 @@ async fn stream(
 /// A live stream and a journal recovery decode the same bytes through it.
 struct Feed {
     sse: SseDecoder,
+    strict: bool,
     remaining_bytes: usize,
     remaining_events: usize,
 }
@@ -940,9 +1016,10 @@ enum FeedError {
 }
 
 impl Feed {
-    fn new(limits: &DispatchLimits) -> Self {
+    fn new(limits: &DispatchLimits, protocol: &str) -> Self {
         Self {
             sse: SseDecoder::new(limits.sse),
+            strict: protocol.starts_with("xai.") || protocol == "openrouter.responses.v1",
             remaining_bytes: limits.max_bytes,
             remaining_events: limits.max_events,
         }
@@ -959,42 +1036,48 @@ impl Feed {
         out: &mut Vec<ModelEvent>,
         mut progress: impl FnMut(Progress),
     ) -> Result<(), FeedError> {
-        let frames = match chunk {
-            Some(bytes) => {
-                self.remaining_bytes = self
-                    .remaining_bytes
-                    .checked_sub(bytes.len())
-                    .ok_or(FeedError::ByteLimit)?;
-                self.sse.push(bytes)
-            }
-            None => self.sse.finish(),
+        let framing = |error: crate::transport::SseError| {
+            FeedError::Decode(match error {
+                crate::transport::SseError::ResourceLimit(_) => {
+                    ModelError::new(ModelErrorKind::ResourceLimit, error.to_string()).into()
+                }
+                _ => DecodeError::invalid_event(error.to_string()),
+            })
         };
-        let frames = frames.map_err(|error| {
-            FeedError::Decode(if chunk.is_none() {
-                DecodeError::incomplete()
-            } else {
-                DecodeError::invalid_event(error.to_string())
-            })
-        })?;
-        frames
-            .into_iter()
-            .try_for_each(|frame| {
-                if frame.data().trim() != "[DONE]" {
-                    self.remaining_events =
-                        self.remaining_events.checked_sub(1).ok_or_else(|| {
-                            ModelError::new(
-                                ModelErrorKind::ResourceLimit,
-                                "stream event limit exceeded",
-                            )
-                        })?;
-                }
-                decoder.push(frame, out)?;
-                if let Some(at) = decoder.progress() {
-                    progress(at);
-                }
-                Ok(())
-            })
-            .map_err(FeedError::Decode)
+        let mut decode = |frame: crate::transport::SseMessage| -> Result<(), DecodeError> {
+            if frame.data().trim() != "[DONE]" {
+                self.remaining_events = self.remaining_events.checked_sub(1).ok_or_else(|| {
+                    ModelError::new(ModelErrorKind::ResourceLimit, "stream event limit exceeded")
+                })?;
+            }
+            decoder.push(frame, out)?;
+            if let Some(at) = decoder.progress() {
+                progress(at);
+            }
+            Ok(())
+        };
+        if let Some(bytes) = chunk {
+            self.remaining_bytes = self
+                .remaining_bytes
+                .checked_sub(bytes.len())
+                .ok_or(FeedError::ByteLimit)?;
+            let mut result = Ok(());
+            self.sse
+                .push_until(bytes, |frame| {
+                    result = decode(frame);
+                    result.is_err()
+                })
+                .map_err(framing)?;
+            result.map_err(FeedError::Decode)
+        } else {
+            self.sse
+                .finish_framed(self.strict)
+                .map_err(framing)?
+                .ok_or_else(|| FeedError::Decode(DecodeError::incomplete()))?
+                .into_iter()
+                .try_for_each(decode)
+                .map_err(FeedError::Decode)
+        }
     }
 }
 
@@ -1109,16 +1192,23 @@ pub(crate) async fn error_body(
     mut body: Body,
     cancellation: &CancellationToken,
     http: &HttpCancellation,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ()> {
     let mut bytes = Vec::new();
-    while bytes.len() < MAX_ERROR_BODY && !cancellation.is_cancelled() {
-        let Some(Ok(chunk)) = joined(body.next_chunk(), cancellation, http).await else {
-            break;
-        };
-        bytes.extend_from_slice(&chunk[..chunk.len().min(MAX_ERROR_BODY - bytes.len())]);
+    while !cancellation.is_cancelled() {
+        match joined(body.next_chunk(), cancellation, http).await {
+            Some(Ok(chunk)) if chunk.len() <= MAX_ERROR_BODY - bytes.len() => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Some(Err(failure)) if !matches!(failure.kind(), ErrorKind::LimitExceeded(_)) => break,
+            None => break,
+            _ => {
+                let _ = body.close().await;
+                return Err(());
+            }
+        }
     }
     let _ = body.close().await;
-    bytes
+    Ok(bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

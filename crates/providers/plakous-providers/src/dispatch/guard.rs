@@ -42,11 +42,17 @@ pub enum GuardError {
 /// Admits the physical attempts of one logical call against one custodied
 /// slot. Make one per call with [`DispatchGuard::for_call`]: the single
 /// refresh after a 401 is counted per guard.
+#[derive(Clone)]
 pub struct DispatchGuard {
     custodian: Arc<dyn CredentialCustodian>,
     slot: CustodySlot,
     gate: Option<Arc<dyn SubscriptionRequestGate>>,
     refreshed_after_rejection: bool,
+    identity: Option<Arc<AccountFacts>>,
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+    login: Option<Arc<crate::routes::custodied::AdmittedLogin>>,
+    prepared: Option<ExpectedFence>,
+    expiry: Option<(Arc<dyn plakous_model::Clock>, plakous_model::Timestamp)>,
 }
 
 impl DispatchGuard {
@@ -63,22 +69,114 @@ impl DispatchGuard {
             slot,
             gate,
             refreshed_after_rejection: false,
+            identity: None,
+            #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+            login: None,
+            prepared: None,
+            expiry: None,
         }
     }
 
     /// A fresh guard for one logical call over the same slot.
     #[must_use]
     pub fn for_call(&self) -> Self {
-        Self::new(
-            Arc::clone(&self.custodian),
-            self.slot.clone(),
-            self.gate.clone(),
-        )
+        Self {
+            refreshed_after_rejection: false,
+            #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+            prepared: self.login.as_ref().map(|login| login.receipt().fence()),
+            ..self.clone()
+        }
+    }
+
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+    pub(crate) fn catalog(
+        login: crate::routes::custodied::AdmittedLogin,
+        slot: CustodySlot,
+    ) -> Self {
+        let login = Arc::new(login);
+        Self {
+            login: Some(login.clone()),
+            ..Self::new(login.clone(), slot, login.gate.clone())
+        }
+    }
+
+    pub(crate) fn for_preparation(
+        &self,
+        generation: u64,
+    ) -> Result<Self, plakous_model::RuntimeModelAuthorityError> {
+        let guard = self.for_call();
+        if guard
+            .prepared
+            .is_some_and(|fence| fence.generation.get() != generation)
+        {
+            return Err(plakous_model::RuntimeModelAuthorityError::Stale);
+        }
+        Ok(guard)
+    }
+
+    pub(crate) async fn revalidate(
+        &self,
+        checked: plakous_model::Timestamp,
+    ) -> Result<AccountFacts, plakous_model::RuntimeModelAuthorityError> {
+        if self
+            .expiry
+            .as_ref()
+            .is_some_and(|(clock, at)| checked.max(clock.now()) >= *at)
+        {
+            return Err(plakous_model::RuntimeModelAuthorityError::Stale);
+        }
+        #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+        if let Some(login) = &self.login {
+            return login.revalidate(&self.slot, checked.seconds()).await;
+        }
+        self.facts().await.map_err(|error| match error {
+            GuardError::Custody(CustodyError::AccountChanged) => {
+                plakous_model::RuntimeModelAuthorityError::AccountChanged
+            }
+            _ => plakous_model::RuntimeModelAuthorityError::Unreachable,
+        })
+    }
+
+    pub(crate) fn bind(mut self, facts: AccountFacts) -> Self {
+        self.identity = Some(Arc::new(facts));
+        self
+    }
+
+    pub(crate) fn until(
+        mut self,
+        clock: Arc<dyn plakous_model::Clock>,
+        expiry: plakous_model::Timestamp,
+    ) -> Self {
+        self.expiry = Some((clock, expiry));
+        self
+    }
+
+    pub(crate) fn expires_at(&self) -> Option<plakous_model::Timestamp> {
+        self.expiry.as_ref().map(|(_, at)| *at)
+    }
+
+    fn check(&self, facts: &AccountFacts) -> Result<(), GuardError> {
+        if let Some(expected) = self.prepared {
+            facts.check_fence(&expected)?;
+        }
+        if facts.slot != self.slot
+            || self.identity.as_ref().is_some_and(|old| {
+                old.account_binding != facts.account_binding
+                    || old.wire_identity != facts.wire_identity
+                    || old.credential_authority != facts.credential_authority
+                    || old.selection_epoch_digest != facts.selection_epoch_digest
+            })
+        {
+            return Err(CustodyError::AccountChanged.into());
+        }
+        Ok(())
     }
 
     /// Current facts, read fresh.
     pub async fn facts(&self) -> Result<AccountFacts, GuardError> {
-        Ok(self.custodian.facts(&self.slot).await?)
+        let facts = self.custodian.facts(&self.slot).await?;
+        self.check(&facts)?;
+        Ok(facts)
     }
 
     /// Admits a call's first physical attempt: a permit bounded by
@@ -89,13 +187,24 @@ impl DispatchGuard {
         input_tokens: u64,
     ) -> Result<Admitted, GuardError> {
         let permit = self.permit(class, input_tokens)?;
-        let facts = self.facts().await?;
-        let expected = facts.expected_fence().ok_or(GuardError::NotReady)?;
+        let before = self.facts().await?;
+        let expected = before.expected_fence().ok_or(GuardError::NotReady)?;
         let facts = self
             .custodian
             .refresh(&self.slot, RefreshRequest::IfDue { expected })
             .await?;
-        let fence = facts.expected_fence().ok_or(GuardError::NotReady)?;
+        self.check(&facts)?;
+        if facts.generation < before.generation
+            || facts.selection_epoch_digest != before.selection_epoch_digest
+            || facts.wire_identity != before.wire_identity
+            || facts.credential_authority != before.credential_authority
+        {
+            return Err(CustodyError::AccountChanged.into());
+        }
+        let fence = ExpectedFence {
+            generation: facts.generation.ok_or(GuardError::NotReady)?,
+            ..expected
+        };
         facts.check_fence(&fence)?;
         Ok(self.admitted(fence, facts.selection_epoch_digest, permit))
     }
@@ -135,14 +244,23 @@ impl DispatchGuard {
                 },
             )
             .await?;
-        if facts.generation == Some(rejected.fence.generation) {
+        self.check(&facts)?;
+        if facts.generation <= Some(rejected.fence.generation) {
             return Err(GuardError::StillRejected);
         }
-        let admitted = self.admit(class, input_tokens).await?;
-        if admitted.fence.account_binding != rejected.fence.account_binding {
+        let fence = ExpectedFence {
+            generation: facts.generation.ok_or(GuardError::NotReady)?,
+            ..rejected.fence
+        };
+        facts.check_fence(&fence)?;
+        if facts.selection_epoch_digest != rejected.selection_epoch_digest {
             return Err(GuardError::Custody(CustodyError::AccountChanged));
         }
-        Ok(admitted)
+        Ok(self.admitted(
+            fence,
+            facts.selection_epoch_digest,
+            self.permit(class, input_tokens)?,
+        ))
     }
 
     fn permit(
@@ -150,6 +268,13 @@ impl DispatchGuard {
         class: SubscriptionRequestClass,
         input_tokens: u64,
     ) -> Result<Option<Box<dyn SubscriptionRequestPermit>>, GuardError> {
+        if self
+            .expiry
+            .as_ref()
+            .is_some_and(|(clock, at)| clock.now() >= *at)
+        {
+            return Err(GuardError::NotReady);
+        }
         Ok(match (&self.gate, class) {
             (None, _) => None,
             (Some(gate), SubscriptionRequestClass::Inference) => {
@@ -172,6 +297,7 @@ impl DispatchGuard {
             selection_epoch_digest,
             permit,
             authorized: false,
+            expiry: self.expiry.clone(),
         }
     }
 }
@@ -184,6 +310,7 @@ pub struct Admitted {
     selection_epoch_digest: Option<IdentityDigest>,
     permit: Option<Box<dyn SubscriptionRequestPermit>>,
     authorized: bool,
+    expiry: Option<(Arc<dyn plakous_model::Clock>, plakous_model::Timestamp)>,
 }
 
 impl Admitted {
@@ -197,6 +324,13 @@ impl Admitted {
     /// custodian. Authorizes the permit: call it once, just before sending.
     pub async fn fields(&mut self) -> Result<CredentialFields, GuardError> {
         let fields = self.custodian.fields(&self.slot, &self.fence).await?;
+        if self
+            .expiry
+            .as_ref()
+            .is_some_and(|(clock, at)| clock.now() >= *at)
+        {
+            return Err(GuardError::NotReady);
+        }
         if let Some(permit) = &mut self.permit {
             permit.authorize_dispatch()?;
         }

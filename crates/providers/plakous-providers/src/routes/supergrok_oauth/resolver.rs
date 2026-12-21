@@ -614,13 +614,20 @@ impl XaiNativeAuthManager {
         let login = AdmittedLogin {
             custodian: self.custodian()?,
             clock: self.clock.clone(),
-            receipt,
+            receipt: receipt.into(),
+            renewal: ().into(),
+            gate: self.gate.clone(),
+            client: self.client.clone(),
+            origin: Origin::parse(ORIGIN).map_err(|_| Error::Request)?,
+            path: MODELS_PATH.into(),
+            headers: catalog_headers(),
+            credential_headers: CREDENTIAL_HEADERS,
             bearer_only: true,
         };
-        let guard = DispatchGuard::new(Arc::new(login), self.slot.clone(), self.gate.clone());
+        let guard = DispatchGuard::catalog(login, self.slot.clone());
         let origin = Origin::parse(ORIGIN).map_err(|_| Error::Request)?;
         let side = Arc::new(
-            SideRoute::new(&SPEC, origin, client, &transport, guard.for_call())
+            SideRoute::new(&SPEC, origin, client, &transport, guard.clone())
                 .with_headers(side_headers()?),
         );
         let route = RouteModel {

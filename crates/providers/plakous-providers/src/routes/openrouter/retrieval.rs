@@ -52,7 +52,8 @@ impl OpenRouterRetrieval {
             return Err(OpenRouterBuildError::StaleEvidence);
         }
         let custodian = route.custodian(OpenRouterCredentialPurpose::Retrieval);
-        let guard = DispatchGuard::new(custodian, OpenRouterRoute::slot()?, None);
+        let guard = DispatchGuard::new(custodian, OpenRouterRoute::slot()?, None)
+            .until(route.clock.clone(), evidence.expires_at());
         let origin = Origin::parse(CHAT.origin).map_err(|_| OpenRouterBuildError::Configuration)?;
         let mut headers = HeaderList::new();
         let mut push = || {

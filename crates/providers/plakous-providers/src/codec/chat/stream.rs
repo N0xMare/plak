@@ -59,10 +59,19 @@ struct Choice {
     index: u32,
     delta: Option<Delta>,
     finish_reason: Option<String>,
+    message: Option<Value>,
+    text: Option<Value>,
+    annotations: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Delta {
+    role: Option<String>,
+    #[serde(rename = "refusal")]
+    _refusal: Option<()>,
+    #[serde(rename = "audio")]
+    _audio: Option<()>,
     content: Option<String>,
     reasoning: Option<String>,
     reasoning_content: Option<String>,
@@ -71,6 +80,7 @@ struct Delta {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ToolDelta {
     index: u32,
     id: Option<String>,
@@ -80,6 +90,7 @@ struct ToolDelta {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FunctionDelta {
     name: Option<String>,
     arguments: Option<String>,
@@ -286,6 +297,13 @@ impl ChatDecoder {
     }
 
     fn delta(&mut self, delta: Delta, out: &mut Vec<ModelEvent>) -> Result<(), DecodeError> {
+        if delta
+            .role
+            .as_deref()
+            .is_some_and(|role| role != "assistant")
+        {
+            return Err(invalid("unexpected Chat role"));
+        }
         let reasoning = self.pick_reasoning(delta.reasoning, delta.reasoning_content);
         let content = delta.content.filter(|text| !text.is_empty());
         let details = delta
@@ -612,8 +630,8 @@ fn in_band_error(scope: &ChatScope, error: &Value, provider: Option<&Value>) -> 
     // Only a typed server or internal error waits for no answer output;
     // a bare status and overload labels replay as overload.
     let server_error = label(&["server_error", "internal_error"]);
-    let (kind, class) = if crate::dispatch::errors::value_reports_usage_limit(error) {
-        (ModelErrorKind::QuotaExceeded, None)
+    let (kind, class) = if let Some(kind) = crate::dispatch::errors::terminal_kind(error) {
+        (kind, None)
     } else if plakous_model::provider_rejection_is_context_overflow(code, message) {
         (ModelErrorKind::ContextLimit, None)
     } else {
@@ -719,10 +737,31 @@ impl StreamDecoder for ChatDecoder {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|_| invalid("a Chat chunk is not JSON"))?;
         if let Some(error) = &chunk.error {
-            return Err(in_band_error(&self.scope, error, chunk.provider.as_ref()));
+            let error = in_band_error(&self.scope, error, chunk.provider.as_ref());
+            if error.in_band_class() == Some(InBand::ServerError)
+                && (!self.slots.is_empty()
+                    || chunk
+                        .choices
+                        .iter()
+                        .filter_map(|c| c.delta.as_ref())
+                        .any(|d| d.content.is_some() || d.tool_calls.is_some()))
+            {
+                return Err(error.into_model_error().into());
+            }
+            return Err(error);
+        }
+        if chunk.choices.len() > 1 {
+            return Err(invalid("multiple Chat choices"));
         }
         self.start(&chunk, out)?;
         for choice in chunk.choices {
+            if choice.message.is_some()
+                || choice.text.is_some()
+                || choice.annotations.is_some()
+                || (choice.delta.is_none() && choice.finish_reason.is_none())
+            {
+                return Err(invalid("invalid Chat choice"));
+            }
             if choice.index != 0 {
                 return Err(invalid("a Chat chunk names a second choice"));
             }

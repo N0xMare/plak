@@ -286,6 +286,38 @@ impl PrivateCredentialStore {
         })
     }
 
+    #[cfg(any(
+        feature = "anthropic-native-auth",
+        feature = "openai-native-auth",
+        feature = "xai-native-auth"
+    ))]
+    pub(crate) fn snapshot(
+        &self,
+    ) -> Result<
+        (
+            OfflineCredentialLifecycle,
+            Option<CredentialFence>,
+            Option<ReadyCredentialLease>,
+        ),
+        PrivateStoreError,
+    > {
+        let slot = self.lock()?;
+        let record = platform::load_record(self)?;
+        let fence = record.as_ref().map(CredentialRecord::fence);
+        let state = if slot.refreshing {
+            OfflineCredentialLifecycle::Refreshing
+        } else {
+            OfflineCredentialLifecycle::classify(record.as_ref().map(CredentialRecord::status))
+        };
+        let lease = match record {
+            Some(record) if state == OfflineCredentialLifecycle::Ready => {
+                Some(self.ready(record, slot)?)
+            }
+            _ => None,
+        };
+        Ok((state, fence, lease))
+    }
+
     pub fn acquire_ready(
         &self,
         expected: &CredentialFence,

@@ -17,8 +17,10 @@ use serde_json::{Value, json};
 
 use crate::auth::custody::{CredentialFields, pinned};
 use crate::codec::ReplaySafety;
-use crate::dispatch::retry::{AttemptFacts, FailurePoint, Jitter, RetryPolicy};
-use crate::dispatch::{Admitted, DispatchGuard, GuardError, Settled};
+use crate::dispatch::retry::{
+    AttemptFacts, FailurePoint, Jitter, RetryBudget, RetryPolicy, transport_fault,
+};
+use crate::dispatch::{Admitted, DispatchGuard, Settled, preflight};
 use crate::dispatch::{Client, Instant, error_body, joined, send, sleep};
 use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
@@ -626,11 +628,25 @@ fn route_client(transport: &RouteTransport, client: Client) -> Client {
     Client::relayed_route(transport, client.limits().clone()).unwrap_or(client)
 }
 
+#[derive(Default)]
+struct Sends {
+    total: u32,
+    status: Option<u16>,
+    settled: Option<Settled>,
+}
+
+impl Sends {
+    fn stamp(&self, mut error: SideError) -> SideError {
+        error.status = error.status.or(self.status);
+        error.after(self.total)
+    }
+}
+
 /// One physical request's outcome.
 enum Attempt {
     Done(Received),
     Retry(FailurePoint, Option<Duration>, SideError),
-    Unauthorized(Settled, SideError),
+    Unauthorized(SideError),
     Fatal(SideError),
 }
 
@@ -709,6 +725,18 @@ impl SideRoute {
         request: &RetrievalRequest,
         cancellation: &CancellationToken,
     ) -> Result<Retrieved, SideError> {
+        let mut sends = Sends::default();
+        self.retrieve_inner(request, cancellation, &mut sends)
+            .await
+            .map_err(|error| sends.stamp(error))
+    }
+
+    async fn retrieve_inner(
+        &self,
+        request: &RetrievalRequest,
+        cancellation: &CancellationToken,
+        sends: &mut Sends,
+    ) -> Result<Retrieved, SideError> {
         let mut guard = self.guard.for_call();
         let (path, accept) = match request.hosted {
             Hosted::CodexSearch(_) => (CODEX_SEARCH_PATH, "application/json"),
@@ -718,22 +746,25 @@ impl SideRoute {
             Query::PostSearch { .. } => "x_search_call",
             _ => "web_search_call",
         };
-        let start = || {
-            let grammar = match &request.hosted {
-                Hosted::CodexSearch(_) => {
-                    return Collector::Document(Vec::new(), MAX_DOCUMENT_BYTES);
-                }
-                Hosted::Messages { effort, .. } => Grammar::Messages(MessagesStream {
-                    thinking: effort.is_some(),
-                    ..MessagesStream::default()
-                }),
-                Hosted::OpenAi(_) | Hosted::Xai(_) => Grammar::Responses(None),
-                Hosted::OpenRouter { .. } => Grammar::Chat(ChatStream::default()),
-            };
-            Collector::Sse(SseDecoder::new(SSE_LIMITS), Box::new(grammar))
-        };
         let (mut content, mut usage) = (Vec::<Value>::new(), SideUsage::default());
         for exchange in 1..=MAX_CONTINUATIONS + 1 {
+            let start = || {
+                let grammar = match &request.hosted {
+                    Hosted::CodexSearch(_) => {
+                        return Collector::Document(Vec::new(), MAX_DOCUMENT_BYTES);
+                    }
+                    Hosted::Messages { effort, .. } => {
+                        Grammar::Messages(MessagesStream::continuation(
+                            &content,
+                            matches!(request.query, Query::PageFetch { .. }),
+                            effort.is_some(),
+                        ))
+                    }
+                    Hosted::OpenAi(_) | Hosted::Xai(_) => Grammar::Responses(None),
+                    Hosted::OpenRouter { .. } => Grammar::Chat(ChatStream::default()),
+                };
+                Collector::Sse(SseDecoder::new(SSE_LIMITS), Box::new(grammar))
+            };
             let mut body = request.body(&content)?;
             if request.classify(&body) != ReplaySafety::CostOnly {
                 return Err(invalid_request(
@@ -751,7 +782,10 @@ impl SideRoute {
                 start: &start,
                 image: false,
             };
-            let (stop, blocks, used) = match self.exchange(&mut guard, &spec, cancellation).await? {
+            let (stop, blocks, used) = match self
+                .exchange(&mut guard, &spec, cancellation, sends)
+                .await?
+            {
                 Received::Terminal(terminal) => return assemble_responses(&terminal, call_item),
                 Received::Document(document) => return decode_codex_search(&document),
                 Received::Answer(retrieved) => return Ok(retrieved),
@@ -804,13 +838,14 @@ impl SideRoute {
             start: &start,
             image: true,
         };
-        match self
-            .exchange(&mut self.guard.for_call(), &spec, cancellation)
-            .await?
-        {
-            Received::Document(document) => decode_image(&document),
-            _ => Err(invalid_response("the images reply was not a document")),
-        }
+        let mut sends = Sends::default();
+        self.exchange(&mut self.guard.for_call(), &spec, cancellation, &mut sends)
+            .await
+            .and_then(|reply| match reply {
+                Received::Document(document) => decode_image(&document),
+                _ => Err(invalid_response("the images reply was not a document")),
+            })
+            .map_err(|error| sends.stamp(error))
     }
 
     /// One logical exchange under the turn retry policy: admission before
@@ -820,57 +855,63 @@ impl SideRoute {
         guard: &mut DispatchGuard,
         spec: &Exchange<'_>,
         cancellation: &CancellationToken,
+        sends: &mut Sends,
     ) -> Result<Received, SideError> {
         let tokens = u64::try_from(spec.body.len() / 4)
             .unwrap_or(u64::MAX)
             .max(1);
-        let (mut physical, mut waited) = (0_u32, Duration::ZERO);
-        let mut refreshed = false;
-        let mut unauthorized: Option<(Settled, SideError)> = None;
+        let mut facts = AttemptFacts {
+            replay_safety: ReplaySafety::CostOnly,
+            ..AttemptFacts::default()
+        };
+        let budget = RetryBudget::default();
+        let mut waited = Duration::ZERO;
+        let mut unauthorized = None;
         loop {
-            if cancellation.is_cancelled() {
-                return Err(cancelled().after(physical));
-            }
-            let admitted = match unauthorized.take() {
-                Some((settled, error)) => guard
-                    .on_unauthorized(&settled, CLASS, tokens)
-                    .await
-                    .map_err(|_| error.after(physical))?,
-                None => guard
-                    .admit(CLASS, tokens)
-                    .await
-                    .map_err(|error| guard_error(&error).after(physical))?,
+            let started = Instant::now();
+            let timeout = if spec.image {
+                IMAGE_TIMEOUT
+            } else {
+                self.timeout
             };
-            physical = physical.saturating_add(1);
-            let (point, retry_after, error) = match self.once(admitted, spec, cancellation).await {
+            let deadline = started.checked_add(timeout).unwrap_or(started);
+            let admitted = preflight(cancellation, deadline, async {
+                match sends.settled {
+                    Some(previous) if unauthorized.is_some() => {
+                        guard.on_unauthorized(&previous, CLASS, tokens).await
+                    }
+                    Some(previous) => guard.readmit(&previous, CLASS, tokens),
+                    None => guard.admit(CLASS, tokens).await,
+                }
+            })
+            .await
+            .map_err(|error| admission_error(&error, unauthorized.take()))?;
+            unauthorized = None;
+            facts.physical += 1;
+            let (point, retry_after, error) = match self
+                .once(admitted, spec, cancellation, deadline, sends)
+                .await
+            {
                 Attempt::Done(received) => return Ok(received),
-                Attempt::Unauthorized(settled, error) if !refreshed => {
-                    refreshed = true;
-                    unauthorized = Some((settled, error));
+                Attempt::Unauthorized(error) if budget.permits_renewal(facts) => {
+                    unauthorized = Some(error);
                     continue;
                 }
-                Attempt::Unauthorized(_, error) | Attempt::Fatal(error) => {
-                    return Err(error.after(physical));
-                }
+                Attempt::Unauthorized(error) | Attempt::Fatal(error) => return Err(error),
                 Attempt::Retry(point, retry_after, error) => (point, retry_after, error),
             };
-            let facts = AttemptFacts {
-                physical,
-                possibly_accepted: false,
-                replay_safety: ReplaySafety::CostOnly,
-                hosted_effects_possible: false,
-            };
+            facts.record(point);
             let jitter = self.jitter.unwrap_or_else(Jitter::random);
             let Some(delay) = RetryPolicy::TURN
-                .next_wait(facts, physical, point, retry_after, waited, jitter)
+                .next_wait(facts, facts.physical, point, retry_after, waited, jitter)
                 .delay()
             else {
-                return Err(error.after(physical));
+                return Err(error);
             };
             waited = waited.saturating_add(delay);
             tokio::select! {
                 () = sleep(delay) => {}
-                () = cancellation.clone().cancelled() => return Err(cancelled().after(physical)),
+                () = cancellation.clone().cancelled() => return Err(cancelled()),
             }
         }
     }
@@ -882,13 +923,15 @@ impl SideRoute {
         mut admitted: Admitted,
         spec: &Exchange<'_>,
         cancellation: &CancellationToken,
+        deadline: Instant,
+        sends: &mut Sends,
     ) -> Attempt {
-        let built = match admitted.fields().await {
+        let built = match preflight(cancellation, deadline, admitted.fields()).await {
             Ok(mut fields) => {
                 let hold = fields.take_hold();
                 self.request(spec, fields).map(|request| (request, hold))
             }
-            Err(error) => Err(guard_error(&error)),
+            Err(error) => Err(admission_error(&error, None)),
         };
         let (request, hold) = match built {
             Ok(built) => built,
@@ -898,20 +941,16 @@ impl SideRoute {
             }
         };
         let http = HttpCancellationToken::new();
-        let timeout = if spec.image {
-            IMAGE_TIMEOUT
-        } else {
-            self.timeout
-        };
-        let started = Instant::now();
-        let deadline = started.checked_add(timeout).unwrap_or(started).into();
+        let deadline = deadline.into();
         let control =
             ExchangeControl::streaming(deadline, http.clone()).with_body_deadline(Some(deadline));
+        sends.total += 1;
+        sends.status = None;
         let exchanged = joined(send(&self.client, request, control), cancellation, &http).await;
-        let settled = admitted.settle(match &exchanged {
+        sends.settled = Some(admitted.settle(match &exchanged {
             Ok(_) => TransmissionFact::MayHaveTransmitted,
             Err(failure) => failure.transmission(),
-        });
+        }));
         drop(hold);
         if cancellation.is_cancelled() {
             return cancelled().into();
@@ -921,13 +960,15 @@ impl SideRoute {
             Err(failure) => {
                 let point = transport_point(failure);
                 let sent = matches!(point, FailurePoint::AfterSend | FailurePoint::MidStream);
-                if spec.image && sent {
+                if (spec.image && sent) || transport_fault(failure).is_none() {
                     return unavailable(failure).into();
                 }
                 return Attempt::Retry(point, None, unavailable(failure));
             }
         };
         let status = response.status.as_u16();
+        sends.status = Some(status);
+        let disabled = crate::transport::retry_disabled(&response.headers);
         if status != 200 {
             let headers = response.headers;
             let retry_after = headers
@@ -935,11 +976,13 @@ impl SideRoute {
                 .and_then(|value| value.to_str().ok())
                 .and_then(crate::dispatch::retry::retry_after);
             let body = response.body;
-            let body = error_body(body, cancellation, &http).await;
+            let Ok(body) = error_body(body, cancellation, &http).await else {
+                return invalid_response("side request error body exceeded its bound").into();
+            };
             if cancellation.is_cancelled() {
                 return cancelled().into();
             }
-            return self.refusal(spec, status, &headers, &body, retry_after, settled);
+            return self.refusal(spec, status, &headers, &body, retry_after);
         }
         let mut collector = (spec.start)();
         let mut body = response.body;
@@ -954,13 +997,20 @@ impl SideRoute {
                         break attempt;
                     }
                 }
+                Some(Err(failure)) if transport_fault(failure).is_none() => {
+                    break unavailable(failure).into();
+                }
                 Some(Err(failure)) => break transient(unavailable(failure)),
-                None => return collector.finish().map_or_else(|a| a, Attempt::Done),
+                None => {
+                    break collector
+                        .finish(self.spec.protocol.starts_with("xai."))
+                        .map_or_else(|a| a, Attempt::Done);
+                }
             }
         };
         let _ = body.close().await;
         match attempt {
-            Attempt::Retry(_, _, error) if spec.image => error.into(),
+            Attempt::Retry(_, _, error) if spec.image || disabled => error.into(),
             attempt => attempt,
         }
     }
@@ -983,12 +1033,12 @@ impl SideRoute {
             headers.append(name.clone(), value.clone());
         }
         let unauthorized = |message| SideError::new(SideErrorKind::Unauthorized, message);
+        if !crate::registry::pins::matches_fields(pin, &fields) {
+            return Err(unauthorized(
+                "credential headers do not match the route pin",
+            ));
+        }
         for (name, field) in fields {
-            if !pin.credential_headers.contains(&name) {
-                return Err(unauthorized(
-                    "a credential field is not one the route's pin carries",
-                ));
-            }
             let name = HeaderName::from_bytes(name.as_bytes());
             let value = sensitive_header_value(field.into_header_bytes());
             let (Ok(name), Ok(value)) = (name, value) else {
@@ -1019,7 +1069,6 @@ impl SideRoute {
         headers: &Headers,
         body: &[u8],
         retry_after: Option<Duration>,
-        settled: Settled,
     ) -> Attempt {
         let image = spec.image;
         if !matches!(status, 401 | 403)
@@ -1028,37 +1077,41 @@ impl SideRoute {
         {
             return rejected(error.message()).with_status(status).into();
         }
+        let error = status_error(status, status, body);
+        if crate::transport::retry_disabled(headers) || error.kind == SideErrorKind::Rejected {
+            return error.into();
+        }
         if self.spec.hooks.wrapped_overload
             && status == 401
             && crate::dispatch::errors::wraps_upstream_overload(body)
         {
-            let error = status_error(401, 503, body).with_status(401);
+            let error = status_error(401, 503, body);
             return Attempt::Retry(FailurePoint::Refused, retry_after, error);
         }
-        let error = status_error(status, status, body);
         if (!image || status == 429)
             && let Some(point) = RetryPolicy::status_failure_point(status)
         {
             return Attempt::Retry(point, retry_after, error);
         }
-        let error = error.with_status(status);
         if status == 401 {
-            Attempt::Unauthorized(settled, error)
+            Attempt::Unauthorized(error)
         } else {
             error.into()
         }
     }
 }
 
-fn guard_error(error: &GuardError) -> SideError {
-    let kind = match error {
-        GuardError::Limit(_) => SideErrorKind::Unavailable,
-        _ => SideErrorKind::Unauthorized,
-    };
-    SideError::new(
-        kind,
-        format!("side request authority is not current: {error}"),
-    )
+fn admission_error(error: &plakous_model::ModelError, rejected: Option<SideError>) -> SideError {
+    use plakous_model::ModelErrorKind;
+    match error.kind() {
+        ModelErrorKind::Cancelled => cancelled(),
+        ModelErrorKind::Timeout | ModelErrorKind::ResourceLimit => {
+            SideError::new(SideErrorKind::Unavailable, error.message())
+        }
+        _ => {
+            rejected.unwrap_or_else(|| SideError::new(SideErrorKind::Unauthorized, error.message()))
+        }
+    }
 }
 
 fn cancelled() -> SideError {
@@ -1091,7 +1144,6 @@ fn unavailable(failure: Failure) -> SideError {
     SideError::new(SideErrorKind::Unavailable, message)
 }
 
-/// The Codex 401 whose body names an upstream 503 overload.
 /// One bounded line of a provider error body, never the raw body.
 fn status_error(wire: u16, classified: u16, body: &[u8]) -> SideError {
     let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
@@ -1104,8 +1156,9 @@ fn status_error(wire: u16, classified: u16, body: &[u8]) -> SideError {
         _ => None,
     };
     let kind = match classified {
+        _ if crate::dispatch::errors::terminal_kind(&value).is_some() => SideErrorKind::Rejected,
         401 | 403 => SideErrorKind::Unauthorized,
-        429 | 500..=599 => SideErrorKind::Unavailable,
+        408 | 429 | 500..=599 => SideErrorKind::Unavailable,
         _ => SideErrorKind::Rejected,
     };
     let label = if wire == classified {
@@ -1124,6 +1177,7 @@ fn status_error(wire: u16, classified: u16, body: &[u8]) -> SideError {
         kind,
         format!("the provider refused the side request ({label})"),
     )
+    .with_status(wire)
 }
 
 /// What one exchange read.
@@ -1148,12 +1202,13 @@ impl Collector {
     fn push(&mut self, bytes: &[u8]) -> Result<(), Attempt> {
         match self {
             Self::Sse(sse, grammar) => {
-                let frames = sse.push(bytes);
-                let frames =
-                    frames.map_err(|_| invalid_response("side request SSE was malformed"))?;
-                frames
-                    .iter()
-                    .try_for_each(|frame| grammar.event(frame.event(), frame.data()))
+                let mut result = Ok(());
+                sse.push_until(bytes, |frame| {
+                    result = grammar.event(frame.event(), frame.data());
+                    result.is_err()
+                })
+                .map_err(|_| invalid_response("side request SSE was malformed"))?;
+                result
             }
             Self::Document(document, limit) => {
                 if document.len().saturating_add(bytes.len()) > *limit {
@@ -1165,13 +1220,15 @@ impl Collector {
         }
     }
 
-    fn finish(self) -> Result<Received, Attempt> {
+    fn finish(self, strict: bool) -> Result<Received, Attempt> {
         let (mut sse, mut grammar) = match self {
             Self::Sse(sse, grammar) => (sse, grammar),
             Self::Document(document, _) => return Ok(Received::Document(document)),
         };
-        let frames = sse.finish();
-        let frames = frames.map_err(|_| invalid_response("side request SSE was truncated"))?;
+        let frames = sse
+            .finish_framed(strict)
+            .map_err(|_| invalid_response("side request SSE was malformed"))?
+            .ok_or_else(|| transient(invalid_response("side request SSE was truncated")))?;
         frames
             .iter()
             .try_for_each(|frame| grammar.event(frame.event(), frame.data()))?;
@@ -1190,6 +1247,9 @@ impl Collector {
             Grammar::Messages(stream) => {
                 let stop = stream.stop;
                 let stop = stop.ok_or_else(|| invalid_response("side request omitted its stop"))?;
+                if stop != "pause_turn" && !stream.pending.is_empty() {
+                    return Err(invalid_response("side request omitted a tool result").into());
+                }
                 Ok(Received::Messages(stop, stream.blocks, stream.usage))
             }
         }
@@ -1205,6 +1265,20 @@ enum Grammar {
 
 impl Grammar {
     fn event(&mut self, name: Option<&str>, data: &str) -> Result<(), Attempt> {
+        if let Self::Chat(stream) = self {
+            if stream.done {
+                return Err(invalid_response("side request event after [DONE]").into());
+            }
+            if data.trim() == "[DONE]" {
+                if stream.finish.is_none() {
+                    return Err(
+                        invalid_response("side request ended before its finish reason").into(),
+                    );
+                }
+                stream.done = true;
+                return Ok(());
+            }
+        }
         if data == "[DONE]" {
             return Ok(());
         }
@@ -1253,6 +1327,12 @@ fn unexpected(what: &str, kind: &str) -> SideError {
 
 /// A mid-stream provider failure: a server error or rate limit is transient.
 fn provider_failure(error: Option<&Value>) -> Attempt {
+    if error
+        .and_then(crate::dispatch::errors::terminal_kind)
+        .is_some()
+    {
+        return rejected("the provider refused the side request").into();
+    }
     let code = error.and_then(|error| error.get("code").or_else(|| error.get("type")));
     let code = bounded_line(code.and_then(Value::as_str).unwrap_or("error"), 64);
     let message = format!("the provider failed the side request mid-stream ({code})");
@@ -1269,6 +1349,8 @@ fn provider_failure(error: Option<&Value>) -> Attempt {
 /// open block takes its deltas in place; tool input JSON gathers beside it.
 #[derive(Default)]
 struct MessagesStream {
+    fetch: bool,
+    pending: BTreeSet<String>,
     thinking: bool,
     stopped: bool,
     blocks: Vec<Value>,
@@ -1287,6 +1369,23 @@ fn str_at<'a>(value: &'a Value, pointer: &str) -> &'a str {
 }
 
 impl MessagesStream {
+    fn continuation(blocks: &[Value], fetch: bool, thinking: bool) -> Self {
+        let mut stream = Self {
+            fetch,
+            thinking,
+            ..Self::default()
+        };
+        for block in blocks {
+            if block["type"] == "server_tool_use" {
+                let id = str_at(block, "/id");
+                stream.server_tool_ids.insert(id.into());
+                stream.pending.insert(id.into());
+            } else if let Some(id) = block["tool_use_id"].as_str() {
+                stream.pending.remove(id);
+            }
+        }
+        stream
+    }
     fn event(&mut self, kind: &str, value: &Value) -> Result<(), Attempt> {
         if self.stopped {
             return Err(invalid_response("side request event after message_stop").into());
@@ -1311,7 +1410,12 @@ impl MessagesStream {
             }
             "content_block_start" => self.block_start(value)?,
             "content_block_delta" => self.block_delta(value)?,
-            "content_block_stop" => self.block_stop()?,
+            "content_block_stop" => {
+                if value["index"].as_u64() != u64::try_from(self.blocks.len()).ok() {
+                    return Err(invalid_response("side request stopped the wrong block").into());
+                }
+                self.block_stop()?;
+            }
             "message_delta" => {
                 if let Some(stop) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     self.stop = Some(stop.to_owned());
@@ -1347,13 +1451,22 @@ impl MessagesStream {
         }
         let block = value.get("content_block").cloned().unwrap_or_default();
         let (kind, id) = (str_at(&block, "/type"), str_at(&block, "/id"));
+        let (tool, result) = if self.fetch {
+            ("web_fetch", "web_fetch_tool_result")
+        } else {
+            ("web_search", "web_search_tool_result")
+        };
         match kind {
-            "text" | "web_search_tool_result" | "web_fetch_tool_result" => {}
+            "text" => {}
+            kind if kind == result && self.pending.remove(str_at(&block, "/tool_use_id")) => {}
             "thinking" | "redacted_thinking" if self.thinking => {}
             "server_tool_use"
-                if matches!(str_at(&block, "/name"), "web_search" | "web_fetch")
+                if str_at(&block, "/name") == tool
                     && !id.is_empty()
-                    && self.server_tool_ids.insert(id.to_owned()) => {}
+                    && self.server_tool_ids.insert(id.to_owned()) =>
+            {
+                self.pending.insert(id.to_owned());
+            }
             "server_tool_use" => {
                 return Err(invalid_response(
                     "side request used a server tool it did not offer",
@@ -1434,29 +1547,40 @@ const CHAT_DELTA: &str =
 /// first finish reason and the final usage.
 #[derive(Default)]
 struct ChatStream {
+    done: bool,
     answer: Retrieved,
     finish: Option<String>,
 }
 
 impl ChatStream {
     fn event(&mut self, value: &Value) -> Result<(), Attempt> {
+        if self.finish.is_some() && (!value["usage"].is_object() || !value["error"].is_null()) {
+            return Err(invalid_response("side request content after finish").into());
+        }
         if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
             let code = error.get("code").and_then(Value::as_u64);
             let detail = bounded_line(str_at(error, "/message"), 300);
             let message = format!("the provider failed the side request mid-stream ({detail})");
-            return Err(if matches!(code, Some(429 | 500..=599)) {
-                transient(SideError::new(SideErrorKind::Unavailable, message))
-            } else {
-                rejected(message).into()
-            });
+            return Err(
+                if matches!(code, Some(429 | 500..=599))
+                    && crate::dispatch::errors::terminal_kind(error).is_none()
+                {
+                    transient(SideError::new(SideErrorKind::Unavailable, message))
+                } else {
+                    rejected(message).into()
+                },
+            );
         }
         let choices = match value.get("choices") {
             None | Some(Value::Null) => &[][..],
             Some(Value::Array(choices)) => choices.as_slice(),
             Some(_) => return Err(invalid_response("side request choices were not a list").into()),
         };
+        if choices.is_empty() && !value["usage"].is_object() {
+            return Err(invalid_response("side request omitted its choice").into());
+        }
         for choice in choices {
-            if choice.get("index").and_then(Value::as_u64).unwrap_or(0) != 0 {
+            if choices.len() != 1 || self.finish.is_some() || choice["index"].as_u64() != Some(0) {
                 let error = invalid_response("side request returned more than one choice");
                 return Err(error.into());
             }
@@ -1521,6 +1645,12 @@ impl ChatStream {
     }
 
     fn outcome(mut self) -> Result<Retrieved, Attempt> {
+        if !self.done {
+            return Err(transient(SideError::new(
+                SideErrorKind::Unavailable,
+                "side request stream ended before [DONE]",
+            )));
+        }
         match self.finish.as_deref() {
             Some("stop" | "length") => {}
             None => {
@@ -2032,7 +2162,7 @@ mod tests {
         for chunk in sse(events).as_bytes().chunks(7) {
             collector.push(chunk)?;
         }
-        collector.finish()
+        collector.finish(false)
     }
 
     /// Whether a failed collection may be replayed, and its class.
@@ -2121,6 +2251,56 @@ mod tests {
             hosted_requests: 1,
         };
         assert_eq!((retrieved.usage, retrieved.exchanges), (usage, 2));
+    }
+
+    #[test]
+    fn chat_requires_one_choice_and_a_final_done() {
+        let choice = json!({"index":0,"delta":{"content":"ok"},"finish_reason":"stop"});
+        let mut grammar = Grammar::Chat(ChatStream::default());
+        assert!(grammar.event(None, "[DONE]").is_err());
+        for choices in [json!([choice, choice]), json!([{"index":1}])] {
+            assert!(
+                grammar
+                    .event(None, &json!({"choices":choices}).to_string())
+                    .is_err()
+            );
+        }
+        let chunk = json!({"choices":[choice]});
+        assert_eq!(
+            failure(collect(
+                Grammar::Chat(ChatStream::default()),
+                std::slice::from_ref(&chunk)
+            )),
+            (true, SideErrorKind::Unavailable)
+        );
+        assert!(grammar.event(None, &chunk.to_string()).is_ok());
+        assert!(grammar.event(None, &chunk.to_string()).is_err());
+        assert!(grammar.event(None, "[DONE]").is_ok());
+        assert!(grammar.event(None, "[DONE]").is_err());
+    }
+
+    #[test]
+    fn messages_check_the_offered_tool_and_paused_ids() {
+        let events = searched_turn();
+        let prior = [json!({"type":"server_tool_use","id":"srv_1"})];
+        for stream in [
+            MessagesStream::continuation(&[], true, false),
+            MessagesStream::continuation(&prior, false, false),
+        ] {
+            assert_eq!(
+                failure(collect(Grammar::Messages(stream), &events)),
+                (false, SideErrorKind::InvalidResponse)
+            );
+        }
+        let mut wrong_index = events;
+        wrong_index[3] = stop(1);
+        assert_eq!(
+            failure(collect(
+                Grammar::Messages(MessagesStream::default()),
+                &wrong_index
+            )),
+            (false, SideErrorKind::InvalidResponse)
+        );
     }
 
     #[test]
@@ -2502,6 +2682,43 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn terminal_vetoes_and_the_fourth_send_stop_retrieval() {
+            let limited = "429 Too Many Requests";
+            let unauthorized = "401 Unauthorized";
+            for (status, body, header, count, code) in [
+                (
+                    limited,
+                    r#"{"error":{"code":"insufficient_quota"}}"#,
+                    "",
+                    1,
+                    429,
+                ),
+                (unauthorized, "{}", "x-should-retry: false\r\n", 1, 401),
+                (unauthorized, "{}", "", 4, 401),
+            ] {
+                let mut replies =
+                    vec![
+                        response(limited, "application/json", b"{}", "Retry-After: 0\r\n");
+                        count - 1
+                    ];
+                replies.push(response(
+                    status,
+                    "application/json",
+                    body.as_bytes(),
+                    header,
+                ));
+                let (route, server) = route("/v1/responses", replies, RouteHooks::NONE).await;
+                let request = retrieval(Hosted::OpenAi(None), web(&[], &[]));
+                let error = route
+                    .retrieve(&request, &CancellationToken::new())
+                    .await
+                    .unwrap_err();
+                assert_eq!((error.status, error.physical as usize), (Some(code), count));
+                assert_eq!(server.await.unwrap().len(), count);
+            }
+        }
+
+        #[tokio::test]
         async fn a_retrieval_retries_a_rate_limit_and_refreshes_once_after_a_401() {
             let answer = json!([{"type": "message", "role": "assistant",
                 "content": [{"type": "output_text", "text": "Answer."}]}]);
@@ -2615,7 +2832,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 (error.kind, error.physical),
-                (SideErrorKind::InvalidRequest, 1)
+                (SideErrorKind::InvalidRequest, 0)
             );
         }
     }

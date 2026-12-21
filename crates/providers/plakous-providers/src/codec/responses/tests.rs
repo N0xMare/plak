@@ -536,8 +536,8 @@ fn refusal_terminals_end_as_policy() {
             let source = format!(
                 "event: response.failed\ndata: {}\n\n",
                 json!({"type":"response.failed","sequence_number":0,"response":{
-                    "id":"resp_refused","status":"failed","model":"gpt-5.6-luna",
-                    "error":{field:code,"message":"refused"}}})
+                    "id":"resp_refused","status":"failed","model":"gpt-5.6-luna","output":[],
+                    "error":{"code":"server_error","type":"server_error",field:code,"message":"refused"}}})
             );
             let error = fixture
                 .decode(&codec, &source, &mut vec![])
@@ -545,6 +545,46 @@ fn refusal_terminals_end_as_policy() {
                 .into_model_error();
             assert_eq!(error.kind(), ModelErrorKind::Policy, "{field}: {code}");
         }
+    }
+}
+
+#[test]
+fn failed_aggregates_are_checked_before_server_error_replay() {
+    for route in ["openai_platform", "codex"] {
+        let f = Fixture::new(route);
+        let codec = f.codec(f.request(Plan::Text, Plan::Text.history().unwrap()));
+        let mut response = json!({"id":"r","status":"failed","model":f.descriptor.requested_model().as_str(),"error":{"code":"server_error"}});
+        let decode = |response: &Value| {
+            let event = json!({"type":"response.failed","sequence_number":0,"response":response});
+            f.decode(
+                &codec,
+                &format!("event: response.failed\ndata: {event}\n\n"),
+                &mut vec![],
+            )
+            .unwrap_err()
+        };
+        if route == "openai_platform" {
+            assert_eq!(
+                decode(&response).into_model_error().kind(),
+                ModelErrorKind::InvalidEvent
+            );
+        }
+        response["output"] = json!([]);
+        assert_eq!(
+            decode(&response).in_band_class(),
+            Some(crate::codec::InBand::ServerError)
+        );
+        response["output"] = json!([{"type":"function_call","id":"f"}]);
+        let error = decode(&response);
+        assert_eq!(error.in_band_class(), None);
+        assert_eq!(
+            error.into_model_error().kind(),
+            if route == "openai_platform" {
+                ModelErrorKind::InvalidEvent
+            } else {
+                ModelErrorKind::Unavailable
+            }
+        );
     }
 }
 
@@ -718,9 +758,12 @@ fn exec_and_wait_keep_grammar_and_custom_input_through_results() {
         item["input"] = json!(text);
         events.push(json!({"type":"response.output_item.done","output_index":i,"item":item}));
     }
-    events.push(
-        json!({"type":"response.completed","response":{"id":"resp_one","status":"completed"}}),
-    );
+    let output: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "response.output_item.done")
+        .map(|event| &event["item"])
+        .collect();
+    events.push(json!({"type":"response.completed","response":{"id":"resp_one","status":"completed","output":output}}));
     let wire = events
         .iter()
         .map(|event| format!("data: {event}\n\n"))

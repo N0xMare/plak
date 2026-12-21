@@ -79,6 +79,7 @@ pub(super) struct Decoder {
     bytes: usize,
     done: bool,
     progress: Progress,
+    answered: bool,
 }
 
 impl Decoder {
@@ -106,6 +107,7 @@ impl Decoder {
             bytes: 0,
             done: false,
             progress: Progress::Event,
+            answered: false,
         }
     }
 
@@ -142,7 +144,46 @@ impl Decoder {
         let error = self
             .error(compat::error_kind(&facts), &message, facts.code.as_deref())
             .into_model_error();
-        DecodeError::in_band(error, compat::in_band_class(&facts))
+        let class = compat::in_band_class(&facts)
+            .filter(|class| !self.answered || *class != crate::codec::InBand::ServerError);
+        DecodeError::in_band(error, class)
+    }
+
+    fn terminal_identity(
+        &mut self,
+        response: &Value,
+        flags: ResponsesCompat,
+    ) -> Result<(), DecodeError> {
+        self.identity(response, flags)?;
+        let protocol = self.codec.descriptor.protocol().as_str();
+        let output = response["output"].as_array();
+        if protocol == "openai.responses" {
+            let items = output.ok_or_else(invalid)?;
+            if items.len() != self.completed.len()
+                || self
+                    .observed
+                    .keys()
+                    .any(|pos| !self.completed.contains_key(pos))
+                || self
+                    .completed
+                    .iter()
+                    .enumerate()
+                    .any(|(pos, (&index, item))| {
+                        index as usize != pos || !correlates(protocol, item, &items[pos])
+                    })
+            {
+                return Err(invalid());
+            }
+        }
+        self.answered |= output.is_some_and(|items| {
+            items.iter().any(|item| {
+                matches!(
+                    item["type"].as_str(),
+                    Some("message" | "function_call" | "custom_tool_call")
+                )
+            })
+        });
+        Ok(())
     }
 
     fn identity(&mut self, response: &Value, flags: ResponsesCompat) -> Result<(), DecodeError> {
@@ -269,10 +310,11 @@ impl StreamDecoder for Decoder {
             return Err(invalid());
         }
         self.progress = progress(kind, &event);
+        self.answered |= matches!(self.progress, Progress::Answer | Progress::ToolInput);
         match kind {
             "error" | "response.error" => return Err(self.failed(&event)),
             "response.failed" => {
-                self.identity(&event["response"], flags)?;
+                self.terminal_identity(&event["response"], flags)?;
                 return Err(self.failed(&event["response"]));
             }
             "response.created" => {
@@ -292,7 +334,7 @@ impl StreamDecoder for Decoder {
             }
             "response.completed" | "response.done" | "response.incomplete" => {
                 let response = &event["response"];
-                self.identity(response, flags)?;
+                self.terminal_identity(response, flags)?;
                 if !response["error"].is_null() || response["status"] == "failed" {
                     return Err(self.failed(response));
                 }
@@ -669,7 +711,7 @@ impl Decoder {
                 return Err(invalid());
             }
             let item = wire.map_or(completed, |items| &items[pos]);
-            if wire.is_some() && !correlates(protocol, completed, item) {
+            if protocol != "openai.responses" && wire.is_some() && completed != item {
                 return Err(DecodeError::invalid_event(
                     "Responses terminal changed a completed item",
                 ));

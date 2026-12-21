@@ -113,7 +113,7 @@ pub(crate) struct Remote {
 impl CredentialCustodian for Remote {
     fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
         Box::pin(async move {
-            let facts = self.account.facts();
+            let facts = self.account.observe().await?;
             if &facts.slot != slot {
                 return Err(CustodyError::UnknownAccount);
             }
@@ -161,14 +161,80 @@ impl CredentialCustodian for Remote {
 pub(crate) struct AdmittedLogin {
     pub(crate) custodian: Arc<dyn CredentialCustodian>,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) receipt: catalog::Receipt,
+    pub(crate) receipt: Mutex<catalog::Receipt>,
+    pub(crate) renewal: tokio::sync::Mutex<()>,
+    pub(crate) gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    pub(crate) client: Client,
+    pub(crate) origin: Origin,
+    pub(crate) path: String,
+    pub(crate) headers: HeaderMap,
+    pub(crate) credential_headers: &'static [&'static str],
     /// Dispatch only the bearer, for a route whose other credential fields
     /// belong to its catalog and usage reads alone.
     pub(crate) bearer_only: bool,
 }
 impl AdmittedLogin {
+    pub(crate) fn receipt(&self) -> std::sync::MutexGuard<'_, catalog::Receipt> {
+        self.receipt.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) async fn revalidate(
+        &self,
+        slot: &CustodySlot,
+        checked: u64,
+    ) -> Result<AccountFacts, plakous_model::RuntimeModelAuthorityError> {
+        use plakous_model::RuntimeModelAuthorityError::{ForeignAuthority, Stale, Unreachable};
+        let _flight = self.renewal.lock().await;
+        let receipt = self.receipt().clone();
+        let now = || self.clock.now().seconds();
+        if checked.max(now()) >= receipt.expires_at() {
+            return Err(Stale);
+        }
+        let before = self.custodian.facts(slot).await.map_err(|_| Unreachable)?;
+        if !receipt.continues(&before, now()) {
+            return Err(ForeignAuthority);
+        }
+        let expected = before.expected_fence().ok_or(ForeignAuthority)?;
+        let facts = self
+            .custodian
+            .refresh(slot, RefreshRequest::IfDue { expected })
+            .await
+            .map_err(|_| Unreachable)?;
+        if receipt.current(&facts, now()) {
+            return Ok(facts);
+        }
+        if !receipt.continues(&facts, now()) {
+            return Err(ForeignAuthority);
+        }
+        let (_, _, body) = fetch_at(
+            CatalogFetch {
+                custodian: self.custodian.as_ref(),
+                slot,
+                gate: self.gate.clone(),
+                client: &self.client,
+                origin: self.origin.clone(),
+                path: &self.path,
+                headers: self.headers.clone(),
+                credential_headers: self.credential_headers,
+                retries: false,
+            },
+            facts.clone(),
+        )
+        .await
+        .map_err(|_| Unreachable)?;
+        let current = self.custodian.facts(slot).await.map_err(|_| Unreachable)?;
+        if current.expected_fence() != facts.expected_fence() || !receipt.continues(&current, now())
+        {
+            return Err(ForeignAuthority);
+        }
+        self.receipt()
+            .renew(&facts, now(), &body)
+            .map_err(|_| ForeignAuthority)?;
+        Ok(current)
+    }
+
     fn check(&self, facts: AccountFacts) -> Result<AccountFacts, CustodyError> {
-        if self.receipt.continues(&facts, self.clock.now().seconds()) {
+        if self.receipt().current(&facts, self.clock.now().seconds()) {
             Ok(facts)
         } else {
             Err(CustodyError::AccountChanged)
@@ -194,6 +260,9 @@ impl CredentialCustodian for AdmittedLogin {
         Box::pin(async move {
             self.facts(slot).await?.check_fence(expected)?;
             let mut fields = self.custodian.fields(slot, expected).await?;
+            if self.clock.now().seconds() >= self.receipt().expires_at() {
+                return Err(CustodyError::AccountChanged);
+            }
             if !self.bearer_only {
                 return Ok(fields);
             }
@@ -261,17 +330,7 @@ impl From<CustodyError> for CatalogFetchError {
 pub(crate) async fn fetch_catalog(
     fetch: CatalogFetch<'_>,
 ) -> Result<(AccountFacts, ExpectedFence, Zeroizing<Vec<u8>>), CatalogFetchError> {
-    let CatalogFetch {
-        custodian,
-        slot,
-        gate,
-        client,
-        origin,
-        path,
-        mut headers,
-        credential_headers,
-        retries,
-    } = fetch;
+    let (custodian, slot) = (fetch.custodian, fetch.slot);
     let before = custodian.facts(slot).await?;
     let expected = before
         .expected_fence()
@@ -285,6 +344,24 @@ pub(crate) async fn fetch_catalog(
     {
         return Err(CatalogFetchError::SelectionChanged);
     }
+    fetch_at(fetch, facts).await
+}
+
+async fn fetch_at(
+    fetch: CatalogFetch<'_>,
+    facts: AccountFacts,
+) -> Result<(AccountFacts, ExpectedFence, Zeroizing<Vec<u8>>), CatalogFetchError> {
+    let CatalogFetch {
+        custodian,
+        slot,
+        gate,
+        client,
+        origin,
+        path,
+        mut headers,
+        credential_headers,
+        retries,
+    } = fetch;
     let fence = facts
         .expected_fence()
         .ok_or(CatalogFetchError::NotReady(facts.status))?;

@@ -468,6 +468,18 @@ async fn catalog_receipt_renews_only_for_the_same_row_and_selection() {
         assert!(!receipt.current(&facts, 21_700));
         facts.generation = Some(CredentialGeneration::new(9).unwrap());
         assert!(!receipt.current(&facts, 101));
+        #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+        {
+            let mut receipt = receipt;
+            let changed = body.replace("100001", "200001");
+            assert!(receipt.renew(&facts, 101, changed.as_bytes()).is_err());
+            assert!(!receipt.current(&facts, 101));
+            receipt.renew(&facts, 101, body.as_bytes()).unwrap();
+            assert!(receipt.current(&facts, 101));
+            assert!(!receipt.current(&facts, 21_700));
+            facts.wire_identity.insert("account".into(), "other".into());
+            assert!(!receipt.continues(&facts, 102));
+        }
     }
 }
 

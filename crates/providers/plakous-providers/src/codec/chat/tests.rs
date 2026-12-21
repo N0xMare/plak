@@ -724,7 +724,27 @@ fn grammar_breaks_are_refused() -> TestResult {
     let m = OPENROUTER_MODEL;
     let call =
         json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"lookup","arguments":"{}"}}]});
+    let buffered = data(&[
+        chunk(m, call.clone(), None),
+        json!({"error":{"code":"server_error"}}),
+    ]);
+    let error = decode(&route, &plan, &buffered).expect_err("server failure");
+    assert_eq!(error.in_band_class(), None);
+    assert_eq!(error.into_model_error().kind(), ModelErrorKind::Unavailable);
     let cases = [
+        ("empty choice", data(&[json!({"model":m,"choices":[{}]})])),
+        (
+            "non-stream message",
+            data(&[json!({"model":m,"choices":[{"message":{"content":"x"},"delta":{}}]})]),
+        ),
+        (
+            "nested extra",
+            data(&[chunk(
+                m,
+                json!({"tool_calls":[{"index":0,"function":{"extra":"hidden"}}]}),
+                None,
+            )]),
+        ),
         (
             "stop with calls",
             data(&[

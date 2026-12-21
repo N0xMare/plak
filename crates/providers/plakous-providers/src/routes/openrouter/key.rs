@@ -519,9 +519,14 @@ impl CredentialCustodian for KeyCustodian {
     fn refresh<'a>(
         &'a self,
         slot: &'a CustodySlot,
-        _request: RefreshRequest,
+        request: RefreshRequest,
     ) -> CustodyFuture<'a, AccountFacts> {
-        self.facts(slot)
+        Box::pin(async move {
+            if matches!(request, RefreshRequest::AfterRejection { .. }) {
+                return Err(CustodyError::ScopeDenied);
+            }
+            self.current(slot)
+        })
     }
 
     fn fields<'a>(

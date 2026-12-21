@@ -29,6 +29,18 @@ const PINS: &[UpstreamPin] = &[
 ];
 
 #[test]
+fn credential_names_match_only_the_selected_pin() {
+    use crate::auth::custody::{CredentialField, CredentialFields};
+    let mut fields = CredentialFields::new();
+    assert!(!matches_fields(&PINS[0], &fields));
+    fields.push("Authorization", CredentialField::bearer(b"fixture"));
+    assert!(matches_fields(&PINS[0], &fields));
+    assert!(!matches_fields(&PINS[2], &fields));
+    fields.push("authorization", CredentialField::bearer(b"fixture"));
+    assert!(!matches_fields(&PINS[0], &fields));
+}
+
+#[test]
 fn registry_pins_match_exact_urls() {
     let cases = [
         ("POST", "https://api.x.ai/v1/responses", 0),

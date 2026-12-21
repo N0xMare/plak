@@ -339,16 +339,16 @@ impl HeaderList {
         name: &'static str,
         value: &str,
     ) -> Result<(), LowerError> {
-        let reserved = RESERVED_HEADERS.contains(&name)
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| LowerError::invalid("a route header name is invalid"))?;
+        let reserved = RESERVED_HEADERS.contains(&name.as_str())
             || spec
                 .pins
                 .iter()
-                .any(|pin| pin.credential_headers.contains(&name));
+                .any(|pin| pin.credential_headers.contains(&name.as_str()));
         if reserved {
             return Err(LowerError::invalid("a route hook set a credential header"));
         }
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| LowerError::invalid("a route header name is invalid"))?;
         let value = HeaderValue::from_str(value)
             .map_err(|_| LowerError::invalid("a route header value is invalid"))?;
         self.headers.push((name, value));

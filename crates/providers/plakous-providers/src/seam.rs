@@ -130,11 +130,7 @@ impl RouteModel {
         &self,
         checked_at: Timestamp,
     ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
-        let facts = self
-            .guard
-            .facts()
-            .await
-            .map_err(|_| RuntimeModelAuthorityError::Unreachable)?;
+        let facts = self.guard.revalidate(checked_at).await?;
         authority_from(
             &self.descriptor,
             &facts,
@@ -142,7 +138,7 @@ impl RouteModel {
             self.account_binding,
             self.credential_authority,
             checked_at,
-            self.authority_valid_for,
+            (self.authority_valid_for, self.guard.expires_at()),
         )
     }
 
@@ -229,7 +225,7 @@ fn authority_from(
     account_binding: Digest,
     credential_authority: Digest,
     checked_at: Timestamp,
-    valid_for_secs: Option<u64>,
+    (valid_for_secs, expires_at): (Option<u64>, Option<Timestamp>),
 ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
     match facts.account_binding {
         Some(current) if current != account => {
@@ -254,7 +250,7 @@ fn authority_from(
         credential_authority,
         generation.get(),
         checked_at,
-        valid_until.or_else(|| {
+        expires_at.or(valid_until).or_else(|| {
             descriptor
                 .context_contract()
                 .and_then(|c| c.capacity().freshness().expires_at())
@@ -384,7 +380,9 @@ impl LanguageModel for RouteModel {
             codec: self.codec,
             lowered: Arc::new(lowered),
             headers,
-            guard: self.guard.for_call(),
+            guard: self
+                .guard
+                .for_preparation(context.authority().credential_generation())?,
             transport: self.transport.clone(),
             class: SubscriptionRequestClass::Inference,
             model: self.model.clone(),
@@ -515,13 +513,14 @@ pub async fn open(
         .facts(&request.slot)
         .await
         .map_err(GuardError::from)?;
-    open_ready(request, options.clone(), facts, None)
+    open_ready(request, options.clone(), facts, None, None)
 }
 
-fn open_ready(
+pub(crate) fn open_ready(
     request: ConnectRequest,
     options: ConnectOptions,
     facts: AccountFacts,
+    expires_at: Option<Timestamp>,
     configuration: Option<(
         plakous_model::SelectedProviderConfigurationId,
         plakous_model::EffectiveProviderConfigurationId,
@@ -535,8 +534,13 @@ fn open_ready(
         request.account_binding,
         request.credential_authority,
         request.clock.now(),
-        options.authority_valid_for,
+        (options.authority_valid_for, expires_at),
     )?;
+    let mut guard =
+        DispatchGuard::new(request.custodian, request.slot, request.gate).bind(facts.clone());
+    if let Some(at) = expires_at {
+        guard = guard.until(request.clock, at);
+    }
     let model = RouteModel {
         wire_identity: facts.wire_identity,
         routing: request.routing,
@@ -546,7 +550,7 @@ fn open_ready(
         configuration,
         ..RouteModel::new(
             request.spec,
-            DispatchGuard::new(request.custodian, request.slot, request.gate),
+            guard,
             request.transport,
             request.descriptor,
             request.model,
@@ -573,12 +577,22 @@ pub fn connect_ready(
     options: ConnectOptions,
     facts: AccountFacts,
 ) -> Result<ConfiguredLanguageModel, ConnectError> {
+    connect_until(request, configuration, options, facts, None)
+}
+
+pub(crate) fn connect_until(
+    request: ConnectRequest,
+    configuration: CompiledProviderConfiguration,
+    options: ConnectOptions,
+    facts: AccountFacts,
+    expires_at: Option<Timestamp>,
+) -> Result<ConfiguredLanguageModel, ConnectError> {
     let config_ids = (
         configuration.selected_identity(),
         configuration.effective_identity(),
     );
     let custom = options.custom;
-    let (model, authority) = open_ready(request, options, facts, Some(config_ids))?;
+    let (model, authority) = open_ready(request, options, facts, expires_at, Some(config_ids))?;
     Ok(if custom {
         ConfiguredLanguageModel::custom(model, configuration, authority)?
     } else {

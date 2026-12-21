@@ -105,11 +105,36 @@ pub static SPEC: RouteSpec = RouteSpec {
     compat: Compat::Messages(crate::codec::messages::ANTHROPIC),
     hooks: RouteHooks {
         headers,
+        classify_error: Some(credit_error),
         ..RouteHooks::NONE
     },
     record: BASE_RECORD,
     review_due_unix: ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS,
 };
+
+pub(crate) fn credit_error(
+    _: &str,
+    status: u16,
+    _: &crate::transport::Headers,
+    body: &[u8],
+) -> Option<plakous_model::ModelError> {
+    if status != 400 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = &value["error"];
+    if error["type"] != "invalid_request_error"
+        || !error["message"]
+            .as_str()?
+            .starts_with("Your credit balance is too low to access the Anthropic API")
+    {
+        return None;
+    }
+    Some(plakous_model::ModelError::new(
+        plakous_model::ModelErrorKind::QuotaExceeded,
+        "Anthropic credit balance is too low. Check the selected account and add credits before retrying.",
+    ))
+}
 
 fn headers(cx: &RequestCx<'_>, headers: &mut HeaderList) -> Result<(), LowerError> {
     headers.credentials_here();

@@ -60,6 +60,7 @@ struct Binding {
     fence: ExpectedFence,
     authority: IdentityDigest,
     selection: IdentityDigest,
+    wire_identity: BTreeMap<String, String>,
 }
 impl Binding {
     fn new(facts: &AccountFacts) -> Result<Self, CatalogError> {
@@ -71,6 +72,7 @@ impl Binding {
             fence: facts.expected_fence().ok_or(CatalogError::Changed)?,
             authority: facts.credential_authority.ok_or(CatalogError::Changed)?,
             selection: facts.selection_epoch_digest.ok_or(CatalogError::Changed)?,
+            wire_identity: facts.wire_identity.clone(),
         })
     }
     #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
@@ -79,6 +81,7 @@ impl Binding {
             && self.fence.account_binding == old.fence.account_binding
             && self.authority == old.authority
             && self.selection == old.selection
+            && self.wire_identity == old.wire_identity
             && self.fence.generation >= old.fence.generation
     }
 }
@@ -88,12 +91,35 @@ pub struct Catalog {
     entries: BTreeMap<String, Row>,
     drift: BTreeMap<String, CompatibilityDrift>,
 }
+#[derive(Clone)]
 pub struct Receipt {
     binding: Binding,
     observed: u64,
     row: Row,
 }
 impl Receipt {
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+    pub(crate) fn fence(&self) -> ExpectedFence {
+        self.binding.fence
+    }
+
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
+    pub(crate) fn renew(
+        &mut self,
+        facts: &AccountFacts,
+        now: u64,
+        body: &[u8],
+    ) -> Result<(), CatalogError> {
+        if !self.continues(facts, now) {
+            return Err(CatalogError::Changed);
+        }
+        let fresh = Catalog::decode(body, facts, self.observed)?.admit(&self.row.model, now)?;
+        if fresh.row != self.row {
+            return Err(CatalogError::Changed);
+        }
+        self.binding = fresh.binding;
+        Ok(())
+    }
     #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
     pub(crate) fn continues(&self, facts: &AccountFacts, now: u64) -> bool {
         now >= self.observed

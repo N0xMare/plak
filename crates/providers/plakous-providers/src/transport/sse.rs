@@ -36,7 +36,7 @@ impl std::fmt::Debug for SseMessage {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SseMessage")
-            .field("event", &self.event)
+            .field("event_bytes", &self.event.as_ref().map(String::len))
             .field("data", &"<redacted>")
             .field("data_bytes", &self.data.len())
             .finish()
@@ -90,7 +90,7 @@ impl std::fmt::Debug for SseDecoder {
             .debug_struct("SseDecoder")
             .field("limits", &self.limits)
             .field("line_bytes", &self.line.len())
-            .field("event", &self.event)
+            .field("event_bytes", &self.event.as_ref().map(String::len))
             .field("data", &"<redacted>")
             .field("data_bytes", &self.data.as_ref().map_or(0, String::len))
             .field("pending_lf", &self.pending_lf)
@@ -188,6 +188,16 @@ impl SseDecoder {
     #[must_use]
     pub fn is_idle(&self) -> bool {
         self.line.is_empty() && self.data.is_none() && self.event.is_none()
+    }
+
+    #[cfg(feature = "dispatch")]
+    pub(crate) fn finish_framed(
+        &mut self,
+        strict: bool,
+    ) -> Result<Option<Vec<SseMessage>>, SseError> {
+        let incomplete = strict && !self.is_idle();
+        let frames = self.finish()?;
+        Ok((!incomplete).then_some(frames))
     }
 
     /// Returns the buffer capacity retained between fragments.
@@ -360,6 +370,15 @@ mod tests {
             .expect("push");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].data(), "real");
+    }
+
+    #[test]
+    fn event_names_are_not_diagnostics() {
+        let mut decoder = SseDecoder::new(SseLimits::default());
+        decoder.push(b"event: private-marker\ndata: x\n").unwrap();
+        assert!(!format!("{decoder:?}").contains("private-marker"));
+        let frames = decoder.push(b"\n").unwrap();
+        assert!(!format!("{frames:?}").contains("private-marker"));
     }
 
     #[test]

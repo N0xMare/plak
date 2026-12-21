@@ -534,10 +534,17 @@ impl CodexModelResolver {
         let login = AdmittedLogin {
             custodian: manager.custodian()?,
             clock: manager.clock.clone(),
-            receipt,
+            receipt: receipt.into(),
+            renewal: ().into(),
+            gate: manager.gate.clone(),
+            client: self.client.clone(),
+            origin: manager.origin.clone(),
+            path: catalog_path(),
+            headers: catalog_headers(),
+            credential_headers: CODEX_CREDENTIAL_HEADERS,
             bearer_only: false,
         };
-        let guard = DispatchGuard::new(Arc::new(login), manager.slot.clone(), manager.gate.clone());
+        let guard = DispatchGuard::catalog(login, manager.slot.clone());
         let origin = crate::transport::Origin::parse(spec.origin).map_err(|_| Error::Validation)?;
         #[cfg(not(target_arch = "wasm32"))]
         let client = self
@@ -562,14 +569,8 @@ impl CodexModelResolver {
         let mut headers = HeaderList::new();
         super::base_headers(&mut headers).map_err(|_| Error::Validation)?;
         let side = Arc::new(
-            SideRoute::new(
-                spec,
-                origin,
-                client.clone(),
-                &self.transport,
-                guard.for_call(),
-            )
-            .with_headers(headers),
+            SideRoute::new(spec, origin, client.clone(), &self.transport, guard.clone())
+                .with_headers(headers),
         );
         #[cfg(target_arch = "wasm32")]
         let transport = self.transport.clone();

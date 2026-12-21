@@ -978,6 +978,87 @@ async fn only_proof_of_no_send_refunds_an_authorized_permit() {
 }
 
 #[tokio::test]
+async fn a_stalled_preflight_spends_the_head_deadline() {
+    let err = preflight::<()>(
+        &CancellationToken::new(),
+        Instant::now() + Duration::from_millis(5),
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind(), ModelErrorKind::Timeout);
+}
+
+#[cfg(feature = "anthropic")]
+#[test]
+fn anthropic_credit_requires_the_typed_400_prefix() {
+    use crate::routes::anthropic_api::credit_error;
+    let headers = Headers::from_host(HeaderMap::new());
+    let body = r#"{"error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. More details."}}"#;
+    let classify =
+        |status, text: &str| credit_error("m", status, &headers, text.as_bytes()).map(|e| e.kind());
+    assert_eq!(classify(400, body), Some(ModelErrorKind::QuotaExceeded));
+    assert_eq!(classify(401, body), None);
+    assert_eq!(classify(400, &body.replace("Your", "Quoted: Your")), None);
+    assert_eq!(
+        classify(400, &body.replace("invalid_request_error", "other")),
+        None
+    );
+}
+
+#[test]
+fn feed_keeps_complete_frames_and_checks_strict_eof() {
+    for bytes in [
+        b"data: answer\n\ndata: \xff\n".as_slice(),
+        b"data: answer\n\ndata: done\n",
+    ] {
+        let mut feed = Feed::new(&DispatchLimits::default(), "openrouter.responses.v1");
+        let mut decoder = TestDecoder {
+            done: false,
+            progress: None,
+        };
+        let mut events = vec![];
+        let result = feed
+            .push(Some(bytes), &mut decoder, &mut events, |_| {})
+            .and_then(|()| feed.push(None, &mut decoder, &mut events, |_| {}));
+        assert!(matches!(result, Err(FeedError::Decode(_))));
+        assert_eq!(events.len(), 1);
+        assert!(!decoder.done);
+    }
+}
+
+#[tokio::test]
+async fn admission_binds_wire_identity_and_exact_expiry() {
+    use plakous_model::{FixedClock, Timestamp};
+    let custodian = FakeCustodian::new(None);
+    let before = Timestamp::new(100, 8).unwrap();
+    let expiry = Timestamp::new(100, 9).unwrap();
+    let guard = guard(custodian.clone(), &gate())
+        .bind(facts(1, 7))
+        .until(Arc::new(FixedClock::new(before)), expiry);
+    let class = SubscriptionRequestClass::Inference;
+    let first = guard.admit(class, 1).await.unwrap();
+    let settled = first.settle(TransmissionFact::NotStarted);
+    let expired = guard
+        .clone()
+        .until(Arc::new(FixedClock::new(expiry)), expiry);
+    assert!(matches!(
+        expired.readmit(&settled, class, 1),
+        Err(GuardError::NotReady)
+    ));
+    custodian
+        .facts
+        .lock()
+        .unwrap()
+        .wire_identity
+        .insert("user".into(), "changed".into());
+    assert!(matches!(
+        guard.admit(class, 1).await,
+        Err(GuardError::Custody(CustodyError::AccountChanged))
+    ));
+}
+
+#[tokio::test]
 async fn a_readmitted_attempt_keeps_the_calls_fence() {
     let gate = gate();
     let custodian = FakeCustodian::new(None);

@@ -32,16 +32,11 @@ use plakous_providers::routes::openrouter::{
 };
 use plakous_providers::transport::{Client, Limits, Origin, RouteTransport, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, ToolRuntimeErrorKind, WorkspacePolicy};
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -447,7 +442,7 @@ async fn execute_to_terminal(
     let cancellation = plakous_model::CancellationToken::new();
     let deadline = match deadline {
         Some(after) => {
-            let now = review_clock().now();
+            let now = plakous_model::SystemClock.now();
             let at = Duration::new(now.seconds(), now.nanoseconds()) + after;
             Some(Timestamp::new(at.as_secs(), at.subsec_nanos())?)
         }
@@ -470,38 +465,9 @@ async fn execute_to_terminal(
     Ok(events)
 }
 
-async fn read_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request head"));
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-            break end + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&request[..header_end]);
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while request.len() < header_end + content_length {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body"));
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
-}
+#[path = "../http/peer.rs"]
+mod peer;
+use peer::read_request;
 
 /// Serves one scripted reply per accepted TLS connection and returns every
 /// captured request in dispatch order.
@@ -545,22 +511,7 @@ async fn loopback_with_status_holding(
     hold: Option<HoldOneReply>,
     connections: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> TestResult<(Client, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let (client_config, acceptor, certificate) = peer::tls(&[b"http/1.1"])?;
     let client = Client::with_tls_config_and_identity(
         Limits::default(),
         client_config,
@@ -568,7 +519,6 @@ async fn loopback_with_status_holding(
     )?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("https://{}", listener.local_addr()?);
-    let acceptor = TlsAcceptor::from(Arc::new(server_config));
     let peer = tokio::spawn(async move {
         let mut requests = Vec::new();
         for (index, (status, content_type, body, extra_headers)) in replies.into_iter().enumerate()
@@ -864,19 +814,17 @@ impl TerminalCase {
     /// Every case is definite: none of them can have started a hosted
     /// effect. A refusal the gateway named keeps its own kind; a malformed
     /// stream, an in-band `403` or a disconnect is a failure the client had to
-    /// infer, and reads as the break it was. An unreachable gateway is ridden
-    /// out until the call's deadline, which then ends it.
+    /// infer, and reads as the break it was. The pre-dispatch deadline
+    /// excludes a retry after the connection refusal.
     const fn expected_kind(self) -> ModelErrorKind {
         match self {
             Self::AcceptedMalformedSse => ModelErrorKind::InvalidEvent,
             Self::ChatStreamForbidden => ModelErrorKind::Protocol,
             Self::ChatHttpForbidden => ModelErrorKind::Authorization,
-            Self::AcceptedDisconnect => ModelErrorKind::Transport,
+            Self::PreDispatchFailure | Self::AcceptedDisconnect => ModelErrorKind::Transport,
             Self::ChatStreamRateLimit | Self::ChatHttpRateLimit => ModelErrorKind::RateLimited,
             Self::ChatHttpServerFailure => ModelErrorKind::Unavailable,
-            Self::PreDispatchFailure | Self::ChatBodyDeadline | Self::MessagesBodyDeadline => {
-                ModelErrorKind::Timeout
-            }
+            Self::ChatBodyDeadline | Self::MessagesBodyDeadline => ModelErrorKind::Timeout,
             Self::Cancellation => ModelErrorKind::Cancelled,
         }
     }
@@ -898,22 +846,7 @@ fn case_limits(case: TerminalCase) -> Limits {
 }
 
 async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let (client_config, acceptor, certificate) = peer::tls(&[b"http/1.1"])?;
     let client = Client::with_tls_config_and_identity(
         case_limits(case),
         client_config,
@@ -927,7 +860,6 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
     )?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let client = dialing_openrouter(&client, &format!("https://{}", listener.local_addr()?))?;
-    let acceptor = TlsAcceptor::from(Arc::new(server_config));
     let models = format!(
         "{{\"data\":[{{\"id\":\"{MODEL}\",\"canonical_slug\":\"{MODEL}\",\"context_length\":4096,\"supported_parameters\":[\"tools\",\"tool_choice\"]}}],\"links\":{{}},\"total_count\":1}}"
     );
@@ -2094,6 +2026,8 @@ async fn chat_terminal_retry_advice_and_quota_bodies_never_replay() -> TestResul
             "retry-after: 0\r\nx-should-retry: false\r\n",
         ),
         ("429 Fixture", "insufficient_quota", "retry-after: 0\r\n"),
+        ("401 Fixture", "invalid_api_key", ""),
+        ("401 Fixture", "insufficient_quota", ""),
         ("429 Fixture", "payment_required", "retry-after: 0\r\n"),
         (
             "400 Fixture",

@@ -125,6 +125,17 @@ pub(super) fn facts(status: u16, root: &Value) -> ProviderErrorFacts {
         labels
             .clone()
             .find(|s| terminal_usage_error(s))
+            .or_else(|| {
+                labels.clone().find(|s| {
+                    matches!(
+                        *s,
+                        "content_filter"
+                            | "content_policy_violation"
+                            | "cyber_policy"
+                            | "cyber_safety_violation"
+                    )
+                })
+            })
             .or_else(|| labels.next())
     };
     ProviderErrorFacts {

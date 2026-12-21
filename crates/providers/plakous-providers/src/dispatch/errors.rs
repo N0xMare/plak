@@ -34,8 +34,7 @@ pub fn route_error(
 #[must_use]
 pub fn status_error(codec: &dyn WireCodec, status: u16, body: &[u8]) -> ModelError {
     let facts = codec.provider_error(status, body);
-    let kind = match status {
-        _ if body_reports_usage_limit(body) => ModelErrorKind::QuotaExceeded,
+    let kind = terminal_body_kind(body).unwrap_or(match status {
         400 | 413 if facts.context_overflow => ModelErrorKind::ContextLimit,
         400 | 422 => ModelErrorKind::InvalidRequest,
         401 => ModelErrorKind::Authentication,
@@ -47,7 +46,7 @@ pub fn status_error(codec: &dyn WireCodec, status: u16, body: &[u8]) -> ModelErr
         429 => ModelErrorKind::RateLimited,
         500..=599 => ModelErrorKind::Unavailable,
         _ => ModelErrorKind::Protocol,
-    };
+    });
     let mut message = match &facts.code {
         Some(code) => format!("provider returned HTTP {status} ({code})"),
         None => format!("provider returned HTTP {status}"),
@@ -155,7 +154,24 @@ pub fn body_reports_usage_limit(body: &[u8]) -> bool {
     value_reports_usage_limit(&value)
 }
 
-pub(crate) fn value_reports_usage_limit(value: &Value) -> bool {
+fn terminal_body_kind(body: &[u8]) -> Option<ModelErrorKind> {
+    terminal_kind(&serde_json::from_slice(body).ok()?)
+}
+
+pub(crate) fn terminal_kind(value: &Value) -> Option<ModelErrorKind> {
+    if value_reports_usage_limit(value) {
+        return Some(ModelErrorKind::QuotaExceeded);
+    }
+    let error = value.get("error").unwrap_or(value);
+    [error.get("code"), error.get("type"), value.get("type")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|label| matches!(label, "content_filter" | "content_policy_violation"))
+        .then_some(ModelErrorKind::Policy)
+}
+
+fn value_reports_usage_limit(value: &Value) -> bool {
     let error = value.get("error").unwrap_or(value);
     let labels = [error.get("code"), error.get("type"), value.get("type")];
     error.get("code").and_then(Value::as_u64) == Some(402)

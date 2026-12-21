@@ -698,20 +698,7 @@ mod native {
                 return Err(CustodyError::UnknownAccount);
             }
             let mut facts = AccountFacts::signed_out(slot.clone());
-            let read = self
-                .store
-                .on_disk(|store| {
-                    let state = store.offline_lifecycle()?;
-                    let fence = store.load()?;
-                    let lease = match &fence {
-                        Some(f) if f.status() == CredentialStatus::Ready => {
-                            Some(store.acquire_ready(f)?)
-                        }
-                        _ => None,
-                    };
-                    Ok((state, fence, lease))
-                })
-                .await;
+            let read = self.store.on_disk(PrivateCredentialStore::snapshot).await;
             let (state, fence, lease) = match read {
                 Err(PrivateStoreError::WrittenByNewerBuild) => {
                     facts.status = CustodyStatus::WrittenByNewerBuild;

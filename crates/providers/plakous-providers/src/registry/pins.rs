@@ -8,6 +8,17 @@
 
 pub use crate::auth::custody::{PathSegment, PinPath, PinQuery, UpstreamPin, pinned};
 
+pub(crate) fn matches_fields(
+    pin: &UpstreamPin,
+    fields: &crate::auth::custody::CredentialFields,
+) -> bool {
+    fields.len() == pin.credential_headers.len()
+        && fields
+            .names()
+            .zip(pin.credential_headers)
+            .all(|(name, expected)| name.eq_ignore_ascii_case(expected))
+}
+
 /// A pin row for one exact `origin`, `method` and `path`, not pooled.
 #[must_use]
 pub const fn pin(

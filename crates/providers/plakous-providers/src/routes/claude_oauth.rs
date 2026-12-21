@@ -272,6 +272,9 @@ fn finalize_body(cx: &RequestCx<'_>, body: Vec<u8>) -> Result<Vec<u8>, LowerErro
 /// A 400 naming one of this build's betas as unknown is compatibility drift,
 /// never retried.
 fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> Option<ModelError> {
+    if let Some(error) = super::anthropic_api::credit_error(model, status, headers, body) {
+        return Some(error);
+    }
     if unknown_beta(status, body) {
         return Some(crate::dispatch::errors::compatibility_drift(
             &CompatibilityDrift::UnknownBeta,
@@ -990,8 +993,9 @@ impl ClaudeNativeAuthManager {
         ),
         ClaudeNativeAuthError,
     > {
-        let (route_model, authority, descriptor, identity) =
+        let (route_model, authority, descriptor, facts) =
             self.open(model, transport.clone(), lineage).await?;
+        let identity = &facts.wire_identity;
         let device = identity
             .get(CLAUDE_DEVICE_ID_IDENTITY)
             .ok_or(ClaudeNativeAuthError::AccountIdentityUnavailable)?;
@@ -1013,7 +1017,8 @@ impl ClaudeNativeAuthManager {
             self.dispatch_custodian(),
             self.slot.clone(),
             self.gate.clone(),
-        );
+        )
+        .bind(facts);
         let effort = (!claude_oauth_reasoning_effort_options(model).is_empty()).then_some("low");
         let retrieval = AnthropicRetrieval::new(&SPEC, client, &transport, guard, model, effort)
             .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
@@ -1031,7 +1036,7 @@ impl ClaudeNativeAuthManager {
             Arc<dyn LanguageModel>,
             RuntimeModelAuthority,
             ResolvedModelDescriptor,
-            std::collections::BTreeMap<String, String>,
+            crate::auth::custody::AccountFacts,
         ),
         ClaudeNativeAuthError,
     > {
@@ -1053,7 +1058,7 @@ impl ClaudeNativeAuthManager {
                 .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
         let descriptor = descriptor(row, authority_class, now)
             .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
-        let (route_model, authority) = seam::open(
+        let (route_model, authority) = seam::open_ready(
             ConnectRequest {
                 spec: &SPEC,
                 model: model.to_owned(),
@@ -1068,14 +1073,16 @@ impl ClaudeNativeAuthManager {
                 max_output,
                 routing: None,
             },
-            &ConnectOptions {
+            ConnectOptions {
                 lineage,
                 authority_valid_for: Some(ADMISSION_TTL_SECONDS),
                 ..ConnectOptions::default()
             },
-        )
-        .await?;
-        Ok((route_model, authority, descriptor, facts.wire_identity))
+            facts.clone(),
+            None,
+            None,
+        )?;
+        Ok((route_model, authority, descriptor, facts))
     }
 }
 

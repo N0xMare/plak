@@ -36,7 +36,7 @@ use crate::registry::{
     Api, AuthSpec, ChatCompat, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx,
     RouteHooks, RouteSpec,
 };
-use crate::seam::{ConnectError, ConnectOptions, ConnectRequest, connect_ready};
+use crate::seam::{ConnectError, ConnectOptions, ConnectRequest, connect_until};
 use crate::transport::RouteTransport;
 pub use key::{
     ApiKey, KeyCustodian, OpenRouterApiKeySelection, OpenRouterAuthError,
@@ -653,7 +653,6 @@ pub fn configure(
         implementation,
     };
     let configuration = identity::compile(api, selected, binding)?;
-    let valid_for = evidence.expires_at.seconds().saturating_sub(now.seconds());
     let request = ConnectRequest {
         spec,
         model: evidence.model.as_str().to_owned(),
@@ -670,10 +669,15 @@ pub fn configure(
     };
     let options = ConnectOptions {
         custom: true,
-        authority_valid_for: Some(valid_for),
         ..ConnectOptions::default()
     };
-    Ok(connect_ready(request, configuration, options, facts)?)
+    Ok(connect_until(
+        request,
+        configuration,
+        options,
+        facts,
+        Some(evidence.expires_at),
+    )?)
 }
 
 /// A model, retrieval or key read could not be built.
