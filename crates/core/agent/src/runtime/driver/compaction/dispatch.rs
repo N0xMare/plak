@@ -2,7 +2,6 @@
 
 use super::{CompactionAttempt, CompactionDetail, MeasuredSource, PreparedCompaction};
 use crate::runtime::OperationId;
-use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::live::{CompactionStreamError, LiveCompaction};
 use crate::runtime::compaction::request::compact_runtime_endpoint_error;
 use crate::runtime::compaction::{
@@ -23,7 +22,7 @@ use crate::{
 };
 use futures_util::StreamExt;
 use plakous_model::{
-    ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot, ModelResponse,
+    ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot, ModelResponse,
 };
 use std::sync::Arc;
 
@@ -149,23 +148,13 @@ impl Driver {
             if crate::executor::now() >= deadline_at {
                 return Err(self.model_timeout_error());
             }
-            validate_configuration_runtime_authority(
+            self.revalidate_first_dispatch(
                 &provider_configuration,
-                &descriptor,
+                &prepared_record,
+                &plan,
                 &dispatch_authority,
                 dispatch_checked_at,
-            )
-            .map_err(ModelError::from)
-            .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-            prepared_record
-                .revalidate_first_dispatch(
-                    &descriptor,
-                    &plan,
-                    &dispatch_authority,
-                    dispatch_checked_at,
-                )
-                .map_err(ModelError::from)
-                .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
+            )?;
             if self.placement_unavailable() {
                 continue;
             }

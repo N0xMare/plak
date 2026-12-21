@@ -21,11 +21,11 @@ use crate::{
 };
 use futures_util::StreamExt;
 use plakous_model::{
-    AttemptId, ContextStatus, ContextStatusKind, ConversationView, ModelCacheAffinity,
-    ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot,
-    ModelPreparationContext, ModelRequest, ModelResponse, PreparedModelCall, ProviderState,
-    RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
-    ValidatedRequestPlan,
+    AttemptId, CompiledProviderConfiguration, ContextStatus, ContextStatusKind, ConversationView,
+    ModelCacheAffinity, ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent,
+    ModelOperationRoot, ModelPreparationContext, ModelRequest, ModelResponse, PreparedCallRecord,
+    PreparedModelCall, ProviderState, RequestMetadata, ResolvedModelDescriptor,
+    RuntimeModelAuthority, StableRequestPrefix, Timestamp, ToolChoice, Usage, ValidatedRequestPlan,
 };
 use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
 use std::num::NonZeroU32;
@@ -677,23 +677,13 @@ impl Driver {
             if crate::executor::now() >= operation_deadline {
                 return Err(self.model_timeout_error());
             }
-            validate_configuration_runtime_authority(
+            self.revalidate_first_dispatch(
                 &self.provider_configuration,
-                &descriptor,
+                &prepared_record,
+                &plan,
                 &dispatch_authority,
                 dispatch_checked_at,
-            )
-            .map_err(ModelError::from)
-            .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-            prepared_record
-                .revalidate_first_dispatch(
-                    &descriptor,
-                    &plan,
-                    &dispatch_authority,
-                    dispatch_checked_at,
-                )
-                .map_err(ModelError::from)
-                .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
+            )?;
             if self.placement_unavailable() {
                 continue;
             }
@@ -985,7 +975,7 @@ impl Driver {
         attempt_id: AttemptId,
         operation: OperationId,
         intent: Option<DispatchIntent>,
-        authority: &plakous_model::RuntimeModelAuthority,
+        authority: &RuntimeModelAuthority,
         deadline: crate::executor::Instant,
     ) -> Result<Duration, AgentError> {
         let Some(DispatchIntent {
@@ -1163,6 +1153,21 @@ impl Driver {
         Arc::clone(&self.model)
             .prepare_call(plan.clone(), preparation_context)
             .map(|prepared| (prepared, prepared_at))
+            .map_err(ModelError::from)
+            .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))
+    }
+
+    pub(super) fn revalidate_first_dispatch(
+        &self,
+        configuration: &CompiledProviderConfiguration,
+        record: &PreparedCallRecord,
+        plan: &ValidatedRequestPlan,
+        authority: &RuntimeModelAuthority,
+        checked_at: Timestamp,
+    ) -> Result<(), AgentError> {
+        let descriptor = configuration.effective().descriptor();
+        validate_configuration_runtime_authority(configuration, descriptor, authority, checked_at)
+            .and_then(|_| record.revalidate_first_dispatch(descriptor, plan, authority, checked_at))
             .map_err(ModelError::from)
             .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))
     }
