@@ -167,9 +167,11 @@ pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> Result<
             )?;
             let owner = format!("{table}:{id}");
             let prefix = format!("{owner}:");
+            // ';' immediately follows ':' in the owner index's binary order.
+            let end = format!("{owner};");
             tx.run(
-                "DELETE FROM tree_cell_chunks WHERE owner=?1 OR substr(owner,1,length(?2))=?2",
-                &[Text(&owner), Text(&prefix)],
+                "DELETE FROM tree_cell_chunks WHERE owner=?1 OR (owner>=?2 AND owner<?3)",
+                &[Text(&owner), Text(&prefix), Text(&end)],
             )?;
         }
     }
