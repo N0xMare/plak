@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use super::*;
 
 fn running_activity(call_id: &str) -> ToolItem {

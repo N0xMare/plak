@@ -9,15 +9,12 @@
     clippy::match_same_arms,
     clippy::if_same_then_else,
     clippy::map_unwrap_or,
-    clippy::format_push_string,
     clippy::uninlined_format_args,
     reason = "shared product lint conventions"
 )]
 #![allow(
     clippy::assigning_clones,
-    clippy::unnested_or_patterns,
     clippy::cast_possible_truncation,
-    clippy::collapsible_if,
     clippy::struct_excessive_bools,
     clippy::format_collect,
     reason = "existing product lint allowances"

@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use plakous::agent::{AbandonedTurnClaim, AbandonmentCause, AgentErrorKind, CommandId, TurnUsage};

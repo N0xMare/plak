@@ -140,5 +140,5 @@ fn row_is_required(row: &TranscriptRow) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

@@ -535,5 +535,4 @@ fn clamp_bound(configured: u16, ceiling: u8) -> u8 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

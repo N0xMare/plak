@@ -892,7 +892,6 @@ pub(super) fn answer(id: RequestId, answer: v14::AnswerV14) -> Result<String, Wi
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "v14 DTO fixtures")]
 mod tests {
     use super::*;
     use crate::hosted::cloud::runner::workspace::WorkspaceVerdict;

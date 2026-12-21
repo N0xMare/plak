@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use std::path::Path;
 
 use plakous::agent::{CommandId, TurnUsage};

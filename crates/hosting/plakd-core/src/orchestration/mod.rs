@@ -53,26 +53,9 @@
 //! of acting twice, so a retried spawn cannot mint a second child.
 
 #![allow(
-    clippy::missing_panics_doc,
-    clippy::doc_markdown,
-    clippy::map_unwrap_or,
-    clippy::needless_pass_by_value,
-    clippy::unnecessary_wraps,
-    clippy::cast_possible_truncation,
     clippy::format_push_string,
-    clippy::assigning_clones,
-    clippy::manual_let_else,
     clippy::unused_self,
     reason = "the set this crate actually trips"
-)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::unwrap_in_result,
-        reason = "unit tests"
-    )
 )]
 
 pub mod epoch;

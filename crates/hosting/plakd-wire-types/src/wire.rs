@@ -743,10 +743,6 @@ pub enum ClientFrame {
 }
 
 /// Frames a host sends.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "an event carries one observation by value"
-)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
@@ -979,7 +975,7 @@ pub fn take_images(intent: &mut SessionIntent, prefix: &str) -> TakenImages {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;
 
 #[cfg(test)]

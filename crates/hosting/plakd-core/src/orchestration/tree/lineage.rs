@@ -319,5 +319,4 @@ fn epoch_not_held() -> TopologyError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

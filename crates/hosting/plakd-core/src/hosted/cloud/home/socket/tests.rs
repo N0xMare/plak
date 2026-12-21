@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;

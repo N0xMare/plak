@@ -236,5 +236,4 @@ impl SubmitNudge {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
 mod tests;

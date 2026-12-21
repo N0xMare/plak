@@ -1070,7 +1070,6 @@ pub fn body_mut(row: &mut TranscriptRow) -> Option<&mut String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "viewport fixtures")]
 mod tests {
     use super::*;
     use serde_json::{Value, json};

@@ -278,5 +278,4 @@ fn clip(mut text: String, limit: usize) -> (String, bool) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "call detail fixtures")]
 mod tests;

@@ -5,7 +5,6 @@ macro_rules! define_observations {
         /// Observations the hosted session publishes to its driver: transcript
         /// and activity deltas, immutable snapshots, admission receipts and
         /// binding/usage projections. Every variant but `Extension` is closed.
-        #[allow(clippy::large_enum_variant, reason = "bounded typed observation vocabulary")]
         #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
         #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
         #[serde(
@@ -20,7 +19,6 @@ macro_rules! define_observations {
 
         /// Producer content, without keyed transcript snapshots or patches.
         /// Keyed publication is outside this producer vocabulary.
-        #[allow(clippy::large_enum_variant, reason = "bounded typed content vocabulary")]
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub enum ContentObservation {
             $($content)*

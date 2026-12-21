@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use rusqlite::Connection;
 use serde_json::{Value, json};
 

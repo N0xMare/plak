@@ -526,7 +526,6 @@ pub fn options(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "directory projection fixture")]
 mod tests {
     use super::*;
     use serde_json::{Value, json};

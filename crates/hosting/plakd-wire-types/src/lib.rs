@@ -67,10 +67,10 @@ pub use selection::{CompositionSelection, ProtocolSelection};
 mod wire_identity_goldens;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod round_trip_tests;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod wire_serde_tests;
 
 mod accounts;

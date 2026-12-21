@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "unit tests")]
-
 use std::cell::RefCell;
 
 use plakd_wire_types::HostedSettings;

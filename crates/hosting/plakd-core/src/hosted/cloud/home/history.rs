@@ -631,13 +631,13 @@ impl<S: Sql> HomeTransaction<'_, S> {
     fn sessions_query(&self, args: &QueryArgs) -> Result<HistoryToolReply> {
         const MAX_COLUMNS: usize = 64;
         const MAX_COLUMN_NAME_BYTES: usize = 128;
+        const PLAN_LIMIT: usize = 128;
         let statement = match guard::admit(&args.sql) {
             Ok(statement) => statement,
             Err(reason) => return Ok(HistoryToolReply::refused("query_refused", reason)),
         };
         // Output limits cannot stop an aggregate from visiting a Cartesian
         // product before returning its first row. Plan on the same connection.
-        const PLAN_LIMIT: usize = 128;
         match self
             .object
             .sql()
