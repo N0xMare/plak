@@ -446,7 +446,7 @@ impl fmt::Debug for OpenRouterChatClient {
             .debug_struct("OpenRouterChatClient")
             .field("route", &self.route)
             .field("client", &"<bounded client>")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

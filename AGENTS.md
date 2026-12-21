@@ -58,10 +58,9 @@ Production install requires exact-tree batch and install evidence
 For a conflict in a [derived pin or fixture](docs/spec/05-testing-and-evidence.md#derived-pins-and-fixtures),
 take either side of the generated file or block, keep both sides' source
 changes as appropriate, and regenerate the conflicted part. Use `just regenerate
-<part>` for the three parts above. For wire and prompt pins, run the owning
-tests with `PLAK_PRINT_WIRE_PINS=1` or `PLAK_PRINT_PROMPT_PINS=1` and copy the
-printed pins. For provider goldens use `PLAK_UPDATE_GOLDENS=1`. Review the
-result and commit it.
+<part>` for the three parts above. For wire pins, run the owning tests with
+`PLAK_PRINT_WIRE_PINS=1` and copy the printed pins. For provider goldens use
+`PLAK_UPDATE_GOLDENS=1`. Review the result and commit it.
 
 ## Where to read
 
