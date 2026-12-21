@@ -291,6 +291,10 @@ impl<H: LineHost> LineActor<H> {
         ))?;
         let instance = super::super::host_instance(&self.object);
         let link = Link::connect(route.host.as_ref(), route.expected(instance)).await?;
+        // Discovery can be the only call on this link, with no owner lease.
+        let at = self.host.now_ms() + super::IDLE_RELEASE_MS;
+        self.transaction(|protocol| journal::arm_renewal(protocol, at))
+            .map_err(|error| LinkError::Unavailable(error.to_string()))?;
         // A link another caller bound meanwhile is closed, with its owner.
         let replaced = self
             .link
@@ -1025,8 +1029,18 @@ impl<H: LineHost> LineActor<H> {
         let busy = self
             .inspect(|protocol| journal::busy(protocol))
             .unwrap_or(true);
-        if link.is_closed() || self.owner.borrow().is_none() || !busy {
+        if link.is_closed() || !busy {
             self.clear_link();
+            return;
+        }
+        if self.owner.borrow().is_none() {
+            let at = self.host.now_ms() + super::IDLE_RELEASE_MS;
+            if self
+                .transaction(|protocol| journal::arm_renewal(protocol, at))
+                .is_err()
+            {
+                self.clear_link();
+            }
             return;
         }
         let nonce = link.next_nonce();

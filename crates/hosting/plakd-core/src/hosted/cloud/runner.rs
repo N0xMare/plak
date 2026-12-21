@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::pin::pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
@@ -415,6 +415,12 @@ impl Drop for Unbound {
     }
 }
 
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl Link {
     /// Opens a channel, checks the runner's Hello and binds.
     ///
@@ -471,8 +477,11 @@ impl Link {
         for frame in early {
             link.route(frame);
         }
-        let reader = Rc::clone(&link);
-        host.spawn(Box::pin(async move { reader.read().await }));
+        // Waiting for the next frame must not keep the last link alive.
+        host.spawn(Box::pin(Self::read(
+            Rc::downgrade(&link),
+            Rc::clone(&link.channel),
+        )));
         Ok(link)
     }
 
@@ -661,22 +670,24 @@ impl Link {
         self.waiters.borrow_mut().clear();
     }
 
-    async fn read(self: Rc<Self>) {
-        while !self.closed.get() {
-            let Some(bytes) = self.channel.recv().await else {
-                break;
+    async fn read(reader: Weak<Self>, channel: Rc<dyn RunnerChannel>) {
+        while let Some(bytes) = channel.recv().await {
+            let Some(link) = reader.upgrade().filter(|link| !link.is_closed()) else {
+                return;
             };
-            let frames = self.session.borrow_mut().receive(&bytes);
+            let frames = link.session.borrow_mut().receive(&bytes);
             match frames {
                 Ok(frames) => {
                     for frame in frames {
-                        self.route(frame);
+                        link.route(frame);
                     }
                 }
                 Err(_) => break,
             }
         }
-        self.close();
+        if let Some(link) = reader.upgrade() {
+            link.close();
+        }
     }
 
     fn route(&self, frame: RunnerFrame) {

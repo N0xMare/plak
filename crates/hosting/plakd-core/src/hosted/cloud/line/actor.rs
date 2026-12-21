@@ -1684,7 +1684,11 @@ impl<H: LineHost> LineActor<H> {
         // memory. A turn that starts first renews the lease instead, and a
         // line whose jobs still run keeps renewing at its lease's cadence.
         let now = self.host.now_ms();
-        let release = self.runner_owner().map(|_| now + IDLE_RELEASE_MS);
+        let release = self
+            .link
+            .borrow()
+            .is_some()
+            .then_some(now + IDLE_RELEASE_MS);
         self.transaction(|protocol| {
             // Only the parent can start another attempt on a child line.
             if let Some(running) = running

@@ -208,7 +208,6 @@ struct Channel {
     runner: Rc<Runner>,
     intent: Cell<bool>,
     closed: Cell<bool>,
-    tasks: RefCell<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl RunnerChannel for Channel {
@@ -247,9 +246,9 @@ impl RunnerChannel for Channel {
 
     fn close(&self) {
         self.closed.set(true);
-        for task in self.tasks.borrow_mut().drain(..) {
-            task.abort();
-        }
+        // A normal close follows frames already sent. Only the relay's
+        // blackhole and sever switches model loss before the runner.
+        self.writes.close_channel();
     }
 }
 
@@ -273,20 +272,21 @@ impl RunnerHost for Opener {
             }
             let (host, runner) = tokio::io::duplex(64 * 1024);
             let service = self.0.service.borrow().clone();
-            let serving = tokio::task::spawn_local(async move {
+            tokio::task::spawn_local(async move {
                 service.serve_connection(runner).await;
             });
             let (mut read, mut write) = tokio::io::split(host);
             let (writes, mut queued) = mpsc::unbounded::<Vec<u8>>();
             let (delivered, reads) = mpsc::unbounded();
-            let sending = tokio::task::spawn_local(async move {
+            tokio::task::spawn_local(async move {
                 while let Some(bytes) = queued.next().await {
                     if write.write_all(&bytes).await.is_err() {
                         break;
                     }
                 }
+                let _ = write.shutdown().await;
             });
-            let receiving = tokio::task::spawn_local(async move {
+            tokio::task::spawn_local(async move {
                 let mut buffer = vec![0; 64 * 1024];
                 while let Ok(read) = read.read(&mut buffer).await {
                     if read == 0 || delivered.unbounded_send(buffer[..read].to_vec()).is_err() {
@@ -300,7 +300,6 @@ impl RunnerHost for Opener {
                 runner: Rc::clone(&self.0),
                 intent: Cell::new(true),
                 closed: Cell::new(false),
-                tasks: RefCell::new(vec![serving, sending, receiving]),
             });
             self.0.channels.borrow_mut().push(Rc::clone(&channel));
             Ok(channel as Rc<dyn RunnerChannel>)
@@ -1549,6 +1548,34 @@ fn a_waiting_server_takes_the_queue_over_when_the_first_stops() {
         .await
         .expect("the waiting task serves the call the first left behind");
         assert!(answer.is_ok(), "{}", text(&answer));
+    });
+}
+
+#[test]
+fn an_unowned_runner_link_closes_on_idle_or_activation_drop() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        let link = actor.runner_link().await.unwrap();
+        assert!(actor.runner_owner().is_none());
+        actor
+            .host()
+            .now
+            .set(actor.host().now_ms() + super::super::IDLE_RELEASE_MS);
+        assert!(actor.take_alarm().unwrap().renew);
+        actor.renew().await;
+        assert!(link.is_closed());
+        drop(actor.runner_link().await.unwrap());
+        tokio::task::yield_now().await;
+        drop(actor);
+        assert!(
+            fixture
+                .runner
+                .channels
+                .borrow()
+                .iter()
+                .all(|channel| channel.closed.get())
+        );
     });
 }
 
