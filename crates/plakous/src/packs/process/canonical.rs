@@ -990,6 +990,12 @@ impl ProcessSessionTools {
                 control,
             )
             .await?;
+            if poll.more_output() {
+                return Err(ToolRuntimeError::new(
+                    ToolRuntimeErrorKind::Execution,
+                    "the process observation did not reach the output tail",
+                ));
+            }
             let status = poll.status();
             if status.is_terminal() || !poll.records().is_empty() {
                 session

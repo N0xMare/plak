@@ -15,9 +15,9 @@ use tokio::time::Instant;
 use super::super::{
     ExecutionBackendError, ExecutionBackendErrorKind, ExecutionWorkspace,
     JoinedProcessCursorPollResult, JoinedProcessHostCapacity, JoinedProcessInputDisposition,
-    JoinedProcessOutputCursor, JoinedProcessPollResult, JoinedProcessSessionId,
-    JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus, LineOwner,
-    OperationContext, backend_error, conflict_error,
+    JoinedProcessOutputCursor, JoinedProcessOutputRecord, JoinedProcessPollResult,
+    JoinedProcessSessionId, JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus,
+    LineOwner, OperationContext, backend_error, conflict_error,
 };
 use super::sessions_wire::{
     AckWire, PollWire, SessionWire, StartedWire, StopWire, WriteWire, decode_polled, decode_reason,
@@ -468,24 +468,91 @@ impl RunnerSessions {
             )
             .await;
         // Older protocol-11 runners reject the extra field before reading.
-        // Fall back to their bounded cursor observation, preserving more_output.
+        // A cursor page can still have more output after the process exits.
         if let Err(error) = &result
             && error.kind() == ExecutionBackendErrorKind::InvalidRequest
             && error.message() == wire::malformed().message()
         {
             return self
-                .observe(
-                    id,
-                    JoinedProcessOutputCursor::new(0),
-                    max_bytes,
-                    max_records,
-                    observer,
-                )
+                .legacy_tail(id, max_bytes, max_records, Self::observing(observer))
                 .await;
         }
         let result = result?;
         self.update(id, result.status());
         Ok(result)
+    }
+
+    async fn legacy_tail(
+        &self,
+        id: JoinedProcessSessionId,
+        max_bytes: usize,
+        max_records: usize,
+        control: OperationContext,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        let mut cursor = JoinedProcessOutputCursor::new(0);
+        let mut tail: VecDeque<JoinedProcessOutputRecord> = VecDeque::new();
+        // Read full pages even for a one-byte status probe. Never chase a
+        // continuously writing process indefinitely or report a prefix as its tail.
+        for _ in 0..256 {
+            control.check_cancelled()?;
+            let mut page = self
+                .poll_from(
+                    id,
+                    cursor,
+                    self.change_bytes,
+                    super::super::MAX_JOINED_PROCESS_SESSION_POLL_RECORDS,
+                    Duration::ZERO,
+                    control.clone(),
+                )
+                .await?;
+            let next = page.next_cursor();
+            if next.get() < cursor.get() || (page.more_output() && next == cursor) {
+                return Err(wire::malformed());
+            }
+            if page.skipped_bytes() != 0 {
+                tail.clear();
+            }
+            let floor = next.get().saturating_sub(max_bytes as u64);
+            for record in page.records() {
+                let mut record = record.clone();
+                // A byte boundary may split a single record across pages.
+                if let Some(previous) = tail.back()
+                    && previous.sequence == record.sequence
+                {
+                    record.cursor = previous.cursor;
+                    record.bytes = [previous.bytes.as_ref(), record.bytes.as_ref()]
+                        .concat()
+                        .into();
+                    tail.pop_back();
+                }
+                tail.push_back(record);
+                if tail.len() > max_records {
+                    tail.pop_front();
+                }
+            }
+            while let Some(first) = tail.front_mut() {
+                let cut = usize::try_from(floor.saturating_sub(first.cursor)).unwrap_or(usize::MAX);
+                if cut < first.bytes.len() {
+                    if cut != 0 {
+                        first.bytes = Arc::from(&first.bytes[cut..]);
+                        first.cursor = floor;
+                    }
+                    break;
+                }
+                tail.pop_front();
+            }
+            if !page.more_output() {
+                page.skipped_bytes = tail.front().map_or(next.get(), |record| record.cursor);
+                page.records = Vec::from(tail).into();
+                self.update(id, page.status());
+                return Ok(page);
+            }
+            cursor = next;
+        }
+        Err(backend_error(
+            ExecutionBackendErrorKind::ResourceLimit,
+            "runner output exceeded the tail page limit",
+        ))
     }
 
     async fn read_poll(

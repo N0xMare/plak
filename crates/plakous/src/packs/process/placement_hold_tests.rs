@@ -29,6 +29,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// is refused unsent, as the host client answers them.
 struct LosableRunner {
     release_poll: Mutex<Option<(std::path::PathBuf, usize)>>,
+    legacy_poll: AtomicBool,
     environment: ExecutionEnvironment,
     sessions: JoinedProcessSessions,
     /// The link is lost.
@@ -59,7 +60,15 @@ impl RunnerLink for LosableRunner {
             };
             return Box::pin(std::future::ready(Err(failure)));
         }
+        let mut payload = call.payload().clone();
         if call.verb() == RunnerVerb::ProcessPoll {
+            if self.legacy_poll.load(Ordering::SeqCst) {
+                if payload.get("tail").is_some() {
+                    payload["unknown_to_v11"] = true.into();
+                } else {
+                    payload["max_bytes"] = 3.into();
+                }
+            }
             let mut release = self
                 .release_poll
                 .lock()
@@ -95,7 +104,7 @@ impl RunnerLink for LosableRunner {
                 &self.sessions,
                 "instance",
                 call.verb().as_str(),
-                call.payload().clone(),
+                payload,
                 control,
             ),
             _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
@@ -147,6 +156,7 @@ fn placed(lose_after_start: bool, refuse_promotion: bool) -> TestResult<Placed> 
     let runner_side = host(root.path())?;
     let runner = Arc::new(LosableRunner {
         release_poll: Mutex::default(),
+        legacy_poll: AtomicBool::new(false),
         sessions: line_sessions(&runner_side, &job_capacity(8))?,
         environment: runner_side.clone(),
         lost: Arc::new(AtomicBool::new(false)),
@@ -430,13 +440,14 @@ async fn a_process_ended_during_a_refused_promotions_hold_reports_its_end() -> T
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_await_without_job_events_wakes_when_a_runner_job_ends() -> TestResult {
     let placed = placed(false, false)?;
+    placed.runner.legacy_poll.store(true, Ordering::SeqCst);
     let sessions = placed.environment.joined_process_sessions()?;
     assert!(!plakous_tools::internal::process_job_events_followed(
         &sessions
     ));
     let started = placed
         .start(
-            "n=0; while test ! -f go; do [ \"$n\" -lt 3000 ] || exit 1; n=$((n + 1)); sleep 0.01; done; printf done",
+            "n=0; while test ! -f go; do [ \"$n\" -lt 3000 ] || exit 1; n=$((n + 1)); sleep 0.01; done; printf 'ready got:hi'",
             50,
         )
         .await?;
@@ -454,7 +465,7 @@ async fn an_await_without_job_events_wakes_when_a_runner_job_ends() -> TestResul
             session_ids: vec![handle],
             wake: None,
             yield_time_ms: 10_000,
-            max_output_bytes: 4_096,
+            max_output_bytes: 2,
             max_output_records: 256,
         },
         &placed.control,
@@ -465,6 +476,10 @@ async fn an_await_without_job_events_wakes_when_a_runner_job_ends() -> TestResul
     let value: serde_json::Value = serde_json::from_str(&outcome.joined_text())?;
     assert_eq!(value["tasks"][0]["status"], "exited", "{value}");
     assert_eq!(value["tasks"][0]["exit_code"], 0);
+    assert_eq!(
+        value["tasks"][0]["output"],
+        "[... 10 bytes of output omitted ...]\nhi"
+    );
     assert!(
         waited < Duration::from_secs(5),
         "the await slept toward its deadline: {waited:?}"

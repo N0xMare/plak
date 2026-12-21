@@ -48,9 +48,14 @@ impl RunnerLink for Loopback {
         }
         let control = OperationContext::new(call.cancellation().clone());
         let mut payload = call.payload().clone();
-        if self.legacy_poll.load(Ordering::SeqCst) && payload.get("tail").is_some() {
-            // Exercise protocol 11's strict unknown-field refusal.
-            payload["unknown_to_v11"] = true.into();
+        if self.legacy_poll.load(Ordering::SeqCst) && payload.get("cursor").is_some() {
+            if payload.get("tail").is_some() {
+                // Exercise protocol 11's strict unknown-field refusal.
+                payload["unknown_to_v11"] = true.into();
+            } else {
+                // Split even the final two bytes across cursor pages.
+                payload["max_bytes"] = 1.into();
+            }
         }
         let served = match call.verb().family() {
             RunnerVerbFamily::Probe => {
@@ -236,9 +241,24 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     assert!(!tail.more_output());
     runner.legacy_poll.store(true, Ordering::SeqCst);
     let legacy = sessions.poll_tail_async(id, 2, 1, &control).await?;
-    assert_eq!(legacy.records()[0].bytes().as_ref(), b"re");
-    assert_eq!(legacy.next_cursor().get(), 2);
-    assert!(legacy.more_output());
+    assert_eq!(legacy.records()[0].bytes().as_ref(), b"hi");
+    assert_eq!(legacy.next_cursor().get(), 12);
+    assert_eq!(legacy.skipped_bytes(), 10);
+    assert!(!legacy.more_output());
+    assert_eq!(legacy, tail);
+    let cancelled = call_control()?;
+    cancelled.cancellation().cancel();
+    let before = runner.calls.load(Ordering::SeqCst);
+    let error = sessions
+        .poll_tail_async(id, 2, 1, &cancelled)
+        .await
+        .err()
+        .ok_or("cancelled tail succeeded")?;
+    assert_eq!(error.kind(), crate::ExecutionBackendErrorKind::Cancelled);
+    assert!(
+        runner.calls.load(Ordering::SeqCst) <= before + 1,
+        "a cancelled fallback fetched cursor pages"
+    );
     runner.legacy_poll.store(false, Ordering::SeqCst);
     assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
     assert_eq!(
