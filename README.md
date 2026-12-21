@@ -33,6 +33,10 @@ on a runner can't read the gateway's provider keys:
 
 ## Run Plak
 
+For this checkout, [build all three executables from source](docs/user-guide/getting-started.md#build-from-source).
+The v0.0.7 runner installed below speaks protocol 10, incompatible with this
+host's protocol 11. Use the v0.0.7 host and [matching guide](https://github.com/N0xMare/plak/tree/v0.0.7/docs/user-guide).
+
 On Linux x86_64 or Apple Silicon macOS, the tagged [installer](install.sh)
 puts all three executables in `~/.local/bin` without `sudo`. The host ships
 as source. Use the same release for the host, CLI, gateway and runners.
@@ -75,11 +79,11 @@ session, releases it and checks that reopening it preserves the conversation.
 cargo run --locked -p plakous --example durable_session --features sessions-sqlite
 ```
 
-In your own `Cargo.toml`, add the facade under `[dependencies]`. Default
-features are empty. Use a Git tag while crates.io publication is paused:
+For a consumer next to this checkout, add the facade under `[dependencies]`.
+Default features are empty. See the [complete example manifest](docs/user-guide/embedding.md#your-manifest).
 
 ```toml
-plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
+plakous = { path = "../plak/crates/plakous", features = ["sessions-sqlite"] }
 ```
 
 For a live model, [provider_direct.rs](crates/plakous/examples/provider_direct.rs)

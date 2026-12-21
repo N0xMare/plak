@@ -23,6 +23,10 @@ Read [persisted versions](../spec/00-overview.md#persisted-versions) and
 
 ## Install the executables
 
+For this checkout, [build from source](#build-from-source). The v0.0.7
+runner speaks protocol 10 and cannot connect to this protocol 11 host.
+For the release below, use the host and [guide from v0.0.7](https://github.com/N0xMare/plak/tree/v0.0.7/docs/user-guide).
+
 `install.sh` installs the `plak` command line (see [The `plak` command
 line](cli.md)), `plak-gateway` and `plak-runner` from GitHub Releases for
 `aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. It refuses every other
@@ -45,8 +49,7 @@ own installer.
 Each release unpacks into `~/.local/lib/plak/release/<version>-<triple>`, with
 `plak`, `plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
 Keep `~/.local/bin` on `PATH` in each terminal. The installer does not start
-services or install the host. Use the matching release tag for the host
-checkout. To try the current branch, build all three binaries from it instead.
+services or install the host.
 
 To remove the links and the unpacked releases, run from a checkout or the
 release tag's script:

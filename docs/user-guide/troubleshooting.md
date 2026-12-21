@@ -36,7 +36,8 @@ install that release with its own tagged `install.sh` too.
 | `400` | The settings document does not parse or validate, or a browser push changed `principals` or `line_tools`. Only the owner's `PUT /admin/settings` changes them. |
 | `501` | Runner pairing is not configured: the local host never offers it, and a Cloudflare deployment needs `RUNNER_LINK`, `HOME_ID` and `RUNNER_EDGE_KEY`. |
 
-A settings document that does not validate names nothing in the `400`.
+Invalid settings return `400` with the validation reason. An unreadable
+request body returns a bare `400`.
 Common causes: a `revision` other than `1`, an unknown key, both
 `web_search_allowed_domains` and `web_search_blocked_domains` non-empty,
 `web_search_max_uses` outside 1 to 20, `max_model_rounds` outside 1 to 1024, a
@@ -182,9 +183,14 @@ the round settles as an abandoned model request.
 A runner `bash` call interrupted by a reset settles as an unknown outcome:
 the command may have run. Check the workspace before asking for it again.
 
-`session store is full`, `session store reserve is exhausted` and `session
-store disk is full` mean the line's own session store reached its bound. New
-work is refused; delete unneeded sessions.
+Each hosted line has its own logical storage budget. Deleting other sessions
+cannot free space in it.
+
+- `session store is full`: the line refused new work to preserve its reserve.
+- `session store reserve is exhausted`: a running turn could not record its
+  outcome. The line needs recovery before you continue. Do not repeat the prompt.
+- `session store disk is full`: free physical space on the backing store.
+  The logical reserve does not set aside disk blocks.
 
 ``Amp API key is not set; run `plak-gateway key set amp` `` comes from the
 external-agent tools when the gateway holds no `amp` key.

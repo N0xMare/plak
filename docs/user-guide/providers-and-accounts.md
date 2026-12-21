@@ -1,8 +1,9 @@
 # Providers and accounts
 
-`plak-gateway` holds every credential. A hosted line names an account kind in
-its template, and the host's caller key decides which of the gateway's
-accounts it may relay. The host never sees a key or token.
+`plak-gateway` keeps provider credentials off the host. A line's template
+names an account kind, and the host's caller key limits which accounts it
+may use. Worker deployment secrets, including caller keys and optional MCP
+bearers, stay out of Durable Object storage.
 
 ## Accounts
 
@@ -22,7 +23,7 @@ Subscription and API accounts have separate credentials and billing. The bare
 spelling `xai` is refused: use `grok` for the subscription and `xai-api` for
 the API.
 
-Every model account also accepts a local name, for example `claude/work` or
+Every model account except `openai-compat` accepts a local name, such as `claude/work` or
 `openai/work`. A name is 1 to 32 characters: a lowercase letter, then
 lowercase letters, digits or hyphens; `default` is reserved. A named account
 selects only its own credential, with no fallback to the default and no
@@ -127,9 +128,9 @@ its long-context price threshold) and output at the model's own limit. Each
 model round can therefore spend up to that output limit, and a turn with many
 tool rounds can pay it per round.
 
-Subscription templates may set `processing_tier` to `priority` or
-`ultrafast`, or `null` for Standard. A tier the catalog does not offer is
-refused, not replaced.
+Only Codex templates may set `processing_tier` to `priority` or `ultrafast`.
+The model catalog must offer the tier. Use `null` for Standard on Codex and
+leave it `null` on every other route.
 
 ## Usage and allowance
 

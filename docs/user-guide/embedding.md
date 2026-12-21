@@ -55,8 +55,8 @@ secrets; those are product adapters.
 
 ## Your manifest
 
-This complete manifest supports copying any offline example (backed by the
-always-on `plakous::faux` scripted provider) into a consumer crate:
+For the offline `plakous::faux` examples in this checkout, put your consumer
+crate alongside the `plak` directory and use this manifest:
 
 ```toml
 [package]
@@ -66,14 +66,16 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
+plakous = { path = "../plak/crates/plakous", features = ["sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 tempfile = "3.23"
 ```
 
-To build from a matching source checkout, replace the `git` and `tag` keys
-with `path = "../plak/crates/plakous"` and keep the same features.
+If you pin a Git tag, use that tag's examples and dependencies. For example,
+[v0.0.7](https://github.com/N0xMare/plak/tree/v0.0.7/crates/plakous/examples)
+has no `plakous::faux`. Its offline examples use `common/scripted.rs` and
+also need `uuid = { version = "1", features = ["v4"] }` and `futures-util = "0.3"`.
 
 Select `openrouter` as well for `provider_direct`. These utility dependencies
 belong to the examples, not the facade's API. Keep a downstream `Cargo.lock`,

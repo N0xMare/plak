@@ -63,7 +63,7 @@ keys are refused at every level.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `root` | template name or `null` | The root template. A session needs one. |
-| `working_set` | array of template names | The templates the root may spawn, in order. Each needs a non-empty `description`. |
+| `working_set` | array of template names | Up to five distinct templates the root may spawn, shown sorted by name. Each needs a non-empty `description`. |
 | `root_composition` | composition or `null` | Overrides the root template's composition. |
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
@@ -78,7 +78,7 @@ range, and refuse the rest when the line is built.
 | `account` | account kind | One of `codex`, `claude`, `grok`, `openai`, `anthropic`, `xai-api`, `openrouter`, `openai-compat`. A kind, never a named account. `openai-compat` needs the [`openai_compat`](#openai_compat) table. |
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
-| `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
+| `processing_tier` | string or `null` | `null` for Standard. Only Codex accepts `priority` or `ultrafast`, and only when the model catalog offers the tier. |
 | `composition` | composition | `direct`, `plakous-default`, `code-mode-js` or `code-mode-py`. `plakous-default` selects `code-mode-js` for models enrolled for Code Mode and `direct` for other models. |
 | `protocol` | `auto`, `chat`, `responses`, `messages` | OpenRouter supports all three protocols and resolves `auto` to `chat`. Other routes require `auto`. |
 | `description` | string | The card a spawning model reads. |
@@ -86,10 +86,10 @@ range, and refuse the rest when the line is built.
 | `tools` | array | Optional tools the route serves: `web_search` on every route but `openai-compat`; `web_fetch` on `claude` and `anthropic`; `x_search` on `grok` and `xai-api`; `image_gen` on `codex`, `openai`, `grok` and `xai-api`; `fetch_url` on every route. Any other tool refuses the line. Configure MCP servers and external agents through [`line_tools`](#top-level-keys) or `LINE_TOOLS`. |
 | `spawns` | array of template names | What this template may spawn when it runs as a child. |
 | `runner` | runner name or `null` | For the root, it must match the session's runner if set. A child template must leave it `null`. |
-| `may_adopt` | bool | Recorded; hosted lines cannot adopt candidates. |
+| `may_adopt` | bool | The root can adopt sealed candidates. A child also needs spawn authority and `may_adopt: true` to adopt from its subtree. |
 | `delegation` | `explicit` or `proactive` | How the prompt states when to delegate. |
 | `cost_tier` | 0 to 255 or `null` | Shown on the template card. |
-| `max_turns` | positive integer or `null` | Recorded on the frozen card. `0` is refused. |
+| `max_turns` | positive integer or `null` | A child attempt that spends its turn budget without submitting ends blocked and keeps partial work. `0` is refused. |
 | `compaction_trigger_percent` | 1 to 100 or `null` | Overrides the document's trigger for lines of this template. `null` inherits it. |
 | `requires_native_mint` | bool | A child whose template sets it is refused. |
 | `show_model` | bool | Shows the model on the template card. |
@@ -186,7 +186,8 @@ instead; see [Getting started](getting-started.md#run-the-local-host).
 ### `LINE_TOOLS`
 
 `LINE_TOOLS` gives named settings templates Streamable HTTP MCP servers and
-external agent tools. A template it does not name gets neither. A settings
+external agent tools. `lead` below is a template name; `root` is reserved.
+Unlisted templates get no MCP servers. A settings
 document with a `line_tools` key of the same shape replaces it for that home,
 so you can edit the tools with the settings; the secrets it names still come
 from the Worker. Home refuses a `line_tools` table that names a template or
@@ -194,7 +195,7 @@ server the document lacks, or that sets an `Authorization` header instead of
 `bearer_secret`.
 
 ```json
-{ "templates": { "root": { "mcp": ["lebop"], "external_agents": true } },
+{ "templates": { "lead": { "mcp": ["lebop"], "external_agents": true } },
   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
     "tools": ["search"] } } }
@@ -207,7 +208,7 @@ server the document lacks, or that sets an `Authorization` header instead of
 - `"gateway": true` keeps the bearer in the credential gateway instead of
   a Worker secret: add `[mcp.<server>]` with the same `url` to
   `gateway.toml` and run `plak-gateway key set mcp-<server>` (`_` in the
-  server id is spelled `-`). The gateway relays only POST requests to that
+  server id is spelled `-`). The gateway relays only POST and the closing DELETE to that
   exact URL, audits each one and honors `plak-gateway disable`. Such a server
   names no `bearer_secret` or `binding`.
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
@@ -224,7 +225,11 @@ server the document lacks, or that sets an `Authorization` header instead of
   background; saving settings forgets every listing. A server that cannot be
   listed is left out of that line and reported degraded; it never holds up
   the line or the other servers.
-- `external_agents` gives a root line `external_agent_spawn`, `_wait`,
+- `root_external_agents` defaults to `false`. All roots, even those using
+  unlisted templates, inherit it unless their template sets `external_agents`
+  to `true` or `false`. Spawned children never get these tools.
+  `external_agent_default_mode` sets the default `agent_mode` for spawns.
+  Enabling the tools gives a root line `external_agent_spawn`, `_wait`,
   `_list`, `_status`, `_read` and `_send`, which run Amp threads with the
   gateway's `amp` key and spend that account's credits.
 
@@ -242,7 +247,7 @@ secrets in it.
 | `audit_retention_days` | `30` | 1 to 365. |
 | `max_inflight` | `256` | In-flight calls across callers, at least 1; capped at 256 per enabled listener. |
 | `max_inflight_per_caller` | `128` | In-flight calls per caller, at least 1. |
-| `max_inflight_per_account` | `16` | Model requests one account may have in flight, 1 to 64, across every session and agent using it. Further requests wait their turn inside the gateway and do not fail. |
+| `max_inflight_per_account` | `16` | Concurrent model requests per account across sessions and agents, 1 to 64. The gateway returns `busy` if the queue fills or the wait times out. [Hosted lines retry](limits-and-scaling.md#gateway-accounts). |
 | `max_request_body_bytes` | the server default | The largest request body accepted. |
 | `allow_non_tailnet` | `false` | Admits a TCP address outside loopback and the tailnet. A wildcard address is never admitted. |
 | `[mcp.<server>]` `url` | none | One MCP server whose bearer the gateway holds as account `mcp-<server>` and relays only to this exact URL by POST or the closing DELETE. A `line_tools` server with `"gateway": true` uses it. |

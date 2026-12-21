@@ -25,10 +25,11 @@ just steps static        # workspace static group
 
 There is no CI except the release workflow ([spec 06 §6.6](../docs/spec/06-build-and-support-surface.md)).
 A pushed release tag builds, attests and publishes the GitHub Release.
-Only final tags then publish missing cohort versions to crates.io. Before
-tagging, create the `crates-io` GitHub environment and set its secret with
-`gh secret set CARGO_REGISTRY_TOKEN --env crates-io`. Provide a current
-crates.io token authorized to publish the cohort. If publication
+While any cohort crate has Git dependencies, even final tags skip crates.io
+publication and need no registry token. Once those pins are gone, final tags
+publish missing versions. Before such a tag, create the `crates-io` GitHub
+environment and set a token authorized for the cohort with
+`gh secret set CARGO_REGISTRY_TOKEN --env crates-io`. If publication
 fails after the GitHub Release succeeds, rerun the failed job; versions
 already on the index are skipped. A manual run rehearses the build,
 attestation and crate packaging without publishing. Rehearse crate

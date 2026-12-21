@@ -66,7 +66,8 @@ plak wait 9f2c --timeout 30m
 `--template T --model ACCOUNT=MODEL` replaces a profile,
 `--account KIND=ACCOUNT` chooses an account, `--image FILE` attaches an image,
 `--title` names the session and `--rm` deletes it once the turn ends,
-however it ends. Creation is idempotent on `--request-id UUID`.
+however it ends. `--request-id UUID` makes only session creation idempotent.
+Rerunning `run` with the same ID can submit the prompt again.
 
 A plain `send` to a busy session exits 3 without sending anything; `--queue`
 and `--steer` wait for the turn the prompt joins. A prompt the session
@@ -79,9 +80,8 @@ show, such as a turn that needs recovery, exits 0.
 Progress (each tool call, each subagent event, and a model request waiting
 for an account slot) goes to stderr only on a terminal or with `-v`. If the
 connection drops while `plak` waits, it attaches again and reports what the
-transcript shows. It never sends a prompt twice: when the connection fails
-after the prompt may have reached the host and cannot be restored, `plak`
-exits 7 and names `plak log`.
+transcript shows without resending the prompt. If delivery is uncertain and
+`plak` cannot reconnect, it exits 7. Check `plak log` before retrying.
 
 `--last` names the most recently active unarchived session. The directory
 orders sessions by their last change, to the second.
@@ -120,16 +120,24 @@ Row keys come from `--json` output.
 | `plak status` | Host protocol and build, gateway readiness and machine presence |
 | `plak diagnostics` | Owner: build, protocols, gateway, machines with roots, and every session's state and undelivered requests |
 | `plak export SESSION -o FILE` | Owner: write an idle session's backup to a new `0600` file |
-| `plak import FILE` | Owner: restore a backup as a new session and print its ID |
+| `plak import FILE` | Owner: restore a backup (up to 32 MiB) as a new session |
 | `plak wire schema` | The protocol 14 JSON Schema of this build |
 | `plak skill` | The agent skill that matches this build |
 | `plak mcp` | Serve sessions to an agent as MCP tools on stdio; see below |
 
 A backup keeps the root conversation, the session's binding, machine,
-workspace and transcript. **Subagents and their conversations are not kept.**
-Only the home that wrote a backup restores it, while the machine is still
-paired under the same name and still admits the workspace; it works after the
-original session was deleted. A restore does not keep the title.
+workspace and transcript. It omits subagents, their conversations, the queue
+and the title. Only the original home can restore it, with the same machine
+paired under the same name and the workspace still allowed.
+
+**Exports do not pin settings revisions.** Deleting the last tree on an old
+revision prunes that revision, so Home refuses the import. Verify the restore
+before deleting the last tree that keeps the revision alive.
+
+`plak import` exits 0 both when it prints the new session ID and when Home
+has only reserved the tree. In the latter case it warns with the tree ID
+(`pending` with `tree_id` in JSON). Check `plak ls` before retrying:
+importing twice creates two sessions.
 
 The host sends a session's queue, empty or not, when a client attaches, so
 `plak queue` answers at once. It delivers operator mail only to the root, and

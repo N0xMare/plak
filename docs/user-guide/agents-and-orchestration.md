@@ -16,8 +16,8 @@ A new session selects a profile: the document's `default_profile`, or one
 entry of `profiles` by exact name. The profile names:
 
 - `root`: the root template. A session without one is refused.
-- `working_set`: the templates the root may spawn, in the order the model sees
-  them. Every one needs a non-empty `description`, which is the card the
+- `working_set`: up to five distinct templates the root may spawn, shown
+  sorted by name. Each needs a non-empty `description`, which is the card the
   spawning model reads.
 - `root_composition`: an optional override of the root's composition.
 
@@ -26,11 +26,11 @@ from it (the working set, and each template's `spawns` list) at the current
 settings revision. Later pushes do not change a running tree.
 
 ```json
-"default_profile": { "root": "lead", "working_set": ["worker", "reviewer"], "root_composition": null }
+"default_profile": { "root": "lead", "working_set": ["reviewer", "worker"], "root_composition": null }
 ```
 
-A child's own spawn menu is its template's `spawns` list. An empty `spawns`
-list makes a leaf.
+A child's menu preserves its template's `spawns` order, omitting the child
+itself. An empty menu makes a leaf.
 
 ## Placement
 
