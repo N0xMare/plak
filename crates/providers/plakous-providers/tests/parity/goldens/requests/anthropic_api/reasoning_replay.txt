@@ -5,9 +5,9 @@ anthropic-version: 2023-06-01
 content-type: application/json
 accept: text/event-stream
 host: <loopback>
-content-length: 262
+content-length: 214
 
-{"model":"claude-sonnet-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture.","cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"stream":true}
+{"model":"claude-sonnet-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"stream":true}
 === request 2
 POST /v1/messages HTTP/1.1
 x-api-key: <credential:x-api-key>
@@ -15,9 +15,9 @@ anthropic-version: 2023-06-01
 content-type: application/json
 accept: text/event-stream
 host: <loopback>
-content-length: 480
+content-length: 432
 
-{"model":"claude-sonnet-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"thinking","thinking":"parity reasoning","signature":"parity-signature"},{"type":"text","text":"thought through"}]},{"role":"user","content":[{"type":"text","text":"Continue.","cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"stream":true}
+{"model":"claude-sonnet-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"thinking","thinking":"parity reasoning","signature":"parity-signature"},{"type":"text","text":"thought through"}]},{"role":"user","content":[{"type":"text","text":"Continue."}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"stream":true}
 === outcome
 turn 1: completed: Stop
 turn 2: completed: Stop

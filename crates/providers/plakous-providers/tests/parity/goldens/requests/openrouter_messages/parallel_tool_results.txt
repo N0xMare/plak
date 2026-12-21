@@ -18,18 +18,18 @@ accept: text/event-stream
 content-type: application/json
 authorization: <credential:authorization>
 host: <loopback>
-content-length: 697
+content-length: 623
 
-{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture.","cache_control":{"type":"ephemeral"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
+{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
 === request 4
 POST /api/v1/messages HTTP/1.1
 accept: text/event-stream
 content-type: application/json
 authorization: <credential:authorization>
 host: <loopback>
-content-length: 1191
+content-length: 1117
 
-{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_parity_1","name":"lookup","input":{"q":"first"}},{"type":"tool_use","id":"call_parity_2","name":"lookup","input":{"q":"second"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_parity_1","content":[{"type":"text","text":"result for {\"q\":\"first\"}"}]},{"type":"tool_result","tool_use_id":"call_parity_2","content":[{"type":"text","text":"result for {\"q\":\"second\"}"}]},{"type":"text","text":"Continue.","cache_control":{"type":"ephemeral"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
+{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_parity_1","name":"lookup","input":{"q":"first"}},{"type":"tool_use","id":"call_parity_2","name":"lookup","input":{"q":"second"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_parity_1","content":[{"type":"text","text":"result for {\"q\":\"first\"}"}]},{"type":"tool_result","tool_use_id":"call_parity_2","content":[{"type":"text","text":"result for {\"q\":\"second\"}"}]},{"type":"text","text":"Continue."}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
 === outcome
 turn 1: completed: ToolCalls
 turn 2: completed: Stop

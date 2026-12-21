@@ -101,7 +101,7 @@ pub(crate) fn prepare(
         ));
     }
     let prompt_cache = match request.cache() {
-        CachePolicy::Disabled | CachePolicy::Enabled if compat.prompt_cache => true,
+        CachePolicy::Enabled if compat.prompt_cache => true,
         CachePolicy::Disabled => false,
         CachePolicy::Enabled => {
             return Err(unsupported(
