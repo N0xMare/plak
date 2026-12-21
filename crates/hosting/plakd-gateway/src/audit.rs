@@ -45,54 +45,102 @@ pub(crate) struct UpstreamFailure {
 }
 
 pub(crate) struct Audit {
+    sender: Option<std::sync::mpsc::SyncSender<AuditEvent>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    overflow: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Drop for Audit {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Writer {
     dir: PathBuf,
+    day: jiff::civil::Date,
     retention_days: u16,
-    failures: std::sync::atomic::AtomicU64,
-    /// Where the failure count is published: `<instance> <count>`.
     failures_file: Option<(PathBuf, String)>,
 }
 
 impl Audit {
-    pub(crate) fn open(dir: PathBuf, retention_days: u16) -> std::io::Result<Self> {
+    pub(crate) fn open(
+        dir: PathBuf,
+        retention_days: u16,
+        failures_file: Option<(PathBuf, String)>,
+    ) -> std::io::Result<Self> {
         ensure_private_dir(&dir)?;
-        let audit = Self {
+        let mut writer = Writer {
             dir,
+            day: utc_day(),
             retention_days,
-            failures: std::sync::atomic::AtomicU64::new(0),
-            failures_file: None,
+            failures_file,
         };
-        audit.prune();
-        Ok(audit)
-    }
-
-    /// Publishes this instance's failure count at `path`, starting at zero.
-    pub(crate) fn publishing_failures(mut self, path: PathBuf, instance: &str) -> Self {
-        self.failures_file = Some((path, instance.to_owned()));
-        self.publish(0);
-        self
+        writer.prune(writer.day);
+        writer.publish(0);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1024);
+        let overflow = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let dropped = overflow.clone();
+        let thread = std::thread::Builder::new()
+            .name("gateway-audit".into())
+            .spawn(move || {
+                let mut failures = 0;
+                for event in receiver {
+                    let lost = dropped.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    failures += lost;
+                    if lost > 0 {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "plak-gateway: dropped {lost} audit events"
+                        );
+                    }
+                    if let Err(error) = writer.append(&event) {
+                        failures += 1;
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "plak-gateway: audit append failed ({failures} so far): {error}"
+                        );
+                    } else if lost == 0 {
+                        continue;
+                    }
+                    writer.publish(failures);
+                }
+                writer.publish(failures + dropped.load(std::sync::atomic::Ordering::Relaxed));
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            thread: Some(thread),
+            overflow,
+        })
     }
 
     pub(crate) fn record(&self, event: &AuditEvent) {
-        // A failed audit line must not fail the call it records; it is
-        // counted, logged and shown by `plak-gateway status`.
-        if let Err(error) = self.append(event) {
-            let count = self
-                .failures
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                + 1;
-            eprintln!("plak-gateway: audit append failed ({count} so far): {error}");
-            self.publish(count);
+        if let Some(sender) = &self.sender
+            && sender.try_send(event.clone()).is_err()
+        {
+            self.overflow
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
+}
 
+impl Writer {
     fn publish(&self, count: u64) {
         if let Some((path, instance)) = &self.failures_file {
             let _ = super::io_file::write_private(path, format!("{instance} {count}\n").as_bytes());
         }
     }
 
-    fn append(&self, event: &AuditEvent) -> std::io::Result<()> {
-        let path = self.dir.join(format!("{}.jsonl", utc_day()));
+    fn append(&mut self, event: &AuditEvent) -> std::io::Result<()> {
+        let today = utc_day();
+        if self.day != today {
+            self.prune(today);
+            self.day = today;
+        }
+        let path = self.dir.join(format!("{today}.jsonl"));
         let mut options = OpenOptions::new();
         options.create(true).append(true).mode(0o600);
         let mut file = options.open(path)?;
@@ -105,11 +153,10 @@ impl Audit {
         Ok(())
     }
 
-    fn prune(&self) {
+    fn prune(&self, today: jiff::civil::Date) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
-        let today = utc_day();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(day) = name
@@ -125,6 +172,22 @@ impl Audit {
             }
         }
     }
+}
+
+#[test]
+fn the_first_append_after_midnight_prunes_expired_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = Writer {
+        dir: dir.path().to_owned(),
+        day: jiff::civil::date(2001, 1, 1),
+        retention_days: 2,
+        failures_file: None,
+    };
+    let expired = dir.path().join("2001-01-01.jsonl");
+    std::fs::write(&expired, b"old").unwrap();
+    writer.append(&AuditEvent::default()).unwrap();
+    assert!(!expired.exists());
+    assert_eq!(read_lines(dir.path(), None, None).unwrap().len(), 1);
 }
 
 /// Today's UTC date, which names its audit file `YYYY-MM-DD.jsonl`.

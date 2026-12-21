@@ -140,6 +140,16 @@ pub fn audit_text(
     caller: Option<&str>,
 ) -> Result<String, String> {
     let since = since.map(audit::parse_since).transpose()?;
+    if let Ok(address) = local_address(home)
+        && let Ok(versions) = client::versions(&address)
+        && let Some(count @ 1..) = audit::published_failures(
+            &server_config::audit_failures_path(home),
+            versions.instance.as_str(),
+        )
+    {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "audit append failures {count}");
+    }
     let lines = audit::read_lines(&server_config::audit_dir(home), since, caller)
         .map_err(|error| error.to_string())?;
     Ok(lines.join("\n"))

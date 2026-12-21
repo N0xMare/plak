@@ -54,9 +54,15 @@ impl Gateway {
         let callers = Callers::load(&server_config::callers_path(home))
             .map_err(|error| format!("callers.json: {error}"))?;
         let flags = Flags::load(&server_config::flags_path(home))?;
-        let audit = Audit::open(server_config::audit_dir(home), config.audit_retention_days)
-            .map_err(|error| error.to_string())?
-            .publishing_failures(server_config::audit_failures_path(home), instance.as_str());
+        let audit = Audit::open(
+            server_config::audit_dir(home),
+            config.audit_retention_days,
+            Some((
+                server_config::audit_failures_path(home),
+                instance.as_str().to_owned(),
+            )),
+        )
+        .map_err(|error| error.to_string())?;
         let upstream = plakous::gateway::server::http1_upstream()
             .map_err(|error| format!("gateway upstream client: {error}"))?;
         let accounts = GatewayAccounts::open(&config, home.clone(), instance.clone())?;

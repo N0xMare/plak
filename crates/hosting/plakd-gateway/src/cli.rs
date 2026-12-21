@@ -106,29 +106,27 @@ fn json_check(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
 
     let versions = crate::client::versions(address)?;
     let accounts = crate::admin::listed_accounts(address)?;
-    let facts = if accounts.is_empty() {
-        Vec::new()
-    } else {
-        crate::client::request::<FactsReply>(
+    let mut rows = Vec::with_capacity(accounts.len());
+    for chunk in accounts.chunks(plakous::gateway::protocol::call::MAX_FACTS_ACCOUNTS) {
+        let facts = crate::client::request::<FactsReply>(
             address,
             Endpoint::Facts,
             &FactsRequest {
-                accounts: accounts.clone(),
+                accounts: chunk.to_vec(),
             },
         )?
-        .facts
-    };
-    let mut rows = Vec::with_capacity(facts.len());
-    for account in &accounts {
-        let row = facts
-            .iter()
-            .find(|row| &row.account == account)
-            .ok_or_else(|| Failure::new("gateway facts omitted an enrolled account"))?;
-        rows.push(CheckAccount {
-            account: account.to_string(),
-            status: row.credential.status,
-            generation: row.credential.generation,
-        });
+        .facts;
+        for account in chunk {
+            let row = facts
+                .iter()
+                .find(|row| &row.account == account)
+                .ok_or_else(|| Failure::new("gateway facts omitted an enrolled account"))?;
+            rows.push(CheckAccount {
+                account: account.to_string(),
+                status: row.credential.status,
+                generation: row.credential.generation,
+            });
+        }
     }
     let report = CheckReport {
         address: address.label(),

@@ -89,12 +89,18 @@ pub struct KeyStatus {
     pub fingerprint: Option<String>,
     /// Set when a process environment variable is the winning source.
     pub env_var: Option<&'static str>,
-    /// File-store fingerprint when an environment variable shadows it.
-    pub shadowed_file_fingerprint: Option<String>,
 }
 
 /// Resolve API key: environment wins over file store.
 pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<String>, String> {
+    Ok(resolve_key(paths, account)?.map(|(value, _)| value))
+}
+
+/// Returns the winning value and the environment variable, if any, that supplied it.
+pub fn resolve_key(
+    paths: &dyn SecretHome,
+    account: &str,
+) -> Result<Option<(String, Option<&'static str>)>, String> {
     if !is_api_key_account(account) {
         return Err(format!(
             "account `{account}` is not an API-key account; use `plak-gateway login` for OAuth accounts"
@@ -102,7 +108,7 @@ pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<S
     }
     if let Some((vertical, name)) = named_shelf(account)? {
         return Ok(read_shelf_secret(paths, vertical, &name)?
-            .map(|secret| secret.expose_secret().to_owned()));
+            .map(|secret| (secret.expose_secret().to_owned(), None)));
     }
     if let Some(name) = env_var_for_account(account)
         && std::env::var_os(name).is_some()
@@ -114,7 +120,7 @@ pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<S
                 "{name} is empty or too large; refusing credential fallback"
             ));
         }
-        return Ok(Some(value));
+        return Ok(Some((value, Some(name))));
     }
     let path = home::api_key_file(
         paths.home(),
@@ -127,7 +133,7 @@ pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<S
     if value.is_empty() {
         return Ok(None);
     }
-    Ok(Some(value))
+    Ok(Some((value, None)))
 }
 
 #[allow(
@@ -198,41 +204,22 @@ pub fn clear_api_key(paths: &dyn SecretHome, account: &str) -> Result<bool, ApiK
 }
 
 pub fn key_status(paths: &dyn SecretHome, account: &str) -> Result<KeyStatus, String> {
-    if !is_api_key_account(account) {
-        return Err(format!("account `{account}` is not an API-key account"));
-    }
-    if let Some(name) = env_var_for_account(account)
-        && std::env::var_os(name).is_some()
-    {
-        let value = std::env::var(name)
-            .map_err(|_| format!("{name} is not valid Unicode; refusing credential fallback"))?;
-        if value.is_empty() || value.len() > MAX_API_KEY_BYTES {
-            return Err(format!(
-                "{name} is empty or too large; refusing credential fallback"
-            ));
-        }
-        return Ok(KeyStatus {
+    match resolve_key(paths, account)? {
+        Some((value, env_var)) => Ok(KeyStatus {
             account: account.to_owned(),
-            source: KeySource::Env,
+            source: if env_var.is_some() {
+                KeySource::Env
+            } else {
+                KeySource::File
+            },
             fingerprint: Some(fingerprint(&value)),
-            env_var: Some(name),
-            shadowed_file_fingerprint: file_fingerprint_if_present(paths, account),
-        });
-    }
-    match resolve_api_key(paths, account)? {
-        Some(value) => Ok(KeyStatus {
-            account: account.to_owned(),
-            source: KeySource::File,
-            fingerprint: Some(fingerprint(&value)),
-            env_var: None,
-            shadowed_file_fingerprint: None,
+            env_var,
         }),
         None => Ok(KeyStatus {
             account: account.to_owned(),
             source: KeySource::Missing,
             fingerprint: None,
             env_var: None,
-            shadowed_file_fingerprint: None,
         }),
     }
 }
@@ -273,19 +260,6 @@ fn read_api_key_file(paths: &dyn SecretHome, path: &Path) -> Result<Option<Strin
     let name = path.file_name().ok_or("API key file has no name")?;
     private_read::read(&directory, name)
         .map(|value| value.map(|value| value.expose_secret().to_owned()))
-}
-
-fn file_fingerprint_if_present(paths: &dyn SecretHome, account: &str) -> Option<String> {
-    let path = home::api_key_file(
-        paths.home(),
-        if account == "xai-api" { "xai" } else { account },
-    );
-    let buf = read_api_key_file(paths, &path).ok()??;
-    let value = buf.trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some(fingerprint(value))
 }
 
 fn fingerprint(secret: &str) -> String {

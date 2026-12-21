@@ -64,7 +64,7 @@ pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayStat
         config,
         callers: Mutex::new(Callers::load(&super::server_config::callers_path(paths)).unwrap()),
         flags: Mutex::new(Flags::load(&super::server_config::flags_path(paths)).unwrap()),
-        audit: super::audit::Audit::open(super::server_config::audit_dir(paths), 30).unwrap(),
+        audit: super::audit::Audit::open(super::server_config::audit_dir(paths), 30, None).unwrap(),
         accounts,
         inflight: std::sync::atomic::AtomicU32::new(0),
         caller_inflight: Mutex::new(std::collections::HashMap::new()),
@@ -489,6 +489,7 @@ fn audit_records_metadata_and_not_the_secret() {
             .unwrap(),
         },
     );
+    drop(state);
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
     assert_ne!(lines.len(), 0);
@@ -529,6 +530,8 @@ async fn upstream_failure_audit_appends_only_closed_transport_fields() {
         outcome: RelayOutcome::UpstreamFailed(failure.transmission()),
         upstream_failure: Some(failure),
     });
+    drop(gateway);
+    drop(state);
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
     let entry: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
@@ -569,6 +572,7 @@ fn a_login_start_reaches_the_store_and_its_refusal_is_audited() {
             refusal: plakous::gateway::protocol::admin::AdminRefusal::NoticeMismatch {}
         }
     );
+    drop(state);
     let lines = super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None)
         .unwrap()
         .join("\n");
@@ -1018,20 +1022,27 @@ fn audit_append_failures_are_counted_and_published_for_status() {
     let (_dir, paths) = home();
     let dir = super::server_config::audit_dir(&paths);
     let published = super::server_config::audit_failures_path(&paths);
-    let audit = super::audit::Audit::open(dir.clone(), 30)
-        .unwrap()
-        .publishing_failures(published.clone(), "instance-a");
+    let audit = super::audit::Audit::open(
+        dir.clone(),
+        30,
+        Some((published.clone(), "instance-a".into())),
+    )
+    .unwrap();
     assert_eq!(
         super::audit::published_failures(&published, "instance-a"),
         Some(0)
     );
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::write(&dir, "not a directory").unwrap();
-    audit.record(&super::audit::AuditEvent::default());
-    audit.record(&super::audit::AuditEvent::default());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| audit.record(&super::audit::AuditEvent::default()));
+        }
+    });
+    drop(audit);
     assert_eq!(
         super::audit::published_failures(&published, "instance-a"),
-        Some(2)
+        Some(8)
     );
     assert_eq!(
         super::audit::published_failures(&published, "instance-b"),
@@ -1249,6 +1260,8 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
     );
     assert!(state.relays.lock().unwrap().is_empty());
 
+    drop(gateway);
+    drop(state);
     // Audit lines must record real callers, never "unknown".
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();

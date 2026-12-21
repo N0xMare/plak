@@ -9,8 +9,7 @@ use plakd_wire_types::views::presentation::{
 };
 use plakous::model::{
     SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO, SUBSCRIPTION_BALANCE_PREPAID_CREDITS,
-    SubscriptionUsageBalance, SubscriptionUsageCredentialState, SubscriptionUsagePeriod,
-    SubscriptionUsageRead, SubscriptionUsageSnapshot, SubscriptionUsageUnavailable,
+    SubscriptionUsageBalance, SubscriptionUsagePeriod, SubscriptionUsageSnapshot,
 };
 
 use crate::{AccountRef, Vertical};
@@ -40,64 +39,27 @@ fn on(account: &str, vertical: Vertical) -> bool {
 /// Projects one native subscription allowance read for `vertical`: the
 /// Usage row a host shows and the credential gateway returns for it.
 #[must_use]
-pub fn project_native(vertical: UsageVertical, read: &SubscriptionUsageRead) -> VerticalUsageView {
-    match read {
-        SubscriptionUsageRead::Unavailable {
-            observed_at,
-            reason,
-        } => {
-            let state = match reason {
-                SubscriptionUsageUnavailable::NotConnected => VerticalUsageState::NotConnected,
-                other => VerticalUsageState::Unavailable {
-                    reason: unavailable_reason(*other, vertical.account()),
-                },
-            };
-            let repair = match reason {
-                SubscriptionUsageUnavailable::CredentialState(state) => {
-                    Some(plakd_wire_types::views::UsageRepair::Credential(
-                        usage_credential_state(*state),
-                    ))
-                }
-                _ => None,
-            };
-            VerticalUsageView {
-                vertical,
-                account_email: None,
-                plan_label: None,
-                observed_at: Some(format_unix_seconds(observed_at.seconds())),
-                state,
-                balances: Vec::new(),
-                money: None,
-                repair,
-            }
-        }
-        SubscriptionUsageRead::Snapshot(snapshot) => {
-            let meters = native_meters(&vertical, snapshot);
-            VerticalUsageView {
-                vertical,
-                account_email: snapshot.account().map(str::to_owned),
-                plan_label: snapshot.plan().map(title_case),
-                observed_at: Some(format_unix_seconds(snapshot.observed_at().seconds())),
-                state: VerticalUsageState::Ready { meters },
-                balances: snapshot
-                    .balances()
-                    .iter()
-                    .filter(|balance| report_balance(balance))
-                    .map(balance_view)
-                    .collect(),
-                money: Some(native_money(snapshot)),
-                repair: None,
-            }
-        }
+pub fn project_native(
+    vertical: UsageVertical,
+    snapshot: &SubscriptionUsageSnapshot,
+) -> VerticalUsageView {
+    let meters = native_meters(&vertical, snapshot);
+    VerticalUsageView {
+        vertical,
+        account_email: snapshot.account().map(str::to_owned),
+        plan_label: snapshot.plan().map(title_case),
+        observed_at: Some(format_unix_seconds(snapshot.observed_at().seconds())),
+        state: VerticalUsageState::Ready { meters },
+        balances: snapshot
+            .balances()
+            .iter()
+            .filter(|balance| report_balance(balance))
+            .map(balance_view)
+            .collect(),
+        money: Some(native_money(snapshot)),
+        repair: None,
     }
 }
-
-/// Exact operator sentence for [`SubscriptionUsageUnavailable::RateLimited`].
-pub const USAGE_RATE_LIMITED_REASON: &str = "provider rate-limited this read; it was not retried";
-
-/// Exact operator sentence for [`SubscriptionUsageUnavailable::Busy`]. Every
-/// credential may be busy in this process or in a peer; neither is assumed.
-pub const USAGE_BUSY_REASON: &str = "the subscription credential is busy (usage read, login, or refresh); nothing was sent, retry in a moment";
 
 fn native_money(
     snapshot: &SubscriptionUsageSnapshot,
@@ -130,19 +92,6 @@ fn native_money(
         balances,
         meters: Vec::new(),
     })
-}
-
-fn usage_credential_state(
-    state: SubscriptionUsageCredentialState,
-) -> plakd_wire_types::views::UsageCredentialState {
-    use plakd_wire_types::views::UsageCredentialState as S;
-    match state {
-        SubscriptionUsageCredentialState::RefreshRequired => S::RefreshRequired,
-        SubscriptionUsageCredentialState::Quarantined => S::Quarantined,
-        SubscriptionUsageCredentialState::Revoked => S::Revoked,
-        SubscriptionUsageCredentialState::LoginRequired => S::LoginRequired,
-        SubscriptionUsageCredentialState::WrittenByNewerBuild => S::WrittenByNewerBuild,
-    }
 }
 
 /// Whether a provider-reported balance is worth a product line.
@@ -410,62 +359,6 @@ pub fn format_reset_wall_clock(seconds: u64) -> String {
 
 const RESET_CLOCK_FORMAT: &str =
     "[hour]:[minute] on [day padding:none] [month repr:short case_sensitive:false]";
-
-/// Returns the one operator-facing sentence for a typed unavailability reason.
-///
-/// `account` is the vertical's `plakd login` account name, so a credential-state
-/// refusal can name its remedy. Only `Transport` says the HTTP exchange failed;
-/// a local lock, lease, or credential state is named as exactly that. Calling
-/// every local refusal "usage transport failed" is what hid the `SuperGrok`
-/// compatibility-lock race from the operator.
-#[must_use]
-pub fn unavailable_reason(reason: SubscriptionUsageUnavailable, account: &str) -> String {
-    match reason {
-        SubscriptionUsageUnavailable::NotConnected => "credential is not ready".to_owned(),
-        SubscriptionUsageUnavailable::CredentialState(state) => match state {
-            SubscriptionUsageCredentialState::RefreshRequired => "credential needs a token refresh; the next turn refreshes it, or refresh explicitly".to_owned(),
-            // Grok reclaims an ambiguous refresh on its next refresh, so a
-            // re-login is the fallback rather than the first remedy there.
-            SubscriptionUsageCredentialState::Quarantined if on(account, Vertical::Grok) => {
-                "credential is quarantined after an ambiguous refresh; the next turn retries it, or refresh explicitly; replace the login if that fails"
-                    .to_owned()
-            }
-            SubscriptionUsageCredentialState::Quarantined => "credential is quarantined after an ambiguous refresh; replace the login to recover".to_owned(),
-            SubscriptionUsageCredentialState::Revoked => {
-                "credential is revoked; replace the login".to_owned()
-            }
-            SubscriptionUsageCredentialState::LoginRequired => "the stored login was made by an earlier build and cannot be used; replace the login".to_owned(),
-            SubscriptionUsageCredentialState::WrittenByNewerBuild => "the stored login was written by a newer build; use that build or replace the login; the writing build must then log in again".to_owned(),
-        },
-        SubscriptionUsageUnavailable::Busy => USAGE_BUSY_REASON.to_owned(),
-        SubscriptionUsageUnavailable::LocalState => {
-            "local compatibility or storage state refused this read".to_owned()
-        }
-        SubscriptionUsageUnavailable::Unauthorized => {
-            "provider rejected the selected credential".to_owned()
-        }
-        SubscriptionUsageUnavailable::RateLimited => USAGE_RATE_LIMITED_REASON.to_owned(),
-        SubscriptionUsageUnavailable::ProviderUnavailable => {
-            "provider usage service is unavailable".to_owned()
-        }
-        SubscriptionUsageUnavailable::Transport(cause) => {
-            cause.map_or_else(|| "usage HTTP request to the provider failed".to_owned(), |cause| format!("usage HTTP request failed: {cause}"))
-        }
-        SubscriptionUsageUnavailable::InvalidResponse => {
-            "provider returned an invalid bounded response".to_owned()
-        }
-        SubscriptionUsageUnavailable::Stale => {
-            "provider reported a usage window that has already ended".to_owned()
-        }
-        SubscriptionUsageUnavailable::AccountChanged => {
-            "selected account changed during the read".to_owned()
-        }
-        SubscriptionUsageUnavailable::Unqualified => {
-            "exact OAuth usage transport is not yet qualified; use the provider dashboard"
-                .to_owned()
-        }
-    }
-}
 
 /// Title-cases a provider plan token for display: `pro` becomes `Pro`;
 /// `ChatGPT Pro` is left alone because only a leading lowercase letter of each

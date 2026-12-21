@@ -14,7 +14,7 @@ use plakous::subscriptions::custody::SubscriptionCustodian;
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
 
 use plakd_accounts::home::AccountHome;
-use plakd_accounts::secrets::{self, KeySource};
+use plakd_accounts::secrets;
 use plakous::gateway::protocol::GatewayAccount;
 
 /// The account of the operator's compatible Chat endpoint. It has no named
@@ -223,20 +223,21 @@ impl LocalKeyStore for HomeKeyStore {
         if !secrets::is_api_key_account(account) {
             return Err(CustodyError::UnknownAccount);
         }
-        let status = secrets::key_status(&self.home, account).map_err(|_| CustodyError::Store)?;
-        let source = match status.source {
-            KeySource::Missing => return Ok(None),
-            KeySource::Env => CustodyKeySource::Environment,
-            KeySource::File => CustodyKeySource::File,
+        let Some((value, env_var)) =
+            secrets::resolve_key(&self.home, account).map_err(|_| CustodyError::Store)?
+        else {
+            return Ok(None);
         };
-        let value = secrets::resolve_api_key(&self.home, account)
-            .map_err(|_| CustodyError::Store)?
-            .ok_or(CustodyError::Store)?;
+        let source = if env_var.is_some() {
+            CustodyKeySource::Environment
+        } else {
+            CustodyKeySource::File
+        };
         let key = ApiKey::new(value).map_err(|_| CustodyError::Store)?;
         Ok(Some(LocalKey {
             key,
             source,
-            env_var: status.env_var.map(str::to_owned),
+            env_var: env_var.map(str::to_owned),
         }))
     }
 }

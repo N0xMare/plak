@@ -91,7 +91,8 @@ pub(super) fn subscription(account: &GatewayAccount, read: SubscriptionUsageRead
                 return not_observed(account);
             };
             let view =
-                serde_json::to_value(plakd_accounts::usage::project_native(vertical, &read)).ok();
+                serde_json::to_value(plakd_accounts::usage::project_native(vertical, snapshot))
+                    .ok();
             let unavailable = view.is_none().then(|| bounded("unavailable")).flatten();
             (observed_at, view, unavailable)
         }

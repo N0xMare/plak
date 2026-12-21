@@ -179,13 +179,15 @@ impl Machine {
 
 fn run(command: Command) -> plakd_gateway::Result<()> {
     let Machine { home, state_home } = Machine::resolve()?;
+    if matches!(command, Command::Serve) {
+        return plakd_gateway::serve(&home).map_err(Failure::from);
+    }
     let stdout = &mut io::stdout().lock();
     let stdin = &mut io::stdin().lock();
     let stderr = &mut io::stderr().lock();
     let stdout_failed = |_| Failure::new("stdout failed");
     match command {
         Command::Init { tcp } => return cli::init(&home, tcp.as_deref(), stdout),
-        Command::Serve => return plakd_gateway::serve(&home).map_err(Failure::from),
         Command::Status { dry_run } => return cli::status(&home, dry_run, stdout),
         Command::Check { json } => return cli::check(&home, &state_home, json, stdout),
         Command::Doctor => {

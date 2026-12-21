@@ -73,14 +73,6 @@ impl Vertical {
             Self::Anthropic | Self::OpenAi | Self::XaiApi | Self::OpenRouter | Self::OpenAiCompat
         )
     }
-
-    /// Admit execution on this route without looking up an account's credentials.
-    ///
-    /// # Errors
-    /// Returns a typed capability refusal if this build omits the route.
-    pub fn require(self) -> Result<(), AccountAdmissionError> {
-        self.as_str().parse::<AccountRef>().map(|_| ())
-    }
 }
 
 /// A custodied service credential that is not a model route: a token the
@@ -248,56 +240,12 @@ pub enum AccountAdmissionError {
         /// Refused input, not a fallback credential reference.
         account: String,
     },
-    /// The account's route disagrees with the explicit target.
-    AccountTargetMismatch {
-        /// Exact account that failed target validation.
-        account: String,
-    },
-    /// The selected account is not in the ready credential state.
-    AccountUnavailable {
-        /// Exact account whose credential state prevents admission.
-        account: String,
-    },
-    /// An account operation holds its exclusive lifecycle slot.
-    AccountBusy {
-        /// Exact account whose current operation must settle before retry.
-        account: String,
-    },
-    /// A destructive account action requires sign-out first.
-    AccountSignedIn {
-        /// Account whose signed-in state prevents the action.
-        account: String,
-    },
-    /// Default account identity cannot be deleted like a named account.
-    DefaultAccountNotRemovable {
-        /// Default account whose identity must remain readable.
-        account: String,
-    },
 }
 
 impl fmt::Display for AccountAdmissionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownAccount { account } => write!(formatter, "unknown_account: `{account}`"),
-            Self::AccountTargetMismatch { account } => write!(
-                formatter,
-                "account_target_mismatch: `{account}` disagrees with the selected target"
-            ),
-            Self::AccountUnavailable { account } => {
-                write!(formatter, "account_unavailable: `{account}`")
-            }
-            Self::AccountBusy { account } => write!(
-                formatter,
-                "account_busy: `{account}` is busy; retry after the account operation finishes"
-            ),
-            Self::AccountSignedIn { account } => write!(
-                formatter,
-                "account_signed_in: `{account}`; log out first with `plak-gateway logout {account}`"
-            ),
-            Self::DefaultAccountNotRemovable { account } => write!(
-                formatter,
-                "default_account_not_removable: `{account}`; use logout or key clear"
-            ),
         }
     }
 }
@@ -363,7 +311,7 @@ mod tests {
             let default: AccountRef = vertical.as_str().parse().unwrap();
             let named: AccountRef = format!("{}/work", vertical.as_str()).parse().unwrap();
             assert_eq!(default.vertical(), named.vertical());
-            assert_eq!(default.vertical().require(), named.vertical().require());
+            assert_eq!(default.vertical(), named.vertical());
             assert_eq!(named.name().unwrap().as_str(), "work");
             assert_eq!(named.to_string(), format!("{}/work", vertical.as_str()));
         }

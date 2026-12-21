@@ -426,41 +426,50 @@ fn finish_login(
     else {
         return unexpected(response);
     };
-    if let Some(warning) = warning {
-        prompt.note(warning.as_str())?;
-    }
-    let paste = method == LoginMethod::Paste;
-    prompt.present(
-        authorize_url.expose(),
-        user_code.as_ref().map(SecretText::expose),
-        paste,
-    )?;
-    if paste {
-        let pasted = prompt.paste(authorize_url.expose())?;
-        let pasted = SecretText::new(pasted).map_err(|error| Failure::new(error.to_string()))?;
-        return finish_progress(ask(
-            address,
-            AdminRequest::LoginComplete { attempt, pasted },
-        )?);
-    }
-    prompt.waiting(true);
     let result = (|| {
-        for _ in 0..900 {
-            thread::sleep(Duration::from_millis(1100));
-            let progress = ask(
-                address,
-                AdminRequest::LoginPoll {
-                    attempt: attempt.clone(),
-                },
-            )?;
-            if terminal_phase(&progress) {
-                return finish_progress(progress);
-            }
+        if let Some(warning) = warning {
+            prompt.note(warning.as_str())?;
         }
-        let _ = ask(address, AdminRequest::LoginCancel { attempt });
-        Err(Failure::auth("the login attempt expired"))
+        let paste = method == LoginMethod::Paste;
+        prompt.present(
+            authorize_url.expose(),
+            user_code.as_ref().map(SecretText::expose),
+            paste,
+        )?;
+        if paste {
+            let pasted = prompt.paste(authorize_url.expose())?;
+            let pasted =
+                SecretText::new(pasted).map_err(|error| Failure::new(error.to_string()))?;
+            return finish_progress(ask(
+                address,
+                AdminRequest::LoginComplete {
+                    attempt: attempt.clone(),
+                    pasted,
+                },
+            )?);
+        }
+        prompt.waiting(true);
+        let result = (|| {
+            for _ in 0..900 {
+                thread::sleep(Duration::from_millis(1100));
+                let progress = ask(
+                    address,
+                    AdminRequest::LoginPoll {
+                        attempt: attempt.clone(),
+                    },
+                )?;
+                if terminal_phase(&progress) {
+                    return finish_progress(progress);
+                }
+            }
+            Err(Failure::auth("the login attempt expired"))
+        })();
+        prompt.waiting(false);
+        result
     })();
-    prompt.waiting(false);
+    if result.is_err() {
+        let _ = ask(address, AdminRequest::LoginCancel { attempt });
+    }
     result
 }
 

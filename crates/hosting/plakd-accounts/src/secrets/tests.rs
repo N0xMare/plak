@@ -14,10 +14,6 @@ fn every_account_remedy_names_the_gateway_command() {
         set_api_key(&paths, "codex", zeroize::Zeroizing::new("key".into()))
             .unwrap_err()
             .to_string(),
-        AccountAdmissionError::AccountSignedIn {
-            account: "codex".into(),
-        }
-        .to_string(),
     ];
     for remedy in remedies {
         assert!(remedy.contains("`plak-gateway "), "{remedy}");
@@ -216,7 +212,7 @@ fn direct_key_file_enforces_raw_size_limit() {
         resolve_api_key(&paths, account).unwrap().unwrap().len(),
         MAX_API_KEY_BYTES
     );
-    assert!(file_fingerprint_if_present(&paths, account).is_some());
+    assert!(key_status(&paths, account).unwrap().fingerprint.is_some());
 
     fs::write(&path, vec![b'x'; MAX_API_KEY_BYTES + 1]).unwrap();
     assert!(
@@ -224,7 +220,7 @@ fn direct_key_file_enforces_raw_size_limit() {
             .unwrap_err()
             .contains("too large")
     );
-    assert_eq!(file_fingerprint_if_present(&paths, account), None);
+    assert!(key_status(&paths, account).is_err());
 }
 
 #[test]

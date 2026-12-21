@@ -402,7 +402,10 @@ impl GatewayAccounts {
     fn model_accounts(&self) -> Result<Vec<AccountRef>, AccountError> {
         let mut accounts = Vec::new();
         for vertical in ROSTER {
-            if vertical.require().is_err() {
+            if !plakous::gateway::ROUTES
+                .iter()
+                .any(|route| route.account_kind == vertical.as_str())
+            {
                 continue;
             }
             accounts.push(AccountRef::default_for(vertical));

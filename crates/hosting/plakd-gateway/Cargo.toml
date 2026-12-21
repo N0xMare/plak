@@ -24,8 +24,6 @@ plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "external-agents", "gateway", "grok", "openai",
     "openai-compat", "openrouter", "xai",
 ] }
-# The allowance answer serializes the host's Usage view.
-plakd-wire-types.workspace = true
 plakd-accounts = { workspace = true, features = ["api-keys", "usage"] }
 getrandom.workspace = true
 jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
