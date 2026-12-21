@@ -5197,6 +5197,57 @@ fn a_child_whose_line_stopped_mid_turn_says_why_and_is_not_reopened() {
 }
 
 #[test]
+fn a_late_job_wake_cannot_replace_a_child_result() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    drain(&tree, dir.path(), 10);
+    let request =
+        SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it").freeform();
+    let (child, start) = running(&tree, dir.path(), 110, TopologyTool::SpawnAgent(request));
+    send(
+        &tree,
+        &child,
+        2,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), "done"),
+        120,
+    );
+    let messages = || {
+        tree.store
+            .update_with(|_, rows| Ok(rows.messages().len()))
+            .unwrap()
+    };
+    let before = messages();
+    assert_eq!(before, 1);
+    let command = "jobs:0123456789abcdef01234567";
+    let mut wake = accepted(command, turn(7));
+    if let FeedFact::CommandAccepted { kind, .. } = &mut wake {
+        *kind = FeedCommandKind::Root {
+            origin: TurnOrigin::HostWake,
+        };
+    }
+    send(&tree, &child, 3, facts("c1", 3, vec![wake]), 130);
+    send(
+        &tree,
+        &child,
+        4,
+        facts("c1", 4, vec![text_end(command, turn(7))]),
+        140,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    assert_eq!(output_json(&tree, "c1"), r#""done""#);
+    assert_eq!(messages(), before);
+    tree.store
+        .update_with(|_, rows| {
+            assert!(!rows.node("c1").unwrap().active_turn);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn local_job_wake_fences_stop_and_delete_until_its_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let tree = reopen(dir.path(), 10);

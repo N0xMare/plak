@@ -1694,8 +1694,10 @@ impl<H: LineHost> LineActor<H> {
         let now = self.host.now_ms();
         let release = self.runner_owner().map(|_| now + IDLE_RELEASE_MS);
         self.transaction(|protocol| {
-            // Jobs that outlive the turn are watched while the line is idle.
-            if let Some(running) = running {
+            // Only the parent can start another attempt on a child line.
+            if let Some(running) = running
+                && !super::require_state(protocol)?.binding.spawned_child
+            {
                 super::jobs::watch_running(protocol, running, now)?;
             }
             super::settle_turn(protocol, command, turn)?;

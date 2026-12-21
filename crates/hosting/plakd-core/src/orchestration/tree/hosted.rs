@@ -1206,6 +1206,13 @@ impl ProductAgentTree {
                 return false;
             }
             attempt.turn_id = None;
+            // A watch armed before an upgrade may still wake a finished
+            // child. Retire that turn without settling the attempt again.
+            if command.kind == super::AgentCommandKind::Wake && attempt.ended_at.is_some() {
+                row.active_turn = false;
+                self.bump();
+                return false;
+            }
             attempt.usage.tool_calls = attempt
                 .usage
                 .tool_calls
