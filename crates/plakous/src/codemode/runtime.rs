@@ -348,6 +348,12 @@ impl ToolExecutor for Executor {
                     )
                     .await
             };
+            // Cancellation can race a nested effect even when no answer was stored.
+            if let Err(CellSessionError::Cancelled(message)) = observed {
+                return ToolOutcome::outcome_unknown_text(format!(
+                    "{message}; nested tools may have acted"
+                ));
+            }
             let wall = elapsed(started, context.now());
             match self.tools.mode {
                 CodeMode::Js => javascript_result(

@@ -1620,6 +1620,58 @@ async fn call_raw(
     Ok(executor.execute(invocation, outer.context.clone()).await?)
 }
 
+#[cfg(feature = "coding-tools")]
+#[tokio::test]
+async fn cancelled_nested_call_leaves_exec_and_wait_outcomes_unknown() -> TestResult {
+    use super::super::{CodeMode, CodeModeCells, CodeModeTools, code_mode_registrations};
+
+    for mode in [CodeMode::Js, CodeMode::Py] {
+        let target = Arc::new(Target::default());
+        let session = session(&Arc::new(Rows::default()), &target, false)?;
+        let (name, input, outer) = match mode {
+            CodeMode::Js => (
+                "exec",
+                json!({"code":"await tools.double({n: 1});"}),
+                outer_call(ORIGIN)?,
+            ),
+            CodeMode::Py => {
+                let started = session
+                    .exec(
+                        Language::Python,
+                        "await double(n=1)",
+                        ZERO,
+                        &outer_call(ORIGIN)?.context,
+                    )
+                    .await?;
+                ("wait", json!({"cell_id": started.cell}), outer_call(LATER)?)
+            }
+        };
+        *target.cancel_outer.lock().unwrap() = Some(outer.context.cancellation().clone());
+        let cells = CodeModeCells::default();
+        cells.bind(Arc::new(session))?;
+        let mut registry = ToolRegistryBuilder::default();
+        for registration in code_mode_registrations(
+            CodeModeTools {
+                mode,
+                custom: false,
+            },
+            &cells,
+            "test.code-mode",
+            b"coding",
+        )? {
+            registry.register(registration)?;
+        }
+        let (text, kind) = call_outer(&registry.freeze(), name, input, &outer).await?;
+        assert_eq!(target.sent().len(), 1);
+        assert_eq!(
+            kind,
+            plakous_tools::ToolOutcomeKind::OutcomeUnknown,
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
 /// The cell id a running result names, after `prefix`.
 #[cfg(feature = "coding-tools")]
 fn running_cell(text: &str, prefix: &str) -> TestResult<String> {
