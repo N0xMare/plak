@@ -548,6 +548,55 @@ fn refusal_terminals_end_as_policy() {
     }
 }
 
+#[cfg(feature = "openai")]
+#[tokio::test]
+async fn a_changed_account_ends_the_credential_wait() {
+    let f = Fixture::new("codex");
+    let binding = f.context.authority().account_binding();
+    let model = crate::seam::RouteModel::new(
+        &crate::routes::codex_oauth::CODEX_OAUTH,
+        crate::dispatch::tests::changed_account_guard(),
+        crate::transport::RouteTransport::direct(),
+        f.descriptor,
+        "gpt-5.6-luna".into(),
+        NonZeroU32::new(256).unwrap(),
+        crate::auth::custody::IdentityDigest::from_bytes([7; 32]),
+        binding,
+        binding,
+    )
+    .unwrap();
+    let wait = Arc::new(model).wait_for_runtime_authority();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait).await,
+        Ok(Err(RuntimeModelAuthorityError::AccountChanged))
+    ));
+}
+
+#[tokio::test]
+async fn codex_failed_tool_aggregate_is_sent_once() {
+    let f = Fixture::new("codex");
+    let codec = f.codec(f.request(Plan::Text, Plan::Text.history().unwrap()));
+    crate::dispatch::tests::assert_terminal_stream(
+        concat!(
+            "event: response.failed\ndata: ",
+            r#"{"type":"response.failed","sequence_number":0,"response":{"id":"r","#,
+            r#""status":"failed","model":"gpt-5.6-luna","error":{"code":"server_error"},"#,
+            r#""output":[{"type":"function_call","id":"f"}]}}"#,
+            "\n\n",
+        ),
+        Arc::new(move |_, _| {
+            codec.decoder(&DecodeCx {
+                compat: &Compat::Responses(f.flags),
+                protocol: f.descriptor.protocol().as_str(),
+                model: f.descriptor.requested_model().as_str(),
+                account: Some(f.context.authority().account_binding()),
+                output_limit: NonZeroU32::new(64),
+            })
+        }),
+    )
+    .await;
+}
+
 #[test]
 fn failed_aggregates_are_checked_before_server_error_replay() {
     for route in ["openai_platform", "codex"] {

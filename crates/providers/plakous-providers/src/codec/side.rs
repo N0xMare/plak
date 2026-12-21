@@ -2693,6 +2693,14 @@ mod tests {
                     1,
                     429,
                 ),
+                (limited, r#"{"error":{"code":"cyber_policy"}}"#, "", 1, 429),
+                (
+                    limited,
+                    r#"{"error":{"type":"cyber_safety_violation"}}"#,
+                    "",
+                    1,
+                    429,
+                ),
                 (unauthorized, "{}", "x-should-retry: false\r\n", 1, 401),
                 (unauthorized, "{}", "", 4, 401),
             ] {

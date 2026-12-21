@@ -293,6 +293,9 @@ impl LanguageModel for RouteModel {
                         }
                         _ => {}
                     },
+                    Err(GuardError::Custody(CustodyError::AccountChanged)) => {
+                        return Err(RuntimeModelAuthorityError::AccountChanged);
+                    }
                     Err(GuardError::Custody(
                         CustodyError::ScopeDenied | CustodyError::Disabled,
                     )) => {

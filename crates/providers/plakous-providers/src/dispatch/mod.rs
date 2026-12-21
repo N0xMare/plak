@@ -1111,6 +1111,7 @@ fn decode_failure(
     let class = error.in_band_class();
     let error = error.into_model_error();
     match class {
+        None if error.kind() != ModelErrorKind::IncompleteResponse => return End::Fail(error),
         Some(InBand::ServerError) if answered => return End::Fail(error),
         Some(InBand::Deadline) if call.deadline_replayed.swap(true, Ordering::Relaxed) => {
             return End::Fail(error);
@@ -1321,4 +1322,4 @@ impl Body {
     clippy::unwrap_used,
     reason = "unit tests may assert with expect/unwrap"
 )]
-mod tests;
+pub(crate) mod tests;

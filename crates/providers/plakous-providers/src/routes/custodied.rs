@@ -52,6 +52,7 @@ impl CustodiedAccount {
     }
 
     /// The kept facts.
+    #[cfg(any(feature = "xai-native-auth", not(target_arch = "wasm32")))]
     pub(crate) fn facts(&self) -> AccountFacts {
         self.kept
             .lock()

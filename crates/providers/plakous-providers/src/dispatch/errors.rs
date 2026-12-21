@@ -167,7 +167,15 @@ pub(crate) fn terminal_kind(value: &Value) -> Option<ModelErrorKind> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .any(|label| matches!(label, "content_filter" | "content_policy_violation"))
+        .any(|label| {
+            matches!(
+                label,
+                "content_filter"
+                    | "content_policy_violation"
+                    | "cyber_policy"
+                    | "cyber_safety_violation"
+            )
+        })
         .then_some(ModelErrorKind::Policy)
 }
 

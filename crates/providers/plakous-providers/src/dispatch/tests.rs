@@ -127,6 +127,28 @@ fn guard(
     )
 }
 
+#[tokio::test]
+async fn revoked_facts_may_omit_identity_but_cannot_switch_accounts_or_slots() {
+    let custodian = FakeCustodian::new(None);
+    let guard = guard(custodian.clone(), &gate()).bind(facts(1, 7));
+    let mut revoked = AccountFacts::signed_out(CustodySlot::new("codex").unwrap());
+    revoked.status = CustodyStatus::Revoked;
+    *custodian.facts.lock().unwrap() = revoked.clone();
+    assert_eq!(guard.facts().await.unwrap().status, CustodyStatus::Revoked);
+    let mut foreign = revoked.clone();
+    foreign.account_binding = facts(2, 8).account_binding;
+    let mut other_slot = revoked.clone();
+    other_slot.slot = CustodySlot::new("other").unwrap();
+    revoked.status = CustodyStatus::Ready;
+    for changed in [foreign, other_slot, revoked] {
+        *custodian.facts.lock().unwrap() = changed;
+        assert!(matches!(
+            guard.facts().await,
+            Err(GuardError::Custody(CustodyError::AccountChanged))
+        ));
+    }
+}
+
 // ------------------------------------------------------------ codec, route
 
 /// A minimal SSE grammar: every frame is an observation; `done` ends the
@@ -458,6 +480,19 @@ impl Case {
     }
 
     async fn run(self, origin: Origin) -> Outcome {
+        self.run_with(
+            origin,
+            Arc::new(|_, _| {
+                Box::new(TestDecoder {
+                    done: false,
+                    progress: None,
+                })
+            }),
+        )
+        .await
+    }
+
+    async fn run_with(self, origin: Origin, decoder: DecoderFactory) -> Outcome {
         let gate = gate();
         let dispatch = Dispatch {
             spec: self.route,
@@ -479,12 +514,7 @@ impl Case {
             class: SubscriptionRequestClass::Inference,
             model: "m".to_owned(),
             account: None,
-            decoder: Arc::new(|_, _| {
-                Box::new(TestDecoder {
-                    done: false,
-                    progress: None,
-                })
-            }),
+            decoder,
             recovery_decoder: None,
             endpoint: None,
         };
@@ -531,6 +561,28 @@ impl Case {
             result,
         }
     }
+}
+
+#[cfg(any(feature = "responses", feature = "chat-completions"))]
+pub(crate) async fn assert_terminal_stream(source: &'static str, decoder: DecoderFactory) {
+    let (origin, connections) = peer(vec![Peer::Sse(source)]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly)
+        .run_with(origin, decoder)
+        .await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.retries.len(), 0);
+    assert_eq!(
+        outcome.result.unwrap_err().kind(),
+        ModelErrorKind::Unavailable
+    );
+}
+
+#[cfg(feature = "openai")]
+pub(crate) fn changed_account_guard() -> DispatchGuard {
+    let custodian = FakeCustodian::new(None);
+    let guard = guard(custodian.clone(), &gate()).bind(facts(1, 7));
+    *custodian.facts.lock().unwrap() = facts(2, 8);
+    guard
 }
 
 // ------------------------------------------------------------ retry matrix

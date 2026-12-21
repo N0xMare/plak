@@ -17,8 +17,8 @@ use plakous_model::subscription_limit::{
 };
 
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodySlot, ExpectedFence,
-    IdentityDigest, RefreshRequest,
+    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodySlot, CustodyStatus,
+    ExpectedFence, IdentityDigest, RefreshRequest,
 };
 use crate::transport::TransmissionFact;
 
@@ -178,11 +178,12 @@ impl DispatchGuard {
     }
 
     fn check(&self, facts: &AccountFacts) -> Result<(), GuardError> {
-        if let Some(expected) = self.prepared {
-            facts.check_fence(&expected)?;
-        }
         if facts.slot != self.slot
             || self.identity.as_ref().is_some_and(|old| {
+                if facts.status != CustodyStatus::Ready {
+                    return facts.account_binding.is_some()
+                        && old.account_binding != facts.account_binding;
+                }
                 old.account_binding != facts.account_binding
                     || old.wire_identity != facts.wire_identity
                     || old.credential_authority != facts.credential_authority
@@ -190,6 +191,15 @@ impl DispatchGuard {
             })
         {
             return Err(CustodyError::AccountChanged.into());
+        }
+        if let Some(expected) = self.prepared {
+            if facts
+                .account_binding
+                .is_some_and(|account| account != expected.account_binding)
+            {
+                return Err(CustodyError::AccountChanged.into());
+            }
+            facts.check_fence(&expected)?;
         }
         Ok(())
     }

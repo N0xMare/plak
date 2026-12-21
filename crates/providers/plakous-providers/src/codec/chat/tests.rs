@@ -717,6 +717,26 @@ fn a_length_stop_revokes_cut_calls_and_a_missing_finish_is_truncation() -> TestR
     Ok(())
 }
 
+#[tokio::test]
+async fn a_buffered_tool_call_before_server_error_is_sent_once() -> TestResult {
+    let route = Route::openrouter()?;
+    let plan = seed(&route, vec![lookup()?])?;
+    let scope = ChatCodec::scope(&plan, &route.lower_cx())?;
+    crate::dispatch::tests::assert_terminal_stream(
+        concat!(
+            r#"data: {"id":"gen-1","object":"chat.completion.chunk","created":1,"#,
+            r#""model":"vendor/model-v1","choices":[{"index":0,"delta":{"tool_calls":["#,
+            r#"{"index":0,"id":"c","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+            "\n\n",
+            r#"data: {"error":{"code":"server_error"}}"#,
+            "\n\n",
+        ),
+        Arc::new(move |_, _| ChatCodec::stream(&route.decode_cx(), scope.clone())),
+    )
+    .await;
+    Ok(())
+}
+
 #[test]
 fn grammar_breaks_are_refused() -> TestResult {
     let route = Route::openrouter()?;
