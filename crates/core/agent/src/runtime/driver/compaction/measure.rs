@@ -2,7 +2,7 @@
 
 use super::{CompactionAttempt, CompactionDetail, MeasuredSource};
 use crate::runtime::admission::validate_configuration_runtime_authority;
-use crate::runtime::compaction::fold::compact_diagnostic;
+use crate::runtime::compaction::fold::{compact_diagnostic, native_successor_token_limit};
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
     compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, context_status_audit,
@@ -96,9 +96,10 @@ impl Driver {
                 )));
             }
         };
-        // The native endpoint needs the whole projection. Select the sealed
-        // summary up front when that projection already exceeds the window.
-        let native = native && fits;
+        // The native endpoint needs the whole projection and a measured
+        // baseline. A sealed summary can prove shrink with a fresh source.
+        let native =
+            native && fits && native_successor_token_limit(before.input_tokens()).is_some();
         committed_detail.rung = Some(if native {
             "native facet"
         } else {
@@ -375,6 +376,17 @@ mod tests {
         ToolResultPart, WorkingProjection,
     };
     use uuid::Uuid;
+
+    #[test]
+    fn unmeasured_source_cannot_admit_a_paid_native_compaction() {
+        let projection = cut_with_replay_tail().identity();
+        let before = super::unmeasured_native_compact_audit(projection).expect("audit");
+        assert_eq!(
+            super::native_successor_token_limit(before.input_tokens()),
+            None
+        );
+        assert_eq!(super::native_successor_token_limit(100), Some(99));
+    }
 
     fn text(id: u128, actor: Actor, value: &str) -> ConversationItem {
         ConversationItem::new(

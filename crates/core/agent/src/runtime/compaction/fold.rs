@@ -286,6 +286,12 @@ pub(in crate::runtime) fn record_summarized_turns(
     Ok((recorded, successor))
 }
 
+/// Native publication requires strict shrink against the recorded source.
+/// An unmeasured source (zero) cannot admit even an empty successor.
+pub(in crate::runtime) fn native_successor_token_limit(before_input_tokens: u64) -> Option<u64> {
+    before_input_tokens.checked_sub(1)
+}
+
 /// The source-derived shapes a native compaction item can publish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum NativeSuccessorShape {
@@ -842,6 +848,8 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
     } else {
         // Try alternate tails offline from the same paid item. A tail-less
         // successor needs measurable shrink, but no independent Fits verdict.
+        let limit =
+            native_successor_token_limit(request.before_input_tokens).ok_or_else(no_shrink)?;
         let mut measured = None;
         let mut selected = None;
         for shape in request.native_successor_shapes() {
@@ -867,7 +875,7 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
                 record_summarized_turns(source, item.clone(), successor).map_err(Semantic)?;
             if let Ok((status, after)) = measure(&successor, role).await
                 && status.unanchored_occupancy_tokens().is_some()
-                && after.input_tokens() < request.before_input_tokens
+                && after.input_tokens() <= limit
                 && (matches!(shape, NativeSuccessorShape::WithoutTail)
                     || matches!(status.kind(), ContextStatusKind::Fits { .. }))
             {
