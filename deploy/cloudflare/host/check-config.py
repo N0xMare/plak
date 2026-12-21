@@ -15,7 +15,9 @@ def check_assets(config: dict) -> None:
         raise ValueError("every assets block requires run_worker_first = true")
     # The web client routes /s/<session> itself; a reload must get index.html.
     if assets.get("not_found_handling") != "single-page-application":
-        raise ValueError('every assets block requires not_found_handling = "single-page-application"')
+        raise ValueError(
+            'every assets block requires not_found_handling = "single-page-application"'
+        )
 
 
 PREVIEW_ONLY = ("HOME_TEST_HOOKS",)
@@ -25,6 +27,12 @@ LOCAL_ONLY = ("PLAK_LOCAL_MODE", "LOCAL_PRINCIPAL", "LOCAL_ADMIN_TOKEN", "LOCAL_
 
 
 def check_vars(config: dict, preview: bool = False) -> None:
+    strategy = config.get("durable_objects", {}).get("code_update_strategy", {})
+    if (
+        strategy.get("mode", "deferred") != "deferred"
+        or not 0 < strategy.get("max_delay", 300) <= 86400
+    ):
+        raise ValueError("Durable Object updates must stay deferred with a positive delay")
     # Harness controls exist only in the offline test entry; a deployment
     # never names them.
     variables = config.get("vars", {})
@@ -50,6 +58,12 @@ def main() -> None:
         check_assets(config)
         check_vars(config)
         for name, environment in config.get("env", {}).items():
+            if (
+                name == "preview"
+                and config.get("name")
+                and environment.get("name", "").lower() == config["name"].lower()
+            ):
+                raise ValueError("preview and production require distinct Worker names")
             check_assets(environment)
             check_vars(environment, preview=name == "preview")
     except (AttributeError, TypeError):

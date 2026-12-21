@@ -105,6 +105,11 @@ stop() {
 }
 
 start "$@" || { cat "$work/host.log" >&2; exit 1; }
+grep -q 'browser-token' "$work/host.log"
+if grep -qFf "$state/browser-token" "$work/host.log"; then
+    echo "run.sh logged the browser token" >&2
+    exit 1
+fi
 "$node" "$local_dir/test.mjs" seed "$origin" "$state" "$work/record.json" \
     || { cat "$work/host.log" >&2; exit 1; }
 if [ $# -gt 0 ]; then
@@ -118,7 +123,7 @@ if sh "$local_dir/run.sh" --state "$state" --port "$second" --bundle "$bundle" >
     echo "a second host started on a state directory in use" >&2
     exit 1
 fi
-grep -q "is in use by process $host_pid" "$work/second.log" \
+grep -q "state directory is in use" "$work/second.log" \
     || { cat "$work/second.log" >&2; echo "the second host was not refused by the lock" >&2; exit 1; }
 kill -0 "$host_pid" || { echo "the first host did not survive the refused second start" >&2; exit 1; }
 answers "$origin/api/settings" || { echo "the first host stopped answering" >&2; exit 1; }

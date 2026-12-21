@@ -322,7 +322,7 @@ Ingress admits plain HTTP from exactly `http://127.0.0.1:<port>`. A browser
 request acts as one local principal (`--principal`, default `local@localhost`)
 when it presents the random `browser-token` from the state directory, as the
 `plak_local` cookie or as `Authorization: Bearer <token>`. `run.sh` prints the
-one-click sign-in URL `http://127.0.0.1:<port>/?token=<browser-token>`: it
+token file path. Open `http://127.0.0.1:<port>/?token=<browser-token>` with its contents: it
 sets the token as an `HttpOnly`, `SameSite=Strict` cookie and redirects to
 `/`, so the token leaves the address bar and history. `/admin/*` acts as the
 Home owner only with `Authorization: Bearer <owner-token>`, the other random

@@ -77,31 +77,21 @@ umask 077
 mkdir -p "$state/durable"
 state=$(CDPATH="" cd -- "$state" && pwd)
 
-# One host per state directory. The lock is a symlink naming this process,
-# which becomes workerd below; a lock whose process is gone is stale.
-lock=$state/lock
-take_lock() {
-    ln -s "$$" "$lock" 2>/dev/null && return 0
-    holder=$(readlink "$lock" 2>/dev/null) || return 1
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-        echo "run.sh: $state is in use by process $holder; stop it first (or remove $lock if that is not a plak-local host)" >&2
-        exit 3
-    fi
-    rm -f "$lock"
-    ln -s "$$" "$lock" 2>/dev/null
-}
-take_lock || { echo "run.sh: could not lock $state" >&2; exit 3; }
+# The shell and workerd inherit the same open file description. Never unlink it.
+exec 9>>"$state/host.lock"
+python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("run.sh: state directory is in use")' || exit 3
 if [ -z "$bundle" ]; then
     bundle=$state/bundle
     if [ -n "$rebuild" ] || [ ! -f "$bundle/worker.mjs" ]; then
         sh "$host/build.sh" "$bundle"
     fi
 fi
+python3 "$host/bundle.py" verify "$bundle"
 bundle=$(CDPATH="" cd -- "$bundle" && pwd)
-[ -f "$bundle/worker.mjs" ] && [ -f "$bundle/plakd_cloudflare_bg.wasm" ] || {
-    echo "run.sh: $bundle is not a built host bundle" >&2
-    exit 2
-}
 if [ -z "$web" ]; then
     web=$state/web-empty
     mkdir -p "$web"
@@ -111,7 +101,6 @@ web=$(CDPATH="" cd -- "$web" && pwd)
 # A fresh copy of the bundle and this configuration for each start; the
 # Durable Object state stays in $state/durable across starts and rebuilds.
 run=$state/run
-rm -rf "$run"
 mkdir -p "$run/src"
 cp "$bundle"/*.mjs "$bundle"/*.js "$bundle"/*.wasm "$run/"
 cp "$bundle"/src/*.mjs "$run/src/"
@@ -144,7 +133,7 @@ else
 fi
 
 echo "plak-local: serving $PLAK_LOCAL_ORIGIN with state in $state" >&2
-echo "plak-local: sign this browser in at $PLAK_LOCAL_ORIGIN/?token=$PLAK_LOCAL_BROWSER_TOKEN" >&2
+echo "plak-local: browser sign-in token file: $state/browser-token" >&2
 exec "$workerd" serve "$run/plak-local.capnp" \
     -s "http=127.0.0.1:$port" \
     -d "disk=$state/durable" \
