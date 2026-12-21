@@ -7,19 +7,6 @@ pub(crate) fn fetch(images: bool) -> Result<ToolExecutorBindingIdentity, ToolRun
     ToolExecutorBindingIdentity::new(2, &[ISSUER, b"fetch_url", &[u8::from(images)]])
 }
 
-#[cfg(any(
-    feature = "anthropic",
-    feature = "codex",
-    feature = "grok",
-    feature = "claude",
-    feature = "openai",
-    feature = "openrouter",
-    feature = "xai"
-))]
-pub(crate) fn image() -> Result<ToolExecutorBindingIdentity, ToolRuntimeError> {
-    ToolExecutorBindingIdentity::new(1, &[ISSUER, b"image_gen"])
-}
-
 pub(crate) fn retrieval(
     tool: WebTool,
     presented: &str,

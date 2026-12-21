@@ -325,6 +325,9 @@ impl PythonSession {
             .reset()
             .map_err(|error| Error::Engine(error.to_string()))?;
         self.bootstrap = bootstrap;
+        self.poisoned = false;
+        self.idle = false;
+        self.next = Next::Idle(None);
         self.bindings = None;
         self.call_tool = None;
         self.image = None;

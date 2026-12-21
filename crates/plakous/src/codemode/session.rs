@@ -65,8 +65,8 @@ use super::executor::{
 };
 use super::{
     Cell, CellValue, Completion, JavaScriptCell, JavaScriptSetup, JavaScriptTool,
-    JavaScriptToolKind, Language, Limits, OutputItem, PythonBinding, PythonBootstrap, PythonInput,
-    PythonSession, Request, Settings, Status, SuspendedCell,
+    JavaScriptToolKind, Language, Limits, OutputItem, PythonBootstrap, PythonSession, Request,
+    Settings, Status, SuspendedCell,
 };
 
 const INDEX: &str = "index";
@@ -322,6 +322,7 @@ fn tool_ordinals(snapshot: &SuspendedCell) -> Vec<u64> {
 
 /// A nested call sent and not yet answered, kept in memory across a window.
 struct Flight {
+    started: bool,
     ordinal: u64,
     /// The nested call's own cancellation.
     cancel: CancellationToken,
@@ -338,6 +339,9 @@ impl Flight {
     /// its cancellation sees it before the call is dropped.
     fn cancel(mut self) {
         self.cancel.cancel();
+        if !self.started {
+            return;
+        }
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         let _ = self.future.as_mut().poll(&mut context);
     }
@@ -376,11 +380,12 @@ async fn race(flight: &mut Flight, context: &ToolContext, remaining: Option<Dura
         }
     });
     std::future::poll_fn(|context| {
-        if let Poll::Ready(answer) = flight.future.as_mut().poll(context) {
-            return Poll::Ready(Raced::Answer(answer));
-        }
         if cancelled.as_mut().poll(context).is_ready() {
             return Poll::Ready(Raced::Cancelled);
+        }
+        flight.started = true;
+        if let Poll::Ready(answer) = flight.future.as_mut().poll(context) {
+            return Poll::Ready(Raced::Answer(answer));
         }
         if let Some(timer) = timer.as_mut()
             && timer.as_mut().poll(context).is_ready()
@@ -467,6 +472,7 @@ pub struct CellSession {
     driving: Mutex<HashSet<String>>,
     /// Held across each read-modify-write of the index.
     index_lock: Mutex<()>,
+    javascript_lock: Mutex<()>,
     /// The index was reconciled with the stored cell records since this
     /// activation began.
     reconciled: AtomicBool,
@@ -533,6 +539,7 @@ impl CellSession {
             flights: Mutex::new(HashMap::new()),
             driving: Mutex::new(HashSet::new()),
             index_lock: Mutex::new(()),
+            javascript_lock: Mutex::new(()),
             reconciled: AtomicBool::new(false),
         })
     }
@@ -671,7 +678,17 @@ impl CellSession {
             .live()
             .remove(cell)
             .map_or_else(Vec::new, |live| live.record.rows);
-        if let Ok(Some((record, _))) = self.record(cell) {
+        let Ok(record) = self.record(cell) else {
+            return;
+        };
+        if let Some((mut record, _)) = record {
+            // A waiting snapshot must never outlive its replay guards.
+            if record.waiting {
+                record.waiting = false;
+                if self.save(cell, &record, None).is_err() {
+                    return;
+                }
+            }
             rows.extend(record.rows);
         }
         rows.sort_unstable();
@@ -990,6 +1007,12 @@ impl CellSession {
                 .record
                 .running_us
                 .saturating_add(u64::try_from(spent.as_micros()).unwrap_or(u64::MAX));
+            if Duration::from_micros(drive.record.running_us) > self.options.max_running {
+                return Err(failed(format!(
+                    "cell stopped: it ran longer than {} s",
+                    self.options.max_running.as_secs()
+                )));
+            }
             drive.record.output.extend(cell.take_output());
             drive.progressed = true;
             let mut answered = false;
@@ -1012,12 +1035,6 @@ impl CellSession {
                 Status::Running => {}
                 Status::Waiting if answered => {}
                 Status::Waiting => return Ok(Slices::Waiting),
-            }
-            if Duration::from_micros(drive.record.running_us) > self.options.max_running {
-                return Err(failed(format!(
-                    "cell stopped: it ran longer than {} s",
-                    self.options.max_running.as_secs()
-                )));
             }
             if self.expired(drive, context) {
                 return Ok(Slices::Expired);
@@ -1076,6 +1093,7 @@ impl CellSession {
                 Ok(admitted) => admitted,
                 Err(refusal) => return Ok(Dispatch::Answer(Err(refusal), event)),
             };
+        context.check_cancelled().map_err(cancelled)?;
         if sent {
             // Sent before under this id: its target may only look it up.
             nested_context = plakous_tools::internal::bind_lookup_only(nested_context);
@@ -1093,6 +1111,7 @@ impl CellSession {
         Ok(Dispatch::Flight(Flight {
             ordinal,
             cancel,
+            started: false,
             future: Box::pin(async move { called.call(input, at, &nested_context).await }),
             target,
             site,
@@ -1320,6 +1339,10 @@ impl CellSession {
         let max = self.options.max_state_bytes;
         match drive.cell.as_mut() {
             Some(Cell::JavaScript(_)) if !completion.stored.is_empty() => {
+                let _guard = self
+                    .javascript_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 let kept = self.stored_values().and_then(|mut stored| {
                     stored.extend(completion.stored.clone());
                     serde_json::to_vec(&stored).map_err(failed)
@@ -1407,46 +1430,19 @@ impl CellSession {
                 ))
             }
             Language::Python => {
-                let mut bootstrap = String::new();
-                let mut bindings = Vec::new();
-                for (index, tool) in self
-                    .nested
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tool)| tool.kind == super::executor::NestedKind::Tool)
-                    .filter(|_| self.python_bootstrap.is_none())
-                {
-                    let private = format!("_plakous_host_{index}");
-                    let _ = writeln!(
-                        bootstrap,
-                        "async def {}(*args, **kwargs):\n    return await {private}(*args, **kwargs)",
-                        tool.member()
-                    );
-                    bindings.push(PythonBinding {
-                        function: private,
-                        tool: tool.name().to_owned(),
-                        input: PythonInput::Dictionary,
-                    });
-                }
-                if self.python_bootstrap.is_none() {
-                    let catalog = self
-                        .nested
-                        .iter()
-                        .map(NestedTool::catalog)
-                        .collect::<Vec<_>>();
-                    if let Some(namespace) = super::presentation::python_tools_namespace(
-                        catalog.iter().map(|tool| (&tool.input, tool.name.as_str())),
-                    ) {
-                        bootstrap.push_str(&namespace.source);
-                        bindings.extend(namespace.bindings);
-                    }
-                }
-                let bootstrap = self.python_bootstrap.clone().unwrap_or(PythonBootstrap {
-                    source: bootstrap,
-                    bindings,
-                });
-                let mut session = PythonSession::new(Some(bootstrap.clone()), settings.clone())
-                    .map_err(failed)?;
+                let bootstrap = match &self.python_bootstrap {
+                    Some(custom) => Some(custom.clone()),
+                    None => super::presentation::python_bootstrap(
+                        &self
+                            .nested
+                            .iter()
+                            .map(NestedTool::catalog)
+                            .collect::<Vec<_>>(),
+                    )
+                    .map_err(failed)?,
+                };
+                let mut session =
+                    PythonSession::new(bootstrap.clone(), settings.clone()).map_err(failed)?;
                 if self.options.retain_state
                     && let Some(globals) = self.store.load(PYTHON_STATE).map_err(failed)?
                     && let Err(error) = session.import_globals(&globals)
@@ -1454,7 +1450,7 @@ impl CellSession {
                     // Globals that cannot be restored would fail every
                     // later cell: drop them and start this one without.
                     self.store.remove(PYTHON_STATE);
-                    session = PythonSession::new(Some(bootstrap), settings).map_err(failed)?;
+                    session = PythonSession::new(bootstrap, settings).map_err(failed)?;
                     notice = Some(format!(
                         "Python globals from earlier cells could not be restored ({error}), so \
                          they were reset; this cell starts without them"

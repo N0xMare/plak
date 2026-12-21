@@ -1,7 +1,5 @@
 //! The JavaScript `exec` description and its TypeScript declarations.
 
-use std::collections::BTreeSet;
-
 use serde_json::{Value, json};
 
 use super::text::{DECLARATIONS_HEADER, JAVASCRIPT_BODY, source_sentence};
@@ -40,112 +38,34 @@ fn render_schema_type(schema: &Value) -> String {
 }
 
 fn render_object_type(object: &serde_json::Map<String, Value>) -> String {
-    let empty = serde_json::Map::new();
-    let properties = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let has_descriptions = properties.values().any(|schema| {
-        schema
-            .as_object()
-            .and_then(|property| property.get("description"))
-            .is_some()
-    });
-    if has_descriptions {
-        render_commented_object_type(object)
-    } else {
-        render_inline_object_type(object)
-    }
-}
-
-fn render_inline_object_type(object: &serde_json::Map<String, Value>) -> String {
-    let empty = serde_json::Map::new();
-    let properties = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let required = object
-        .get("required")
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<BTreeSet<_>>()
-        });
-    let mut properties = properties.iter().collect::<Vec<_>>();
-    properties.sort_unstable_by_key(|(name, _)| *name);
-    let fields = properties
-        .into_iter()
-        .map(|(name, schema)| {
-            let optional = if required.contains(name.as_str()) {
-                ""
-            } else {
-                "?"
-            };
-            let rendered_name = if normalize_javascript_identifier(name) == *name {
+    let mut commented = false;
+    let fields = super::ordered_properties(object)
+        .map(|(name, schema, required)| {
+            let optional = if required { "" } else { "?" };
+            let rendered = if normalize_javascript_identifier(name) == *name {
                 name.clone()
             } else {
-                serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""))
-            };
-            format!("{rendered_name}{optional}: {};", render_schema_type(schema))
-        })
-        .collect::<Vec<_>>();
-    if fields.is_empty() {
-        "{}".to_owned()
-    } else {
-        format!("{{ {} }}", fields.join(" "))
-    }
-}
-
-fn render_commented_object_type(object: &serde_json::Map<String, Value>) -> String {
-    let empty = serde_json::Map::new();
-    let properties = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let required = object
-        .get("required")
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<BTreeSet<_>>()
-        });
-    let mut properties = properties.iter().collect::<Vec<_>>();
-    properties.sort_unstable_by_key(|(name, _)| *name);
-    let fields = properties
-        .into_iter()
-        .map(|(name, schema)| {
-            let optional = if required.contains(name.as_str()) {
-                ""
-            } else {
-                "?"
-            };
-            let rendered_name = if normalize_javascript_identifier(name) == *name {
-                name.clone()
-            } else {
-                serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""))
+                json!(name).to_string()
             };
             let comment = schema
-                .as_object()
-                .and_then(|property| property.get("description"))
+                .get("description")
                 .and_then(Value::as_str)
-                .map_or_else(
-                    || "  ".to_owned(),
-                    |description| format!("  // {description}\n  "),
-                );
+                .map_or_else(String::new, |description| {
+                    commented = true;
+                    format!("// {}\n  ", super::comment_lines(description, "\n  // "))
+                });
             format!(
-                "{comment}{rendered_name}{optional}: {};",
+                "{comment}{rendered}{optional}: {};",
                 render_schema_type(schema)
             )
         })
         .collect::<Vec<_>>();
     if fields.is_empty() {
         "{}".to_owned()
+    } else if commented {
+        format!("{{\n  {}\n}}", fields.join("\n  "))
     } else {
-        format!("{{\n{}\n}}", fields.join("\n"))
+        format!("{{ {} }}", fields.join(" "))
     }
 }
 

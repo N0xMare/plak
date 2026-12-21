@@ -29,9 +29,12 @@ use plakous_tools::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::packs::web::text::{
-    PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION, PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION,
-};
+/// `image_gen` description on a route that takes a size.
+pub const PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION: &str = "Generate an image from a text prompt, or edit existing images, and save it as a new file in the workspace. prompt describes the image or the change to make. path is the new file to write; an existing file is never overwritten. size is WIDTHxHEIGHT, for example 1024x1024, or auto; omit it where the route takes no size. edit_from lists workspace PNG, JPEG or WebP files to edit. Each call sends one paid image request through the session's provider. The result names the file and its media type, dimensions and byte size, and shows the image when it is at most 196608 bytes.";
+
+/// `image_gen` description on a route that takes no size, whose schema
+/// offers none.
+pub const PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION: &str = "Generate an image from a text prompt, or edit existing images, and save it as a new file in the workspace. prompt describes the image or the change to make. path is the new file to write; an existing file is never overwritten. This route chooses the image size. edit_from lists workspace PNG, JPEG or WebP files to edit. Each call sends one paid image request through the session's provider. The result names the file and its media type, dimensions and byte size, and shows the image when it is at most 196608 bytes.";
 use crate::packs::web::{SEMANTIC_VERSION, invalid, registration_error, require_text};
 
 use crate::packs::web::{
@@ -81,7 +84,7 @@ impl ImageGenPack {
                 .map_err(registration_error("image_gen id is invalid"))?,
             ToolExecutorId::new("plakous.web.image_gen.executor.v1")
                 .map_err(registration_error("image_gen executor id is invalid"))?,
-            crate::packs::web::binding::image()
+            plakous_tools::ToolExecutorBindingIdentity::new(1, &[super::ISSUER, b"image_gen"])
                 .map_err(registration_error("image_gen binding identity is invalid"))?,
             definition,
             Arc::new(ImageGenTool {
@@ -314,33 +317,52 @@ async fn generate(
                 .with_extension(extension)
                 .display()
                 .to_string();
-            if write_new(context, &call.path.with_extension(extension), bytes.clone())
-                .await
-                .is_ok()
-            {
-                note = Some(format!(
-                    "The route returned {}, so the file is {renamed}, not {}.",
-                    header.media_type(),
-                    call.shown
-                ));
-                shown = renamed;
-                Ok(())
-            } else {
-                note = Some(format!(
-                    "The route returned {}; {} keeps the extension asked for because \
+            match write_new(context, &call.path.with_extension(extension), bytes.clone()).await {
+                Ok(()) => {
+                    note = Some(format!(
+                        "The route returned {}, so the file is {renamed}, not {}.",
+                        header.media_type(),
+                        call.shown
+                    ));
+                    shown = renamed;
+                    Ok(())
+                }
+                Err(error)
+                    if error.kind() == ExecutionBackendErrorKind::Conflict
+                        && error.proven_no_effect() =>
+                {
+                    context.check_cancelled()?;
+                    note = Some(format!(
+                        "The route returned {}; {} keeps the extension asked for because \
                      {renamed} cannot be written.",
-                    header.media_type(),
-                    call.shown
-                ));
-                write_new(context, &call.path, bytes.clone()).await
+                        header.media_type(),
+                        call.shown
+                    ));
+                    write_new(context, &call.path, bytes.clone()).await
+                }
+                Err(error) => {
+                    shown = renamed;
+                    Err(error)
+                }
             }
         }
         None => write_new(context, &call.path, bytes.clone()).await,
     };
-    if let Err(message) = written {
+    if let Err(error) = written {
+        let message = error.message().as_str();
+        if error.kind() == ExecutionBackendErrorKind::Cancelled {
+            return Err(ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Cancelled,
+                message,
+            ));
+        }
+        if !error.proven_no_effect() {
+            return ToolOutcome::outcome_unknown_text(format!(
+                "image_gen generated an image but could not confirm writing {shown}: {message}"
+            ));
+        }
         return ToolOutcome::failure_text(format!(
-            "image_gen generated an image but could not write {}: {message}",
-            call.shown
+            "image_gen generated an image but could not confirm writing {shown}: {message}"
         ));
     }
     let dimensions = header.dimensions().map_or_else(
@@ -426,26 +448,22 @@ async fn read_input(context: &ToolContext, path: &Path) -> Result<ImageGenSource
     }
 }
 
-async fn write_new(context: &ToolContext, path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+async fn write_new(
+    context: &ToolContext,
+    path: &Path,
+    bytes: Vec<u8>,
+) -> Result<(), plakous_tools::ExecutionBackendError> {
     let mutation = WorkspaceMutation::new(
         path.to_path_buf(),
         WorkspaceExpectedFileState::Missing,
         WorkspaceReplacement::content(bytes),
-    )
-    .map_err(|error| error.message().as_str().to_owned())?;
-    let transaction = WorkspaceMutationTransaction::new([mutation])
-        .map_err(|error| error.message().as_str().to_owned())?;
-    match context
+    )?;
+    let transaction = WorkspaceMutationTransaction::new([mutation])?;
+    context
         .environment()
         .mutate_workspace(transaction, operation_context(context))
         .await
-    {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == ExecutionBackendErrorKind::Conflict => {
-            Err("the path already exists".to_owned())
-        }
-        Err(error) => Err(error.message().as_str().to_owned()),
-    }
+        .map(|_| ())
 }
 
 #[cfg(test)]

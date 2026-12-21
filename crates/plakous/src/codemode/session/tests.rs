@@ -726,6 +726,12 @@ async fn a_sent_call_of_a_tool_that_is_not_replay_safe_is_not_sent_again() -> Te
         store.open_cells()?.pop().ok_or("no open cell")?
     };
     target.hang.store(false, Ordering::Release);
+    // If retiring the snapshot fails, forget must leave the sent mark intact.
+    store.fail_cell_save.store(
+        store.cell_saves.load(Ordering::Acquire) + 1,
+        Ordering::Release,
+    );
+    session(&store, &target, false)?.forget(&cell);
     let waiter = outer_call(LATER)?;
     let observed = session(&store, &target, false)?
         .wait(&cell, None, false, &waiter.context)
@@ -2676,5 +2682,99 @@ async fn an_index_entry_a_forget_left_without_its_record_is_dropped() -> TestRes
         assert_eq!(error(&later), "", "observe_first={observe_first}");
         assert_eq!(later.cell, "2");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_during_policy_admission_leaves_no_sent_mark() -> TestResult {
+    struct Cancel(CancellationToken);
+    impl ToolPolicy for Cancel {
+        fn revision(&self) -> ToolPolicyRevision {
+            AlwaysAllowPolicy.revision()
+        }
+        fn evaluate(
+            &self,
+            request: plakous_tools::ToolPolicyRequest,
+        ) -> plakous_tools::ToolPolicyFuture {
+            let cancel = self.0.clone();
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                cancel.cancel();
+                AlwaysAllowPolicy.evaluate(request).await
+            })
+        }
+    }
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let session = session_with(
+        &store,
+        vec![tool("double", ToolEffect::Mutating, &target)?],
+        Arc::new(Cancel(outer.context.cancellation().clone())),
+        CellSessionOptions::default(),
+    )?;
+    let result = session
+        .exec(
+            Language::JavaScript,
+            "await tools.double({n: 1});",
+            None,
+            &outer.context,
+        )
+        .await;
+    assert!(matches!(result, Err(CellSessionError::Cancelled(_))));
+    assert!(target.sent().is_empty());
+    assert!(!store.keys().iter().any(|key| key.starts_with("sent:")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_final_slice_over_budget_cannot_finish_or_dispatch() -> TestResult {
+    struct Tick(AtomicUsize);
+    impl Clock for Tick {
+        fn now(&self) -> Timestamp {
+            Timestamp::new(self.0.fetch_add(1, Ordering::Relaxed) as u64, 0).unwrap()
+        }
+    }
+    let target = Arc::new(Target::default());
+    let mut session = session(&Arc::new(Rows::default()), &target, false)?;
+    session.clock = Arc::new(Tick(AtomicUsize::new(0)));
+    session.options.max_running = Duration::from_millis(100);
+    let outer = outer_call(ORIGIN)?;
+    for source in ["1 + 2", "await tools.double({n: 3})", "yield_control()"] {
+        let result = session
+            .exec(
+                Language::JavaScript,
+                source,
+                Some(Duration::from_secs(60)),
+                &outer.context,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(CellSessionError::Failed(message)) if message.contains("ran longer"))
+        );
+    }
+    assert!(target.sent().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_python_wrappers_refuse_normalized_collisions() -> TestResult {
+    let target = Arc::new(Target::default());
+    let session = session_with(
+        &Arc::new(Rows::default()),
+        vec![
+            tool("a-b", ToolEffect::ReadOnly, &target)?,
+            tool("a_b", ToolEffect::ReadOnly, &target)?,
+        ],
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions::default(),
+    )?;
+    let outer = outer_call(ORIGIN)?;
+    let result = session
+        .exec(Language::Python, "pass", None, &outer.context)
+        .await;
+    assert!(
+        matches!(result, Err(CellSessionError::Failed(message)) if message.contains("both take the Python name"))
+    );
     Ok(())
 }

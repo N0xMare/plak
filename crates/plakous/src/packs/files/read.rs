@@ -104,7 +104,7 @@ impl ToolExecutor for ReadFileTool {
 
 enum ReadSource {
     Text(LeadingBytes),
-    Image(ToolOutcome),
+    Outcome(ToolOutcome),
 }
 
 async fn read_page(
@@ -118,11 +118,11 @@ async fn read_page(
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let path_display = args.path.display().to_string();
     let leading = match read_leading_lines(&context, reader, &args, start_line, limit).await? {
-        ReadSource::Image(outcome) => return Ok(outcome),
+        ReadSource::Outcome(outcome) => return Ok(outcome),
         ReadSource::Text(leading) => leading,
     };
     let (mut bytes, complete) = (leading.bytes, leading.complete);
-    if bytes.iter().take(8_192).any(|byte| *byte == 0) {
+    if leading.revision.is_none() && bytes.iter().take(8_192).any(|byte| *byte == 0) {
         return ToolOutcome::failure_text(PLAKOUS_TOOL_READ_BINARY);
     }
     if !complete {
@@ -132,23 +132,24 @@ async fn read_page(
         Ok(text) => (text, false),
         Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
     };
-    let lines = text.split_inclusive('\n').collect::<Vec<_>>();
+    let lines = text.split_inclusive('\n');
+    let line_count = lines.clone().count();
     let start_index = usize::try_from(
         start_line
             .saturating_sub(1)
             .saturating_sub(leading.skipped_lines),
     )
     .unwrap_or(usize::MAX);
-    let available = lines.len() + usize::from(leading.dropped_partial);
+    let available = line_count + usize::from(leading.dropped_partial);
     if start_index > available || (start_index == available && start_line != 1) {
         return ToolOutcome::failure_text(PLAKOUS_TOOL_READ_OFFSET_PAST_EOF);
     }
-    let take = usize::try_from(limit).unwrap_or(lines.len());
+    let take = usize::try_from(limit).unwrap_or(line_count);
     let mut page = String::new();
     let mut presented = 0_usize;
     let mut selected = 0_usize;
     let mut clipped_lines = 0_u64;
-    for line in lines.iter().skip(start_index).take(take) {
+    for line in lines.skip(start_index).take(take) {
         let (line, clipped) = clip_long_line(line);
         let line_number = start_line.saturating_add(u64::try_from(selected).unwrap_or(u64::MAX));
         presented = presented.saturating_add(presented_line_bytes(&line, line_number));
@@ -162,7 +163,7 @@ async fn read_page(
         clipped_lines += u64::from(clipped);
     }
     let next_line = start_line.saturating_add(u64::try_from(selected).unwrap_or(0));
-    let eof = complete && start_index.saturating_add(selected) >= lines.len();
+    let eof = complete && start_index.saturating_add(selected) >= line_count;
     let value_text = invocation.want_value().then(|| page.clone());
     if eof && let Some(written) = leading.write_failed_after {
         push_incomplete_line(&mut page, written);
@@ -181,8 +182,7 @@ async fn read_page(
         path_display,
         &result,
         leading.revision,
-        lines
-            .len()
+        line_count
             .saturating_sub(start_index)
             .min(take)
             .saturating_sub(selected) as u64,
@@ -240,6 +240,7 @@ const READ_PAGE_PRESENTED_BYTES: usize =
 const READ_LINE_CHARS: usize = 2_000;
 
 /// The bytes one read page is cut from.
+#[derive(Default)]
 struct LeadingBytes {
     revision: Option<plakous_tools::WorkspaceContentIdentity>,
     /// Bytes from the start of line `1 + skipped_lines`.
@@ -296,18 +297,9 @@ async fn read_leading_lines(
     let path = relative_workspace_path(context, &args.path)?;
     let mut request = WorkspaceReadSliceRequest::start(path, MAX_STANDARD_TEXT_BYTES)
         .map_err(backend_runtime_error)?;
-    let mut bytes = Vec::new();
-    let mut newlines = 0_u64;
-    let leading = |bytes, complete, revision| {
-        ReadSource::Text(LeadingBytes {
-            revision: Some(revision),
-            bytes,
-            complete,
-            skipped_lines: 0,
-            dropped_partial: false,
-            write_failed_after: None,
-        })
-    };
+    let mut page = LeadingBytes::default();
+    let mut offset = 0_usize;
+    let mut kept_lines = 0;
     loop {
         context.check_cancelled()?;
         let slice = context
@@ -315,25 +307,34 @@ async fn read_leading_lines(
             .read_workspace(request, operation_context(context))
             .await
             .map_err(backend_runtime_error)?;
-        if bytes.is_empty() && image::is_image(slice.bytes()) {
+        if offset == 0 && image::is_image(slice.bytes()) {
             let outcome =
                 image::finish_image(context, slice.bytes().to_vec(), slice.next().cloned()).await?;
-            return Ok(ReadSource::Image(outcome));
+            return Ok(ReadSource::Outcome(outcome));
         }
-        newlines += slice
+        if slice
             .bytes()
             .iter()
-            .fold(0_u64, |count, byte| count + u64::from(*byte == b'\n'));
-        bytes.extend_from_slice(slice.bytes());
+            .take(8192_usize.saturating_sub(offset))
+            .any(|b| *b == 0)
+        {
+            return ToolOutcome::failure_text(PLAKOUS_TOOL_READ_BINARY).map(ReadSource::Outcome);
+        }
+        offset += slice.bytes().len();
+        page.revision = Some(slice.content());
+        if page.consume(
+            slice.bytes(),
+            start_line.saturating_sub(1),
+            slice.next().is_none(),
+            &mut kept_lines,
+        ) || kept_lines >= limit
+            || offset as u64 >= plakous_tools::MAX_WORKSPACE_FILE_BYTES
+        {
+            return Ok(ReadSource::Text(page));
+        }
         let Some(next) = slice.next().cloned() else {
-            return Ok(leading(bytes, true, slice.content()));
+            return Ok(ReadSource::Text(page));
         };
-        if newlines >= wanted_lines {
-            return Ok(leading(bytes, false, slice.content()));
-        }
-        if bytes.len() as u64 >= plakous_tools::MAX_WORKSPACE_FILE_BYTES {
-            return Ok(leading(bytes, false, slice.content()));
-        }
         request = WorkspaceReadSliceRequest::resume(next, MAX_STANDARD_TEXT_BYTES)
             .map_err(backend_runtime_error)?;
     }
@@ -353,60 +354,59 @@ async fn read_job_output_page(
     let skip = start_line.saturating_sub(1);
     let mut slice = first;
     let mut offset = 0_u64;
-    let mut page = LeadingBytes {
-        revision: None,
-        bytes: Vec::new(),
-        complete: false,
-        skipped_lines: 0,
-        dropped_partial: false,
-        write_failed_after: None,
-    };
+    let mut page = LeadingBytes::default();
     let mut kept_lines = 0_u64;
     loop {
         context.check_cancelled()?;
         let read = slice.await.map_err(job_output_runtime_error)?;
         offset += read.bytes.len() as u64;
         page.write_failed_after = read.write_failed_after;
-        let mut rest = read.bytes.as_slice();
-        while page.skipped_lines < skip && !rest.is_empty() {
-            if let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
-                page.skipped_lines += 1;
-                page.dropped_partial = false;
-                rest = &rest[end + 1..];
-            } else {
-                page.dropped_partial = true;
-                rest = &[];
-            }
-        }
-        let room = (READ_RESPONSE_BYTES + 1).saturating_sub(page.bytes.len());
-        let kept = &rest[..rest.len().min(room)];
-        kept_lines += kept
-            .iter()
-            .fold(0_u64, |count, byte| count + u64::from(*byte == b'\n'));
-        page.bytes.extend_from_slice(kept);
-        if read.complete && kept.len() == rest.len() {
-            page.complete = true;
-            return Ok(page);
-        }
-        if read.bytes.is_empty() {
-            // The read bound: the file holds more than spooling ever writes.
-            return Ok(page);
-        }
-        if page.bytes.len() > READ_RESPONSE_BYTES {
-            // Keep whole lines, so the next offset resumes after the last one
-            // shown; a single overlong line is clipped by the page instead.
-            if let Some(end) = page.bytes.iter().rposition(|byte| *byte == b'\n') {
-                page.bytes.truncate(end + 1);
-            }
-            return Ok(page);
-        }
-        if kept_lines >= limit {
+        if page.consume(&read.bytes, skip, read.complete, &mut kept_lines) || kept_lines >= limit {
             return Ok(page);
         }
         slice = context
             .environment()
             .read_job_output(path, offset, MAX_STANDARD_TEXT_BYTES)
             .ok_or_else(|| job_output_runtime_error(plakous_tools::job_output_file_lost(path)))?;
+    }
+}
+
+impl LeadingBytes {
+    fn consume(&mut self, bytes: &[u8], skip: u64, complete: bool, kept_lines: &mut u64) -> bool {
+        let mut rest = bytes;
+        while self.skipped_lines < skip && !rest.is_empty() {
+            if let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                self.skipped_lines += 1;
+                self.dropped_partial = false;
+                rest = &rest[end + 1..];
+            } else {
+                self.dropped_partial = true;
+                rest = &[];
+            }
+        }
+        let room = (READ_RESPONSE_BYTES + 1).saturating_sub(self.bytes.len());
+        let kept = &rest[..rest.len().min(room)];
+        *kept_lines += kept
+            .iter()
+            .fold(0_u64, |count, byte| count + u64::from(*byte == b'\n'));
+        self.bytes.extend_from_slice(kept);
+        if complete && kept.len() == rest.len() {
+            self.complete = true;
+            return true;
+        }
+        if bytes.is_empty() {
+            // The read bound: the file holds more than spooling ever writes.
+            return true;
+        }
+        if self.bytes.len() > READ_RESPONSE_BYTES {
+            // Keep whole lines, so the next offset resumes after the last one
+            // shown; a single overlong line is clipped by the page instead.
+            if let Some(end) = self.bytes.iter().rposition(|byte| *byte == b'\n') {
+                self.bytes.truncate(end + 1);
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -488,6 +488,21 @@ fn exact_u64(value: f64, message: &'static str) -> Result<u64, ToolRuntimeError>
 mod tests {
     use super::{clip_long_line, presented_line_bytes, push_incomplete_line, read_outcome};
     use plakous_tools::ToolRuntimeError;
+
+    #[test]
+    fn late_offset_discards_slices_and_partial_lines() {
+        let mut page = super::LeadingBytes::default();
+        let mut lines = 0;
+        let slice = vec![b'\n'; 65_536];
+        for _ in 0..255 {
+            assert!(!page.consume(&slice, 16_711_681, false, &mut lines));
+            assert_eq!(page.bytes.capacity(), 0);
+        }
+        assert!(!page.consume(b"split", 16_711_681, false, &mut lines));
+        assert!(page.consume(b" line\nlast", 16_711_681, true, &mut lines));
+        assert_eq!(page.bytes, b"last");
+        assert!(page.complete && !page.dropped_partial);
+    }
 
     #[test]
     fn a_presented_line_costs_its_twice_escaped_json_and_a_cat_n_prefix() {

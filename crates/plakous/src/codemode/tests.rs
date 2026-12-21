@@ -766,3 +766,21 @@ fn python_images_are_bounded_apart_from_text_and_across_suspension() {
         Some("resource limit: cell images exceed the 1 MiB tool result")
     );
 }
+
+#[test]
+fn resetting_a_failed_bootstrap_clears_poison_and_completion() {
+    let mut session = PythonSession::new(
+        Some(PythonBootstrap {
+            source: "def (:".into(),
+            bindings: Vec::new(),
+        }),
+        settings(Limits::PYTHON),
+    )
+    .expect("session");
+    session.start("1").expect("start");
+    assert!(session.is_poisoned());
+    session.reset(None).expect("reset");
+    assert!(!session.is_poisoned());
+    assert!(matches!(session.run(), Status::Done(done) if done.error.is_none()));
+    assert_eq!(py(session, "6 * 7").1.value.as_deref(), Some("42"));
+}

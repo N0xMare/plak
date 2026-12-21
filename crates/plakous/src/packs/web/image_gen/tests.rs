@@ -450,6 +450,14 @@ async fn a_file_is_named_for_the_type_the_route_returned() -> TestResult {
         )
     );
 
+    std::fs::create_dir(workspace.dir.path().join("directory.jpg"))?;
+    let refused = call(
+        &workspace,
+        json!({"prompt":"circle", "path":"directory.png"}),
+    )
+    .await?;
+    assert_eq!(refused.kind(), ToolOutcomeKind::Failure);
+    assert!(!workspace.dir.path().join("directory.png").exists());
     std::fs::write(workspace.dir.path().join("taken.jpg"), b"other")?;
     let outcome = call(&workspace, json!({"prompt": "circle", "path": "taken.png"})).await?;
     assert_eq!(std::fs::read(workspace.dir.path().join("taken.png"))?, JPEG);

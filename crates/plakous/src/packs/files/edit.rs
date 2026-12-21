@@ -217,11 +217,15 @@ async fn edit_mutation(
 /// result's length is checked against the bound one change reads whole
 /// before it is built, so a short file cannot expand without bound.
 fn replaced(original: &str, old: &str, new: &str, all: bool) -> Result<String, ToolRuntimeError> {
-    let count = match original.matches(old).count() {
-        0 => return Err(invalid(PLAKOUS_TOOL_EDIT_NOT_FOUND)),
-        1 => 1,
-        count if all => count,
-        _ => return Err(invalid(PLAKOUS_TOOL_EDIT_AMBIGUOUS)),
+    let first = original
+        .find(old)
+        .ok_or_else(|| invalid(PLAKOUS_TOOL_EDIT_NOT_FOUND))?;
+    let count = if all {
+        original.matches(old).count()
+    } else if original.rfind(old) == Some(first) {
+        1
+    } else {
+        return Err(invalid(PLAKOUS_TOOL_EDIT_AMBIGUOUS));
     };
     let length = count
         .checked_mul(new.len())
@@ -316,6 +320,14 @@ mod tests {
         // A shrinking edit and a single replacement keep their results.
         assert_eq!(replaced("aXbXc", "X", "", true).unwrap(), "abc");
         assert_eq!(replaced("aXb", "X", "YY", false).unwrap(), "aYYb");
+        assert_eq!(replaced("aaa", "aa", "b", true).unwrap(), "ba");
+        assert_eq!(
+            replaced("aaa", "aa", "b", false)
+                .unwrap_err()
+                .message()
+                .as_str(),
+            PLAKOUS_TOOL_EDIT_AMBIGUOUS
+        );
         assert_eq!(
             replaced("aXbX", "X", "Y", false)
                 .unwrap_err()

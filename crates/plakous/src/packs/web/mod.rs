@@ -32,7 +32,7 @@ mod fetch_limits;
     feature = "openrouter",
     feature = "xai"
 ))]
-mod image_gen;
+pub(crate) mod image_gen;
 mod image_gen_port;
 mod render;
 mod search;
@@ -46,16 +46,6 @@ pub use fetch_limits::{
     DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_SECONDS, FetchUrlLimits, MAX_FETCH_MAX_BYTES,
     MAX_FETCH_REDIRECTS, MAX_FETCH_TIMEOUT_SECONDS, MAX_INLINE_FETCH_TEXT_BYTES,
 };
-#[cfg(any(
-    feature = "anthropic",
-    feature = "claude",
-    feature = "codex",
-    feature = "grok",
-    feature = "openai",
-    feature = "openrouter",
-    feature = "xai"
-))]
-pub use image_gen::ImageGenPack;
 pub use image_gen_port::{
     ImageGenFuture, ImageGenPort, ImageGenRequest, ImageGenSource, MAX_IMAGE_EDIT_INPUT_BYTES,
     MAX_IMAGE_EDIT_INPUTS, MAX_IMAGE_PROMPT_BYTES,

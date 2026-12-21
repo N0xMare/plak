@@ -472,11 +472,6 @@ impl NestedTool {
         self.definition.name().as_str()
     }
 
-    /// The member and function name a cell calls this tool by.
-    pub(super) fn member(&self) -> String {
-        self.name().replace('-', "_")
-    }
-
     /// The tool as a presentation's catalog names and describes it.
     #[must_use]
     pub fn catalog(&self) -> CatalogTool {

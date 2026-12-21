@@ -22,12 +22,38 @@ pub use exec::{
     ContentItem, ImageDetail, MAX_OUTPUT_TOKENS, MAX_SOURCE_BYTES, MAX_YIELD_TIME_MS,
     ParsedExecSource, parse_exec_source, truncate_content_items,
 };
-pub(crate) use render_py::python_tools_namespace;
 pub use render_py::{normalize_python_identifier, python_bootstrap, python_exec_description};
 pub use render_ts::{
     javascript_exec_description, javascript_globals, normalize_javascript_identifier,
 };
 pub use text::WAIT_DESCRIPTION;
+
+fn ordered_properties(
+    object: &serde_json::Map<String, Value>,
+) -> impl Iterator<Item = (&String, &Value, bool)> {
+    let required: std::collections::BTreeSet<_> = object
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut properties: Vec<_> = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .collect();
+    properties.sort_unstable_by_key(|(name, _)| *name);
+    properties
+        .into_iter()
+        .map(move |(name, schema)| (name, schema, required.contains(name.as_str())))
+}
+
+fn comment_lines(text: &str, prefix: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\n', '\u{2028}', '\u{2029}'], prefix)
+}
 
 /// How a nested tool takes its one input.
 #[derive(Clone, Debug, PartialEq)]

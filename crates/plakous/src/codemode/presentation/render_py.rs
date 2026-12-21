@@ -1,7 +1,7 @@
 //! The Python `exec` description and the bootstrap of async tool wrappers
 //! a Python session runs before its first cell.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -41,37 +41,19 @@ fn render_python_type(schema: &Value) -> String {
 }
 
 fn render_python_dict_type(object: &serde_json::Map<String, Value>) -> String {
-    let empty = serde_json::Map::new();
-    let properties = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    let required = object
-        .get("required")
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<BTreeSet<_>>()
-        });
-    let mut properties = properties.iter().collect::<Vec<_>>();
-    properties.sort_unstable_by_key(|(name, _)| *name);
-    let fields = properties
-        .into_iter()
-        .map(|(name, schema)| {
-            let optional = if required.contains(name.as_str()) {
-                ""
-            } else {
-                "?"
-            };
+    let fields = super::ordered_properties(object)
+        .map(|(name, schema, required)| {
+            let optional = if required { "" } else { "?" };
             let comment = schema
                 .as_object()
                 .and_then(|property| property.get("description"))
                 .and_then(Value::as_str)
-                .map_or_else(String::new, |description| format!("  # {description}"));
+                .map_or_else(String::new, |description| {
+                    format!("  # {}", super::comment_lines(description, "\n  # "))
+                });
             format!(
-                "  \"{name}\"{optional}: {},{comment}",
+                "  {}{optional}: {},{comment}",
+                serde_json::json!(name),
                 render_python_type(schema)
             )
         })
@@ -151,25 +133,18 @@ fn tool_signature(tool: &CatalogTool) -> String {
         CatalogInput::Text | CatalogInput::Structured(_) => {}
     }
     let parameters = if let CatalogInput::Structured(schema) = &tool.input {
-        let schema = Some(schema);
-        let required = schema
-            .and_then(|schema| schema.get("required"))
-            .and_then(Value::as_array);
-        let properties = schema
-            .and_then(|schema| schema.get("properties"))
-            .and_then(Value::as_object);
-        let fields = properties
+        let fields = schema
+            .as_object()
             .into_iter()
-            .flatten()
-            .map(|(name, property)| {
-                let suffix = if required
-                    .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some(name)))
-                {
-                    ""
+            .flat_map(super::ordered_properties)
+            .map(|(name, property, required)| {
+                let suffix = if required { "" } else { " = ..." };
+                let key = if normalize_python_identifier(name) == *name {
+                    name.clone()
                 } else {
-                    " = ..."
+                    serde_json::json!(name).to_string()
                 };
-                format!("{name}: {}{suffix}", render_python_type(property))
+                format!("{key}: {}{suffix}", render_python_type(property))
             })
             .collect::<Vec<_>>();
         if fields.is_empty() {
@@ -331,7 +306,7 @@ pub fn python_bootstrap(tools: &[CatalogTool]) -> Result<Option<PythonBootstrap>
 /// given as `(input, tool name)`: `await tools.search(query)` and
 /// `await tools.call(name, args)`, whose `args` dictionary goes as JSON text.
 /// `None` when neither is nested.
-pub(crate) fn python_tools_namespace<'a>(
+fn python_tools_namespace<'a>(
     tools: impl Iterator<Item = (&'a CatalogInput, &'a str)>,
 ) -> Option<PythonBootstrap> {
     use std::fmt::Write as _;
@@ -371,6 +346,15 @@ pub(crate) fn python_tools_namespace<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_names_and_multiline_comments_stay_inside_the_declaration() {
+        let schema = serde_json::json!({"type":"object","properties":{"a\"b":{"type":"string","description":"one\r\ntwo"}}});
+        assert_eq!(
+            render_python_type(&schema),
+            "{\n  \"a\\\"b\"?: str,  # one\n  # two\n}"
+        );
+    }
 
     fn tool() -> BootstrapTool {
         BootstrapTool {
