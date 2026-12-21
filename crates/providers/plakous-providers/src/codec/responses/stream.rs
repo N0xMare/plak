@@ -440,6 +440,18 @@ fn progress(kind: &str, event: &Value) -> Progress {
         |part: &Value| matches!(part["type"].as_str(), Some("output_text" | "refusal"));
     match kind {
         "response.output_text.delta" | "response.refusal.delta" => Progress::Answer,
+        "response.output_text.done"
+            if event["text"].as_str().is_some_and(|text| !text.is_empty()) =>
+        {
+            Progress::Answer
+        }
+        "response.refusal.done"
+            if event["refusal"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()) =>
+        {
+            Progress::Answer
+        }
         "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
             Progress::ToolInput
         }

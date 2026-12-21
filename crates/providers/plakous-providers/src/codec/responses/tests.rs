@@ -572,10 +572,44 @@ async fn a_changed_account_ends_the_credential_wait() {
     ));
 }
 
-#[tokio::test]
-async fn codex_failed_tool_aggregate_is_sent_once() {
+fn codex_decoder() -> DecoderFactory {
     let f = Fixture::new("codex");
     let codec = f.codec(f.request(Plan::Text, Plan::Text.history().unwrap()));
+    Arc::new(move |_, _| {
+        codec.decoder(&DecodeCx {
+            compat: &Compat::Responses(f.flags),
+            protocol: f.descriptor.protocol().as_str(),
+            model: f.descriptor.requested_model().as_str(),
+            account: Some(f.context.authority().account_binding()),
+            output_limit: NonZeroU32::new(64),
+        })
+    })
+}
+
+#[tokio::test]
+async fn codex_done_only_answers_before_a_server_error_are_sent_once() {
+    for source in [
+        concat!(
+            r#"data: {"type":"response.output_text.done","sequence_number":0,"text":"answer"}"#,
+            "\n\n",
+            r#"data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","#,
+            r#""status":"failed","model":"gpt-5.6-luna","error":{"code":"server_error"},"output":[]}}"#,
+            "\n\n",
+        ),
+        concat!(
+            r#"data: {"type":"response.refusal.done","sequence_number":0,"refusal":"refused"}"#,
+            "\n\n",
+            r#"data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","#,
+            r#""status":"failed","model":"gpt-5.6-luna","error":{"code":"server_error"},"output":[]}}"#,
+            "\n\n",
+        ),
+    ] {
+        crate::dispatch::tests::assert_terminal_stream(source, codex_decoder()).await;
+    }
+}
+
+#[tokio::test]
+async fn codex_failed_tool_aggregate_is_sent_once() {
     crate::dispatch::tests::assert_terminal_stream(
         concat!(
             "event: response.failed\ndata: ",
@@ -584,15 +618,7 @@ async fn codex_failed_tool_aggregate_is_sent_once() {
             r#""output":[{"type":"function_call","id":"f"}]}}"#,
             "\n\n",
         ),
-        Arc::new(move |_, _| {
-            codec.decoder(&DecodeCx {
-                compat: &Compat::Responses(f.flags),
-                protocol: f.descriptor.protocol().as_str(),
-                model: f.descriptor.requested_model().as_str(),
-                account: Some(f.context.authority().account_binding()),
-                output_limit: NonZeroU32::new(64),
-            })
-        }),
+        codex_decoder(),
     )
     .await;
 }
