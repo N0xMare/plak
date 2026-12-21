@@ -4,7 +4,7 @@
 //! key that digests the server's definition; the next line activation with
 //! the same definition reads it and builds its tools without waiting on the
 //! server. A line that could not reach the server records why, without
-//! dropping the last listing. A listing older than [`MCP_LISTING_TTL_MS`]
+//! dropping the last listing. A listing older than `MCP_LISTING_TTL_MS`
 //! is still served, marked stale, for the line to refresh; saving settings
 //! forgets every listing, which is the operator's manual refresh.
 
@@ -57,13 +57,13 @@ pub struct McpListingEntry {
     pub listing: Option<Value>,
     /// When that listing was fetched, in Unix milliseconds.
     pub fetched_at: Option<i64>,
-    /// Whether the listing is younger than [`MCP_LISTING_TTL_MS`].
+    /// Whether the listing is younger than `MCP_LISTING_TTL_MS`.
     pub fresh: bool,
     /// The last failure since that listing, when the server was degraded.
     pub failure: Option<String>,
     /// When that failure was recorded.
     pub failed_at: Option<i64>,
-    /// Whether that failure is younger than [`MCP_FAILURE_TTL_MS`].
+    /// Whether that failure is younger than `MCP_FAILURE_TTL_MS`.
     #[serde(default)]
     pub failure_fresh: bool,
 }
@@ -121,7 +121,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// Records a line's `report` under `key` at `now`: a listing replaces
     /// the last one and clears its failure; a failure keeps the last
     /// listing. Returns whether Home kept it: a listing that is not an array
-    /// or is over [`MAX_MCP_LISTING_BYTES`] is not kept.
+    /// or is over `MAX_MCP_LISTING_BYTES` is not kept.
     ///
     /// # Errors
     /// Refuses a malformed key.

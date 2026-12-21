@@ -55,7 +55,7 @@ pub trait HomeHost: 'static {
     /// The text last saved on `socket`, or none when it has none.
     fn attachment(&self, socket: &Self::Socket) -> Result<Option<String>>;
 
-    /// Saves `connection`, a [`Connection`]'s JSON, on `socket`, so it
+    /// Saves `connection`, a `Connection`'s JSON, on `socket`, so it
     /// outlives hibernation.
     fn save(&self, socket: &Self::Socket, connection: &str) -> Result<()>;
 

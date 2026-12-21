@@ -541,14 +541,9 @@ impl LineSettings {
     }
 }
 
-/// The OpenAI API models enrolled as `CodeModeOnly`: the reviewed API
-/// models, each `code_mode_only` in the Codex `rust-v0.177.4` reference
-/// catalog. An API key reads no authenticated catalog, so this table is the
-/// row's tool mode; `plakous-default` binds such a row to `code-mode-js`.
-///
-/// The tool mode of `model`'s row on a route that reads no authenticated
-/// catalog: the OpenAI API table's, else Direct. A Codex row's mode comes
-/// from its live catalog.
+/// Routes without an authenticated catalog use `CodeModeOnly` for OpenAI
+/// API models recognized by `OpenAiPlatformModelFacts` and `Direct` otherwise.
+/// Codex reads its mode from the live catalog.
 #[must_use]
 pub fn api_row_mode(vertical: Vertical, model: &str) -> NativeToolMode {
     if vertical == Vertical::OpenAi

@@ -254,7 +254,7 @@ const CALL_SCAN: CallScan = CallScan {
 /// appended it, newest first. The feed scan that finds them is bounded and
 /// covers the newest retained records, so a recent call is found however
 /// long the session; an older one is found from a compaction source in that
-/// window. Pages of [`CALL_OUTPUT_PAGE_BYTES`] start at `offset`, moved
+/// window. Pages of `CALL_OUTPUT_PAGE_BYTES` start at `offset`, moved
 /// back to a character boundary.
 pub async fn read_call_output(
     sessions: &AgentSessions,

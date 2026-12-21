@@ -268,9 +268,9 @@ impl Home {
 
 impl<S: Sql> HomeTransaction<'_, S> {
     /// Indexes a line's committed prose idempotently by `(tree, turn_id,
-    /// ord)`, then prunes the oldest rows beyond [`MAX_HISTORY_ROWS`].
+    /// ord)`, then prunes the oldest rows beyond `MAX_HISTORY_ROWS`.
     /// Blank entries and deleted sessions are skipped; text is redacted of
-    /// credential-shaped spans and cut to [`MAX_ENTRY_BYTES`]. Returns how
+    /// credential-shaped spans and cut to `MAX_ENTRY_BYTES`. Returns how
     /// many entries were new.
     pub fn index_history(&self, batch: &HistoryBatch) -> Result<usize> {
         let Some(tree_id) = batch.tree.strip_prefix("tree:") else {
