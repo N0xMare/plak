@@ -53,7 +53,7 @@ pub(super) fn write_read_error(path: &Path, error: ExecutionBackendError) -> Too
         ExecutionBackendErrorKind::ResourceLimit => PLAKOUS_TOOL_WRITE_TOO_LARGE,
         ExecutionBackendErrorKind::IsADirectory => PLAKOUS_TOOL_WRITE_DIRECTORY,
         ExecutionBackendErrorKind::NotADirectory => PLAKOUS_TOOL_WRITE_PARENT_NOT_DIRECTORY,
-        _ => return backend_runtime_error(error),
+        _ => return backend_runtime_error(error).with_proven_no_effect(true),
     };
     ToolRuntimeError::new(
         ToolRuntimeErrorKind::WorkspacePolicy,
