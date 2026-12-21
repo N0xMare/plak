@@ -2162,6 +2162,85 @@ fn a_delete_drops_only_the_followups_a_paused_drain_holds() {
 }
 
 #[test]
+fn closable_for_delete_includes_deferred_unstarted_turns_and_close_settles_them() {
+    let mut line = Line::new();
+    line.create();
+    line.send(
+        "m0",
+        Expectations::default(),
+        root_effect("cmd-1", "one", None),
+    );
+    line.send(
+        "m1",
+        Expectations::default(),
+        root_effect("cmd-2", "two", Some("queue")),
+    );
+    // A brand-new unstarted turn that is not deferred is not closable.
+    assert_eq!(
+        line.tx(|p| closable_for_delete(p, true, 10)),
+        Vec::<String>::new()
+    );
+    // Deferring on a gateway outage makes the unstarted turns closable only
+    // once the actor is idle.
+    line.tx(|p| defer_configure(p, "gateway unreachable", 10));
+    assert_eq!(
+        line.tx(|p| closable_for_delete(p, false, 10)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        line.tx(|p| closable_for_delete(p, true, 10)),
+        ["cmd-1", "cmd-2"]
+    );
+    // Closing an uncreated line settles its unstarted turns, releases images,
+    // clears configure retry, and cancels the drive timer.
+    line.send(
+        "close",
+        Expectations::default(),
+        serde_json::to_value(LineControl::Close).unwrap(),
+    );
+    assert_eq!(line.state().phase, Phase::Closed);
+    assert!(line.state().turn.is_none());
+    assert!(!line.state().unsettled());
+    assert!(line.tx(|p| configure_not_before(p)).is_none());
+    line.restart(12);
+    let due = line.tx(|p| take_due(p, 12));
+    assert!(!due.drive);
+    assert_eq!(due.release_images, ["cmd-1", "cmd-2"]);
+}
+
+#[test]
+fn closable_for_delete_includes_paused_followups_and_runner_busy_deferrals_only_when_unstarted() {
+    let mut line = Line::new();
+    line.create();
+    line.send(
+        "m0",
+        Expectations::default(),
+        root_effect("cmd-1", "one", None),
+    );
+    line.send(
+        "m1",
+        Expectations::default(),
+        root_effect("cmd-2", "two", Some("turn-1")),
+    );
+    // A runner-busy deferral sets only a future drive timer (no configure retry row).
+    line.tx(|p| defer_busy(p, "runner busy", 10));
+    assert_eq!(
+        line.tx(|p| closable_for_delete(p, true, 10)),
+        ["cmd-1", "cmd-2"]
+    );
+    // Once cmd-1 starts, neither cmd-1 nor its non-paused follow-up is closable.
+    line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    assert_eq!(
+        line.tx(|p| closable_for_delete(p, true, 10)),
+        Vec::<String>::new()
+    );
+    // Settling a failed turn pauses the drain; cmd-2 is then closable even while busy.
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
+    assert_eq!(line.tx(|p| closable_for_delete(p, false, 10)), ["cmd-2"]);
+}
+
+#[test]
 fn a_manual_compaction_is_recorded_once_and_holds_turns_until_it_settles() {
     let mut line = Line::new();
     line.create();

@@ -1049,20 +1049,34 @@ fn control_line<S: Sql>(
             };
             if let Some(next) = next {
                 set_phase(protocol, next)?;
+                let mut discarded = Vec::new();
+                tx.visit(
+                    "SELECT command FROM line_turn WHERE settled=0 AND turn IS NULL",
+                    &[],
+                    |row| {
+                        discarded.push(row.text(0)?.to_owned());
+                        Ok(())
+                    },
+                )?;
+                for command in discarded {
+                    protocol.set_timer(LocalTimerKind::ImageRelease, &command, now)?;
+                }
+                tx.run(
+                    "UPDATE line_turn SET settled=1 WHERE settled=0 AND turn IS NULL",
+                    &[],
+                )?;
+                tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+                // A compaction not yet dispatched never runs; one in
+                // flight keeps its facade receipt.
+                tx.run(
+                    "UPDATE line_compact SET outcome='closed' WHERE outcome IS NULL",
+                    &[],
+                )?;
+                tx.run("DELETE FROM line_configure_retry", &[])?;
+                tx.run("DELETE FROM line_failure", &[])?;
                 if next == Phase::Closing {
                     tx.run(
                         "UPDATE line_turn SET interrupt=1 WHERE settled=0 AND turn IS NOT NULL",
-                        &[],
-                    )?;
-                    tx.run(
-                        "UPDATE line_turn SET settled=1 WHERE settled=0 AND turn IS NULL",
-                        &[],
-                    )?;
-                    tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
-                    // A compaction not yet dispatched never runs; one in
-                    // flight keeps its facade receipt.
-                    tx.run(
-                        "UPDATE line_compact SET outcome='closed' WHERE outcome IS NULL",
                         &[],
                     )?;
                     arm_drive(protocol, now)?;
@@ -2329,6 +2343,73 @@ fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<QueueView> {
         paused: !items.is_empty() && pause.is_some(),
         items,
     })
+}
+
+/// Whether the line is waiting out a transient configure, runner-busy, or
+/// start/reopen backoff.
+fn is_deferred<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    let backing_off = protocol
+        .sql()
+        .optional(
+            "SELECT 'failure' FROM line_failure UNION ALL SELECT 'configure' FROM line_configure_retry LIMIT 1",
+            &[],
+            |_| Ok(()),
+        )?
+        .is_some();
+    if backing_off {
+        return Ok(true);
+    }
+    Ok(protocol
+        .timer_deadline(LocalTimerKind::LineDrive, DRIVE)?
+        .is_some_and(|deadline| deadline > now))
+}
+
+/// Unsettled root commands on this line that a session delete may close
+/// without dropping work that is running or starting: follow-ups held behind
+/// a paused drain, and (when `idle` is true and the line is deferred on a
+/// transient failure or busy runner) unstarted turns (`turn IS NULL` and
+/// `fact IS NULL`).
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn closable_for_delete<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    idle: bool,
+    now: i64,
+) -> Result<Vec<String>> {
+    let Some(state) = state(protocol)? else {
+        return Ok(Vec::new());
+    };
+    if state.phase != Phase::Open {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    let queued = queue(protocol)?;
+    if queued.paused {
+        ids.extend(queued.items.into_iter().map(|item| item.id));
+    }
+    if idle
+        && state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.turn.is_none() && turn.fact.is_none() && !turn.held)
+        && is_deferred(protocol, now)?
+    {
+        protocol.sql().visit(
+            "SELECT command FROM line_turn
+             WHERE settled=0 AND turn IS NULL AND fact IS NULL
+             ORDER BY ord ASC",
+            &[],
+            |row| {
+                let id = row.text(0)?.to_owned();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                Ok(())
+            },
+        )?;
+    }
+    Ok(ids)
 }
 
 /// An operator change to one queued follow-up, named by its id and the

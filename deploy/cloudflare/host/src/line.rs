@@ -895,6 +895,13 @@ impl LineObject {
         serde_json::to_string(&self.actor.queue().map_err(js_error)?).map_err(js_error)
     }
 
+    /// Unsettled root commands on this line that a session delete may close
+    /// without dropping work that is running or starting, as JSON.
+    pub fn closable_for_delete(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.actor.closable_for_delete().map_err(js_error)?)
+            .map_err(js_error)
+    }
+
     /// Applies one operator queue change and returns whether it applied.
     pub fn edit_queue(&self, edit: &str) -> Result<bool, JsError> {
         let edit: line::QueueEdit = serde_json::from_str(edit).map_err(js_error)?;

@@ -208,6 +208,19 @@ impl<S: Sql> ObjectTransaction<'_, S> {
         Ok(deleted == 1)
     }
 
+    /// The deadline of one local timer for this activation, if armed.
+    pub(super) fn timer_deadline(&self, kind: LocalTimerKind, key: &str) -> Result<Option<i64>> {
+        Ok(self.tx.optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("deadline"),
+                " FROM object_protocol_timer WHERE kind=?1 AND key=?2 AND generation=?3"
+            ),
+            &[Text(kind.name()), Text(key), U64(self.object.generation())],
+            |row| row.i64(0),
+        )?)
+    }
+
     /// Whether the stream's redelivery is due at `now`, or none is armed.
     pub(super) fn redelivery_due(&self, dst: &str, now: i64) -> Result<bool> {
         let deadline = self.tx.optional(

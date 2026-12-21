@@ -852,8 +852,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Atomically checks that every node and root command is quiescent and, if so,
     /// enqueues `LineControl::Close` for every non-closed node line so Home can delete
     /// the session without leaving active turns or runner leases behind.
-    /// `held` names only follow-ups the root Line reports paused under
-    /// Home's delete reservation. They cannot run until an operator resumes.
+    /// `held` names only root commands the root Line reports closable under
+    /// Home's delete reservation: follow-ups held behind a paused drain or
+    /// unstarted turns deferred on a transient outage or busy runner.
     pub fn close_for_delete(&self, now: i64, held: &[String]) -> Result<bool> {
         self.store.inspect(|tx, tree| {
             let Some(tree) = tree else {

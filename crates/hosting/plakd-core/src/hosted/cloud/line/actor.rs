@@ -418,6 +418,14 @@ impl Drop for Flushing<'_> {
     }
 }
 
+/// State shared across live event forwarding and post-turn event draining.
+#[derive(Default)]
+struct LiveForwardState {
+    streamed: bool,
+    sent_at: Option<i64>,
+    first: bool,
+}
+
 enum Ensured {
     /// The open session's agent and how it got there: `warm` when it was
     /// already open, else its setup spans.
@@ -564,6 +572,19 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub fn queue(&self) -> Result<super::QueueView> {
         self.inspect(|protocol| super::queue(protocol))
+    }
+
+    /// Unsettled root commands on this line that a session delete may close
+    /// without dropping work that is running or starting.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub fn closable_for_delete(&self) -> Result<Vec<String>> {
+        let idle = !self.driving.get()
+            && self.running.borrow().is_none()
+            && self.session.borrow().is_none();
+        let now = self.host.now_ms();
+        self.inspect(|protocol| super::closable_for_delete(protocol, idle, now))
     }
 
     /// Applies one operator queue change under its revision check and
@@ -1016,6 +1037,13 @@ impl<H: LineHost> LineActor<H> {
             Ok(builder) => builder,
             Err(step) => return Ok(Ensured::Step(step)),
         };
+        // A close that landed while configure was in flight cancels unstarted
+        // work before the session is created or reopened.
+        if self.state()?.is_none_or(|state| {
+            state.phase != Phase::Open && !(state.phase == Phase::Closing && state.turn.is_some())
+        }) {
+            return Ok(Ensured::Step(Step::Progress));
+        }
         let created = state.created
             || self
                 .sessions()
@@ -1475,20 +1503,30 @@ impl<H: LineHost> LineActor<H> {
         // Both fresh and duplicate starts observe the same result handle.
         // Only a fresh turn carries live events. The feed settles both.
         if let Some(handle) = submission.result().cloned() {
-            let events = submission
+            let mut events = submission
                 .into_turn()
                 .and_then(|mut turn| turn.take_events().ok());
-            let result = pin!(handle.result());
-            let serve = pin!(futures_util::future::join5(
-                self.forward_live(events, &state.tree, turn_id),
-                // Boxed: a publication's reads would bloat the turn future.
-                Box::pin(self.serve_feed(feed)),
-                self.serve_topology(),
-                self.serve_tools(),
-                self.serve_steers(agent, turn_id),
-            ));
-            if let Either::Left((_, serve)) = select(result, serve).await {
-                self.finish_steer(serve).await;
+            let mut live = LiveForwardState::default();
+            {
+                let result = pin!(handle.result());
+                let serve = pin!(futures_util::future::join5(
+                    self.forward_live(&mut events, &mut live, &state.tree, &turn_text),
+                    // Boxed: a publication's reads would bloat the turn future.
+                    Box::pin(self.serve_feed(feed)),
+                    self.serve_topology(),
+                    self.serve_tools(),
+                    self.serve_steers(agent, turn_id),
+                ));
+                if let Either::Left((_, serve)) = select(result, serve).await {
+                    self.finish_steer(serve).await;
+                }
+            }
+            // Drain any remaining turn events (live text, ResponseSettled,
+            // CompactionFinished, timing marks) buffered before the terminal
+            // when handle.result() won select() ahead of forward_live.
+            if let Some(mut events) = events {
+                self.drain_live_events(&mut events, &mut live, &state.tree, &turn_text, false)
+                    .await;
             }
         }
         self.running.borrow_mut().take();
@@ -1840,6 +1878,66 @@ impl<H: LineHost> LineActor<H> {
         std::future::pending::<()>().await;
     }
 
+    fn record_turn_event(&self, kind: &AgentEventKind, first: &mut bool) {
+        match kind {
+            AgentEventKind::ModelStarted => {
+                self.mark(TimingPhase::ModelStarted, None);
+                *first = true;
+            }
+            AgentEventKind::Model { kind, .. }
+                if *first
+                    && matches!(
+                        kind,
+                        NormalizedModelEventKind::TextDelta
+                            | NormalizedModelEventKind::ReasoningDelta
+                            | NormalizedModelEventKind::ToolInputDelta
+                    ) =>
+            {
+                self.mark(TimingPhase::FirstToken, None);
+                *first = false;
+            }
+            AgentEventKind::ResponseSettled { .. } => self.mark(TimingPhase::ModelEnded, None),
+            AgentEventKind::ToolStarted { identity, .. } => self.mark(
+                TimingPhase::ToolStarted,
+                Some(
+                    identity
+                        .exposed_name()
+                        .unwrap_or(identity.canonical_name())
+                        .to_string(),
+                ),
+            ),
+            AgentEventKind::ToolCompleted { identity, .. } => self.mark(
+                TimingPhase::ToolEnded,
+                Some(
+                    identity
+                        .exposed_name()
+                        .unwrap_or(identity.canonical_name())
+                        .to_string(),
+                ),
+            ),
+            // A turn's own compaction that failed: its diagnostic
+            // reaches the session as a warning, as a manual one's does.
+            AgentEventKind::CompactionFinished {
+                workflow_id,
+                outcome: CompactionEventOutcome::Failed,
+                detail: Some(detail),
+                ..
+            } => {
+                let workflow = plakous::model::hex_lower(workflow_id.as_bytes());
+                let now = self.host.now_ms();
+                if let Err(error) = self.transaction(|protocol| {
+                    super::publish_compaction_failure(protocol, &workflow, detail, now)
+                }) {
+                    self.host
+                        .report(&format!("line compaction notice: {error}"));
+                }
+                self.host
+                    .report(&format!("line turn compaction failed: {detail}"));
+            }
+            _ => {}
+        }
+    }
+
     /// Forwards live text for one turn until its subscription ends. Each
     /// model response is its own segment, so a later round's text never
     /// extends an earlier round's committed prose. The first text of a
@@ -1848,75 +1946,33 @@ impl<H: LineHost> LineActor<H> {
     /// runtime commits it. A model request that waits for a slot in its
     /// account's request budget is sent as waiting, and as going on once
     /// its dispatch or response starts.
-    async fn forward_live(&self, events: Option<TurnEvents>, tree: &str, turn: TurnId) {
-        let Some(mut events) = events else {
+    async fn forward_live(
+        &self,
+        events: &mut Option<TurnEvents>,
+        live: &mut LiveForwardState,
+        tree: &str,
+        turn: &str,
+    ) {
+        let Some(events) = events.as_mut() else {
             return std::future::pending().await;
         };
-        let turn = turn.to_string();
-        let mut streamed = false;
-        let mut sent_at = None;
-        let mut first = false;
+        self.drain_live_events(events, live, tree, turn, true).await;
+        std::future::pending::<()>().await;
+    }
+
+    async fn drain_live_events(
+        &self,
+        events: &mut TurnEvents,
+        live: &mut LiveForwardState,
+        tree: &str,
+        turn: &str,
+        allow_cut: bool,
+    ) {
         while let Ok(event) = events.recv().await {
-            match event.kind() {
-                AgentEventKind::ModelStarted => {
-                    self.mark(TimingPhase::ModelStarted, None);
-                    first = true;
-                }
-                AgentEventKind::Model { kind, .. }
-                    if first
-                        && matches!(
-                            kind,
-                            NormalizedModelEventKind::TextDelta
-                                | NormalizedModelEventKind::ReasoningDelta
-                                | NormalizedModelEventKind::ToolInputDelta
-                        ) =>
-                {
-                    self.mark(TimingPhase::FirstToken, None);
-                    first = false;
-                }
-                AgentEventKind::ResponseSettled { .. } => self.mark(TimingPhase::ModelEnded, None),
-                AgentEventKind::ToolStarted { identity, .. } => self.mark(
-                    TimingPhase::ToolStarted,
-                    Some(
-                        identity
-                            .exposed_name()
-                            .unwrap_or(identity.canonical_name())
-                            .to_string(),
-                    ),
-                ),
-                AgentEventKind::ToolCompleted { identity, .. } => self.mark(
-                    TimingPhase::ToolEnded,
-                    Some(
-                        identity
-                            .exposed_name()
-                            .unwrap_or(identity.canonical_name())
-                            .to_string(),
-                    ),
-                ),
-                // A turn's own compaction that failed: its diagnostic
-                // reaches the session as a warning, as a manual one's does.
-                AgentEventKind::CompactionFinished {
-                    workflow_id,
-                    outcome: CompactionEventOutcome::Failed,
-                    detail: Some(detail),
-                    ..
-                } => {
-                    let workflow = plakous::model::hex_lower(workflow_id.as_bytes());
-                    let now = self.host.now_ms();
-                    if let Err(error) = self.transaction(|protocol| {
-                        super::publish_compaction_failure(protocol, &workflow, detail, now)
-                    }) {
-                        self.host
-                            .report(&format!("line compaction notice: {error}"));
-                    }
-                    self.host
-                        .report(&format!("line turn compaction failed: {detail}"));
-                }
-                _ => {}
-            }
+            self.record_turn_event(event.kind(), &mut live.first);
             match event.kind() {
                 AgentEventKind::ModelRequestQueued { slots } => {
-                    self.send_wait(tree, &turn, Some(slots));
+                    self.send_wait(tree, turn, Some(slots));
                     self.mark(
                         TimingPhase::ModelQueued,
                         Some(slots.clone()).filter(|slots| !slots.is_empty()),
@@ -1931,7 +1987,7 @@ impl<H: LineHost> LineActor<H> {
                 | AgentEventKind::ResponseSettled { .. }
                     if self.live_waiting.get() =>
                 {
-                    self.send_wait(tree, &turn, None);
+                    self.send_wait(tree, turn, None);
                     self.mark(TimingPhase::ModelDispatched, None);
                     self.live_waiting.set(false);
                 }
@@ -1945,35 +2001,34 @@ impl<H: LineHost> LineActor<H> {
                     _ => continue,
                 },
                 AgentEventKind::ResponseSettled { .. } => {
-                    if sent_at.is_some() {
-                        self.send_live(tree, &turn, true);
+                    if live.sent_at.is_some() {
+                        self.send_live(tree, turn, true);
                         self.live_segment.set(self.live_segment.get() + 1);
-                        sent_at = None;
+                        live.sent_at = None;
                     }
                     continue;
                 }
                 _ => continue,
             };
-            if !streamed {
+            if allow_cut && !live.streamed {
                 self.host.cut(LineCut::Streaming).await;
-                streamed = true;
+                live.streamed = true;
             }
             self.live_pending
                 .borrow_mut()
                 .extend_from_slice(delta.bytes());
             let now = self.host.now_ms();
             if self.live_pending.borrow().len() >= LIVE_BATCH_BYTES
-                || sent_at.is_none_or(|sent| now - sent >= LIVE_BATCH_MS)
+                || live.sent_at.is_none_or(|sent| now - sent >= LIVE_BATCH_MS)
             {
-                self.send_live(tree, &turn, false);
-                sent_at = Some(now);
+                self.send_live(tree, turn, false);
+                live.sent_at = Some(now);
             }
         }
-        self.send_live(tree, &turn, false);
+        self.send_live(tree, turn, false);
         if self.live_waiting.take() {
-            self.send_wait(tree, &turn, None);
+            self.send_wait(tree, turn, None);
         }
-        std::future::pending::<()>().await;
     }
 
     /// Starts timing `command`'s turn unless it is already timed.
@@ -2127,7 +2182,14 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub async fn deliver_now(&self) -> Result<bool> {
         self.flush().await;
-        Ok(self.state()?.is_none_or(|state| state.turn.is_none()))
+        Ok(self.state()?.is_none_or(|state| {
+            state.turn.as_ref().is_none_or(|turn| {
+                turn.held
+                    || (turn.turn.is_none()
+                        && turn.fact.is_none()
+                        && self.running.borrow().is_none())
+            })
+        }))
     }
 
     /// Moves the head's redelivery back by the consecutive failures once a

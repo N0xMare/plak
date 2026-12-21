@@ -220,9 +220,9 @@ export class Tree extends DurableObject {
         let closed = tree.close_for_delete(BigInt(Date.now()), []);
         if (!closed) {
             const line = tree.root_line();
-            const queue = line && await objectStub(this.env.LINE, line).queue();
-            if (queue?.paused) {
-                closed = tree.close_for_delete(BigInt(Date.now()), queue.items.map(item => item.id));
+            const closable = line && await objectStub(this.env.LINE, line).closableForDelete();
+            if (Array.isArray(closable) && closable.length > 0) {
+                closed = tree.close_for_delete(BigInt(Date.now()), closable);
             }
         }
         if (closed) await this.#armFallback();
@@ -887,6 +887,16 @@ export class Line extends DurableObject {
     queue() {
         return this.#call(({ object, admission }) => object
             ? { ...JSON.parse(object.queue()), mark: this.#nextQueueMark(object) } : admission);
+    }
+
+    /**
+     * Unsettled root commands this line can close on session deletion without
+     * dropping running or starting work: paused follow-ups and unstarted
+     * prompts deferred on an outage or busy runner.
+     */
+    closableForDelete() {
+        return this.#call(({ object, admission }) => object
+            ? JSON.parse(object.closable_for_delete()) : admission, true);
     }
 
     /** One operator queue change, applied only at the revision it names. */

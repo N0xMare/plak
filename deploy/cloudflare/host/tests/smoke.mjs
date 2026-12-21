@@ -266,6 +266,11 @@ export class Line extends DurableObject {
         const held = this.#queue();
         return held && { ...held.view, mark: { generation: "1", seq: held.seq } };
     }
+    closableForDelete() {
+        if (this.#entry) return this.#entry.closableForDelete();
+        const held = this.#queue();
+        return held?.view?.paused ? held.view.items.map(item => item.id) : [];
+    }
     editQueue(edit) {
         const held = this.#queue();
         if (!held) return { kind: "edited", applied: false };
