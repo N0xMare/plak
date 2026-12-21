@@ -496,3 +496,112 @@ impl ClaimedRefreshHooks for ScriptedHooks<'_> {
         std::future::ready(Ok(self.fence.take()))
     }
 }
+
+#[tokio::test]
+async fn quarantine_seal_precedes_authorize_dispatch_and_refusal_restores_original() -> TestResult {
+    struct QuarantineOrderHooks<'a> {
+        observer: &'a RecordingObserver,
+        store: &'a PrivateCredentialStore,
+        fence: Option<CredentialFence>,
+        saw_sealed_at_authorize: bool,
+    }
+
+    impl crate::auth::oauth_orchestrator::ExchangeDialect for QuarantineOrderHooks<'_> {
+        type Error = &'static str;
+        type Prepared = ();
+        type Validated = CredentialRecord;
+
+        fn build(
+            &mut self,
+            _claim: &RefreshClaim,
+        ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>> {
+            Ok(((), dummy_request().expect("request")))
+        }
+
+        fn quarantine_before_dispatch(&self, (): &Self::Prepared) -> Option<SecretBytes> {
+            Some(SecretBytes::new(b"scrubbed".to_vec()))
+        }
+
+        fn authorize_dispatch(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
+            let payload = self
+                .store
+                .inspect_payload(|p| p.expose_secret().to_vec())
+                .expect("inspect during authorize")
+                .expect("claimed record");
+            self.saw_sealed_at_authorize = payload == b"scrubbed";
+            std::future::ready(Err("denied"))
+        }
+
+        fn exchange_control(&mut self) -> ExchangeControl {
+            ExchangeControl::new(Instant::now() + Duration::from_millis(50))
+        }
+
+        fn validate(
+            &mut self,
+            (): Self::Prepared,
+            _response: &mut ClaimedHttpResponse,
+        ) -> impl Future<Output = Result<CredentialRecord, Self::Error>> {
+            std::future::ready(Err("unexpected"))
+        }
+
+        fn map_claimed_http_error(&mut self, _error: ClaimedHttpError) -> Self::Error {
+            "transport"
+        }
+
+        fn map_store_error(&mut self, _error: PrivateStoreError) -> Self::Error {
+            "store"
+        }
+
+        fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
+            Some(self.observer)
+        }
+    }
+
+    impl ClaimedRefreshHooks for QuarantineOrderHooks<'_> {
+        fn fence_needing_refresh(
+            &mut self,
+        ) -> impl Future<Output = Result<Option<CredentialFence>, Self::Error>> {
+            std::future::ready(Ok(self.fence.take()))
+        }
+    }
+
+    let (_dir, store, fence) = fixture_store()?;
+    let original = store
+        .inspect_payload(|p| p.expose_secret().to_vec())?
+        .ok_or("missing fixture")?;
+    let observer = RecordingObserver::default();
+    let mut hooks = QuarantineOrderHooks {
+        observer: &observer,
+        store: &store,
+        fence: Some(fence),
+        saw_sealed_at_authorize: false,
+    };
+    let error = run_claimed_refresh(&store, &client()?, &mut hooks)
+        .await
+        .err()
+        .ok_or("expected authorization denial")?;
+    assert_eq!(error, "denied");
+    assert!(
+        hooks.saw_sealed_at_authorize,
+        "authorize_dispatch ran before quarantine_before_dispatch sealed disk"
+    );
+    let restored = store.load()?.ok_or("missing restored record")?;
+    assert_eq!(restored.status(), CredentialStatus::Ready);
+    let restored_payload = store
+        .inspect_payload(|p| p.expose_secret().to_vec())?
+        .ok_or("missing restored payload")?;
+    assert_eq!(restored_payload, original);
+    assert_eq!(
+        observer.phases(),
+        [
+            CredentialRefreshPhase::Began,
+            CredentialRefreshPhase::Restored,
+        ]
+    );
+    let events = observer.events.lock().unwrap();
+    assert_eq!(
+        events[1].failure_class,
+        Some(CredentialRefreshFailureClass::NotReady)
+    );
+    Ok(())
+}

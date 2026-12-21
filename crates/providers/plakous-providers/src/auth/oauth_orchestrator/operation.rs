@@ -29,24 +29,18 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     let attempt = RefreshAttempt::new(claim.fence().generation().get(), started);
     emit_refresh(hooks.observer(), &attempt, Phase::Began, None, None, None);
 
-    let built = match hooks.build(&claim) {
-        Ok(request) => hooks
-            .authorize_dispatch()
-            .await
-            .map(|()| request)
-            .map_err(|e| (BuildRequestFailure::Restore(e), Class::NotReady)),
-        Err(error) => Err((error, Class::Validation)),
-    };
-    let (prepared, request) = match built {
+    let (prepared, request) = match hooks.build(&claim) {
         Ok(request) => request,
-        Err((failure, class)) => {
+        Err(failure) => {
             let (error, phase, class) = match failure {
-                BuildRequestFailure::LeaveQuarantined(e) => (e, Phase::Quarantined, class),
+                BuildRequestFailure::LeaveQuarantined(e) => {
+                    (e, Phase::Quarantined, Class::Validation)
+                }
                 BuildRequestFailure::Restore(e) => match store
                     .on_disk(move |s| s.restore_refresh_definitely_not_started(claim))
                     .await
                 {
-                    Ok(_) => (e, Phase::Restored, class),
+                    Ok(_) => (e, Phase::Restored, Class::Validation),
                     Err(error) => (
                         hooks.map_store_error(error),
                         Phase::OutcomeUnknown,
@@ -87,6 +81,22 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     } else {
         None
     };
+
+    if let Err(e) = hooks.authorize_dispatch().await {
+        let (error, phase, class) = match store
+            .on_disk(move |s| s.restore_refresh_definitely_not_started(claim))
+            .await
+        {
+            Ok(_) => (e, Phase::Restored, Class::NotReady),
+            Err(error) => (
+                hooks.map_store_error(error),
+                Phase::OutcomeUnknown,
+                Class::Store,
+            ),
+        };
+        emit_refresh(hooks.observer(), &attempt, phase, Some(class), None, None);
+        return Err(error);
+    }
 
     let control = hooks.exchange_control();
     let claimed = claim.fence();
