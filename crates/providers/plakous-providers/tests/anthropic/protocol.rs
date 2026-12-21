@@ -144,7 +144,7 @@ async fn claude_oauth_costume_is_per_enrolled_model() -> TestResult {
         );
         assert_eq!(
             support::header(&head, "user-agent"),
-            Some("claude-cli/2.1.346 (external, cli)")
+            Some("claude-cli/2.1.353 (external, cli)")
         );
         assert_eq!(support::header(&head, "x-app"), Some("cli"));
         assert_eq!(support::header(&head, "accept"), Some("application/json"));
@@ -155,7 +155,7 @@ async fn claude_oauth_costume_is_per_enrolled_model() -> TestResult {
         let system = body["system"].as_array().ok_or("system")?;
         let billing = system[0]["text"].as_str().ok_or("billing")?;
         assert!(
-            billing.starts_with("x-anthropic-billing-header: cc_version=2.1.346."),
+            billing.starts_with("x-anthropic-billing-header: cc_version=2.1.353."),
             "{billing}"
         );
         assert!(!billing.contains("cch=00000"), "{billing}");

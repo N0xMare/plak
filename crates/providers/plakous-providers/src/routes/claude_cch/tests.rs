@@ -27,6 +27,8 @@ fn empty_prompt_suffix_matches_the_current_native_version() {
     assert_eq!(cc_version_suffix("hello", "2.1.341"), "8a5");
     assert_eq!(cc_version_suffix("", "2.1.346"), "824");
     assert_eq!(cc_version_suffix("hello", "2.1.346"), "5fd");
+    assert_eq!(cc_version_suffix("", "2.1.353"), "05d");
+    assert_eq!(cc_version_suffix("hello", "2.1.353"), "bca");
     assert_eq!(
         billing_header_prefix(SessionLineage::Root, ""),
         CLAUDE_OAUTH_BILLING_HEADER
@@ -35,7 +37,7 @@ fn empty_prompt_suffix_matches_the_current_native_version() {
         billing_header_prefix(SessionLineage::SpawnedChild, ""),
         CLAUDE_OAUTH_BILLING_HEADER_SUBAGENT
     );
-    assert!(billing_header_prefix(SessionLineage::Root, "hello").contains("2.1.346.5fd;"));
+    assert!(billing_header_prefix(SessionLineage::Root, "hello").contains("2.1.353.bca;"));
     assert!(
         billing_header_prefix(SessionLineage::SpawnedChild, "hello")
             .ends_with("cch=00000; cc_is_subagent=true;")

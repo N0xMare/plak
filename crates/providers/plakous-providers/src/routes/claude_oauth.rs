@@ -59,16 +59,16 @@ const CLAUDE_OAUTH_NOTICE_REVISION: &str = "anthropic.claude.oauth.notice.2026-0
 pub const CLAUDE_OAUTH_KILL_SWITCH_REVISION: &str = "anthropic.claude.oauth.kill.2026-08-20.r1";
 /// Adapter revision for Claude OAuth lowering.
 pub const CLAUDE_OAUTH_ADAPTER_REVISION: &str = "anthropic.claude.oauth.2026-11-15.v10";
-const CLAUDE_OAUTH_REVIEWED_AT_UNIX: u64 = 1_797_724_800;
+const CLAUDE_OAUTH_REVIEWED_AT_UNIX: u64 = 1_797_811_200;
 /// Observed Claude Code second system block.
 pub const CLAUDE_OAUTH_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 /// The OAuth Messages path, including its required beta query.
 pub const CLAUDE_OAUTH_MESSAGES_PATH: &str = "/v1/messages?beta=true";
-/// Claude Code 2.1.346 Messages `User-Agent`.
-pub const CLAUDE_OAUTH_MESSAGES_USER_AGENT: &str = "claude-cli/2.1.346 (external, cli)";
+/// Claude Code 2.1.353 Messages `User-Agent`.
+pub const CLAUDE_OAUTH_MESSAGES_USER_AGENT: &str = "claude-cli/2.1.353 (external, cli)";
 /// The `anthropic-beta` of a model with neither extra flag.
 pub const CLAUDE_OAUTH_BASELINE_BETAS: &str = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07";
-/// The Stainless headers of a first Claude Code 2.1.346 attempt, in order.
+/// The Stainless headers of a first Claude Code 2.1.353 attempt, in order.
 const STAINLESS: [(&str, &str); 5] = [
     ("x-stainless-package-version", "0.128.0"),
     ("x-stainless-retry-count", "0"),

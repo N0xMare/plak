@@ -62,7 +62,7 @@ pub const XAI_GROK_BUILD_SOURCE_REVISION: &str = "afbc0fb710320c7add294c2106d447
 /// The public-client source revision reviewed for the OAuth exchange.
 pub const XAI_GROK_OPENCODE_SOURCE_REVISION: &str = "19231fce4b70aa5f7894a0a0eb20ff29bd417db5";
 /// When the compatibility profile was reviewed (00:00Z).
-pub const REVIEWED_UNIX: u64 = 1_794_700_800;
+pub const REVIEWED_UNIX: u64 = 1_797_811_200;
 /// [`ADAPTER_REVISION`] under its facade name.
 pub const XAI_RESPONSES_ADAPTER_REVISION: &str = ADAPTER_REVISION;
 /// [`ORIGIN`] under its facade name.
