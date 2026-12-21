@@ -50,7 +50,7 @@ fn process_notice_envelope_handles_and_stop_attribution() -> TestResult {
     for (reason, by) in [
         (JobStopReason::Model, "model"),
         (JobStopReason::User, "user"),
-        (JobStopReason::SessionExit, "plak exit"),
+        (JobStopReason::SessionExit, "session exit"),
         (JobStopReason::AttemptEnded, "attempt ended"),
         (JobStopReason::HardCap, "hard cap"),
     ] {

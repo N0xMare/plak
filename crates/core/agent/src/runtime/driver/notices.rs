@@ -242,7 +242,7 @@ fn render_notice(
             let by = match reason {
                 JobStopReason::Model => "model",
                 JobStopReason::User => "user",
-                JobStopReason::SessionExit => "plak exit",
+                JobStopReason::SessionExit => "session exit",
                 JobStopReason::AttemptEnded => "attempt ended",
                 JobStopReason::HardCap => "hard cap",
             };
