@@ -941,6 +941,37 @@ async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn joined_process_pty_delivers_a_64_kib_write_under_backpressure() -> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    let environment = host(workspace.path(), 46, limits(4096, 4096, 8192, 4096)?)?;
+    let sessions = environment.joined_process_sessions()?;
+    let id = sessions.start(
+        terminal_request(
+            JoinedProcessCommand::literal(
+                unix_program("sh")?,
+                [
+                    "-c",
+                    "stty raw -echo && : >ready && head -c 65536 >received",
+                ]
+                .map(String::from),
+            )?,
+            true,
+            JoinedProcessTerminalMode::UnixPty,
+        )?,
+        control(),
+    )?;
+    wait_for_file(&workspace.path().join("ready")).await?;
+    let bytes = (0..=255).cycle().take(65536).collect::<Vec<u8>>();
+    sessions.write_stdin(id, &bytes, JoinedProcessInputDisposition::KeepOpen)?;
+    let (_, status) = collect_joined_output(&sessions, id).await?;
+    sessions.join(id)?;
+    assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
+    assert!(fs::read(workspace.path().join("received"))? == bytes);
+    Ok(())
+}
+
 #[tokio::test]
 async fn joined_process_pty_captures_output_written_immediately_before_leader_exit()
 -> Result<(), TestError> {

@@ -308,8 +308,9 @@ impl JoinedProcessResources {
                     limits,
                 )
                 .map_err(|error| self.rollback(error))?;
-                let (input, owner, thread) = spawn_pty_input_writer(Box::new(writer))
-                    .map_err(|error| self.rollback(error))?;
+                let (input, owner, thread) =
+                    spawn_pty_input_writer(writer, Arc::clone(&self.io_stop))
+                        .map_err(|error| self.rollback(error))?;
                 self.input_owner = Some(owner);
                 self.input_thread = Some(thread);
                 Some(JoinedSessionInput::Pty(input))

@@ -231,18 +231,21 @@ fn write_joined_initial_input(
     bytes: &[u8],
     duration: Duration,
 ) -> Result<(), ExecutionBackendError> {
-    write_joined_input(stdin, bytes, duration)
+    write_joined_input(stdin, bytes, Instant::now() + duration, None)
 }
 
 fn write_joined_input(
-    stdin: &mut std::process::ChildStdin,
+    stdin: &mut dyn Write,
     bytes: &[u8],
-    duration: Duration,
+    deadline: Instant,
+    stop: Option<&ReaderStop>,
 ) -> Result<(), ExecutionBackendError> {
-    let deadline = Instant::now() + duration;
     let mut written = 0;
     let mut blocked_since = Instant::now();
     while written < bytes.len() {
+        if stop.is_some_and(ReaderStop::is_stopped) {
+            return Err(io_error("joined process input stopped"));
+        }
         if Instant::now() >= deadline {
             return Err(backend_error(
                 ExecutionBackendErrorKind::TimedOut,
@@ -272,7 +275,7 @@ pub(super) fn write_joined_session_input(
 ) -> Result<(), ExecutionBackendError> {
     match input {
         JoinedSessionInput::Pipes(stdin) => {
-            write_joined_input(stdin, bytes, duration)?;
+            write_joined_input(stdin, bytes, Instant::now() + duration, None)?;
             stdin
                 .flush()
                 .map_err(|_| io_error("joined process stdin flush failed"))
@@ -292,8 +295,8 @@ pub(super) fn close_joined_session_input(
 }
 
 pub(super) enum PtyInputCommand {
-    Write(Vec<u8>, SyncSender<Result<(), ()>>),
-    Close(SyncSender<Result<(), ()>>),
+    Write(Vec<u8>, Instant, SyncSender<Result<(), ()>>),
+    Close(Instant, SyncSender<Result<(), ()>>),
     Stop,
 }
 
@@ -310,9 +313,14 @@ impl PtyInputSender {
         if bytes.is_empty() {
             return Ok(());
         }
+        let deadline = Instant::now() + duration;
         let (acknowledge, acknowledged) = sync_channel(1);
         self.commands
-            .try_send(PtyInputCommand::Write(bytes.to_vec(), acknowledge))
+            .try_send(PtyInputCommand::Write(
+                bytes.to_vec(),
+                deadline,
+                acknowledge,
+            ))
             .map_err(|error| match error {
                 TrySendError::Full(_) => resource_error("joined process PTY input queue is full"),
                 TrySendError::Disconnected(_) => {
@@ -320,15 +328,16 @@ impl PtyInputSender {
                 }
             })?;
         acknowledged
-            .recv_timeout(duration)
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| io_error("joined process PTY input did not complete within its bound"))?
             .map_err(|()| io_error("joined process PTY input failed"))
     }
 
     pub(super) fn close(&self, duration: Duration) -> Result<(), ExecutionBackendError> {
+        let deadline = Instant::now() + duration;
         let (acknowledge, acknowledged) = sync_channel(1);
         self.commands
-            .try_send(PtyInputCommand::Close(acknowledge))
+            .try_send(PtyInputCommand::Close(deadline, acknowledge))
             .map_err(|error| match error {
                 TrySendError::Full(_) => resource_error("joined process PTY input queue is full"),
                 TrySendError::Disconnected(_) => {
@@ -336,14 +345,15 @@ impl PtyInputSender {
                 }
             })?;
         acknowledged
-            .recv_timeout(duration)
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| io_error("joined process PTY EOF did not complete within its bound"))?
             .map_err(|()| io_error("joined process PTY EOF failed"))
     }
 }
 
 fn spawn_pty_input_writer(
-    mut writer: Box<dyn Write + Send>,
+    mut writer: fs::File,
+    io_stop: Arc<ReaderStop>,
 ) -> Result<
     (
         PtyInputSender,
@@ -359,27 +369,20 @@ fn spawn_pty_input_writer(
         .name(String::from("plak-joined-pty-input"))
         .spawn(move || {
             while let Ok(command) = incoming.recv() {
-                match command {
-                    PtyInputCommand::Write(bytes, acknowledge) => {
-                        let result = writer
-                            .write_all(&bytes)
-                            .and_then(|()| writer.flush())
-                            .map_err(|_| ());
-                        let failed = result.is_err();
-                        let _ = acknowledge.send(result);
-                        if failed {
-                            return;
-                        }
+                let (bytes, deadline, acknowledge, close) = match &command {
+                    PtyInputCommand::Write(bytes, deadline, acknowledge) => {
+                        (bytes.as_slice(), *deadline, acknowledge, false)
                     }
-                    PtyInputCommand::Close(acknowledge) => {
-                        let result = writer
-                            .write_all(b"\n\x04")
-                            .and_then(|()| writer.flush())
-                            .map_err(|_| ());
-                        let _ = acknowledge.send(result);
-                        return;
+                    PtyInputCommand::Close(deadline, acknowledge) => {
+                        (b"\n\x04".as_slice(), *deadline, acknowledge, true)
                     }
                     PtyInputCommand::Stop => return,
+                };
+                let result = write_joined_input(&mut writer, bytes, deadline, Some(&io_stop))
+                    .map_err(|_| ());
+                let _ = acknowledge.send(result);
+                if close || result.is_err() {
+                    return;
                 }
             }
         })

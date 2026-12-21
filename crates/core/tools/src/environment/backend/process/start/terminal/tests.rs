@@ -7,6 +7,25 @@ use crate::{JoinedProcessCommand, OperationContext};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn stopped_or_expired_pty_input_never_writes() {
+    let stop = ReaderStop::new();
+    let mut bytes = Vec::new();
+    let now = Instant::now();
+    assert!(super::super::write_joined_input(&mut bytes, b"late", now, Some(&stop)).is_err());
+    stop.stop();
+    assert!(
+        super::super::write_joined_input(
+            &mut bytes,
+            b"stopped",
+            now + Duration::from_secs(30),
+            Some(&stop)
+        )
+        .is_err()
+    );
+    assert_eq!(bytes, [] as [u8; 0]);
+}
+
 fn assert_stdin_still_open(mut input: std::io::PipeReader) {
     let mut bytes = [0; 4096];
     loop {
