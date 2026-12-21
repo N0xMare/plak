@@ -799,7 +799,7 @@ fn apply_command<S: Sql>(
     if let Some(same) = known {
         return Ok(if same { ACCEPTED } else { REJECTED });
     }
-    if state.phase != Phase::Open {
+    if state.phase != Phase::Open || !queue_fits(tx, None, &command.text)? {
         return Ok(REJECTED);
     }
     // A root send-now steers its exact turn. Urgent child mail (a child
@@ -827,20 +827,10 @@ fn apply_command<S: Sql>(
         {
             return Ok(REJECTED);
         }
-        if tx.run(
-            "INSERT INTO line_steer
-             SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer
-             HAVING count(*) FILTER (WHERE applied=0) < ?4",
-            &[
-                Text(id),
-                Text(target),
-                Text(&command.text),
-                I64(i64::try_from(MAX_PENDING_PROMPTS).map_err(|_| Error::CounterExhausted)?),
-            ],
-        )? == 0
-        {
-            return Ok(REJECTED);
-        }
+        tx.run(
+            "INSERT INTO line_steer SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer",
+            &[Text(id), Text(target), Text(&command.text)],
+        )?;
     } else if !queue_turn(tx, &state, effect)? {
         return Ok(REJECTED);
     }
@@ -859,6 +849,21 @@ fn remember_command<S: Sql>(
         &[Text(id), Text(sha)],
     )?;
     arm_drive(protocol, now)
+}
+
+// Reserve promotion space at admission: settlement cannot refuse a steer
+// already accepted by Tree. An edit replaces its row, not its reservation.
+fn queue_fits(tx: &impl Sql, replacing: Option<&str>, text: &str) -> Result<bool> {
+    let limit = |n| {
+        i64::try_from(n)
+            .map(I64)
+            .map_err(|_| Error::CounterExhausted)
+    };
+    Ok(tx.optional("SELECT CAST(count(*) AS TEXT) FROM (
+        SELECT length(CAST(text AS BLOB)) AS size FROM line_turn WHERE settled=0 AND command IS NOT ?1
+        UNION ALL SELECT length(CAST(text AS BLOB)) FROM line_steer WHERE applied=0 AND command NOT LIKE 'recovered:%')
+        HAVING count(*) < ?2 AND coalesce(sum(size),0) + ?3 <= ?4",
+        &[replacing.map_or(Null, Text), limit(MAX_PENDING_PROMPTS)?, limit(text.len())?, limit(MAX_PENDING_QUEUE_BYTES)?], |_| Ok(()))?.is_some())
 }
 
 fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Result<bool> {
@@ -882,22 +887,10 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
     if !queued_behind && state.turn.as_ref().is_some_and(|turn| !turn.held) {
         return Ok(false);
     }
-    if tx.run(
-        "INSERT INTO line_turn
-         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn
-         HAVING count(*) FILTER (WHERE settled=0) < ?3
-            AND coalesce(sum(length(CAST(text AS BLOB))) FILTER (WHERE settled=0),0)
-                + length(CAST(?2 AS BLOB)) <= ?4",
-        &[
-            Text(id),
-            Text(&command.text),
-            I64(i64::try_from(MAX_PENDING_PROMPTS).map_err(|_| Error::CounterExhausted)?),
-            I64(i64::try_from(MAX_PENDING_QUEUE_BYTES).map_err(|_| Error::CounterExhausted)?),
-        ],
-    )? == 0
-    {
-        return Ok(false);
-    }
+    tx.run(
+        "INSERT INTO line_turn SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
+        &[Text(id), Text(&command.text)],
+    )?;
     if state.paused && !queued_behind && state.turn.is_some() {
         // Run this fresh prompt ahead of the held queue, keeping its order.
         tx.run("UPDATE line_drain SET admit=?1", &[Text(id)])?;
@@ -1494,6 +1487,7 @@ pub fn withdraw_unstarted<S: Sql>(
         return Ok(false);
     }
     withdraw_queued(protocol, &state, command, now)?;
+    clear_failures(protocol)?;
     Ok(true)
 }
 
@@ -1570,7 +1564,7 @@ impl DeliveryRetry {
     }
 }
 
-/// Clears the consecutive-failure count after a start or reopen succeeds.
+/// Clears the consecutive-failure count after the operation makes progress.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
@@ -2127,6 +2121,7 @@ pub fn settle_turn<S: Sql>(
         "UPDATE line_turn SET settled=1,turn=coalesce(turn,?2) WHERE command=?1 AND settled=0",
         &[Text(command), turn.map_or(Null, Text)],
     )?;
+    clear_failures(protocol)?;
     // The settled turn's model calls are never replayed: their receipts go.
     tx.run(
         "DELETE FROM line_wait WHERE call IN (SELECT call FROM line_topology WHERE command=?1)",
@@ -2518,6 +2513,7 @@ pub fn edit_queue<S: Sql>(
         QueueEdit::Edit { text, .. } => {
             if text.trim().is_empty()
                 || text.len() > MAX_PROMPT_BYTES
+                || !queue_fits(tx, Some(id), text)?
                 || TextBlock::new(text.as_str(), None).is_err()
             {
                 return Ok(false);

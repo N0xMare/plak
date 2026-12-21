@@ -2302,3 +2302,33 @@ fn followups_queue_to_the_native_pending_prompt_bound() {
     assert!(!line.tx(|p| edit_queue(p, &edit("x".repeat(largest + 1)), 10)));
     assert!(line.tx(|p| edit_queue(p, &edit("x".repeat(largest)), 10)));
 }
+
+#[test]
+fn edits_reserve_the_bytes_of_promotable_steers() {
+    let mut line = Line::new();
+    line.create();
+    line.send(
+        "start",
+        Expectations::default(),
+        root_effect("first", "a", None),
+    );
+    line.tx(|p| record_turn(p, "first", "turn-1"));
+    line.send(
+        "next",
+        Expectations::default(),
+        root_effect("next", "b", Some("turn-1")),
+    );
+    line.tx(|p| {
+        for n in 0..15 {
+            queue_line_steer(p, &format!("steer-{n}"), &"x".repeat(MAX_PROMPT_BYTES), 1)?;
+        }
+        Ok(())
+    });
+    let edit = |bytes| QueueEdit::Edit {
+        id: "next".into(),
+        revision: 1,
+        text: "x".repeat(bytes),
+    };
+    assert!(!line.tx(|p| edit_queue(p, &edit(MAX_PROMPT_BYTES), 10)));
+    assert!(line.tx(|p| edit_queue(p, &edit(MAX_PROMPT_BYTES - 1), 10)));
+}

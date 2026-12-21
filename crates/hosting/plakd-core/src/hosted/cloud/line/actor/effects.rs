@@ -115,12 +115,12 @@ impl<H: LineHost> LineActor<H> {
     /// deployment cannot reach gets none.
     pub(super) async fn tools(&self) -> Result<RunnerTools> {
         let placement = self
-            .transaction(|protocol| journal::placement(protocol))?
+            .inspect(|protocol| journal::placement(protocol))?
             .filter(|placement| self.placed_route(placement).is_some());
         let Some(placement) = placement else {
             return Ok(RunnerTools::default());
         };
-        let mut record = self.transaction(|protocol| journal::host(protocol))?;
+        let mut record = self.inspect(|protocol| journal::host(protocol))?;
         let link = self.line_link();
         // Discovery reads through the link too, so a line with either yet
         // to freeze opens it here, where a runner without a free channel is
@@ -239,6 +239,13 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
+    pub(super) async fn drop_unowned(&self) {
+        let _gate = self.link_gate.lock().await;
+        if self.owner.borrow().is_none() {
+            self.clear_link();
+        }
+    }
+
     /// Closes and forgets the held link and its owner.
     pub(in crate::hosted::cloud::line) fn clear_link(&self) {
         if let Some((link, _)) = self.link.borrow_mut().take() {
@@ -276,7 +283,7 @@ impl<H: LineHost> LineActor<H> {
         }
         self.clear_link();
         let placement = self
-            .transaction(|protocol| journal::placement(protocol))
+            .inspect(|protocol| journal::placement(protocol))
             .map_err(|error| LinkError::Unavailable(error.to_string()))?
             .ok_or(LinkError::Refused("this line has no runner placement"))?;
         let route = self.placed_route(&placement).ok_or(LinkError::Refused(
@@ -303,7 +310,7 @@ impl<H: LineHost> LineActor<H> {
             return Some(owner);
         }
         let owner = self
-            .transaction(|protocol| journal::host(protocol))
+            .inspect(|protocol| journal::host(protocol))
             .ok()?
             .accepted?;
         *self.accepted.borrow_mut() = Some(owner.clone());
@@ -513,7 +520,7 @@ impl<H: LineHost> LineActor<H> {
                 return;
             }
             let Some(route) = self
-                .transaction(|protocol| journal::placement(protocol))
+                .inspect(|protocol| journal::placement(protocol))
                 .ok()
                 .flatten()
                 .and_then(|placement| self.placed_route(&placement))
@@ -573,7 +580,7 @@ impl<H: LineHost> LineActor<H> {
         let rpc = prepare(call)?;
         let evidence = call.claim_evidence();
         let known = self
-            .transaction(|protocol| journal::call(protocol, key))
+            .inspect(|protocol| journal::call(protocol, key))
             .map_err(|error| store_failure(&error))?;
         if let Some(known) = known {
             if known.request.digest != rpc.digest {
@@ -647,7 +654,7 @@ impl<H: LineHost> LineActor<H> {
         owner: &LineOwner,
     ) -> std::result::Result<Option<RunnerFrame>, RunnerFailure> {
         let Some(record) = self
-            .transaction(|protocol| journal::call(protocol, key))
+            .inspect(|protocol| journal::call(protocol, key))
             .map_err(|error| store_failure(&error))?
         else {
             return Err(unknown("the claimed call is missing from the journal"));
@@ -759,7 +766,7 @@ impl<H: LineHost> LineActor<H> {
         }
         // The recorded first answer is the outcome, whatever a replay says.
         let recorded = self
-            .transaction(|protocol| journal::call(protocol, key))
+            .inspect(|protocol| journal::call(protocol, key))
             .ok()
             .flatten()
             .and_then(|record| record.answer);
@@ -837,12 +844,12 @@ impl<H: LineHost> LineActor<H> {
     /// recorded and acknowledged. A line without such calls does not
     /// contact its runner.
     pub(in crate::hosted::cloud::line) async fn reconcile_runner(&self, owner: &LineOwner) {
-        let Ok(pending) = self.transaction(|protocol| journal::unsettled(protocol)) else {
+        let Ok(pending) = self.inspect(|protocol| journal::unsettled(protocol)) else {
             return;
         };
         for head in pending {
             // One whole call at a time: the replay resends its request.
-            let record = match self.transaction(|protocol| journal::call(protocol, head.key())) {
+            let record = match self.inspect(|protocol| journal::call(protocol, head.key())) {
                 Ok(Some(record)) => record,
                 Ok(None) => continue,
                 Err(error) => {
@@ -895,7 +902,7 @@ impl<H: LineHost> LineActor<H> {
             .find(|obligation| obligation.action() == SessionRecoveryAction::EffectEvidenceRequired)
             .ok_or(Error::Protocol("line session requires operator recovery"))?;
         let operation_id = obligation.operation_id();
-        let untaken = self.transaction(|protocol| journal::untaken(protocol))?;
+        let untaken = self.inspect(|protocol| journal::untaken(protocol))?;
         let mut claims: Vec<_> = untaken.iter().filter_map(|record| record.claim).collect();
         claims.reverse();
         claims.dedup();
@@ -1014,16 +1021,8 @@ impl<H: LineHost> LineActor<H> {
             return;
         };
         let busy = self
-            .state()
-            .ok()
-            .flatten()
-            .is_some_and(|state| state.turn.is_some())
-            || self
-                .transaction(|protocol| journal::unsettled(protocol))
-                .is_ok_and(|pending| !pending.is_empty())
-            || self
-                .transaction(|protocol| journal::host(protocol))
-                .is_ok_and(|record| !record.watched.is_empty());
+            .inspect(|protocol| journal::busy(protocol))
+            .unwrap_or(true);
         if link.is_closed() || self.owner.borrow().is_none() || !busy {
             self.clear_link();
             return;
@@ -1054,9 +1053,16 @@ impl<H: LineHost> LineActor<H> {
             return;
         }
         if renewed {
-            let at = self.host.now_ms() + renewal_delay(self.lease_ms.get());
+            let now = self.host.now_ms();
             if self
-                .transaction(|protocol| journal::arm_renewal(protocol, at))
+                .transaction(|protocol| {
+                    let delay = if journal::busy(protocol)? {
+                        renewal_delay(self.lease_ms.get())
+                    } else {
+                        super::IDLE_RELEASE_MS
+                    };
+                    journal::arm_renewal(protocol, now + delay)
+                })
                 .is_ok()
             {
                 return;

@@ -281,6 +281,32 @@ fn a_request_beside_a_queued_large_one_waits_for_room() {
         // The second waits while the first is unsent, then leaves.
         assert!(!link.is_closed(), "the second request failed the channel");
         assert_eq!(channel.sent.borrow().len(), 3, "intent, bind, first");
+        let call = super::RunnerCall::unkeyed(
+            plakous::tools::runner::RunnerVerb::JobsStop,
+            serde_json::json!({}),
+        );
+        let cancelled = request(link.next_id());
+        let id = cancelled.request_id.clone();
+        let mut waiting = std::pin::pin!(link.rpc(&host, cancelled, Some(&call)));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        call.cancellation().cancel();
+        assert_eq!(waiting.await, Ok(RunnerFrame::NotSeen { request_id: id }));
+        assert!(matches!(
+            link.rpc(&host, request(link.next_id()), Some(&call)).await,
+            Ok(RunnerFrame::NotSeen { .. })
+        ));
+        assert!(matches!(
+            link.exchange(
+                &host,
+                HostFrame::Lines {
+                    request_id: link.next_id()
+                },
+                1
+            )
+            .await,
+            Err(LinkError::TimedOut)
+        ));
+        assert_eq!(channel.sent.borrow().len(), 3);
         channel.drain();
         for _ in 0..8 {
             tokio::task::yield_now().await;

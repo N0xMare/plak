@@ -222,16 +222,29 @@ fn read_rows<S: Sql>(
     binds: &[Bind<'_>],
     payloads: Payloads,
 ) -> Result<Vec<CallRecord>> {
-    // A parts query may only run after the first cursor has closed.
+    // Whole reads select a single key. Keep each part in its own SQL row
+    // so a large payload never exceeds the platform's value limit.
     let mut rows = Vec::new();
-    tx.visit(
-        &format!("SELECT {COLUMNS} FROM line_runner_effect {filter}"),
-        binds,
-        |row| {
+    let mut request = Vec::new();
+    let mut answer = Vec::new();
+    let statement = match payloads {
+        Payloads::Heads => format!("SELECT {COLUMNS} FROM line_runner_effect {filter}"),
+        Payloads::Whole => format!("SELECT {COLUMNS}, NULL AS slot, NULL AS part, NULL AS bytes FROM line_runner_effect {filter}
+            UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,slot,printf('%016x',part),bytes FROM line_runner_part {filter} ORDER BY slot,part"),
+    };
+    tx.visit(&statement, binds, |row| {
+        if payloads == Payloads::Heads || row.is_null(10)? {
             rows.push(row.clone());
-            Ok(())
-        },
-    )?;
+        } else {
+            let bytes = match row.text(10)? {
+                REQUEST => &mut request,
+                ANSWER => &mut answer,
+                _ => return Err(super::super::sql::Error::Shape),
+            };
+            bytes.extend_from_slice(row.blob(12)?);
+        }
+        Ok(())
+    })?;
     let mut decoded = Vec::with_capacity(rows.len());
     for row in rows {
         let key = Key {
@@ -243,13 +256,13 @@ fn read_rows<S: Sql>(
             call: key.call.to_owned(),
             attempt: key.attempt.to_owned(),
             verb: key.verb.to_owned(),
-            request: read_payload(tx, key, REQUEST, row.text(3)?, payloads)?,
+            request: read_payload(row.text(3)?, &request)?,
             runner: row.text(4)?.to_owned(),
             claimed_at: row.i64(5)?,
             answer: if row.is_null(6)? {
                 None
             } else {
-                Some(read_payload(tx, key, ANSWER, row.text(6)?, payloads)?)
+                Some(read_payload(row.text(6)?, &answer)?)
             },
             acked: row.i64(7)? != 0,
             consumed: row.i64(8)? != 0,
@@ -312,36 +325,18 @@ fn write_parts<S: Sql>(tx: &S, key: Key<'_>, slot: &str, parts: Option<&str>) ->
     Ok(())
 }
 
-/// The JSON of `slot`: reassembled from its parts when they are kept and
-/// asked for, else the column.
-fn read_payload<T: DeserializeOwned>(
-    tx: &impl Sql,
-    key: Key<'_>,
-    slot: &str,
-    column: &str,
-    payloads: Payloads,
-) -> Result<T> {
-    if payloads == Payloads::Heads {
-        return Ok(serde_json::from_str(column)?);
-    }
-    let [call, attempt, verb] = key_binds(key);
-    let mut bytes = Vec::new();
-    tx.visit(
-        "SELECT bytes FROM line_runner_part WHERE call=?1 AND attempt=?2 AND verb=?3
-         AND slot=?4 ORDER BY part",
-        &[call, attempt, verb, Text(slot)],
-        |row| {
-            bytes.extend_from_slice(row.blob(0)?);
-            Ok(())
-        },
-    )?;
-    let json = if bytes.is_empty() {
-        column
+fn read_payload<T: DeserializeOwned>(column: &str, parts: &[u8]) -> Result<T> {
+    Ok(serde_json::from_slice(if parts.is_empty() {
+        column.as_bytes()
     } else {
-        std::str::from_utf8(&bytes)
-            .map_err(|_| Error::Protocol("journaled call parts are not UTF-8"))?
-    };
-    Ok(serde_json::from_str(json)?)
+        parts
+    })?)
+}
+
+fn drop_key_parts(tx: &impl Sql, key: Key<'_>) -> Result<()> {
+    tx.run("DELETE FROM line_runner_part WHERE call=?1 AND attempt=?2 AND verb=?3
+        AND EXISTS(SELECT 1 FROM line_runner_effect WHERE call=?1 AND attempt=?2 AND verb=?3 AND consumed=1 AND acked=1)", &key_binds(key))?;
+    Ok(())
 }
 
 /// Drops the parts of settled and pruned calls: nothing reads them again.
@@ -512,7 +507,7 @@ pub fn acked<S: Sql>(protocol: &ObjectTransaction<'_, S>, key: Key<'_>) -> Resul
          AND answer IS NOT NULL",
         &key_binds(key),
     )?;
-    drop_settled_parts(protocol.sql())
+    drop_key_parts(protocol.sql(), key)
 }
 
 /// Records that the turn took the call's outcome, answered or unknown,
@@ -525,6 +520,7 @@ pub fn consumed<S: Sql>(protocol: &ObjectTransaction<'_, S>, key: Key<'_>) -> Re
         "UPDATE line_runner_effect SET consumed=1 WHERE call=?1 AND attempt=?2 AND verb=?3",
         &key_binds(key),
     )?;
+    drop_key_parts(protocol.sql(), key)?;
     prune(protocol)
 }
 
@@ -538,6 +534,7 @@ pub fn consume_all<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
         "UPDATE line_runner_effect SET consumed=1 WHERE consumed=0",
         &[],
     )?;
+    drop_settled_parts(protocol.sql())?;
     prune(protocol)
 }
 
@@ -548,7 +545,22 @@ fn prune<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
          ORDER BY claimed_at DESC LIMIT 1 OFFSET ?1), -9223372036854775808)",
         &[I64(SETTLED_CALLS_KEPT)],
     )?;
-    drop_settled_parts(protocol.sql())
+    Ok(())
+}
+
+pub(super) fn busy<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<bool> {
+    Ok(
+        super::state(protocol)?.is_some_and(|state| state.turn.is_some())
+            || protocol
+                .sql()
+                .optional(
+                    "SELECT call FROM line_runner_effect WHERE answer IS NULL OR acked=0 LIMIT 1",
+                    &[],
+                    |_| Ok(()),
+                )?
+                .is_some()
+            || !host(protocol)?.watched.is_empty(),
+    )
 }
 
 /// Arms this generation's next owner renewal.
@@ -556,7 +568,7 @@ fn prune<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn arm_renewal<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Result<()> {
-    protocol.set_timer(LocalTimerKind::OwnerRenewal, RENEWAL, at)
+    protocol.arm_earlier(LocalTimerKind::OwnerRenewal, RENEWAL, at)
 }
 
 /// What the line froze about its runner and still needs across activations.

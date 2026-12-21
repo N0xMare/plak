@@ -940,6 +940,12 @@ fn a_stop_on_an_evicted_idle_line_runs_as_its_reopened_session() {
             actor.host().reports
         );
         let owner = actor.runner_owner().expect("the stop's owner");
+        let deadline = renewal_deadline(&actor).unwrap();
+        assert!(deadline <= actor.host().now_ms() + line::actor::IDLE_RELEASE_MS);
+        actor
+            .transaction(|p| journal::arm_renewal(p, deadline + 100_000))
+            .unwrap();
+        assert_eq!(renewal_deadline(&actor), Some(deadline));
         assert!(owner.is_newer_than(&evicted), "{owner:?}");
         assert_eq!(actor.session_owner(), Some(owner));
     });
@@ -1491,5 +1497,40 @@ fn a_failed_turn_compaction_tells_the_tree_why() {
                 .all(|notice| notice.contains("compaction failed: ")),
             "{notices:?}"
         );
+    });
+}
+
+#[test]
+fn deferred_configuration_returns_the_discovery_channel() {
+    local(async {
+        let line = SessionLine::new(steps(&[]));
+        line.fixture.place();
+        let actor = line.activate(Box::new(|tools| {
+            assert!(tools.runner.is_some());
+            Err(ConfigureFailure::Transient("offline".into()))
+        }));
+        line.send(
+            &actor,
+            "create",
+            Expectations::default(),
+            serde_json::to_value(create(OPERATION)).unwrap(),
+        );
+        actor.drive().await;
+        assert!(actor.link.borrow().is_none());
+        assert!(drive_at(&actor).is_some());
+    });
+}
+
+#[test]
+fn reopening_for_stop_does_not_erase_operation_backoff() {
+    local(async {
+        let line = shell_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        actor
+            .transaction(|p| line::back_off(p, "busy", 100))
+            .unwrap();
+        actor.open_session_for_stop().await;
+        assert!(actor.session_owner().is_some());
+        assert_eq!(failures(&actor), Some(1));
     });
 }

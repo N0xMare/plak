@@ -155,6 +155,15 @@ impl<S: Sql> ObjectTransaction<'_, S> {
         Ok(timers)
     }
 
+    /// Move an existing deadline forward only when the new timer is earlier.
+    pub(super) fn arm_earlier(&self, kind: LocalTimerKind, key: &str, deadline: i64) -> Result<()> {
+        self.tx.run("INSERT INTO object_protocol_timer VALUES(?1,?2,?3,?4,NULL)
+             ON CONFLICT(kind,key) DO UPDATE SET generation=excluded.generation,
+             deadline=excluded.deadline,seq=NULL WHERE generation<>excluded.generation OR deadline>excluded.deadline",
+             &[Text(kind.name()), Text(key), U64(self.object.generation()), I64(deadline)])?;
+        Ok(())
+    }
+
     /// Insert or replace an object-local timer for this generation.
     pub fn set_timer(&self, kind: LocalTimerKind, key: &str, deadline: i64) -> Result<()> {
         self.set(kind.name(), key, deadline, None)

@@ -513,14 +513,21 @@ impl Link {
         call: Option<&RunnerCall>,
     ) -> Result<RunnerFrame, LinkError> {
         let window = request.deadline_ms.unwrap_or(EFFECT_WINDOW_MS);
-        let request_id = request.request_id.clone();
-        let mut exchange = pin!(self.exchange(host, HostFrame::Request(request), window));
-        let Some(call) = call else {
-            return exchange.await;
-        };
-        let mut cancelled = call.cancellation().is_cancelled();
+        self.exchange_call(host, HostFrame::Request(request), window, call)
+            .await
+    }
+
+    async fn forward_signals(
+        &self,
+        call: &RunnerCall,
+        request_id: &str,
+        answer: impl Future<Output = Result<RunnerFrame, LinkError>>,
+    ) -> Result<RunnerFrame, LinkError> {
+        let mut exchange = pin!(answer);
+        let mut cancelled = false;
+        let mut watching = true;
         let mut preempt = call.preempt().clone();
-        loop {
+        while watching || !cancelled {
             // Drop both signal futures before borrowing the new yield value.
             let cancel = {
                 let cancel = pin!(async {
@@ -529,16 +536,24 @@ impl Link {
                     }
                     call.cancellation().cancelled().await;
                 });
-                let changed = pin!(preempt.changed());
+                let listen = watching;
+                let changed = pin!(async {
+                    if !listen {
+                        std::future::pending::<()>().await;
+                    }
+                    preempt.changed().await
+                });
                 match select(exchange.as_mut(), select(cancel, changed)).await {
                     Either::Left((answer, _)) => return answer,
                     Either::Right((Either::Left(_), _)) => true,
                     Either::Right((Either::Right((Ok(()), _)), _)) => false,
-                    // The caller is gone; its answer still comes.
-                    Either::Right((Either::Right((Err(_), _)), _)) => break,
+                    Either::Right((Either::Right((Err(_), _)), _)) => {
+                        watching = false;
+                        continue;
+                    }
                 }
             };
-            let request_id = request_id.clone();
+            let request_id = request_id.to_owned();
             let frame = if cancel {
                 cancelled = true;
                 HostFrame::Cancel { request_id }
@@ -563,6 +578,16 @@ impl Link {
         frame: HostFrame,
         window_ms: u64,
     ) -> Result<RunnerFrame, LinkError> {
+        self.exchange_call(host, frame, window_ms, None).await
+    }
+
+    async fn exchange_call(
+        &self,
+        host: &dyn RunnerHost,
+        frame: HostFrame,
+        window_ms: u64,
+        call: Option<&RunnerCall>,
+    ) -> Result<RunnerFrame, LinkError> {
         let key = match &frame {
             HostFrame::Request(request) => Waiting::Request(request.request_id.clone()),
             HostFrame::TransferOwner(transfer) => Waiting::Control(transfer.control_id.clone()),
@@ -575,15 +600,33 @@ impl Link {
         // Calls run side by side: a request waits for the queue to take a
         // whole frame instead of failing the channel. Nothing is awaited
         // between the wait and the send.
-        self.channel.writable().await;
-        let (sender, receiver) = oneshot::channel();
-        self.waiters.borrow_mut().insert(key.clone(), sender);
-        if let Err(error) = self.send(&frame) {
-            self.waiters.borrow_mut().remove(&key);
-            return Err(error);
-        }
         let answer = within(host, window_ms, async {
-            receiver.await.map_err(|_| LinkError::Closed)
+            if let (Some(call), Waiting::Request(id)) = (call, &key) {
+                let token = call.cancellation();
+                if token.is_cancelled()
+                    || matches!(
+                        select(pin!(token.cancelled()), self.channel.writable()).await,
+                        Either::Left(_)
+                    )
+                    || token.is_cancelled()
+                {
+                    // A durable claim can settle as unseen without replay: no
+                    // request crossed the send boundary and the key is local.
+                    return Ok(RunnerFrame::NotSeen {
+                        request_id: id.clone(),
+                    });
+                }
+            } else {
+                self.channel.writable().await;
+            }
+            let (sender, receiver) = oneshot::channel();
+            self.waiters.borrow_mut().insert(key.clone(), sender);
+            self.send(&frame)?;
+            let answer = async { receiver.await.map_err(|_| LinkError::Closed) };
+            match (call, &key) {
+                (Some(call), Waiting::Request(id)) => self.forward_signals(call, id, answer).await,
+                _ => answer.await,
+            }
         })
         .await;
         self.waiters.borrow_mut().remove(&key);

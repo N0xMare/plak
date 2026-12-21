@@ -295,7 +295,7 @@ const OUTBOX_BATCH: u32 = 32;
 const FEED_PAGE: usize = super::FACTS_RECORDS;
 /// How long after a turn settles a line without a next turn releases its
 /// runner channel.
-const IDLE_RELEASE_MS: i64 = 2_000;
+pub(super) const IDLE_RELEASE_MS: i64 = 2_000;
 /// Bounds for the backoff after a transient seed failure.
 const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
 /// Bounds for the backoff after consecutive failed outbox deliveries.
@@ -317,6 +317,7 @@ pub struct LineActor<H: LineHost> {
     again: Cell<bool>,
     /// Tasks waiting for the running drive to end.
     drive_waiters: RefCell<Vec<std::task::Waker>>,
+    published_alarm: Cell<Option<Option<i64>>>,
     /// A user stop found no open session or held owner: the drive opens
     /// the idle line's session, whose newer owner the stop runs as.
     open_for_stop: Cell<bool>,
@@ -442,6 +443,7 @@ impl<H: LineHost> LineActor<H> {
             again: Cell::new(false),
             drive_waiters: RefCell::new(Vec::new()),
             open_for_stop: Cell::new(false),
+            published_alarm: Cell::new(None),
             flushing: Cell::new(false),
             flush_again: Cell::new(false),
             opens: Cell::new(0),
@@ -493,6 +495,15 @@ impl<H: LineHost> LineActor<H> {
         self.sessions.borrow().clone()
     }
 
+    pub(in crate::hosted::cloud::line) fn inspect<T>(
+        &self,
+        operation: impl FnOnce(&ObjectTransaction<'_, <H::Database as Database>::Tx<'_>>) -> Result<T>,
+    ) -> Result<T> {
+        self.host
+            .database()
+            .transaction(|tx| operation(&self.object.bind(tx)?))
+    }
+
     pub(in crate::hosted::cloud::line) fn transaction<T>(
         &self,
         operation: impl FnOnce(&ObjectTransaction<'_, <H::Database as Database>::Tx<'_>>) -> Result<T>,
@@ -502,7 +513,9 @@ impl<H: LineHost> LineActor<H> {
             let value = operation(&protocol)?;
             Ok::<_, Error>((value, protocol.next_alarm()?))
         })?;
-        self.host.alarm(alarm);
+        if self.published_alarm.replace(Some(alarm)) != Some(alarm) {
+            self.host.alarm(alarm);
+        }
         Ok(value)
     }
 
@@ -511,7 +524,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn state(&self) -> Result<Option<LineState>> {
-        self.transaction(|protocol| super::state(protocol))
+        self.inspect(|protocol| super::state(protocol))
     }
 
     /// Applies one tree command exactly once.
@@ -538,7 +551,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn queue(&self) -> Result<super::QueueView> {
-        self.transaction(|protocol| super::queue(protocol))
+        self.inspect(|protocol| super::queue(protocol))
     }
 
     /// Applies one operator queue change under its revision check and
@@ -577,7 +590,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn compactions(&self) -> Result<Vec<(String, Option<String>)>> {
-        self.transaction(|protocol| super::compactions(protocol))
+        self.inspect(|protocol| super::compactions(protocol))
     }
 
     pub(in crate::hosted::cloud::line) fn wake_steers(&self) {
@@ -707,6 +720,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn take_alarm(&self) -> Result<AlarmWork> {
+        self.published_alarm.set(None);
         let now = self.host.now_ms();
         self.transaction(|protocol| super::take_due(protocol, now))
     }
@@ -973,7 +987,7 @@ impl<H: LineHost> LineActor<H> {
         // only the durable drive timer tries again.
         let now = self.host.now_ms();
         if self
-            .transaction(|protocol| super::configure_not_before(protocol))?
+            .inspect(|protocol| super::configure_not_before(protocol))?
             .is_some_and(|not_before| now < not_before)
         {
             return Ok(Ensured::Step(Step::Deferred));
@@ -995,10 +1009,7 @@ impl<H: LineHost> LineActor<H> {
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
             match self.open(head, builder, state, &setup).await? {
-                Opened::Session(session) => {
-                    self.transaction(|protocol| super::clear_failures(protocol))?;
-                    *session
-                }
+                Opened::Session(session) => *session,
                 Opened::Step(step) => return Ok(Ensured::Step(step)),
             }
         } else if let Some(seed) = &state.seed {
@@ -1084,6 +1095,7 @@ impl<H: LineHost> LineActor<H> {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     let runner = self.link_failure.take();
+                    self.drop_unowned().await;
                     return self.open_failed(&error, runner).map(Opened::Step);
                 }
             };
@@ -1287,19 +1299,17 @@ impl<H: LineHost> LineActor<H> {
     async fn serve_steers(&self, agent: &Agent, turn_id: TurnId) {
         let turn_text = turn_id.to_string();
         loop {
-            let pending =
-                match self.transaction(|protocol| super::pending_steers(protocol, &turn_text)) {
-                    Ok(rows) => rows,
-                    Err(error) => {
-                        self.host.report(&format!("line pending steers: {error}"));
-                        Vec::new()
-                    }
-                };
+            let pending = match self.inspect(|protocol| super::pending_steers(protocol, &turn_text))
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    self.host.report(&format!("line pending steers: {error}"));
+                    Vec::new()
+                }
+            };
             for steer in pending {
                 let Ok(command_id) = CommandId::new(steer.command.as_str()) else {
-                    let _ = self.transaction(|protocol| {
-                        super::mark_steer_applied(protocol, &steer.command)
-                    });
+                    self.host.report("invalid pending steer command id");
                     continue;
                 };
                 let input = match self.build_user_input(&steer.command, &steer.text).await {
@@ -1319,7 +1329,11 @@ impl<H: LineHost> LineActor<H> {
                     .await;
                 self.steering.set(false);
                 match sent {
-                    Ok(_) => {
+                    Ok(submission)
+                        if submission.acknowledgement().disposition()
+                            != CommandAckDisposition::Rejected
+                            || submission.acknowledgement().feed_seq().is_some() =>
+                    {
                         if let Err(error) = self.transaction(|protocol| {
                             super::mark_steer_applied(protocol, &steer.command)
                         }) {
@@ -1330,6 +1344,9 @@ impl<H: LineHost> LineActor<H> {
                         // The steer's commit reaches the tree through
                         // `serve_feed`, the turn's record publisher.
                     }
+                    Ok(_) => self
+                        .host
+                        .report("line steer rejected without a durable receipt"),
                     Err(error) => {
                         // Leave applied=0 so a subsequent wake or settle_turn promotes it
                         // cleanly without dropping the user's message.
@@ -1473,10 +1490,10 @@ impl<H: LineHost> LineActor<H> {
         if self.published_fact(command)? {
             return self.settle(command, None, None).await;
         }
-        match kind.map(start_refusal) {
-            Some(StartRefusal::Reopen) => Ok(Step::Reopen),
-            Some(StartRefusal::Retry) | None => self.back_off("the runtime refused the start"),
+        if kind.map(start_refusal) == Some(StartRefusal::Reopen) {
+            self.drop_session().await;
         }
+        self.back_off("the runtime refused the start")
     }
 
     /// Builds the line's agent with its runner tools. A refusal settles the
@@ -1501,12 +1518,16 @@ impl<H: LineHost> LineActor<H> {
             // A runner whose channels are all in use is waited for on a
             // short pace, apart from the configure backoff.
             Err(Error::Operation(error)) if error.downcast_ref::<RunnerBusy>().is_some() => {
+                self.drop_unowned().await;
                 return self.wait_for_channel("configure", &error).map(Err);
             }
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
             )),
         };
+        if configured.is_err() {
+            self.drop_unowned().await;
+        }
         match configured {
             Ok(builder) => Ok(Ok(builder)),
             Err(ConfigureFailure::Refused(reason)) => {
@@ -1644,12 +1665,12 @@ impl<H: LineHost> LineActor<H> {
                 super::jobs::watch_running(protocol, running, now)?;
             }
             super::settle_turn(protocol, command, turn)?;
-            match release {
-                Some(at) if super::runner::host(protocol)?.watched.is_empty() => {
-                    super::runner::arm_renewal(protocol, at)
-                }
-                _ => Ok(()),
+            if let Some(at) = release
+                && !super::runner::busy(protocol)?
+            {
+                super::runner::arm_renewal(protocol, at)?;
             }
+            Ok(())
         })?;
         self.host.delete_command_images(command);
         self.reclaim().await;
@@ -2007,7 +2028,7 @@ impl<H: LineHost> LineActor<H> {
 
     async fn flush_once(&self) -> Result<()> {
         loop {
-            let batch = self.transaction(|protocol| {
+            let batch = self.inspect(|protocol| {
                 let Some(state) = super::state(protocol)? else {
                     return Ok(None);
                 };
@@ -2073,7 +2094,7 @@ impl<H: LineHost> LineActor<H> {
     /// scheduled retries backs off further.
     fn retry(&self, tree: &str, seq: i64) -> Result<()> {
         let now = self.host.now_ms();
-        if !self.transaction(|protocol| protocol.redelivery_due(tree, now))? {
+        if !self.inspect(|protocol| protocol.redelivery_due(tree, now))? {
             return Ok(());
         }
         let failures = self.host.delivery_failed();

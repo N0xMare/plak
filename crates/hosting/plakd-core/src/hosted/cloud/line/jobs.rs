@@ -152,7 +152,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub async fn job_watch(&self) -> Result<Watched> {
-        let record = self.transaction(|protocol| journal::host(protocol))?;
+        let record = self.inspect(|protocol| journal::host(protocol))?;
         if record.watched.is_empty() {
             return Ok(Watched::Idle);
         }
@@ -213,6 +213,10 @@ impl<H: LineHost> LineActor<H> {
         let command = wake_command(&owner, &fresh);
         let admitted = self.transaction(|protocol| {
             let mut record = journal::host(protocol)?;
+            if !super::queue_fits(protocol.sql(), None, WAKE_PROMPT)? {
+                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
+                return Ok(false);
+            }
             record.woken.extend(&fresh);
             record.watched.retain(|number| !fresh.contains(number));
             restart_watch(protocol, &mut record, now)?;
@@ -311,7 +315,19 @@ impl<H: LineHost> LineActor<H> {
             },
             None => None,
         };
-        match self.stop_on_runner(&owner, number).await {
+        let result = self.stop_on_runner(&owner, number).await;
+        if self.runner_owner().as_ref() == Some(&owner) {
+            self.transaction(|protocol| {
+                if !journal::busy(protocol)? {
+                    journal::arm_renewal(
+                        protocol,
+                        self.host().now_ms() + super::actor::IDLE_RELEASE_MS,
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        match result {
             Ok(()) => {
                 // The runner answers once the process ended: the watch reads
                 // its end now, not after its backoff, so a line whose jobs
