@@ -2533,6 +2533,75 @@ fn seed_private_never_reuses_or_follows_an_existing_destination() {
     }
 }
 
+#[test]
+fn hostile_git_config_preserves_patch_paths_and_bytes() {
+    let repo = git_repo();
+    let global = tempdir().unwrap();
+    let config = global.path().join(".gitconfig");
+    for (key, value) in [
+        ("diff.noprefix", "true"),
+        ("color.diff", "always"),
+        ("apply.whitespace", "fix"),
+    ] {
+        assert!(
+            Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .args(["config", "--global", key, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    // Runner Git strips GIT_CONFIG_GLOBAL, so include the same settings locally.
+    git_in(
+        repo.path(),
+        &["config", "include.path", config.to_str().unwrap()],
+    );
+    let copy =
+        mint_worktree_from(repo.path(), "c1", repo.path(), WorkspaceMode::Fork, None).unwrap();
+    let namespace = fixture_namespace("c1");
+    for (root, name) in [(repo.path(), "parent"), (copy.path.as_path(), "child")] {
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested").join(name), "keep  \n").unwrap();
+    }
+    let request = RefreshRequest {
+        parent: repo.path().to_owned(),
+        child: copy.path.clone(),
+        base: copy.base.commit.clone(),
+        branch: copy.branch.unwrap(),
+        namespace: namespace.clone(),
+        agent: "c1".into(),
+        conflicts: false,
+    };
+    let RefreshPreparation::Ready(plan) = refresh::prepare(&request).unwrap() else {
+        panic!("clean merge")
+    };
+    refresh::apply(&plan, false).unwrap();
+    assert_eq!(
+        std::fs::read(copy.path.join("nested/parent")).unwrap(),
+        b"keep  \n"
+    );
+    let base = plan.parent;
+    let candidate = seal_candidate(&copy.path, &namespace, "cand-1", &base).unwrap();
+    adopt_candidate(&AdoptRequest {
+        target_path: repo.path(),
+        child_path: &copy.path,
+        source_agent_id: fixture_source(&copy.path),
+        base_commit: &base,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        resolver_paths: &[],
+        namespace: &namespace,
+        candidate_id: "cand-1",
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read(repo.path().join("nested/child")).unwrap(),
+        b"keep  \n"
+    );
+}
+
 /// A text conflict becomes a plan with markers only when the host asks; a
 /// host that does not, such as one built before conflict mode, still gets
 /// the refusal.

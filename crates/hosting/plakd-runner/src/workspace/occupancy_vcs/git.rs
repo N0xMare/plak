@@ -1002,19 +1002,8 @@ fn apply_adoption_tree(
             child_base: None,
         });
     }
-    let patch = git_run(
-        target_path,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--binary",
-            "-M",
-            target.content.as_str(),
-            merged_tree,
-        ],
-    )
-    .map_err(|_| AdoptFailure::Unavailable("git diff failed".to_owned()))?;
+    let patch = git_patch(target_path, &target.content, merged_tree)
+        .map_err(|_| AdoptFailure::Unavailable("git diff failed".to_owned()))?;
     if !patch.status.success() {
         return Err(AdoptFailure::Unavailable(
             "git diff refused the merged tree".to_owned(),
@@ -1211,6 +1200,24 @@ fn utf8_path(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+pub(super) fn git_patch(path: &Path, from: &str, to: &str) -> std::io::Result<Output> {
+    git_run(
+        path,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--binary",
+            "-M",
+            from,
+            to,
+        ],
+    )
+}
+
 /// Applies the merged-tree patch to the target's working copy. The patch goes
 /// through a scratch file rather than a pipe so this module keeps one process
 /// constructor per VCS. `Err` carries git's stderr excerpt.
@@ -1231,7 +1238,7 @@ pub(super) fn git_apply(target_path: &Path, patch: &[u8]) -> Result<(), VcsError
     let patch_text = patch_path.display().to_string();
     // `git apply` is atomic by default, worktree-only, and binary-safe.
     let mut command = git_command(target_path);
-    command.args(["apply", patch_text.as_str()]);
+    command.args(["apply", "--whitespace=nowarn", patch_text.as_str()]);
     let mut started = false;
     let applied = capture_tracked(command, GIT_WRITE_TIMEOUT, None, usize::MAX, &mut started);
     drop(scratch);

@@ -225,19 +225,8 @@ pub(crate) fn apply(plan: &RefreshPlan, recover: bool) -> Result<RefreshApplied,
                 "refresh stopped before applying; base unchanged".into(),
             ));
         }
-        let patch = git::git_run(
-            &request.child,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--binary",
-                "-M",
-                &plan.child_content,
-                &plan.merged_content,
-            ],
-        )
-        .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
+        let patch = git::git_patch(&request.child, &plan.child_content, &plan.merged_content)
+            .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
         if !patch.status.success() {
             return Err(VcsError::mint_unavailable("cannot construct refresh patch"));
         }
