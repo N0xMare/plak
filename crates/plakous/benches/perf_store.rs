@@ -6,6 +6,11 @@
     reason = "benchmark fixtures fail at exact assertions"
 )]
 
+mod metadata;
+use metadata::{
+    command_bytes_digest, git_output, git_stdout_digest, perf_host_id,
+    worktree_content_closure_metadata,
+};
 use std::error::Error;
 use std::fs;
 use std::hint::black_box;
@@ -21,8 +26,8 @@ use plakous_agent::internal::rows::{
 };
 use plakous_agent::internal::{CommandId, FeedFact, FeedHeadKind, LineOrigin, RuntimeDurability};
 use plakous_model::{
-    Actor, ContentBlock, ConversationItem, Digest, DigestDomain, HistorySegment,
-    HistorySegmentKind, Provenance, TextBlock, Timestamp,
+    Actor, ContentBlock, ConversationItem, HistorySegment, HistorySegmentKind, Provenance,
+    TextBlock, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -162,6 +167,7 @@ fn emit_metadata(workload: &str, turn_sweep: &[u64], dry_run: bool) {
                 "arch": std::env::consts::ARCH,
                 "family": std::env::consts::FAMILY,
                 "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
+                "cpu": metadata::cpu_metadata(),
                 "host_id": host_id,
             },
             "toolchain": {
@@ -170,10 +176,13 @@ fn emit_metadata(workload: &str, turn_sweep: &[u64], dry_run: bool) {
                 "sqlite": rusqlite::version(),
             },
             "target": rustc_host(&rustc_vv),
+            "codegen": metadata::codegen_metadata(),
+            "build_target": metadata::target_metadata(),
             "cargo": {
                 "package": "plakous",
                 "bench": "perf_store",
                 "features": ["sessions-sqlite", "test-support"],
+                "enabled_feature_closure": metadata::enabled_features(),
                 "debug_assertions": cfg!(debug_assertions),
             },
             "source": {
@@ -195,29 +204,6 @@ fn emit_metadata(workload: &str, turn_sweep: &[u64], dry_run: bool) {
             "cold_warm_rule": "each scale starts fresh; cold reads follow reopening the database, not eviction of the OS cache",
         })
     );
-}
-
-fn perf_host_id() -> String {
-    let value = std::env::var("PLAKOUS_PERF_HOST_ID")
-        .expect("PLAKOUS_PERF_HOST_ID must identify the benchmark host");
-    assert!(
-        is_stable_host_id(&value),
-        "PLAKOUS_PERF_HOST_ID must be a stable, non-placeholder host identifier"
-    );
-    value
-}
-
-fn is_stable_host_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (3..=128).contains(&bytes.len())
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "localhost" | "unknown" | "host" | "stable-host-id" | "<stable-host-id>"
-        )
 }
 
 fn percentile(sorted: &[u64], percentile: usize) -> Option<u64> {
@@ -247,110 +233,6 @@ fn command_output(program: &str, arguments: &[&str]) -> String {
             || "unavailable".to_owned(),
             |output| bounded_text(&output.stdout, 16 * 1024),
         )
-}
-
-fn git_output(arguments: &[&str]) -> Option<String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(workspace_root())
-        .args(arguments)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-fn git_stdout_digest(arguments: &[&str]) -> Option<Digest> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root())
-        .args(arguments)
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| command_bytes_digest(&output.stdout))?
-}
-
-fn worktree_content_closure_metadata() -> Value {
-    let root = workspace_root();
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output();
-    let Ok(output) = output else {
-        return Value::Null;
-    };
-    if !output.status.success() {
-        return Value::Null;
-    }
-    let mut framed = Vec::new();
-    let mut file_count = 0_usize;
-    let mut content_bytes = 0_u64;
-    let mut missing_files = 0_usize;
-    for raw_path in output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-    {
-        let Ok(path) = std::str::from_utf8(raw_path) else {
-            return Value::Null;
-        };
-        let Ok(path_len) = u64::try_from(raw_path.len()) else {
-            return Value::Null;
-        };
-        framed.extend_from_slice(&path_len.to_be_bytes());
-        framed.extend_from_slice(raw_path);
-        match fs::read(root.join(path)) {
-            Ok(bytes) => {
-                let Ok(byte_len) = u64::try_from(bytes.len()) else {
-                    return Value::Null;
-                };
-                framed.push(b'F');
-                framed.extend_from_slice(&byte_len.to_be_bytes());
-                framed.extend_from_slice(&bytes);
-                content_bytes = content_bytes.saturating_add(byte_len);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                framed.push(b'M');
-                missing_files = missing_files.saturating_add(1);
-            }
-            Err(_) => return Value::Null,
-        }
-        file_count = file_count.saturating_add(1);
-    }
-    json!({
-        "identity": Digest::sha256(
-            DigestDomain::Blob,
-            1,
-            &[b"plakous/non-ignored-worktree-content-closure-v1", &framed],
-        ).ok(),
-        "file_count": file_count,
-        "content_bytes": content_bytes,
-        "missing_tracked_files": missing_files,
-        "rule": "ordered git ls-files cached plus non-ignored untracked paths, framed with each current regular-file content or a missing marker; file modes are covered separately by commit/diff provenance",
-    })
-}
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn command_bytes_digest(bytes: impl AsRef<[u8]>) -> Option<Digest> {
-    Digest::sha256(
-        DigestDomain::Blob,
-        1,
-        &[b"plakous/perf-command-stdout-v1", bytes.as_ref()],
-    )
-    .ok()
 }
 
 fn bounded_text(bytes: &[u8], limit: usize) -> String {
