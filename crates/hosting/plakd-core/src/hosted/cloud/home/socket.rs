@@ -166,8 +166,8 @@ pub trait HomeHost: 'static {
     /// turn runs.
     fn deliver_now<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool>>;
 
-    /// Has the deleted `tree` erase itself and its lines.
-    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>>;
+    /// Requests erasure and returns the Tree's reply as JSON.
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
 }
 
 /// Work the Home binding still does itself. Each operation goes once its

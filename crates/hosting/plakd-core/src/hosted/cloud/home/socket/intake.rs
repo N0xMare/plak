@@ -19,6 +19,9 @@ use crate::hosted::sessions::digest_parts;
 
 /// How long a ticket waits for its upgrade, and a socket for its `hello`.
 const HELLO_MS: i64 = 10_000;
+// Cleanup runs immediately at commit. A peer that cannot accept it yet
+// (for example during an upgrade) should not wake Home every second.
+const LIFECYCLE_RETRY_MS: i64 = 30_000;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_TICKETS: i64 = 64;
 /// Messages one connection may queue, and their bytes.
@@ -235,13 +238,18 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         if self.tree_changed(tree).is_ok() {
             self.run(|home| home.published(tree))?;
         } else {
-            self.host.arm(self.host.now_ms() + 1000).await?;
+            self.host
+                .arm(self.host.now_ms() + LIFECYCLE_RETRY_MS)
+                .await?;
         }
         Ok(())
     }
 
     pub(super) async fn cleanup(&self, tree: &str, released: bool) -> Result<()> {
-        let forgotten = self.host.forget(tree).await.is_ok();
+        let forgotten = matches!(self.host.forget(tree).await, Ok(Some(reply))
+        if serde_json::from_str::<Value>(&reply).is_ok_and(|value| {
+            matches!(value["kind"].as_str(), Some("forgetting" | "forgotten"))
+        }));
         let dropped = self.host.release_import(tree).await.is_ok();
         if self.tree_changed(tree).is_ok() && released && forgotten && dropped {
             self.run(|home| home.finish_cleanup(tree))?;
@@ -342,7 +350,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     pub fn alarm(&self) -> Result<Option<i64>> {
         let mut expiry: Option<i64> = None;
         let mut deadline = (!self.run(|home| home.lifecycle_work())?.is_empty())
-            .then(|| self.host.now_ms() + 1000);
+            .then(|| self.host.now_ms() + LIFECYCLE_RETRY_MS);
         for socket in self.host.sockets()? {
             let Some(connection) = self.open_connection(&socket) else {
                 continue;

@@ -309,8 +309,8 @@ impl HomeHost for Host {
         })
     }
 
-    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
-        Box::pin(async move { self.object_read("forget", json!([tree])).map(drop) })
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("forget", json!([tree])) })
     }
 }
 
@@ -2198,13 +2198,13 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
         host.reads(),
         ["close_for_delete", "root_line", "deliver_now"]
     );
-    assert!(host.edits.take().is_empty());
+    assert_eq!(host.edits.take(), []);
 
     // An idle line can still have a busy tree. Poll for five seconds.
     host.answer("deliver_now", Some(json!(true)));
     sockets.route(&0, &delete(3), false, false).await.unwrap();
     assert_eq!(reply(&sockets)["outcome"], busy);
-    assert!(host.edits.take().is_empty());
+    assert_eq!(host.edits.take(), []);
     let reads = host.reads();
     assert_eq!(
         reads
@@ -3658,8 +3658,27 @@ async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
     // Neither cleanup RPC answered. Recovery must retry both without
     // attempting another close against the already tombstoned session.
     assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap().len(), 1);
-    racing.host().answer("forget", None);
+    assert_eq!(
+        racing.alarm().unwrap(),
+        Some(NOW + 10_000),
+        "hello comes first"
+    );
+    resave(&racing, "helloBy", Value::Null);
     racing.host().answer("release_import", None);
+    for reply in [
+        None,
+        Some(json!({"kind":"retry_later"})),
+        Some(json!({"kind":"refused"})),
+    ] {
+        racing.host().answer("forget", reply);
+        racing.retry().await.unwrap();
+        assert_eq!(racing.host().reads(), ["forget", "release_import"]);
+        assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap().len(), 1);
+        assert_eq!(racing.alarm().unwrap(), Some(NOW + 30_000));
+    }
+    racing
+        .host()
+        .answer("forget", Some(json!({"kind":"forgetting"})));
     racing.retry().await.unwrap();
     assert_eq!(racing.host().reads(), ["forget", "release_import"]);
     assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap(), []);

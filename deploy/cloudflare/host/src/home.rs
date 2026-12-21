@@ -890,9 +890,8 @@ impl HomeHost for SocketHost {
         })
     }
 
-    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
-        let forgotten = self.call("TREE", &format!("tree:{tree}"), "forget", &[]);
-        Box::pin(async move { forgotten.await.map(drop) })
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "forget", &[]))
     }
 
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
