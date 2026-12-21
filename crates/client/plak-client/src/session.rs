@@ -312,13 +312,6 @@ impl View {
         }
     }
 
-    fn queue_ids(&self) -> HashSet<String> {
-        self.queue
-            .iter()
-            .flat_map(|(items, _)| items.iter().map(|item| item.id.clone()))
-            .collect()
-    }
-
     /// The key of the latest prompt or automatic wake.
     pub fn last_prompt(&self) -> Option<RowKey> {
         self.rows
@@ -479,7 +472,7 @@ pub struct Sent {
     mode: Mode,
     text: String,
     images: usize,
-    queued: HashSet<String>,
+    client_id: ClientDraftId,
     /// The newest committed row when it was sent.
     end: Option<RowKey>,
     /// The turn running when it was sent.
@@ -658,12 +651,8 @@ impl Tracker {
         let sent = self.sent.as_ref().filter(|_| until == Until::Admitted)?;
         let queued = sent.mode == Mode::FollowUp
             && view.queue.as_ref().is_some_and(|(items, _)| {
-                items.iter().any(|item| {
-                    !item.rejected
-                        && !sent.queued.contains(&item.id)
-                        && item.images.len() == sent.images
-                        && item.text.trim() == sent.text.trim()
-                })
+                let id = sent.client_id.to_string();
+                items.iter().any(|item| !item.rejected && item.id == id)
             });
         (self.row.is_some() || queued).then_some(Outcome::Admitted)
     }
@@ -742,6 +731,35 @@ impl Connection {
                 .into_iter()
                 .max_by_key(|row| (row.updated_at, row.created_at))
                 .ok_or_else(|| Error::Config("there is no session".into()));
+        }
+        if arg.len() == 36
+            && arg.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+        {
+            match self
+                .request(v14::Op::Draft(OpV14::SessionLookup {
+                    session: arg.into(),
+                }))
+                .await
+            {
+                Ok(Answer::V14(v14::AnswerV14::Sessions { rows })) => {
+                    return rows
+                        .into_iter()
+                        .find(|row| row.session == arg)
+                        .ok_or_else(|| Error::Config(format!("no session matches {arg}")));
+                }
+                Ok(other) => return Err(unexpected("session_lookup", &other)),
+                Err(Error::Refused(crate::Refusal(v14::RequestRefusal::Shared(reason))))
+                    if matches!(reason.as_inner(), wire::RequestRefusal::UnknownSession) =>
+                {
+                    return Err(Error::Config(format!("no session matches {arg}")));
+                }
+                Err(Error::Refused(crate::Refusal(v14::RequestRefusal::Shared(reason))))
+                    if matches!(reason.as_inner(), wire::RequestRefusal::Unsupported { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
         let mut matches: Vec<SessionRow> = self
             .sessions(true)
@@ -862,10 +880,10 @@ impl Connection {
             text: text.clone(),
             images: images.len(),
             end: view.committed_end(),
-            queued: view.queue_ids(),
+            client_id: ClientDraftId::new(),
             running: view.turn.clone(),
         };
-        let client_id = ClientDraftId::new();
+        let client_id = sent.client_id;
         let draft = Draft::new(text, std::mem::take(&mut images));
         let mut intent = match mode {
             Mode::Prompt => SessionIntent::Prompt(draft),
@@ -1258,6 +1276,12 @@ fn submission(result: Result<Answer>) -> Result<()> {
     let error = match result {
         Ok(Answer::Wire(wire::Answer::Accepted { .. })) => return Ok(()),
         Ok(other) => unexpected("intent", &other),
+        Err(Error::Refused(reason))
+            if matches!(&reason.0, v14::RequestRefusal::Shared(shared)
+            if matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })) =>
+        {
+            Error::Refused(reason)
+        }
         Err(error @ Error::Refused(_)) => return Err(error),
         Err(error) => error,
     };
@@ -1275,6 +1299,81 @@ mod tests {
     use plakd_wire_types::wire::FramedTranscriptRow;
 
     use super::*;
+
+    #[tokio::test]
+    async fn exact_lookup_lists_only_on_unsupported_hosts() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use serde_json::{Value, json};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = crate::Host::new(
+            "test".into(),
+            serde_json::from_value(json!({
+                "url": format!("http://{}", listener.local_addr().unwrap())
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let session = "bdb27178-12fc-48f7-8591-b497b758825a";
+        let server = async {
+            let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket
+                .send(Message::text(
+                    json!({"frame":"welcome","proto":14,"binary_id":"test",
+                        "extension":null,"host_generation":1,"state_key":"test","caps":[]})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+            let row = json!({"session":session,"node":{"tree_id":"tree","agent_id":"agent"},
+                "workspace":"/work","runner":{"name":"runner","runner_id":"machine"},
+                "runner_status":{"status":"unknown"},"attention":[],"cost_root":{"status":"unknown"},
+                "cost_tree":{"cost":{"status":"unknown"},"complete":false},"activity_seq":1,
+                "archived":true,"superseded_by":null,"differences":[],"created_at":1,"updated_at":2,
+                "residency":"dormant","activity":"idle","live_work":v14::LiveWork::default(),"environment":"host"});
+            for id in 1..=4 {
+                let msg = socket.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_slice(&msg.into_data()).unwrap();
+                if id == 3 {
+                    assert_eq!(request["op"]["op"], "list_sessions");
+                    assert_eq!(request["op"]["include_archived"], true);
+                } else {
+                    assert_eq!(
+                        request["op"],
+                        json!({"op":"session_lookup","session":session})
+                    );
+                }
+                let outcome = if id == 2 {
+                    json!({"refused":{"refusal":"unsupported","detail":"session_lookup"}})
+                } else if id == 4 {
+                    json!({"refused":{"refusal":"unknown_session"}})
+                } else {
+                    json!({"ok":{"answer":"sessions","rows":[row]}})
+                };
+                socket
+                    .send(Message::text(
+                        json!({"frame":"response","id":id,"outcome":outcome}).to_string(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        };
+        let client = async {
+            let mut connection = Connection::open(&host, "test").await.unwrap();
+            for _ in 0..2 {
+                assert_eq!(connection.resolve(session).await.unwrap().session, session);
+            }
+            assert!(matches!(
+                connection.resolve(session).await,
+                Err(Error::Config(_))
+            ));
+        };
+        tokio::join!(server, client);
+    }
 
     #[test]
     fn only_an_intent_receipt_confirms_delivery() {
@@ -1434,7 +1533,7 @@ mod tests {
             text: text.into(),
             images: 0,
             end: view.committed_end(),
-            queued: view.queue_ids(),
+            client_id: ClientDraftId::new(),
             running: running.map(Into::into),
         }
     }
@@ -1547,6 +1646,17 @@ mod tests {
     }
 
     #[test]
+    fn pending_is_not_a_definitive_refusal() {
+        let refusal = wire::RequestRefusal::DraftPending {
+            client_id: ClientDraftId::new(),
+        };
+        let result = submission(Err(Error::Refused(crate::Refusal(
+            refusal.try_into().unwrap(),
+        ))));
+        assert!(matches!(result, Err(Error::OutcomeUnknown(_))));
+    }
+
+    #[test]
     fn detached_admission_needs_a_fresh_matching_queue_item() {
         let mut view = view_of(vec![]);
         let item = |id: &str, rejected, images| QueueItem {
@@ -1560,19 +1670,25 @@ mod tests {
             vec![item("old", false, vec![])],
             QueueDrainState::LiveAutoDrain,
         ));
-        let tracker = Tracker::new(Some(sent(&view, Mode::FollowUp, "same", None)));
+        let mut prompt = sent(&view, Mode::FollowUp, "same", None);
+        let id = prompt.client_id.to_string();
+        let tracker = Tracker::new(Some(prompt.clone()));
         for candidate in [
             item("old", false, vec![]),
-            item("new", true, vec![]),
-            item("new", false, vec!["a".into()]),
+            item(&id, true, vec![]),
+            item("new", false, vec![]),
         ] {
             view.queue = Some((vec![candidate], QueueDrainState::LiveAutoDrain));
             assert_eq!(tracker.admitted(&view, Until::Admitted), None);
         }
         view.queue = Some((
-            vec![item("new", false, vec![])],
-            QueueDrainState::LiveAutoDrain,
+            vec![item(&id, false, vec![])],
+            QueueDrainState::RestoredPaused,
         ));
+        prompt.images = 1;
+        prompt.text = "same".repeat(4096);
+        view.queue.as_mut().unwrap().0[0].text = "same…".into();
+        let tracker = Tracker::new(Some(prompt));
         assert_eq!(
             tracker.admitted(&view, Until::Admitted),
             Some(Outcome::Admitted)
