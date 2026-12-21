@@ -712,7 +712,7 @@ check(denied.stderr.includes("refused the credentials"), "the auth failure says 
 expectExit(cli(["host", "rm", "down"]), 0, "host rm");
 const noOwner = cli(["--host", "wrong", "diagnostics"]);
 expectExit(noOwner, 2, "diagnostics without an admin_file");
-check(noOwner.stderr.includes("--admin-file"), "the missing owner credential says how to add it", noOwner.stderr);
+check(noOwner.stderr.includes("set admin_file"), "the missing owner credential says how to add it", noOwner.stderr);
 
 console.log("PASS cli: every command, a refusal, a timeout and connect failures");
 console.log("TRANSCRIPT plak run --json " + JSON.stringify(bash("echo cli-one")));

@@ -249,7 +249,7 @@ export class Line extends DurableObject {
         const sql = this.ctx.storage.sql;
         sql.exec("CREATE TABLE IF NOT EXISTS fake_queue(body TEXT NOT NULL, seq INTEGER NOT NULL)");
         const row = [...sql.exec("SELECT body, seq FROM fake_queue")][0];
-        if (!row) throw new Error("this fixture line holds no queue");
+        if (!row) return null;
         return { view: JSON.parse(row.body), seq: row.seq };
     }
     holdQueue(view) {
@@ -259,14 +259,16 @@ export class Line extends DurableObject {
         sql.exec("INSERT INTO fake_queue VALUES(?, 100)", JSON.stringify(view));
     }
     queue() {
-        const { view, seq } = this.#queue();
-        return { ...view, mark: { generation: "1", seq } };
+        const held = this.#queue();
+        return held && { ...held.view, mark: { generation: "1", seq: held.seq } };
     }
     editQueue(edit) {
-        const { view, seq } = this.#queue();
+        const held = this.#queue();
+        if (!held) return { kind: "edited", applied: false };
+        const { view, seq } = held;
         if (edit.id === "refused") return { kind: "refused" };
         this.ctx.storage.sql.exec("UPDATE fake_queue SET seq=?", seq + 1);
-        return { kind: "edited", applied: view.items.some(item => item.id === edit.id) };
+        return { kind: "edited", applied: edit.op === "resume" || view.items.some(item => item.id === edit.id) };
     }
 }
 
@@ -885,6 +887,8 @@ export const wire = {
         check(await delta(1, "Café ☕"), "Home applied the first Line text chunk");
         const provisional = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
         check(provisional.live_rows[0].len === 9, "initial provisional row reports UTF-8 length");
+        // The live ordinal identifies this turn and segment, not a fixed slot.
+        native.stream.body.row.ordinal = provisional.live_rows[0].row.ordinal;
         check(await delta(2, "!"), "Home applied the contiguous Line text chunk");
         equal((await client.read(frame => frame.observation?.kind === "transcript_stream")).observation,
             native.stream, "native UTF-8 live append");
@@ -1350,6 +1354,7 @@ export const refresh = {
         check(await text("Café ☕") === "applied", "first chunk applied");
         const seeded = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
         check(seeded.live_rows[0].len === 9, "the seed's UTF-8 length");
+        native.stream.body.row.ordinal = seeded.live_rows[0].row.ordinal;
         check(await text("!") === "applied" && await text("é") === "applied", "contiguous chunks applied");
         const second = await client.read(frame => frame.observation?.kind === "transcript_stream"
             && frame.observation.body.text === "é");
@@ -1411,8 +1416,7 @@ export const refresh = {
         check(moved.observation.body.revision > asked.observation.body.revision && moved.seq > asked.seq,
             "a commit re-sends the moved topology");
 
-        // Queue views: kept by mark, sent once per change, dropped when too
-        // large or with their line.
+        // Queue previews keep their mark and item IDs even when text is cut.
         const queueView = (id, text) => ({ items: [{ id, revision: 1, text }], paused: false });
         const projectQueue = (seq, queue) => home.projectQueue({ tree: stream.dst, line: lineKey,
             mark: { generation: "1", seq }, queue }).then(reply => reply.kind);
@@ -1426,9 +1430,14 @@ export const refresh = {
         check(nextQueue.observation.body.items[0].id === "q2" && nextQueue.seq > firstQueue.seq
             && !client.frames.some(frame => frame.observation?.kind === "queue_snapshot"),
         "an unchanged view is not sent again");
-        check(await projectQueue(9, queueView("big", "x".repeat(1024 * 1024 + 1))) === "unchanged",
-            "a view too large for a frame is not kept");
-        check(await projectQueue(5, queueView("q3", "after")) === "applied", "the oversized view displaced the held one");
+        check(await projectQueue(9, queueView("big", "x".repeat(1024 * 1024 + 1))) === "applied",
+            "a view too large for a frame becomes a preview");
+        const preview = await client.read(frame => frame.observation?.kind === "queue_snapshot");
+        const [item] = preview.observation.body.items;
+        check(item.id === "big" && item.text.endsWith("…") && item.text.length < 1024 * 1024,
+            "the bounded preview keeps the submission ID");
+        check(await projectQueue(5, queueView("q3", "stale")) === "unchanged", "the preview fences stale views");
+        check(await projectQueue(10, queueView("q3", "after")) === "applied", "a later view replaces the preview");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q3");
         await home.closeLiveStream(stream.dst, lineKey);
         check(await projectQueue(1, queueView("q4", "reopened")) === "applied", "a closed line's view is forgotten");
