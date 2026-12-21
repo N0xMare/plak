@@ -24,16 +24,6 @@ pub fn agent_builder_with_line_origin(
     builder.with_line_origin(origin)
 }
 
-/// Data-only construction facts for host qualification; no admission authority.
-///
-/// # Errors
-/// Returns serialization or tool-identity failures.
-pub fn agent_builder_binding_facts(
-    builder: &AgentBuilder,
-) -> Result<serde_json::Value, AgentError> {
-    builder.binding_inspection_facts()
-}
-
 use crate::internal::{Agent, AgentBuilder, AgentError, SessionStoreCapacity, SessionStoreError};
 pub use crate::internal::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,

@@ -38,12 +38,6 @@ use plakous_model::{
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 
-/// Schema version of the SQLite runtime store this build reads and writes.
-/// A product keys its state directory by it and by
-/// [`OLDEST_RUNTIME_FORMAT_EPOCH`].
-#[cfg(not(target_arch = "wasm32"))]
-pub const RUNTIME_STORE_SCHEMA_VERSION: i64 =
-    plakous_agent::internal::rows::ROW_SCHEMA_REVISION as i64;
 /// Encoding epoch of newly published runtime rows.
 pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::ROW_FORMAT_EPOCH;
 /// Oldest runtime encoding epoch this build reads in place; an older store is
@@ -150,16 +144,6 @@ impl SessionRuntimeBinding {
         self
     }
 
-    /// Non-secret data-only construction facts for host qualification.
-    /// This hidden host-layer seam carries no embedder stability claim.
-    ///
-    /// # Errors
-    /// Returns tool identity or compiler inspection failures.
-    #[doc(hidden)]
-    pub fn inspection_facts(&self) -> Result<serde_json::Value, AgentSessionsError> {
-        plakous_agent::internal::facade_support::agent_builder_binding_facts(&self.builder)
-            .map_err(|error| runtime_error(&error))
-    }
     /// Shares the host's request slots across opens and runtime refreshes.
     #[doc(hidden)]
     #[must_use]
@@ -177,20 +161,6 @@ impl SessionRuntimeBinding {
         services: plakous_tools::internal::runner::RunnerServices,
     ) -> Self {
         self.builder = plakous_agent::internal::select_runner_services(self.builder, services);
-        self
-    }
-    /// Installs a wasm32 host's runner backend: this node's tools run on
-    /// that runner over the builder's workspace, whose root and cwd the
-    /// runner already validated as canonical. Each effect is awaited on the
-    /// agent's scoped runtime; no job events are followed off-turn.
-    #[cfg(target_arch = "wasm32")]
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_runner_backend(
-        mut self,
-        backend: Arc<plakous_tools::internal::runner::RunnerBackend>,
-    ) -> Self {
-        self.builder = plakous_agent::internal::select_runner_backend(self.builder, backend);
         self
     }
     /// The configured route's total window (when reported) and its
@@ -211,16 +181,6 @@ impl SessionRuntimeBinding {
     #[must_use]
     pub fn with_job_host(mut self, host: Arc<dyn plakous_tools::JobHost>) -> Self {
         self.builder = self.builder.job_host(host);
-        self
-    }
-
-    /// Sets the live compaction scheduling override for this exact binding.
-    #[must_use]
-    pub fn with_compaction_trigger_percent(
-        mut self,
-        policy: crate::agent::CompactionTriggerPolicy,
-    ) -> Self {
-        self.builder = self.builder.compaction_trigger_percent(Some(policy));
         self
     }
 

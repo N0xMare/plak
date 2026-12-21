@@ -2,9 +2,8 @@ use plakous_model::LineId;
 
 use super::reads::{portable_history, require_exportable};
 use super::{
-    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, ArchiveSession,
-    ArchiveSessionReport, CreateSessionOutcome, CreateSessionRequest, PortableSessionHistory,
-    SessionLocator, store_error,
+    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CreateSessionOutcome,
+    CreateSessionRequest, PortableSessionHistory, SessionLocator,
 };
 
 pub(super) fn seed_conflict() -> AgentSessionsError {
@@ -56,31 +55,5 @@ impl AgentSessions {
         }
         self.create_inner(request.with_line_provenance(format!("hosted:{source_line}:{source}")))
             .await
-    }
-
-    /// Archives or recovers the archive receipt for the exact revision
-    /// recorded by the host before sending the archive request. The session
-    /// revision is the only binding checked here; this does not compare the
-    /// branch's current checkpoint with a host-recorded head locator.
-    ///
-    /// # Errors
-    /// Refuses an unexpected revision, an attached session, unsettled jobs,
-    /// or store failure.
-    #[doc(hidden)]
-    pub async fn archive_wasm_line(
-        &self,
-        session: plakous_model::SessionId,
-        expected_revision: u64,
-    ) -> Result<ArchiveSessionReport, AgentSessionsError> {
-        let _reservation = self.drivers.reserve_session(session)?;
-        let receipt = self
-            .store
-            .archive(ArchiveSession::new(
-                session,
-                plakous_agent::internal::SessionRevision::from_store(expected_revision),
-            ))
-            .await
-            .map_err(store_error)?;
-        Ok(ArchiveSessionReport::from_receipt(receipt))
     }
 }
