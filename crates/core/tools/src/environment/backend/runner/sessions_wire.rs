@@ -188,6 +188,8 @@ pub(super) struct WriteWire {
 #[serde(deny_unknown_fields)]
 pub(super) struct PollWire {
     pub(super) session: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) tail: bool,
     pub(super) cursor: u64,
     pub(super) max_bytes: usize,
     pub(super) max_records: usize,

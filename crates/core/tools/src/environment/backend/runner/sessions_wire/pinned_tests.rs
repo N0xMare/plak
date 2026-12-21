@@ -190,6 +190,7 @@ fn encoded() -> String {
     lines.push(
         to_value(&PollWire {
             session: encode_session(session()),
+            tail: false,
             cursor: 10,
             max_bytes: 65_536,
             max_records: 64,

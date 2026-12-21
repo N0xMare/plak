@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+use tokio::io::AsyncBufReadExt as _;
 
 use crate::environment::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerVerbFamily,
@@ -35,6 +36,10 @@ struct Loopback {
 }
 
 impl RunnerLink for Loopback {
+    fn open(&self, _: RunnerCall) -> crate::environment::runner::RunnerOpenFuture {
+        Box::pin(std::future::pending())
+    }
+
     fn call(&self, call: RunnerCall) -> RunnerCallFuture {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if std::thread::current().id() != self.host {
@@ -184,6 +189,28 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
         .await?;
     let (output, status) = output_once_ended(&sessions, id, &control).await?;
     assert_eq!(output, "ready got:hi");
+    // A contended session must yield the executor before its lock is released.
+    let local = runner.sessions.session(id)?;
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (release, done) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let Ok(_operation) = local.enter() else {
+            return false;
+        };
+        let _ = locked.send(());
+        done.recv_timeout(Duration::from_secs(2)).is_ok()
+    });
+    ready.await?;
+    tokio::select! {
+        biased;
+        _ = sessions.poll_from_async(id, JoinedProcessOutputCursor::new(0), 1, 1, &control) => return Err("poll blocked executor".into()),
+        () = std::future::ready(()) => release.send(())?,
+    }
+    assert!(holder.join().map_err(|_| "lock holder panicked")?);
+    let tail = sessions.poll_tail_async(id, 2, 1, &control).await?;
+    assert_eq!(tail.records()[0].bytes().as_ref(), b"hi");
+    assert_eq!(tail.skipped_bytes(), 10);
+    assert!(!tail.more_output());
     assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
     assert_eq!(
         sessions.join_async(id, &control).await?,
@@ -204,6 +231,23 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     let generation = sessions.job_terminal_generation();
     sessions.promote_async(job).await?;
     assert!(sessions.is_promoted(job));
+    let encoded = plakous_model::hex_lower(&job.runtime_bytes());
+    for (verb, session) in [("process.stop", None), ("jobs.stop", Some(encoded))] {
+        let payload = serde_json::json!({"session": session, "reason":"model", "grace_ms": 100});
+        assert!(matches!(
+            serve_sessions(
+                &runner_side,
+                &runner.sessions,
+                "instance",
+                verb,
+                payload,
+                control.clone()
+            )
+            .await,
+            Err(ServeFailure::Backend { .. })
+        ));
+    }
+    assert!(runner.sessions.joined_terminal_status(job).is_none());
     let number = JoinedProcessSessions::job_number(job);
     assert!(
         sessions
@@ -222,6 +266,27 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     );
     assert!(runner.calls.load(Ordering::SeqCst) > 0);
     assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
+    // Synchronous callers sharing the service must consume disjoint bytes.
+    let start = std::sync::Barrier::new(2);
+    let read = || {
+        start.wait();
+        sessions.poll(id, 3, 4).map(|poll| {
+            poll.records()
+                .iter()
+                .flat_map(|record| record.bytes().iter().copied())
+                .collect::<Vec<_>>()
+        })
+    };
+    let (one, two) = std::thread::scope(|scope| {
+        let other = scope.spawn(read);
+        (read(), other.join())
+    });
+    let mut bytes = [one?, two.map_err(|_| "poll panicked")??];
+    bytes.sort();
+    assert_eq!(bytes, [b"dy ".to_vec(), b"rea".to_vec()]);
+    let tail = sessions.poll_tail(id, 2, 1, None)?;
+    assert_eq!(tail.records()[0].bytes().as_ref(), b"hi");
+    assert_eq!(tail.skipped_bytes(), 10);
     Ok(())
 }
 
@@ -291,7 +356,32 @@ async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() ->
     earlier.promote_async(job).await?;
     let rows = earlier.jobs();
     assert_eq!(rows.len(), 1);
+    let handle = Arc::downgrade(earlier.runner_sessions().ok_or("runner")?);
     drop(earlier);
+    tokio::task::yield_now().await;
+    assert!(handle.upgrade().is_none());
+
+    // Elapsed time alone must not produce another frame, and an idle
+    // producer must release its service as soon as the reader goes.
+    let owners = Arc::strong_count(&runner.sessions.inner);
+    let mut frames = tokio::io::BufReader::new(crate::environment::runner::serve_jobs_watch(
+        &runner.sessions,
+        "instance",
+    ))
+    .lines();
+    assert!(frames.next_line().await?.is_some());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), frames.next_line())
+            .await
+            .is_err()
+    );
+    drop(frames);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while Arc::strong_count(&runner.sessions.inner) > owners {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
 
     // Restored against an unread mirror, the row is a local snapshot under
     // the runner's identity: neither its polls nor its stops reach the runner.

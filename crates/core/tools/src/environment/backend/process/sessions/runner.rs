@@ -46,10 +46,17 @@ impl JoinedProcessSessions {
         let sessions = Arc::new(sessions);
         let _ = service.inner.runner.set(Arc::clone(&sessions));
         #[cfg(not(target_arch = "wasm32"))]
-        sessions.spawn(watch_jobs(
-            Arc::downgrade(&sessions),
-            Arc::downgrade(&service.inner),
-        ));
+        {
+            let mut lifetime = service.job_terminal_changes();
+            let watch = watch_jobs(Arc::downgrade(&sessions), Arc::downgrade(&service.inner));
+            sessions.spawn(async move {
+                // The service owns the last terminal sender, even on an idle link.
+                tokio::select! {
+                    () = watch => {},
+                    _ = lifetime.wait_for(|_| false) => {},
+                }
+            });
+        }
         Ok(service)
     }
 
@@ -192,7 +199,11 @@ impl JoinedProcessSessions {
         id: JoinedProcessSessionId,
     ) -> Result<(), ExecutionBackendError> {
         runner.promote(id).await?;
-        let jobs = runner.jobs().await?;
+        let jobs = runner.jobs().await.map_err(|_| {
+            super::recovery_required_error(
+                "runner promoted the session but its job snapshot is unavailable",
+            )
+        })?;
         self.on_runner_jobs(runner, &jobs);
         Ok(())
     }
@@ -235,9 +246,8 @@ impl JoinedProcessSessions {
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
         match self.runner_for(id) {
             Some(runner) => {
-                let start = JoinedProcessOutputCursor::new(0);
                 runner
-                    .observe(id, start, max_bytes, max_records, Some(observer))
+                    .tail(id, max_bytes, max_records, Some(observer))
                     .await
             }
             None => self.poll_tail(id, max_bytes, max_records, Some(observer)),

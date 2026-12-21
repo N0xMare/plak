@@ -227,14 +227,20 @@ impl JoinedProcessSessions {
         by: crate::JobStopReason,
         grace: Duration,
     ) -> Result<(), ExecutionBackendError> {
-        let workers = ids
-            .into_iter()
-            .map(|id| {
-                let sessions = self.clone();
-                std::thread::spawn(move || sessions.stop_with_grace(id, by, grace))
-            })
-            .collect::<Vec<_>>();
+        let mut workers = Vec::new();
         let mut failure = None;
+        for id in ids {
+            let sessions = self.clone();
+            match std::thread::Builder::new().spawn(move || sessions.stop_with_grace(id, by, grace))
+            {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    if let Err(error) = self.stop_with_grace(id, by, grace) {
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+        }
         for worker in workers {
             match worker.join() {
                 Ok(Ok(_)) => {}

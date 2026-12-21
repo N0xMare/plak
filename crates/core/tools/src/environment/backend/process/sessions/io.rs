@@ -379,13 +379,7 @@ impl JoinedProcessSessions {
         observer: Option<&OperationContext>,
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
         if let Some(arm) = self.runner_for(id) {
-            return arm.wait(arm.observe(
-                id,
-                JoinedProcessOutputCursor::new(0),
-                max_bytes,
-                max_records,
-                observer,
-            ));
+            return arm.wait(arm.tail(id, max_bytes, max_records, observer));
         }
         if max_bytes == 0
             || u64::try_from(max_bytes).unwrap_or(u64::MAX)

@@ -76,6 +76,143 @@ fn model(cancellation: &CancellationToken) -> OperationContext {
         })
 }
 
+#[tokio::test]
+async fn malformed_effect_answers_cannot_certify_no_effect() {
+    let env = ExecutionEnvironment::host(scope(), std::env::temp_dir(), ".", config()).unwrap();
+    let link = Scripted::answering([]);
+    let descriptor = runner_descriptor(&env, RunnerId::new("malformed").unwrap()).unwrap();
+    let backend = RunnerBackend::new(descriptor, link.clone()).unwrap();
+    let workspace = ExecutionWorkspace::from_environment(&env);
+    for verb in [
+        RunnerVerb::ExecuteLiteralProcess,
+        RunnerVerb::MutateWorkspace,
+    ] {
+        let call =
+            |request| backend.call::<u32>(verb, &workspace, request, &control(), wire::from_value);
+        assert!(
+            call(Err(wire::malformed()))
+                .await
+                .unwrap_err()
+                .proven_no_effect()
+        );
+        let error = call(Ok(json!({}))).await.unwrap_err();
+        assert_eq!(error.kind(), ExecutionBackendErrorKind::RecoveryRequired);
+        assert!(!error.proven_no_effect());
+    }
+    let sessions = RunnerSessions::new(&backend, &env, owner());
+    let request = crate::JoinedProcessStartRequest::new(
+        crate::JoinedProcessCommand::literal("/bin/true", Vec::<String>::new()).unwrap(),
+        ".",
+        Vec::new(),
+        false,
+        crate::JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap();
+    let error = sessions.start(request, control()).await.unwrap_err();
+    assert_eq!(error.kind(), ExecutionBackendErrorKind::RecoveryRequired);
+    assert!(!error.proven_no_effect());
+    assert_eq!(link.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn a_session_watch_respects_small_limits_and_restarts_after_refusal() {
+    let limits = ExecutionEnvironmentLimits::new(
+        4096,
+        4096,
+        4096,
+        4096,
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let env = ExecutionEnvironment::host(
+        scope(),
+        std::env::temp_dir(),
+        ".",
+        ExecutionEnvironmentConfig::new(limits),
+    )
+    .unwrap();
+    let link = Scripted::answering([
+        Err(RunnerFailure::Unsupported),
+        Err(RunnerFailure::Unsupported),
+    ]);
+    let sessions = Arc::new(
+        RunnerSessions::from_link(link.clone(), &env, owner())
+            .on_runtime(&tokio::runtime::Handle::current()),
+    );
+    let id = crate::JoinedProcessSessionId::from_runtime_bytes(1_u128.to_be_bytes());
+    drop(sessions.session_changes(id));
+    tokio::task::yield_now().await;
+    assert_eq!(link.sent(), []);
+    for count in 1..=2 {
+        let mut changes = sessions.session_changes(id);
+        tokio::time::timeout(Duration::from_secs(2), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.sent().len(), count);
+        assert_eq!(link.sent()[count - 1].1["max_bytes"], 4096);
+    }
+}
+
+#[tokio::test]
+async fn refresh_retries_consumption_without_redelivery_or_terminal_regression() {
+    let env = ExecutionEnvironment::host(scope(), std::env::temp_dir(), ".", config()).unwrap();
+    let id = crate::JoinedProcessSessionId::from_runtime_bytes(1_u128.to_be_bytes());
+    let frame = |status| {
+        sessions_wire::encode_snapshot(
+            "one",
+            &[crate::JobView {
+                number: 1,
+                command: "true".into(),
+                started_at: Timestamp::new(1_800_000_000, 5).unwrap(),
+                owner: "line".into(),
+                elapsed: Duration::ZERO,
+                status,
+                output: String::new(),
+                session_id: id.runtime_bytes(),
+                owner_generation: 1,
+            }],
+        )
+        .unwrap()
+    };
+    let exit = crate::JobStatus::Exited(Some(7));
+    let link = Scripted::answering([
+        Ok(frame(exit)),
+        Ok(frame(crate::JobStatus::Running)),
+        Err(RunnerFailure::Unsupported),
+        Ok(json!({})),
+        Ok(frame(exit)),
+    ]);
+    let sessions = Arc::new(
+        RunnerSessions::from_link(link.clone(), &env, owner())
+            .on_runtime(&tokio::runtime::Handle::current()),
+    );
+    sessions.settle();
+    sessions.projection_state(id);
+    sessions.refresh().await.unwrap();
+    let jobs = sessions.jobs().await.unwrap();
+    assert_eq!(jobs[0].status, exit);
+    assert_eq!(sessions.take_job_news(&jobs).len(), 1);
+    sessions.consume(&[1], 2);
+    tokio::task::yield_now().await;
+    assert!(!sessions.knows(id));
+    assert_eq!(sessions.take_job_news(&jobs), []);
+    sessions.refresh().await.unwrap();
+    assert_eq!(sessions.cached_jobs(), []);
+    assert_eq!(
+        sessions.reported_session_for_number(1),
+        Some((id, crate::JoinedProcessStatus::Exited(Some(7))))
+    );
+    assert_eq!(
+        link.sent()
+            .iter()
+            .filter(|call| call.0 == RunnerVerb::JobsAck)
+            .count(),
+        2
+    );
+}
+
 fn model_call(verb: RunnerVerb) -> RunnerCall {
     RunnerCall::new(verb, json!({"step": 1}), &model(&CancellationToken::new()))
 }

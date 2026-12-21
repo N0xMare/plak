@@ -27,7 +27,7 @@ use super::sessions_wire::{
 use super::wire::{self, from_value, hex, to_value, unhex};
 use super::{
     RunnerBackend, RunnerCall, RunnerClass, RunnerLink, RunnerVerb, RunnerVerbFamily, ServeFailure,
-    ServeFuture, backend_failure, failure_error,
+    ServeFuture, backend_failure, effect_failed, failure_error,
 };
 use crate::internal::{ProcessQuietPollState, ProcessSessionProjectionState};
 use crate::{ExecutionEnvironment, JobStatus, JobStopReason, JobView, ToolPreempt};
@@ -68,6 +68,7 @@ pub struct RunnerSessions {
     /// The line's job events are streaming, so a job's end reaches the
     /// service's terminal notices without a read. Never on a wasm32 host.
     events: AtomicBool,
+    change_bytes: usize,
 }
 
 /// What the host knows of one session beyond the runner's job list,
@@ -81,6 +82,7 @@ struct HostSession {
     projection: ProcessSessionProjectionState,
     changes: tokio::sync::watch::Sender<u64>,
     watching: bool,
+    polled: Arc<Mutex<u64>>,
 }
 
 impl HostSession {
@@ -96,6 +98,7 @@ impl HostSession {
             ),
             changes: tokio::sync::watch::channel(0).0,
             watching: false,
+            polled: Arc::default(),
         }
     }
 }
@@ -110,11 +113,11 @@ struct HostState {
     /// Job numbers the agent consumed: still listed by the runner, never
     /// reported again here.
     consumed: BTreeSet<u32>,
+    pending: BTreeSet<u32>,
     reported: VecDeque<(JoinedProcessSessionId, JoinedProcessStatus)>,
     /// Session identities of jobs already reported running to the observer.
     observed: BTreeSet<[u8; 16]>,
-    /// A destructive poll's cursor per session.
-    polled: BTreeMap<JoinedProcessSessionId, u64>,
+    finished: VecDeque<JoinedProcessSessionId>,
     /// Whether the service's owner has restored its durable jobs, after
     /// which the line's job events report to the observer and the terminal
     /// notices. Before it they only keep the mirror current, so a job an
@@ -144,40 +147,59 @@ struct Mirror {
 }
 
 impl Mirror {
-    fn snapshot(&mut self, instance: &str, jobs: Vec<JobView>) {
-        let current = self.observe(instance);
+    fn snapshot(&mut self, instance: &str, jobs: Vec<JobView>, prior: &BTreeSet<[u8; 16]>) {
+        self.observe(instance);
+        let Some(((latest, current), earlier)) = self.instances.split_last_mut() else {
+            return;
+        };
+        if latest != instance {
+            return;
+        }
         for old in current.values_mut() {
             if old.status == JobStatus::Running
+                && prior.contains(&old.session_id)
                 && !jobs.iter().any(|job| job.session_id == old.session_id)
             {
                 old.status = JobStatus::OutcomeUnknown;
             }
         }
         for job in jobs {
+            let known = current.get(&job.number).or_else(|| {
+                earlier.iter().rev().find_map(|(_, rows)| {
+                    rows.get(&job.number)
+                        .filter(|old| old.session_id == job.session_id)
+                })
+            });
+            if known.is_some_and(|old| {
+                old.session_id == job.session_id
+                    && old.status != JobStatus::Running
+                    && (job.status == JobStatus::Running || old.status != JobStatus::OutcomeUnknown)
+            }) {
+                continue;
+            }
             current.insert(job.number, job);
         }
     }
 
-    /// The jobs of the instance a result came from. Jobs an earlier
+    /// Remember an instance only once, even for a late reply. Jobs an earlier
     /// instance held that had not ended are of unknown outcome: the restart
     /// lost them.
-    fn observe(&mut self, instance: &str) -> &mut BTreeMap<u32, JobView> {
-        let known = self
+    fn observe(&mut self, instance: &str) {
+        if self
             .instances
-            .last()
-            .is_some_and(|(current, _)| current == instance);
-        if !known {
-            for (_, jobs) in &mut self.instances {
-                for job in jobs.values_mut() {
-                    if job.status == JobStatus::Running {
-                        job.status = JobStatus::OutcomeUnknown;
-                    }
+            .iter()
+            .any(|(current, _)| current == instance)
+        {
+            return;
+        }
+        for (_, jobs) in &mut self.instances {
+            for job in jobs.values_mut() {
+                if job.status == JobStatus::Running {
+                    job.status = JobStatus::OutcomeUnknown;
                 }
             }
-            self.instances.push((instance.to_owned(), BTreeMap::new()));
         }
-        let index = self.instances.len() - 1;
-        &mut self.instances[index].1
+        self.instances.push((instance.to_owned(), BTreeMap::new()));
     }
 
     fn jobs(&self) -> Vec<JobView> {
@@ -253,6 +275,10 @@ impl RunnerSessions {
                 ..HostState::default()
             })),
             events: AtomicBool::new(false),
+            change_bytes: CHANGE_BYTES.min(
+                usize::try_from(environment.config().limits().max_combined_output_bytes())
+                    .unwrap_or(usize::MAX),
+            ),
         }
     }
 
@@ -281,7 +307,9 @@ impl RunnerSessions {
         let payload = wire::envelope(&self.workspace, json!({}))?;
         let call = RunnerCall::new(RunnerVerb::JobsWatch, payload, &self.controlled())
             .with_class(RunnerClass::Unkeyed);
+        let mut prior = self.running_allocations();
         let (_, streams) = self.link.open(call).await.map_err(failure_error)?;
+        self.retry_acks().await;
         let mut lines = tokio::io::BufReader::new(streams.output).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(snapshot) = serde_json::from_str::<Value>(&line) else {
@@ -290,12 +318,9 @@ impl RunnerSessions {
             let Ok((instance, jobs)) = decode_snapshot(snapshot) else {
                 continue;
             };
-            let jobs = {
-                let mut mirror = lock(&self.mirror);
-                mirror.snapshot(&instance, jobs);
-                mirror.jobs()
-            };
-            on_jobs(jobs);
+            on_jobs(self.merge_snapshot(&instance, jobs, &prior));
+            // Only the initial frame is known to postdate the jobs at open.
+            prior.clear();
         }
         Ok(())
     }
@@ -343,8 +368,9 @@ impl RunnerSessions {
         let started: StartedWire = from_value(
             self.send(RunnerVerb::ProcessStart, payload, &control, None)
                 .await?,
-        )?;
-        let id = decode_session(&started.session)?;
+        )
+        .map_err(effect_failed)?;
+        let id = decode_session(&started.session).map_err(effect_failed)?;
         {
             let mut mirror = lock(&self.mirror);
             mirror.observe(&started.instance);
@@ -405,16 +431,56 @@ impl RunnerSessions {
         wait: Duration,
         control: OperationContext,
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
-        let payload = to_value(&PollWire {
-            session: encode_session(id),
-            cursor: cursor.get(),
-            max_bytes,
-            max_records,
-            wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
-        })?;
+        self.read_poll(
+            id,
+            PollWire {
+                session: encode_session(id),
+                tail: false,
+                cursor: cursor.get(),
+                max_bytes,
+                max_records,
+                wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            },
+            control,
+        )
+        .await
+    }
+
+    pub(in crate::environment) async fn tail(
+        &self,
+        id: JoinedProcessSessionId,
+        max_bytes: usize,
+        max_records: usize,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        let result = self
+            .read_poll(
+                id,
+                PollWire {
+                    session: encode_session(id),
+                    tail: true,
+                    cursor: 0,
+                    max_bytes,
+                    max_records,
+                    wait_ms: 0,
+                },
+                Self::observing(observer),
+            )
+            .await?;
+        self.update(id, result.status());
+        Ok(result)
+    }
+
+    async fn read_poll(
+        &self,
+        id: JoinedProcessSessionId,
+        poll: PollWire,
+        control: OperationContext,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        let payload = to_value(&poll)?;
         let class = RunnerClass::Observation {
             job: JoinedProcessSessions::job_number(id),
-            cursor: cursor.get(),
+            cursor: poll.cursor,
         };
         decode_polled(
             self.send(RunnerVerb::ProcessPoll, payload, &control, Some(class))
@@ -442,7 +508,7 @@ impl RunnerSessions {
                 Some(RunnerClass::Control),
             )
             .await?;
-        let status = decode_status(&status)?;
+        let status = decode_status(&status).map_err(effect_failed)?;
         self.update(id, status);
         Ok(status)
     }
@@ -491,6 +557,17 @@ impl RunnerSessions {
         Ok(())
     }
 
+    fn running_allocations(&self) -> BTreeSet<[u8; 16]> {
+        lock(&self.mirror)
+            .instances
+            .last()
+            .into_iter()
+            .flat_map(|(_, jobs)| jobs.values())
+            .filter(|job| job.status == JobStatus::Running)
+            .map(|job| job.session_id)
+            .collect()
+    }
+
     /// The line's jobs: every job this handle saw on an earlier runner
     /// instance, as of unknown outcome unless it had ended, then the current
     /// instance's view. Numbers repeat across instances.
@@ -499,6 +576,8 @@ impl RunnerSessions {
     ///
     /// The link's failure.
     pub async fn jobs(&self) -> Result<Vec<JobView>, ExecutionBackendError> {
+        self.retry_acks().await;
+        let prior = self.running_allocations();
         let snapshot = self
             .send(
                 RunnerVerb::JobsSnapshot,
@@ -508,20 +587,35 @@ impl RunnerSessions {
             )
             .await?;
         let (instance, jobs) = decode_snapshot(snapshot)?;
+        Ok(self.merge_snapshot(&instance, jobs, &prior))
+    }
+
+    fn merge_snapshot(
+        &self,
+        instance: &str,
+        mut jobs: Vec<JobView>,
+        prior: &BTreeSet<[u8; 16]>,
+    ) -> Vec<JobView> {
+        // A watch frame can be queued before consumption and arrive after ACK.
+        let host = lock(&self.host);
+        jobs.retain(|job| !host.consumed.contains(&job.number));
         let mut mirror = lock(&self.mirror);
-        let ended = |jobs: &[JobView]| {
-            jobs.iter()
+        drop(host);
+        let ended = |mirror: &Mirror| {
+            mirror
+                .instances
+                .iter()
+                .flat_map(|(_, rows)| rows.values())
                 .filter(|job| job.status != JobStatus::Running)
                 .count()
         };
-        let before = ended(&mirror.jobs());
-        mirror.snapshot(&instance, jobs);
-        let jobs = mirror.jobs();
-        if ended(&jobs) != before {
+        let before = ended(&mirror);
+        mirror.snapshot(instance, jobs, prior);
+        if ended(&mirror) != before {
             self.terminal_changes
                 .send_modify(|revision| *revision = revision.wrapping_add(1));
         }
-        Ok(jobs)
+        mirror.jobs()
     }
 
     /// The line's jobs as the last read found them, without asking the
@@ -658,14 +752,28 @@ impl RunnerSessions {
     }
 
     fn update(&self, id: JoinedProcessSessionId, status: JoinedProcessStatus) {
-        self.host_session(id, |session| {
-            if session.status != status {
-                session.status = status;
-                session
-                    .changes
-                    .send_modify(|revision| *revision = revision.wrapping_add(1));
+        let mut host = lock(&self.host);
+        if host
+            .consumed
+            .contains(&JoinedProcessSessions::job_number(id))
+        {
+            return;
+        }
+        let session = host.sessions.entry(id).or_insert_with(HostSession::new);
+        if !session.status.is_terminal() && session.status != status {
+            session.status = status;
+            session
+                .changes
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+            if status.is_terminal() && !session.promoted {
+                host.finished.push_back(id);
+                if host.finished.len() > super::super::MAX_JOINED_PROCESS_SESSIONS
+                    && let Some(old) = host.finished.pop_front()
+                {
+                    host.sessions.remove(&old);
+                }
             }
-        });
+        }
     }
 
     /// Whether the line's job events are streaming.
@@ -707,7 +815,7 @@ impl RunnerSessions {
             let first = host.observed.insert(job.session_id);
             if let Some(session) = host.sessions.get_mut(&id) {
                 let status = process_status(job.status);
-                if session.status != status {
+                if !session.status.is_terminal() && session.status != status {
                     session.status = status;
                     session
                         .changes
@@ -769,6 +877,7 @@ impl RunnerSessions {
                 if !host.consumed.insert(number) {
                     continue;
                 }
+                host.pending.insert(number);
                 // The ACK can remove a re-adopted job from the mirror, which
                 // may be this service's only copy of its exact terminal.
                 let known = self.known_session(&host, number);
@@ -790,8 +899,10 @@ impl RunnerSessions {
                         let status = host.sessions.get(&id)?.status;
                         status.is_terminal().then_some((id, status))
                     });
-                if let Some(terminal) = terminal {
-                    host.reported.push_back(terminal);
+                if let Some((id, status)) = terminal {
+                    host.sessions.remove(&id);
+                    host.observed.remove(&id.runtime_bytes());
+                    host.reported.push_back((id, status));
                 }
             }
             while host.reported.len() > reported_limit {
@@ -799,14 +910,20 @@ impl RunnerSessions {
             }
         }
         let this = Arc::clone(self);
-        let numbers = numbers.to_vec();
-        self.spawn(async move {
-            for chunk in numbers.chunks(128) {
-                if this.acknowledge_jobs(chunk.to_vec()).await.is_ok() {
-                    test_support::acknowledged(chunk);
+        self.spawn(async move { this.retry_acks().await });
+    }
+
+    async fn retry_acks(&self) {
+        let numbers: Vec<_> = lock(&self.host).pending.iter().copied().collect();
+        for chunk in numbers.chunks(128) {
+            if self.acknowledge_jobs(chunk.to_vec()).await.is_ok() {
+                let mut host = lock(&self.host);
+                for number in chunk {
+                    host.pending.remove(number);
                 }
+                test_support::acknowledged(chunk);
             }
-        });
+        }
     }
 
     pub(in crate::environment) fn has_unreported_terminal_job(&self) -> bool {
@@ -890,17 +1007,16 @@ impl RunnerSessions {
         max_bytes: usize,
         max_records: usize,
     ) -> Result<JoinedProcessPollResult, ExecutionBackendError> {
-        let cursor = lock(&self.host).polled.get(&id).copied().unwrap_or(0);
+        let polled = self.host_session(id, |session| Arc::clone(&session.polled));
+        let mut cursor = lock(&polled);
         let result = self.wait(self.observe(
             id,
-            JoinedProcessOutputCursor::new(cursor),
+            JoinedProcessOutputCursor::new(*cursor),
             max_bytes,
             max_records,
             None,
         ))?;
-        lock(&self.host)
-            .polled
-            .insert(id, result.next_cursor().get());
+        *cursor = result.next_cursor().get();
         Ok(JoinedProcessPollResult {
             records: result.records.clone(),
             status: result.status(),
@@ -938,11 +1054,17 @@ impl RunnerSessions {
         &self,
         id: JoinedProcessSessionId,
     ) -> Option<JoinedProcessStatus> {
-        lock(&self.host)
-            .sessions
+        let host = lock(&self.host);
+        host.sessions
             .get(&id)
             .map(|session| session.status)
             .filter(|status| status.is_terminal())
+            .or_else(|| {
+                host.reported
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map(|(_, status)| *status)
+            })
             .or_else(|| {
                 self.cached_job_status(id)
                     .map(process_status)
@@ -1038,37 +1160,62 @@ async fn watch_session(sessions: std::sync::Weak<RunnerSessions>, id: JoinedProc
         let Some(strong) = sessions.upgrade() else {
             return;
         };
-        let polled = strong
-            .poll_from(
+        let changes = {
+            let mut host = lock(&strong.host);
+            let Some(session) = host.sessions.get_mut(&id) else {
+                return;
+            };
+            if session.changes.receiver_count() == 0 || session.status.is_terminal() {
+                session.watching = false;
+                return;
+            }
+            session.changes.clone()
+        };
+        let polled = tokio::select! {
+            () = changes.closed() => continue,
+            result = strong.poll_from(
                 id,
                 JoinedProcessOutputCursor::new(cursor),
-                CHANGE_BYTES,
+                strong.change_bytes,
                 64,
                 CHANGE_WAIT,
                 RunnerSessions::fresh(),
-            )
-            .await;
-        let Ok(polled) = polled else {
-            drop(strong);
-            pause().await;
-            continue;
+            ) => result,
+        };
+        let polled = match polled {
+            Ok(polled) => polled,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ExecutionBackendErrorKind::Io
+                        | ExecutionBackendErrorKind::ResourceLimit
+                        | ExecutionBackendErrorKind::RecoveryRequired
+                        | ExecutionBackendErrorKind::TimedOut
+                ) =>
+            {
+                drop(strong);
+                tokio::select! {
+                    () = changes.closed() => {},
+                    () = pause() => {},
+                }
+                continue;
+            }
+            Err(_) => {
+                if let Some(session) = lock(&strong.host).sessions.get_mut(&id) {
+                    session.watching = false;
+                    session
+                        .changes
+                        .send_modify(|revision| *revision = revision.wrapping_add(1));
+                }
+                return;
+            }
         };
         let advanced = polled.next_cursor().get() != cursor;
         cursor = polled.next_cursor().get();
-        let terminal = polled.status().is_terminal();
-        let mut host = lock(&strong.host);
-        let Some(session) = host.sessions.get_mut(&id) else {
-            return;
-        };
-        if advanced || session.status != polled.status() {
-            session.status = polled.status();
-            session
-                .changes
-                .send_modify(|revision| *revision = revision.wrapping_add(1));
-        }
-        if terminal {
-            session.watching = false;
-            return;
+        if polled.status().is_terminal() {
+            strong.update(id, polled.status());
+        } else if advanced {
+            changes.send_modify(|revision| *revision = revision.wrapping_add(1));
         }
     }
 }
@@ -1149,7 +1296,7 @@ pub fn serve_jobs_watch(
     sessions: &JoinedProcessSessions,
     instance: &str,
 ) -> std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> {
-    use tokio::io::AsyncWriteExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let (reader, mut writer) = tokio::io::duplex(64 * 1024);
     let sessions = sessions.clone();
     let instance = instance.to_owned();
@@ -1157,13 +1304,23 @@ pub fn serve_jobs_watch(
         let mut last = None;
         let mut changes = sessions.job_terminal_changes();
         loop {
-            let Ok(mut line) =
-                encode_snapshot(&instance, &sessions.jobs()).map(|snapshot| snapshot.to_string())
+            let service = sessions.clone();
+            let Ok((revision, jobs)) = tokio::task::spawn_blocking(move || {
+                let revision = service.job_revisions();
+                let jobs = (last.as_ref() != Some(&revision)).then(|| service.jobs());
+                (revision, jobs)
+            })
+            .await
             else {
                 return;
             };
-            if last.as_ref() != Some(&line) {
-                last = Some(line.clone());
+            last = Some(revision);
+            if let Some(jobs) = jobs {
+                let Ok(mut line) =
+                    encode_snapshot(&instance, &jobs).map(|snapshot| snapshot.to_string())
+                else {
+                    return;
+                };
                 line.push('\n');
                 if writer.write_all(line.as_bytes()).await.is_err() {
                     return;
@@ -1171,7 +1328,11 @@ pub fn serve_jobs_watch(
             }
             // A terminal change wakes the report at once; a promotion is
             // seen at the next tick.
-            let _ = tokio::time::timeout(WATCH_TICK, changes.changed()).await;
+            tokio::select! {
+                _ = writer.read_u8() => return,
+                _ = changes.changed() => {},
+                () = tokio::time::sleep(WATCH_TICK) => {},
+            }
         }
     });
     Box::pin(reader)
@@ -1213,14 +1374,19 @@ pub fn serve_sessions(
     Box::pin(async move {
         let answer = match verb {
             RunnerVerb::ProcessPoll => poll(&sessions, payload, &control).await,
-            RunnerVerb::JobsSnapshot => encode_snapshot(&instance, &sessions.jobs()),
+            RunnerVerb::JobsSnapshot => {
+                tokio::task::spawn_blocking(move || encode_snapshot(&instance, &sessions.jobs()))
+                    .await
+                    .map_err(effect_failed)
+                    .and_then(std::convert::identity)
+            }
             _ => {
                 // Starts, writes, stops and promotions block on the child.
                 tokio::task::spawn_blocking(move || {
                     effect(&environment, &sessions, &instance, verb, payload, control)
                 })
                 .await
-                .unwrap_or_else(|_| Err(wire::malformed()))
+                .unwrap_or_else(|error| Err(effect_failed(error)))
             }
         };
         answer.map_err(|error| backend_failure(&error))
@@ -1255,6 +1421,7 @@ fn effect(
                 session: encode_session(id),
                 instance: instance.to_owned(),
             })
+            .map_err(effect_failed)
         }
         RunnerVerb::ProcessWrite => {
             let write: WriteWire = from_value(payload)?;
@@ -1274,11 +1441,12 @@ fn effect(
             let stop: StopWire = from_value(payload)?;
             let by = decode_reason(&stop.reason)?;
             let grace = Duration::from_millis(stop.grace_ms);
-            match stop.session {
-                Some(session) => sessions
+            match (verb, stop.session) {
+                (RunnerVerb::ProcessStop, Some(session)) => sessions
                     .stop_with_grace(decode_session(&session)?, by, grace)
                     .map(encode_status),
-                None => sessions.stop_jobs(by, grace).map(|()| json!({})),
+                (RunnerVerb::JobsStop, None) => sessions.stop_jobs(by, grace).map(|()| json!({})),
+                _ => Err(wire::malformed()),
             }
         }
         RunnerVerb::ProcessPromote => {
@@ -1317,28 +1485,42 @@ async fn poll(
 ) -> Result<Value, ExecutionBackendError> {
     let poll: PollWire = from_value(payload)?;
     let id = decode_session(&poll.session)?;
-    let read = || {
-        sessions.poll_from(
-            id,
-            JoinedProcessOutputCursor::new(poll.cursor),
-            poll.max_bytes,
-            poll.max_records,
-        )
+    let read = || async move {
+        let sessions = sessions.clone();
+        tokio::task::spawn_blocking(move || {
+            if poll.tail {
+                return sessions.poll_tail(id, poll.max_bytes, poll.max_records, None);
+            }
+            sessions.poll_from(
+                id,
+                JoinedProcessOutputCursor::new(poll.cursor),
+                poll.max_bytes,
+                poll.max_records,
+            )
+        })
+        .await
+        .map_err(effect_failed)?
     };
     let result = if poll.wait_ms == 0 {
-        read()?
+        read().await?
     } else {
         let deadline = Instant::now() + Duration::from_millis(poll.wait_ms);
-        poll_on_change(sessions.session_changes(id)?, deadline, control, read).await?
+        let service = sessions.clone();
+        let changes = tokio::task::spawn_blocking(move || service.session_changes(id))
+            .await
+            .map_err(effect_failed)??;
+        poll_on_change(changes, deadline, control, read).await?
     };
     encode_polled(&result)
 }
 
-async fn poll_on_change(
+async fn poll_on_change<
+    F: Future<Output = Result<JoinedProcessCursorPollResult, ExecutionBackendError>>,
+>(
     mut changes: tokio::sync::watch::Receiver<u64>,
     deadline: Instant,
     control: &OperationContext,
-    mut read: impl FnMut() -> Result<JoinedProcessCursorPollResult, ExecutionBackendError>,
+    mut read: impl FnMut() -> F,
 ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
     let mut preempt = control.preempt().clone();
     let mut changes_open = true;
@@ -1347,7 +1529,7 @@ async fn poll_on_change(
         // Read after marking the notification seen; a concurrent append is
         // either included in this read or leaves the watch ready.
         changes.borrow_and_update();
-        let result = read()?;
+        let result = read().await?;
         if !result.records().is_empty()
             || result.status().is_terminal()
             || Instant::now() >= deadline

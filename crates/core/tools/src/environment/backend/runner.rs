@@ -803,11 +803,19 @@ impl RunnerBackend {
         let answer = self.link.call(RunnerCall::new(verb, payload, control));
         Box::pin(async move {
             match answer.await {
-                Ok(value) => decode(value),
+                Ok(value) if verb.is_read() => decode(value),
+                Ok(value) => decode(value).map_err(effect_failed),
                 Err(failure) => Err(failure_error(failure)),
             }
         })
     }
+}
+
+fn effect_failed<T>(_: T) -> ExecutionBackendError {
+    ExecutionBackendError::new(
+        ExecutionBackendErrorKind::RecoveryRequired,
+        "the runner effect did not return a readable result; its outcome is unknown",
+    )
 }
 
 fn failure_error(failure: RunnerFailure) -> ExecutionBackendError {
@@ -1167,6 +1175,7 @@ pub fn serve(
                 RunnerVerb::MutateWorkspace => {
                     let transaction = wire::decode_transaction(request)?;
                     wire::to_value(&environment.mutate_workspace(transaction, control).await?)
+                        .map_err(effect_failed)
                 }
                 _ => {
                     let request = wire::decode_process_request(request)?;
@@ -1175,6 +1184,7 @@ pub fn serve(
                             .execute_literal_process(request, control)
                             .await?,
                     )
+                    .map_err(effect_failed)
                 }
             }
         };

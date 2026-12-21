@@ -514,6 +514,23 @@ impl JoinedProcessSessions {
             })
     }
 
+    /// The runner watch need not copy command strings and tails on idle ticks.
+    pub(in crate::environment) fn job_revisions(
+        &self,
+    ) -> Vec<(JoinedProcessSessionId, JoinedProcessStatus, u64)> {
+        let state = lock(&self.inner.state);
+        state
+            .active
+            .iter()
+            .chain(&state.finished)
+            .filter(|(_, session)| session.promoted.load(Ordering::Acquire) == PROMOTED)
+            .map(|(id, session)| {
+                let shared = lock(&session.shared);
+                (*id, shared.status, shared.output.next_cursor)
+            })
+            .collect()
+    }
+
     /// Returns bounded live and pending-notice snapshots.
     #[must_use]
     pub fn jobs(&self) -> Vec<crate::JobView> {

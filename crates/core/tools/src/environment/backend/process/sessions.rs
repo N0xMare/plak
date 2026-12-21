@@ -648,9 +648,9 @@ impl JoinedProcessSessions {
         id: JoinedProcessSessionId,
     ) -> Option<JoinedProcessStatus> {
         if let Some(arm) = self.runner_sessions()
-            && arm.knows(id)
+            && let Some(status) = arm.joined_terminal_status(id)
         {
-            return arm.joined_terminal_status(id);
+            return Some(status);
         }
         if id.0[..8] != self.inner.owner {
             return None;
