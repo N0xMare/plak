@@ -163,6 +163,19 @@ fn run(command: Command) -> plakd_runner::Result<()> {
 /// `plak-runner status`: where this runner keeps its state, which build
 /// keys it, whether an edge uplink is configured, and what the daemon holds.
 async fn status(machine: &Machine, stdout: &mut dyn std::io::Write) -> plakd_runner::Result<()> {
+    installed_status(machine, stdout)?;
+    let Some((version, lines)) = machine::inspect(machine).await? else {
+        return writeln!(stdout, "no runner is running")
+            .map_err(|_| plakd_runner::Failure::new("stdout failed"));
+    };
+    serving_status(&version, stdout)?;
+    machine::render_lines(&lines, stdout)
+}
+
+fn installed_status(
+    machine: &Machine,
+    stdout: &mut dyn std::io::Write,
+) -> plakd_runner::Result<()> {
     let home = machine.runner_home();
     let config = home.config()?;
     let edge = plakd_runner::edge::uplink_url(&home).unwrap_or_else(|| "not configured".into());
@@ -178,24 +191,45 @@ async fn status(machine: &Machine, stdout: &mut dyn std::io::Write) -> plakd_run
     );
     stdout
         .write_all(text.as_bytes())
-        .map_err(|_| plakd_runner::Failure::new("stdout failed"))?;
-    let Some((version, lines)) = machine::inspect(machine).await? else {
-        return writeln!(stdout, "no runner is running")
-            .map_err(|_| plakd_runner::Failure::new("stdout failed"));
-    };
+        .map_err(|_| plakd_runner::Failure::new("stdout failed"))
+}
+
+fn serving_status(
+    version: &VersionTriple,
+    stdout: &mut dyn std::io::Write,
+) -> plakd_runner::Result<()> {
     writeln!(
         stdout,
         "serving version {} {} protocol {}",
         version.source_revision, version.flavor, version.protocol
     )
-    .map_err(|_| plakd_runner::Failure::new("stdout failed"))?;
-    machine::render_lines(&lines, stdout)
+    .map_err(|_| plakd_runner::Failure::new("stdout failed"))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_distinguishes_installed_and_serving_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = Machine {
+            home: temp.path().to_owned(),
+            version: VersionTriple::current("new", "release"),
+            host_instance: String::new(),
+        };
+        let mut output = Vec::new();
+        installed_status(&machine, &mut output).unwrap();
+        serving_status(&VersionTriple::current("old", "debug"), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        for prefix in [
+            "installed version new release protocol ",
+            "serving version old debug protocol ",
+        ] {
+            assert!(text.lines().any(|line| line.starts_with(prefix)), "{text}");
+        }
+    }
 
     fn parse(words: &[&str]) -> Command {
         let words = std::iter::once("plak-runner")
