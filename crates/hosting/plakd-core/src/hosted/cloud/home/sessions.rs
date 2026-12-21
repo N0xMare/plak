@@ -760,7 +760,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             return Ok(SessionStop::Full);
         }
         if let Some(images) = images {
-            if !self.stage_command_images(msg_id, images, now)? {
+            if !self.stage_command_images_for_submit(msg_id, images, now)? {
                 return Ok(SessionStop::Refused);
             }
             // Keep the owner beside the digest so deleting a tree can reclaim

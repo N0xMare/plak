@@ -90,9 +90,55 @@ pub(super) const V4_INDEXES: &[&str] = &[
 /// the receipt; after it the row is pruned, so the registry never fills.
 pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
 
-/// Older image fences stored only a digest. Recover the destination while
-/// the protocol still remembers the command. A missing or ambiguous match
-/// is not evidence that a live tree has stopped holding the draft.
+/// On `Home::open`, reconcile every existing `home_blob` row — including
+/// pre-upgrade held blobs whose settled control receipt aged out after 24h AND
+/// whose protocol delivery record rolled past the 256-entry settlement window.
+/// Starting from `DISTINCT home_blob.command_id` with a `LEFT JOIN` against
+/// delivery evidence recovers exact tree ownership when known and persists a
+/// conservative `'legacy-hold'` marker when zero or ambiguous matches remain,
+/// keeping ordinary unsubmitted staging expiry separate during normal runtime.
+pub(super) fn reconcile_legacy_blobs_on_open(tx: &impl Sql) -> Result<()> {
+    if tx
+        .optional("SELECT command_id FROM home_blob LIMIT 1", &[], |_| Ok(()))?
+        .is_none()
+    {
+        return Ok(());
+    }
+    tx.run(
+        "WITH blobs AS (
+            SELECT DISTINCT command_id FROM home_blob
+            WHERE NOT EXISTS (
+                SELECT 1 FROM home_blob m
+                WHERE m.command_id = home_blob.command_id AND m.ord < 0
+            )
+         ), destinations AS (
+            SELECT msg_id,dst FROM object_protocol_outbox
+            UNION ALL SELECT msg_id,dst FROM object_protocol_settled
+         ), owners AS (
+            SELECT msg_id,
+                   CASE WHEN min(dst)=max(dst) THEN min(dst) ELSE NULL END AS tree
+            FROM destinations
+            WHERE msg_id IN (SELECT command_id FROM blobs)
+              AND dst LIKE 'tree:%'
+            GROUP BY msg_id
+         )
+         INSERT OR IGNORE INTO home_stop_session(request_id,request,result,settled_at)
+         SELECT blobs.command_id,
+                COALESCE(owners.tree || ':legacy-hold', 'legacy-hold'),
+                '{\"kind\":\"accepted\"}',
+                0
+         FROM blobs
+         LEFT JOIN owners ON owners.msg_id = blobs.command_id",
+        &[],
+    )?;
+    reconcile_images(tx)
+}
+
+/// Older image fences stored only a digest, or on pre-fix hosts their settled
+/// control receipt may have aged out while the held blob and delivery survived.
+/// Recover ownership from delivery evidence when present and reclaim blobs
+/// whose owning tree is confirmed deleted (or whose unknown-owner legacy hold
+/// has no live or pending trees left).
 pub(super) fn reconcile_images(tx: &impl Sql) -> Result<()> {
     if tx
         .optional("SELECT command_id FROM home_blob LIMIT 1", &[], |_| Ok(()))?
@@ -100,6 +146,26 @@ pub(super) fn reconcile_images(tx: &impl Sql) -> Result<()> {
     {
         return Ok(());
     }
+    tx.run(
+        "WITH destinations AS (
+            SELECT msg_id,dst FROM object_protocol_outbox
+            UNION ALL SELECT msg_id,dst FROM object_protocol_settled
+         ), owners AS (
+            SELECT msg_id,
+                   CASE WHEN min(dst)=max(dst) THEN min(dst) ELSE NULL END AS tree
+            FROM destinations
+            WHERE msg_id IN (SELECT DISTINCT command_id FROM home_blob)
+              AND dst LIKE 'tree:%'
+            GROUP BY msg_id
+         )
+         INSERT OR IGNORE INTO home_stop_session(request_id,request,result,settled_at)
+         SELECT msg_id,
+                COALESCE(tree || ':legacy-hold', 'legacy-hold'),
+                '{\"kind\":\"accepted\"}',
+                0
+         FROM owners",
+        &[],
+    )?;
     tx.run(
         "WITH destinations AS (
             SELECT msg_id,dst FROM object_protocol_outbox
@@ -118,11 +184,17 @@ pub(super) fn reconcile_images(tx: &impl Sql) -> Result<()> {
     tx.run(
         "DELETE FROM home_blob WHERE command_id IN (
             SELECT request_id FROM home_stop_session
-            WHERE (length(request)=64 AND settled_at IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM home_new_session)
+            WHERE ((length(request)=64 OR request='legacy-hold') AND settled_at IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM home_new_session
+                       WHERE result IS NULL
+                          OR coalesce(json_extract(result, '$.kind'), '') <> 'refused'
+                   )
                    AND NOT EXISTS (SELECT 1 FROM home_directory WHERE row IS NOT NULL))
-               OR (request LIKE 'tree:%' AND substr(request,1,length(request)-65) IN
-                   (SELECT tree FROM home_directory WHERE row IS NULL)))",
+               OR (request LIKE 'tree:%'
+                   AND instr(substr(request,6),':')>0
+                   AND substr(request,1,instr(substr(request,6),':')+4) IN
+                       (SELECT tree FROM home_directory WHERE row IS NULL)))",
         &[],
     )?;
     Ok(())
@@ -752,6 +824,25 @@ impl<S: Sql> HomeTransaction<'_, S> {
         images: &[StagedImageInput],
         now: i64,
     ) -> Result<bool> {
+        self.stage_command_images_inner(command_id, images, now, true)
+    }
+
+    pub(super) fn stage_command_images_for_submit(
+        &self,
+        command_id: &str,
+        images: &[StagedImageInput],
+        now: i64,
+    ) -> Result<bool> {
+        self.stage_command_images_inner(command_id, images, now, false)
+    }
+
+    fn stage_command_images_inner(
+        &self,
+        command_id: &str,
+        images: &[StagedImageInput],
+        now: i64,
+        mark_standalone: bool,
+    ) -> Result<bool> {
         if command_id.is_empty()
             || command_id.len() > 128
             || images.is_empty()
@@ -769,6 +860,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             );
         }
         let tx = self.object.sql();
+        reconcile_images(tx)?;
         let cutoff = now.saturating_sub(BLOB_RETENTION_MS);
         tx.run(
             "DELETE FROM home_blob WHERE created_at < ?1 AND NOT EXISTS
@@ -798,6 +890,17 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .unwrap_or(0);
         if current_bytes.saturating_add(incoming_bytes) > BLOB_TOTAL_BUDGET {
             return Ok(false);
+        }
+        if mark_standalone {
+            // Mark standalone staging with a 0-byte sentinel (`ord = -1`,
+            // `chunk_idx = -1`) so a subsequent `Home::open` does not mistake
+            // an unsubmitted upload for a legacy held blob.
+            tx.run(
+                "INSERT INTO home_blob
+                 (command_id,ord,name,media_type,chunk_idx,created_at,data)
+                 VALUES(?1,-1,'','',-1,?2,?3)",
+                &[Text(command_id), I64(now), Blob(&[])],
+            )?;
         }
         for (ord, image) in images.iter().enumerate() {
             let ord_i64 = i64::try_from(ord).map_err(|_| Error::CounterExhausted)?;
@@ -844,7 +947,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             concat!(
                 "SELECT ",
                 sql_i64!("ord"),
-                ",name,media_type,data FROM home_blob WHERE command_id=?1 ORDER BY ord ASC, chunk_idx ASC"
+                ",name,media_type,data FROM home_blob WHERE command_id=?1 AND ord>=0 ORDER BY ord ASC, chunk_idx ASC"
             ),
             &[Text(command_id)],
             |row| {

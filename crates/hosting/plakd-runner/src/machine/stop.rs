@@ -212,31 +212,50 @@ fn signal_holder(file: &File, _: &Path, pid: i32) -> io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn signal_holder(file: &File, path: &Path, pid: i32) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::MetadataExt as _;
-    // macOS lsof prints `l ` (without `W`) for BSD flock(2) locks, so confirm
-    // that `pid` holds a writable descriptor (`aw` or `au`) on this exact
-    // private lock inode while our `flock` probe confirms the lock is held.
+    // macOS lsof prints `l ` (without `W`) for BSD flock(2) locks, so inspect
+    // every open descriptor on this exact private lock inode. Refuse whenever
+    // any other opener besides our own probe descriptor exists, or `pid` lacks
+    // a writable descriptor, while our `flock` probe confirms the lock is held.
     let info = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-Ffa"])
+        .args(["-nP", "-Ffa"])
         .arg(path)
         .output()?;
     let lock = file.metadata()?;
     let current = path.symlink_metadata()?;
+    let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
+    let probe_fd = file.as_raw_fd();
     let stdout = String::from_utf8_lossy(&info.stdout);
-    let mut has_fd = false;
-    let mut has_writable_fd = false;
+    let mut current_pid: Option<i32> = None;
+    let mut current_fd: Option<i32> = None;
+    let mut pid_has_writable_fd = false;
+    let mut other_opener = false;
     for line in stdout.lines() {
-        if let Some(fd) = line.strip_prefix('f') {
-            has_fd = !fd.is_empty() && fd.bytes().all(|byte| byte.is_ascii_digit());
-        } else if has_fd && matches!(line, "aw" | "au") {
-            has_writable_fd = true;
-            break;
+        if let Some(raw) = line.strip_prefix('p') {
+            current_pid = raw.parse::<i32>().ok();
+            current_fd = None;
+        } else if let Some(raw) = line.strip_prefix('f') {
+            current_fd = raw.parse::<i32>().ok();
+            if let (Some(owner), Some(fd)) = (current_pid, current_fd)
+                && !(owner == self_pid && fd == probe_fd)
+                && owner != pid
+            {
+                other_opener = true;
+            }
+        } else if let (Some(owner), Some(fd)) = (current_pid, current_fd)
+            && !(owner == self_pid && fd == probe_fd)
+            && owner == pid
+            && matches!(line, "aw" | "au")
+        {
+            pid_has_writable_fd = true;
         }
     }
     if !info.status.success()
         || lock.dev() != current.dev()
         || lock.ino() != current.ino()
-        || !has_writable_fd
+        || other_opener
+        || !pid_has_writable_fd
         || !held(file)?
     {
         return Err(io::Error::other(

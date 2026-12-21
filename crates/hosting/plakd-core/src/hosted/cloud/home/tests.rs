@@ -1049,6 +1049,155 @@ fn legacy_image_fences_recover_ownership_before_the_delivery_log_rolls_over() {
     check_image_cleanup(true);
 }
 
+#[test]
+fn upgraded_held_blob_without_a_pruned_receipt_survives_sweep_and_reclaims_on_delete() {
+    for subsequent_settlements in [255_i64, 256_i64] {
+        let db = database();
+        let home = Home::open(&db, "home-id", 0).unwrap();
+        let images = [StagedImageInput {
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        }];
+        operation(&db, &home, |tx| {
+            tx.put_settings(0, &settings(&["browser"]))?;
+            created_session(&tx, TREE, REQUEST, 1)?;
+            let request = SubmitSession {
+                request_id: STOP.into(),
+                tree_id: TREE.into(),
+                text: "held".into(),
+                mode: SubmitMode::FollowUp,
+                target_turn_id: None,
+                has_images: true,
+                images_digest: None,
+            };
+            assert_eq!(
+                tx.submit_session_with_images(&identity("browser"), &request, &images, 1)?,
+                SessionStop::Reserved
+            );
+            let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+            tx.settle_delivery(
+                &Receipt {
+                    proto: frame.proto,
+                    admitted_revision: 1,
+                    stream: frame.stream,
+                    seq: frame.seq,
+                    msg_id: frame.msg_id,
+                    settlement: Settlement::Applied(json!(STOP)),
+                },
+                2,
+            )?;
+            // Push 255 (still retained) vs 256 (rolled off the 256-entry
+            // object_protocol_settled window) subsequent same-tree settlements.
+            for idx in 0..subsequent_settlements {
+                let req_id = format!("00000000-0000-4000-8000-10000000{idx:04x}");
+                let extra = SubmitSession {
+                    request_id: req_id.clone(),
+                    tree_id: TREE.into(),
+                    text: "plain".into(),
+                    mode: SubmitMode::FollowUp,
+                    target_turn_id: None,
+                    has_images: false,
+                    images_digest: None,
+                };
+                assert_eq!(
+                    tx.submit_session_with_images(&identity("browser"), &extra, &[], 10 + idx)?,
+                    SessionStop::Reserved
+                );
+                let next = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+                tx.settle_delivery(
+                    &Receipt {
+                        proto: next.proto,
+                        admitted_revision: 1,
+                        stream: next.stream,
+                        seq: next.seq,
+                        msg_id: next.msg_id,
+                        settlement: Settlement::Applied(json!(req_id)),
+                    },
+                    11 + idx,
+                )?;
+            }
+            // Simulate base-version 24h control pruning while the held blob survives.
+            assert!(
+                tx.object.sql().run(
+                    "DELETE FROM home_stop_session WHERE settled_at IS NOT NULL AND settled_at < ?1",
+                    &[super::super::sql::Bind::I64(86_400_005)],
+                )? >= 1
+            );
+            Ok(())
+        });
+
+        // Reopening after upgrade must preserve the held blob across both sweep
+        // and new staging at both 255 and 256 subsequent settlements, while an
+        // ordinary unsubmitted staged upload still expires after retention even
+        // across a Home reopen, and terminal refused creations do not block
+        // reclaiming the unknown-owner blob once the only real tree is deleted.
+        let home = Home::open(&db, "ignored", 86_400_010).unwrap();
+        let refused_req = "00000000-0000-4000-8000-999999999999";
+        let refused_json = serde_json::to_string(&SessionCreation::Refused {
+            code: Some(crate::orchestration::protocol::TopologyErrorCode::SchemaMismatch),
+            message: Some("schema_mismatch".into()),
+        })
+        .unwrap();
+        operation(&db, &home, |tx| {
+            tx.object.sql().run(
+                "INSERT INTO home_new_session VALUES(?1,'{}','00000000-0000-4000-8000-999999999998',1,?2)",
+                &[Text(refused_req), Text(&refused_json)],
+            )?;
+            tx.sweep(365 * 86_400_000)?;
+            assert_eq!(
+                tx.read_command_images(STOP)?.len(),
+                1,
+                "sweep dropped held blob at {subsequent_settlements} subsequent settlements"
+            );
+            assert!(tx.stage_command_images("fresh-stage", &images, 365 * 86_400_000)?);
+            assert_eq!(
+                tx.read_command_images(STOP)?.len(),
+                1,
+                "new staging dropped held blob at {subsequent_settlements} subsequent settlements"
+            );
+            Ok(())
+        });
+
+        // Reopen between standalone staging and expiry: `fresh-stage` must
+        // still expire after BLOB_RETENTION_MS rather than turning into a hold.
+        let home = Home::open(&db, "ignored", 365 * 86_400_000 + 10).unwrap();
+        operation(&db, &home, |tx| {
+            tx.sweep(367 * 86_400_000)?;
+            assert_eq!(tx.read_command_images("fresh-stage")?, []);
+            assert_eq!(tx.read_command_images(STOP)?.len(), 1);
+            // Deleting the only real tree reclaims the held blob and its hold
+            // row even though the terminal refused creation stays for replay.
+            assert!(matches!(
+                tx.delete_session(REQUEST, 367 * 86_400_000)?,
+                LifecycleResult::Deleted { .. }
+            ));
+            tx.finish_cleanup(TREE)?;
+            tx.sweep(368 * 86_400_000)?;
+            assert_eq!(tx.read_command_images(STOP)?, []);
+            assert!(
+                tx.object
+                    .sql()
+                    .optional(
+                        "SELECT request_id FROM home_stop_session WHERE request_id=?1",
+                        &[Text(STOP)],
+                        |_| Ok(()),
+                    )?
+                    .is_none()
+            );
+            assert_eq!(
+                tx.object.sql().optional(
+                    "SELECT result FROM home_new_session WHERE request_id=?1",
+                    &[Text(refused_req)],
+                    |row| Ok(row.text(0)?.to_owned()),
+                )?,
+                Some(refused_json.clone())
+            );
+            Ok(())
+        });
+    }
+}
+
 fn check_image_cleanup(legacy: bool) {
     let db = database();
     let home = Home::open(&db, "home-id", 0).unwrap();

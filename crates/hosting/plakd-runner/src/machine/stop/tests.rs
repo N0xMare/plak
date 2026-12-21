@@ -203,8 +203,12 @@ fn a_contended_stale_pid_cannot_stop_an_unrelated_process_or_block_other_protoco
     let builds = home.path().join("builds");
     let run = builds.join("v10-old/run");
     std::fs::create_dir_all(&run).unwrap();
-    let mut unrelated = sleeper().spawn().unwrap();
     let path = run.join("s.lock");
+    let unlocked_writer = File::create(&path).unwrap();
+    let mut unrelated = sleeper()
+        .stdin(Stdio::from(unlocked_writer))
+        .spawn()
+        .unwrap();
     std::fs::write(&path, unrelated.id().to_string()).unwrap();
     let probe = File::open(&path).unwrap();
     probe.lock().unwrap();
