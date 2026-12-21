@@ -271,6 +271,11 @@ pub trait OAuthProvider: Send + Sync + 'static {
     /// refresh instead of quarantining the login (`SuperGrok`).
     fn unknown_is_reclaimable(&self) -> bool;
 
+    /// Maximum accepted byte length for one token field in provider responses.
+    fn max_token_bytes(&self) -> usize {
+        64 * 1024
+    }
+
     /// The stored payload bytes, in the format this login has always stored.
     fn encode_payload(&self, tokens: &TokenSet, identity: &AccountIdentity) -> SecretBytes;
 
@@ -377,11 +382,6 @@ struct Response {
 }
 
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
-fn optional_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(Option::<serde::de::IgnoredAny>::deserialize(d)?.is_some())
-}
-
-#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
 fn optional_string_secret<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Secret>, D::Error> {
@@ -436,8 +436,6 @@ fn optional_string_secret<'de, D: serde::Deserializer<'de>>(
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
 #[derive(Deserialize)]
 struct RotationProbe {
-    #[serde(default, deserialize_with = "optional_present")]
-    error: bool,
     #[serde(default, deserialize_with = "optional_string_secret")]
     refresh_token: Option<Secret>,
 }
@@ -445,19 +443,16 @@ struct RotationProbe {
 /// Detects a valid replacement `refresh_token` in a JSON object before full
 /// typed deserialization so a malformed sibling field cannot hide rotation.
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
-fn rotated_refresh_token(body: &[u8], current_refresh: &str) -> bool {
+fn rotated_refresh_token(body: &[u8], current_refresh: &str, max_token_bytes: usize) -> bool {
     if body.len() > 256 * 1024 {
         return false;
     }
     let Ok(probe) = serde_json::from_slice::<RotationProbe>(body) else {
         return false;
     };
-    if probe.error {
-        return false;
-    }
     probe
         .refresh_token
-        .and_then(|secret| secret.checked(64 * 1024).ok())
+        .and_then(|secret| secret.checked(max_token_bytes).ok())
         .is_some_and(|secret| secret.expose_secret() != current_refresh)
 }
 
@@ -510,8 +505,8 @@ mod native {
     use super::jwt;
     use super::{
         AccountBinding, AccountIdentity, CredentialFields, Duration, Grant, IdTokenVerifier,
-        OAuthError, OAuthProvider, SecretBytes, SecretString, Serialize, TokenRequest, TokenSet,
-        codex, fmt, pkce, provider, rotated_refresh_token, usage,
+        OAuthError, OAuthProvider, SecretString, Serialize, TokenRequest, TokenSet, codex, fmt,
+        pkce, provider, rotated_refresh_token, usage,
     };
     use crate::auth::custody::{
         AccountFacts, CredentialCustodian, CredentialHold, CustodyError, CustodyFuture,
@@ -914,7 +909,6 @@ mod native {
                     fence: Some(fence),
                     permit: None,
                     rotation_received: false,
-                    superseded_payload: None,
                 };
                 claimed::run_claimed_refresh(&self.store, &self.http.client, &mut hooks).await?;
                 self.facts(slot).await
@@ -1028,14 +1022,7 @@ mod native {
             body: &[u8],
             old: TokenSet,
             id: AccountIdentity,
-            rotation_received: &mut bool,
         ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
-            // Detect a rotated refresh grant before typed deserialization so a
-            // malformed sibling field or secondary validation failure never
-            // restores the superseded grant.
-            if rotated_refresh_token(body, old.refresh()) {
-                *rotation_received = true;
-            }
             let now = crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?;
             let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
                 codex::parse(body, now, Some(&old))?
@@ -1241,7 +1228,6 @@ mod native {
         fence: Option<CredentialFence>,
         permit: Option<Box<dyn SubscriptionRequestPermit>>,
         rotation_received: bool,
-        superseded_payload: Option<SecretBytes>,
     }
     impl claimed::ClaimedRefreshHooks for Refresh<'_> {
         async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, CustodyError> {
@@ -1310,29 +1296,40 @@ mod native {
             let body = claimed::pull_claimed_body(response, 256 * 1024)
                 .await
                 .map_err(|_| CustodyError::Unavailable)?;
-            let scrubbed = self.core.provider.unknown_is_reclaimable().then(|| {
-                let empty = TokenSet {
-                    received_at: tokens.received_at,
-                    account_uuid: None,
-                    access_token: tokens.access_token.expose_secret().into(),
-                    refresh_token: None,
-                    id_token: None,
-                    access_expires_at_unix: tokens.access_expires_at_unix,
-                    scopes: tokens.scopes.clone(),
-                };
-                self.core.provider.encode_payload(&empty, &id)
-            });
-            let rotated = self
-                .core
-                .rotate(&body, tokens, id, &mut self.rotation_received)
-                .await;
-            if self.rotation_received {
-                self.superseded_payload = scrubbed;
+            // Detect rotation before typed deserialization and immediately seal
+            // reclaimable Unknown claims on disk before secondary validation can
+            // suspend or fail, so a superseded grant can never be replayed.
+            if rotated_refresh_token(
+                &body,
+                tokens.refresh(),
+                self.core.provider.max_token_bytes(),
+            ) {
+                self.rotation_received = true;
+                if self.core.provider.unknown_is_reclaimable() {
+                    let empty = TokenSet {
+                        received_at: tokens.received_at,
+                        account_uuid: None,
+                        access_token: tokens.access_token.expose_secret().into(),
+                        refresh_token: None,
+                        id_token: None,
+                        access_expires_at_unix: tokens.access_expires_at_unix,
+                        scopes: tokens.scopes.clone(),
+                    };
+                    let scrubbed = self.core.provider.encode_payload(&empty, &id);
+                    response
+                        .seal_unknown_payload(&self.core.store, scrubbed)
+                        .await
+                        .map_err(CustodyError::from)?;
+                }
             }
-            let (tokens, id) = rotated.map_err(|error| match error {
-                OAuthError::Identity => CustodyError::AccountChanged,
-                _ => CustodyError::Unavailable,
-            })?;
+            let (tokens, id) =
+                self.core
+                    .rotate(&body, tokens, id)
+                    .await
+                    .map_err(|error| match error {
+                        OAuthError::Identity => CustodyError::AccountChanged,
+                        _ => CustodyError::Unavailable,
+                    })?;
             let next = response
                 .refresh_fence()
                 .generation()
@@ -1357,11 +1354,6 @@ mod native {
         // Never restore a superseded grant or publish an unverified replacement.
         fn restores_ready(&self, error: &CustodyError) -> bool {
             !self.rotation_received && !matches!(error, CustodyError::AccountChanged)
-        }
-        fn superseded_quarantine_payload(&mut self) -> Option<SecretBytes> {
-            self.rotation_received
-                .then(|| self.superseded_payload.take())
-                .flatten()
         }
     }
     fn claimed_error(error: &ClaimedHttpError) -> CustodyError {

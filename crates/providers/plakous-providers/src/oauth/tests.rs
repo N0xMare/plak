@@ -659,30 +659,36 @@ async fn successful_http_that_fails_validation_restores_ready() {
 #[tokio::test]
 async fn rotated_refresh_that_fails_validation_quarantines_without_replay() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
-    for (kind, path, body, expected_gen) in [
+    let codex_over_64k = format!(
+        r#"{{"refresh_token":"{}","access_token":"second","expires_in":"3600"}}"#,
+        "r".repeat(65_537)
+    );
+    for (kind, path, body) in [
         (
             "codex",
             "POST /oauth/token ",
             r#"{"refresh_token":"rotated","access_token":"second","expires_in":"3600"}"#,
-            8,
+        ),
+        ("codex", "POST /oauth/token ", codex_over_64k.as_str()),
+        (
+            "codex",
+            "POST /oauth/token ",
+            r#"{"refresh_token":"rotated","error":false}"#,
         ),
         (
             "claude",
             "POST /v1/oauth/token ",
             r#"{"refresh_token":"rotated"}"#,
-            8,
         ),
         (
             "claude",
             "POST /v1/oauth/token ",
             r#"{"refresh_token":"rotated","access_token":"second","expires_in":"3600"}"#,
-            8,
         ),
         (
             "grok",
             "POST /oauth2/token ",
             r#"{"refresh_token":"rotated"}"#,
-            9,
         ),
     ] {
         let dir = seed(kind);
@@ -694,7 +700,7 @@ async fn rotated_refresh_that_fails_validation_quarantines_without_replay() {
         assert!(matches!(result, Err(CustodyError::Unavailable)), "{kind}");
         let facts = core.facts(&slot).await.unwrap();
         assert_eq!(facts.status, CustodyStatus::Quarantined, "{kind}");
-        assert_eq!(facts.generation.unwrap().get(), expected_gen, "{kind}");
+        assert_eq!(facts.generation.unwrap().get(), 8, "{kind}");
         assert_eq!(
             store(dir.path(), kind).status().unwrap(),
             Some(CredentialStatus::RefreshOutcomeUnknown),
@@ -746,6 +752,64 @@ async fn rotated_refresh_that_fails_validation_quarantines_without_replay() {
             .await
             .is_err(),
         "grok reclaimed and replayed a superseded refresh token"
+    );
+
+    // Interrupting Grok mid-JWKS after rotation must already have sealed the
+    // Unknown claim on disk so reopening never replays the superseded grant.
+    let dir = seed("grok");
+    let (core, slot, endpoint) = local(dir.path(), "grok").await;
+    let (jwks_seen, wait_jwks) = tokio::sync::oneshot::channel();
+    let (release_jwks, wait_release) = tokio::sync::oneshot::channel::<()>();
+    let listener = endpoint.listener;
+    let acceptor = endpoint.acceptor.clone();
+    let grok_rotated_task = grok_rotated.clone();
+    let peer = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(socket).await.unwrap();
+        let req = read_request(&mut tls).await.unwrap();
+        assert!(req.starts_with(b"POST /oauth2/token "));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{grok_rotated_task}",
+            grok_rotated_task.len()
+        );
+        tls.write_all(response.as_bytes()).await.unwrap();
+        tls.shutdown().await.unwrap();
+
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(socket).await.unwrap();
+        let req = read_request(&mut tls).await.unwrap();
+        assert!(req.starts_with(b"GET /.well-known/jwks.json "));
+        jwks_seen.send(()).unwrap();
+        let _ = wait_release.await;
+        listener
+    });
+    tokio::select! {
+        _ = core.refresh(&slot, RefreshRequest::Operator) => panic!("grok refresh finished early"),
+        seen = wait_jwks => seen.unwrap(),
+    }
+    drop(core);
+    let _ = release_jwks.send(());
+    let listener = peer.await.unwrap();
+    let endpoint = TestEndpoint {
+        listener,
+        ..endpoint
+    };
+    let reopened = OAuthCore::new(
+        slot.clone(),
+        store(dir.path(), "grok"),
+        endpoint.client.clone(),
+    )
+    .unwrap();
+    let again = reopened
+        .refresh(&slot, RefreshRequest::Operator)
+        .await
+        .unwrap();
+    assert_eq!(again.status, CustodyStatus::Quarantined);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), endpoint.listener.accept())
+            .await
+            .is_err(),
+        "reopened grok store replayed superseded grant after interrupted JWKS"
     );
 }
 

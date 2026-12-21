@@ -194,8 +194,8 @@ impl WireProtocol {
     }
 }
 
-/// Whether an exchange ran on a connection opened for it or on one a pooled
-/// client kept from an earlier exchange.
+/// Connection-use classification for an exchange; every exchange opens a fresh
+/// connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectionUse {
     /// A connection opened for this exchange.

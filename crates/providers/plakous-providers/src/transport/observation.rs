@@ -60,11 +60,9 @@ pub trait ExchangeObservation: Send {
 /// Physical observation completion, never a provider/task success verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExchangeTerminal {
-    /// Consumer reached validated EOF; connection work was joined, or a
-    /// pooled client kept the connection idle.
+    /// Consumer reached validated EOF and connection work was joined.
     Complete,
-    /// Consumer validated its protocol terminal, then closed and joined work
-    /// (or, on a pooled client that saw EOF, kept the connection idle).
+    /// Consumer validated its protocol terminal, then closed and joined work.
     /// This is a caller assertion, not transport proof of task success or EOF.
     ProtocolComplete,
     /// Consumer explicitly closed without reaching EOF.

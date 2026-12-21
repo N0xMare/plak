@@ -602,15 +602,19 @@ impl PrivateCredentialStore {
         self.restore(self.exact(claimed)?, CredentialStatus::Ready)
     }
 
-    /// Replaces a claimed Unknown record's payload while keeping it Unknown at
-    /// the next generation so a superseded grant cannot be reclaimed and replayed.
+    /// Replaces the payload of an active claimed Unknown record in place while
+    /// the claim still holds the slot, preventing a reclaimable dialect from
+    /// replaying a superseded grant if secondary validation fails or is interrupted.
     #[cfg(all(feature = "auth-refresh", feature = "dispatch"))]
-    pub(in crate::auth) fn seal_quarantined_unknown(
+    pub(in crate::auth) fn seal_active_claim_unknown(
         &self,
         claimed: &CredentialFence,
         payload: SecretBytes,
-    ) -> Result<CredentialFence, PrivateStoreError> {
-        let _slot = self.writer()?;
+    ) -> Result<(), PrivateStoreError> {
+        let slot = self.lock()?;
+        if !slot.refreshing {
+            return Err(PrivateStoreError::RefreshClaimMismatch);
+        }
         let current = self.exact(claimed)?;
         if current.status() != CredentialStatus::RefreshOutcomeUnknown {
             return Err(PrivateStoreError::CredentialNotReady);
@@ -618,12 +622,11 @@ impl PrivateCredentialStore {
         let record = CredentialRecord::new(
             self.profile_id.clone(),
             current.account_binding().clone(),
-            next(current.generation())?,
+            current.generation(),
             CredentialStatus::RefreshOutcomeUnknown,
             payload,
         )
         .map_err(|_| PrivateStoreError::InvalidRecord)?;
-        self.write(&record)?;
-        Ok(record.into_fence())
+        self.write(&record)
     }
 }

@@ -134,6 +134,9 @@ impl OAuthProvider for Codex {
     fn unknown_is_reclaimable(&self) -> bool {
         false
     }
+    fn max_token_bytes(&self) -> usize {
+        MAX
+    }
     fn encode_payload(&self, tokens: &TokenSet, id: &AccountIdentity) -> SecretBytes {
         encode(&Stored {
             access_token: tokens.access_token.expose_secret(),

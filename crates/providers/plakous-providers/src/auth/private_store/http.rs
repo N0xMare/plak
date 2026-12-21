@@ -103,6 +103,23 @@ impl ClaimedHttpResponse {
         self.claim.fence()
     }
 
+    /// Replaces the claimed Unknown record's payload while this response keeps
+    /// the claim fenced on the slot.
+    ///
+    /// # Errors
+    /// Returns any private-store verification or persistence error.
+    pub async fn seal_unknown_payload(
+        &mut self,
+        store: &PrivateCredentialStore,
+        payload: crate::auth::SecretBytes,
+    ) -> Result<(), PrivateStoreError> {
+        store.check_claim(&self.claim.0)?;
+        let fence = self.claim.fence();
+        store
+            .on_disk(move |store| store.seal_active_claim_unknown(&fence, payload))
+            .await
+    }
+
     /// Returns whether the caller has pulled the response body through clean EOF.
     #[must_use]
     pub const fn body_completed_cleanly(&self) -> bool {
