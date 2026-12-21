@@ -169,6 +169,15 @@ export class Tree extends DurableObject {
         return JSON.parse(tree.call_target(agent ?? undefined, callId));
     }
 
+    /** One committed snapshot, including nodes that have no Line yet. */
+    async processTargets(node) {
+        await this.#admitted();
+        return this.ctx.storage.sql.exec(`SELECT n.agent_id, n.parent_agent_id, n.runner_id, h.line_id
+            FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id, agent_id)
+            WHERE n.tree_id = (SELECT tree_id FROM coordinator_tree WHERE singleton = 1)
+            AND (?1 IS NULL OR n.agent_id = ?1) ORDER BY n.depth, n.agent_id LIMIT 258`, node ?? null).toArray();
+    }
+
     /** One child's transcript frames for a root attachment, or null. */
     async wireAgent(agent, read) {
         const tree = await this.#admitted();

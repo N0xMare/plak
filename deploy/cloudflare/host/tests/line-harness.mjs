@@ -481,9 +481,10 @@ export class TreeDriver extends DurableObject {
         return this.view?.topology ?? null;
     }
 
-    callTarget(agent) {
-        const line = this.view?.lines?.[agent ?? "root"];
-        return line ? { kind: "line", line, preview: null } : { kind: "unavailable", reason: "no line yet" };
+    processTargets(node) {
+        return (this.view?.topology.nodes ?? []).filter(entry => node === null || entry.agent_id === node)
+            .map(entry => ({ ...entry, runner_id: entry.runner_id ?? "fixture-machine",
+                line_id: this.view.lines[entry.parent_agent_id === null ? "root" : entry.agent_id]?.slice(5) ?? null }));
     }
 }
 

@@ -11,8 +11,8 @@ import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../g
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /**
- * Asks every Line in `targets` to stop its processes through `stop`, one
- * after another, and answers one wire kind for them all: the kind every
+ * Asks every Line in `targets` to stop its processes through `stop` in
+ * bounded batches, and answers one wire kind for them all: the kind every
  * Line gave, `accepted` when there is none, else `unknown`. A refusal never
  * skips the Lines after it, and a stop some Lines took is never reported
  * as a refusal. A failed RPC may have reached its Line, so its outcome is
@@ -20,15 +20,33 @@ const DECODER = new TextDecoder("utf-8", { fatal: true });
  */
 export async function stopEachLine(targets, stop) {
     const kinds = [];
-    for (const line of targets) {
+    const ask = async line => {
         try {
             const reply = await stop(line);
             kinds.push(reply?.kind === "accepted" || reply?.kind === "refused" ? reply.kind : "unknown");
         } catch (error) {
             kinds.push(/does not implement/i.test(String(error?.message ?? error)) ? "not_served" : "unknown");
         }
+    };
+    for (let first = 0; first < targets.length; first += 6) {
+        await Promise.all(targets.slice(first, first + 6).map(ask));
     }
     return kinds.every(kind => kind === kinds[0]) ? kinds[0] ?? "accepted" : "unknown";
+}
+
+/** Partition by saved machine, never by a runner alias that can be re-paired. */
+export function processGroups(lines, runner, pins) {
+    const groups = new Map();
+    for (const [line, { agent, machine }] of Object.entries(lines)) {
+        if (!machine) throw new Error("missing process placement");
+        if (!groups.has(machine)) {
+            const name = machine === runner.runner_id ? runner.name : pins.find(pin => pin.machine === machine)?.name;
+            if (!name) throw new Error("unpaired process placement");
+            groups.set(machine, { name, runner_id: machine, lines: {} });
+        }
+        groups.get(machine).lines[line] = agent;
+    }
+    return groups.size ? [...groups.values()] : [{ ...runner, lines: {} }];
 }
 const SETTINGS_BYTES = 1_000_000;
 const PAIR_BYTES = 4_096;
@@ -1124,20 +1142,16 @@ export class Home extends DurableObject {
      */
     async #sessionLines(tree, node) {
         const stub = objectStub(this.env.TREE, "tree:" + tree);
-        const topology = await stub.topology();
-        const nodes = topology?.nodes ?? [];
-        const selected = node === undefined ? nodes : nodes.filter(entry => entry.agent_id === node);
+        const selected = await stub.processTargets(node ?? null);
+        if (!Array.isArray(selected)) throw new Error("missing process targets");
         if (!selected.length) return null;
         // Never a silent subset: a read or stop names every line or fails.
         if (selected.length > SESSION_LINE_LIMIT) throw new Error("tree exceeds its node bound");
         const lines = {};
-        const targets = await Promise.all(selected.map(async entry => {
-            const root = entry.agent_id === tree || entry.parent_agent_id === null;
-            return [root ? "root" : entry.agent_id,
-                await stub.callTarget(root ? null : entry.agent_id, "processes")];
-        }));
-        for (const [agent, target] of targets) {
-            if (target?.kind === "line" && target.line.startsWith("line:")) lines[target.line.slice(5)] = agent;
+        for (const entry of selected) {
+            if (entry.line_id === null) continue;
+            const agent = entry.parent_agent_id === null ? "root" : entry.agent_id;
+            lines[entry.line_id] = { agent, machine: entry.runner_id };
         }
         return lines;
     }
@@ -1169,32 +1183,47 @@ export class Home extends DurableObject {
             node = JSON.parse(request)?.node;
         } catch { /* The read itself refuses the body. */ }
         const placement = { root: runner.workspace_root, cwd: runner.workspace_cwd };
+        let lines;
         if (typeof node === "string" || route === "processes") {
-            let lines;
             try {
                 lines = await this.#sessionLines(found.tree, typeof node === "string" ? node : undefined);
             } catch {
                 return refuse("io", 502);
             }
             if (lines === null) return refuse("unknown_node", 404);
-            // A child works in its parent's placement, the session's own.
-            if (route === "processes") placement.lines = lines;
         }
-        // The name is an alias the owner may re-pair to another machine; a
-        // session reads only the machine it was created on.
-        const pin = JSON.parse(this.#activation.runner_pin(runner.name));
-        if (pin === null || pin.machine !== runner.runner_id) return refuse("runner_unavailable", 503);
-        let answer;
-        try {
-            answer = JSON.parse(await read_session_workspace(
+        const read = async ({ name, runner_id, lines }) => {
+            const pin = JSON.parse(this.#activation.runner_pin(name));
+            if (pin === null || pin.machine !== runner_id) throw new Error("runner unavailable");
+            return JSON.parse(await read_session_workspace(
                 this.#runnerOpener(), this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
-                this.#pairedRoute(runner.name, pin), runner.name, "home:" + crypto.randomUUID(),
-                route, JSON.stringify(placement), request,
+                this.#pairedRoute(name, pin), name, "home:" + crypto.randomUUID(),
+                route, JSON.stringify({ ...placement, lines }), request,
             ));
+        };
+        try {
+            if (route !== "processes") {
+                const answer = await read(runner);
+                return Response.json(answer.body, { status: answer.status });
+            }
+            const groups = processGroups(lines, runner, this.#runnerPins());
+            const processes = [];
+            let bytes = ENCODER.encode('{"processes":[]}').length;
+            for (let first = 0; first < groups.length; first += 6) {
+                const batch = await Promise.all(groups.slice(first, first + 6).map(read));
+                for (const answer of batch) {
+                    if (answer.status !== 200) return Response.json(answer.body, { status: answer.status });
+                    for (const process of answer.body.processes) {
+                        bytes += ENCODER.encode(JSON.stringify(process)).length + (processes.length ? 1 : 0);
+                        if (bytes > 256 * 1024) return refuse("too_large", 422);
+                        processes.push(process);
+                    }
+                }
+            }
+            return Response.json({ processes });
         } catch {
             return refuse("runner_unavailable", 503);
         }
-        return Response.json(answer.body, { status: answer.status });
     }
 
     /**

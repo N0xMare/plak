@@ -32,7 +32,7 @@ if (nodeModule.registerHooks) {
         export { resolve, load };`;
     nodeModule.register("data:text/javascript," + encodeURIComponent(source));
 }
-const { stopEachLine } = await import("../src/home.mjs");
+const { stopEachLine, processGroups } = await import("../src/home.mjs");
 
 function check(condition, message, value) {
     if (!condition) throw new Error(message + (value === undefined ? "" : ": " + JSON.stringify(value)));
@@ -51,6 +51,23 @@ async function stop(lines, answers) {
 }
 
 export async function testHomeStops() {
+    const root = { name: "root-alias", runner_id: "m1" };
+    const targets = { one: { agent: "root", machine: "m1" }, two: { agent: "c1", machine: "m2" },
+        three: { agent: "c2", machine: "m1" } };
+    const groups = processGroups(targets, root, [{ name: "other", machine: "m2" }]);
+    check(groups.length === 2 && groups[0].lines.three === "c2" && !groups[0].lines.two
+        && groups[1].name === "other" && groups[1].lines.two === "c1", "grouped by pin", groups);
+    let refusedMissing = false;
+    try { processGroups(targets, root, []); } catch { refusedMissing = true; }
+    check(refusedMissing, "never omit a missing machine");
+    let active = 0, peak = 0;
+    await stopEachLine(Array(257).fill("line"), async () => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        return { kind: "accepted" };
+    });
+    check(peak > 1 && peak <= 6, "bounded concurrency", peak);
     const lines = ["a", "b", "c"];
     // Line 2 of 3 refuses: the third is still asked, and the stop the
     // others took is not reported as a refusal.

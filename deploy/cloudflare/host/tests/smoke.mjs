@@ -618,6 +618,10 @@ export const treeSpawn = {
             output_schema: '{"type":"object","properties":{}}',
         });
         check(result.result.agent_id === "c1", "spawn child");
+        const targets = await stub.processTargets(null);
+        check(targets.length === 2 && targets.every(target => target.runner_id === pin.machine && target.line_id),
+            "one snapshot holds both pinned lines", targets);
+        check((await stub.processTargets("c1")).length === 1, "one child target");
         await stub.tick();
     },
 };
