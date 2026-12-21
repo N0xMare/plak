@@ -321,53 +321,7 @@ pub(super) fn native_compact_test_descriptor(
     route: &str,
     observed_at: Timestamp,
 ) -> TestResult<ResolvedModelDescriptor> {
-    let provenance = FactProvenance::new(FactSource::TestFixture, observed_at, None);
-    let features = BTreeMap::from([
-        (
-            Capability::Streaming,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Tools,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Caching,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Reasoning,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-    ]);
-    let descriptor = ResolvedModelDescriptor::new(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        ProtocolId::new("test.protocol")?,
-        RouteId::new(route)?,
-        ModelId::new("test.model")?,
-        None,
-        Some(ModelFamilyId::new("test.family")?),
-        ModelAdapterProfileId::new("test.profile")?,
-        CapabilitySet::new(features, BTreeMap::new()),
-    );
-    let protocol = descriptor.protocol().clone();
-    Ok(descriptor.with_context_contract(durable_test_context_contract(protocol, observed_at)?))
+    compact_descriptor(route, observed_at, false)
 }
 
 fn configured_native_compact_model(
@@ -436,50 +390,32 @@ pub(super) fn native_compact_test_descriptor_with_facet(
     route: &str,
     observed_at: Timestamp,
 ) -> TestResult<ResolvedModelDescriptor> {
+    compact_descriptor(route, observed_at, true)
+}
+fn compact_descriptor(
+    route: &str,
+    observed_at: Timestamp,
+    native: bool,
+) -> TestResult<ResolvedModelDescriptor> {
     let provenance = FactProvenance::new(FactSource::TestFixture, observed_at, None);
-    let features = BTreeMap::from([
-        (
-            Capability::Streaming,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Tools,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Caching,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-        (
-            Capability::Reasoning,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        ),
-    ]);
-    let compaction_namespace = NamespaceId::new("plakous.compaction")?;
-    let native_namespaces = BTreeMap::from([(
-        compaction_namespace,
-        FeatureSupport::new(
-            Support::Native,
-            CapabilityConstraints::default(),
-            provenance,
-        ),
-    )]);
+    let support = FeatureSupport::new(
+        Support::Native,
+        CapabilityConstraints::default(),
+        provenance,
+    );
+    let features = [
+        Capability::Streaming,
+        Capability::Tools,
+        Capability::Caching,
+        Capability::Reasoning,
+    ]
+    .into_iter()
+    .map(|feature| (feature, support.clone()))
+    .collect();
+    let mut native_namespaces = BTreeMap::new();
+    if native {
+        native_namespaces.insert(NamespaceId::new("plakous.compaction")?, support);
+    }
     let descriptor = ResolvedModelDescriptor::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
         ProtocolId::new("test.protocol")?,

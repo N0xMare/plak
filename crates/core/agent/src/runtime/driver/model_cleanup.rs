@@ -99,3 +99,14 @@ pub(in crate::runtime) enum ModelCleanupOutcome {
     Joined(Option<ModelError>),
     Unjoined(ModelError),
 }
+
+impl ModelCleanupOutcome {
+    pub(super) fn compaction_failure(self, failure: AgentError) -> AgentError {
+        match self {
+            Self::Joined(_) => failure,
+            Self::Unjoined(error) => {
+                failure.with_runtime_diagnostic(&format!("provider cleanup unconfirmed: {error}"))
+            }
+        }
+    }
+}

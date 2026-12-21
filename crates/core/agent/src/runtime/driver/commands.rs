@@ -248,7 +248,7 @@ impl Driver {
         let command_id = command.command_id().clone();
         let target_turn_id = command.target_turn_id();
         let canonical_input = command_input(&command);
-        let binding = match command_binding(&command) {
+        let binding = match command_binding(&canonical_input) {
             Ok(binding) => binding,
             Err(error) => return self.unrecorded_rejection(command_id, target_turn_id, error),
         };
@@ -375,7 +375,7 @@ impl Driver {
     }
 
     /// Replies to a command whose identity is already in the ledger.
-    async fn duplicate_command_reply(
+    pub(super) async fn duplicate_command_reply(
         &mut self,
         command_id: CommandId,
         target_turn_id: Option<TurnId>,
@@ -403,7 +403,11 @@ impl Driver {
             match self.authority.admission_reclaimed(seq).await {
                 Ok(reclaimed) => admission_reclaimed |= reclaimed,
                 Err(error) => {
-                    return self.command_persistence_failure(command_id, target_turn_id, &error);
+                    return self.unrecorded_rejection(
+                        command_id,
+                        target_turn_id,
+                        ControlError::new(ControlErrorKind::Internal, error.message()),
+                    );
                 }
             }
         }
@@ -1102,6 +1106,13 @@ impl Driver {
             );
         }
         self.gate_recovery();
+        if error.kind() == AgentErrorKind::OutcomeUnknown {
+            return self.unrecorded_rejection(
+                command_id,
+                turn_id,
+                ControlError::outcome_unknown(error.clone()),
+            );
+        }
         self.unrecorded_rejection(
             command_id,
             turn_id,
@@ -1214,7 +1225,6 @@ impl Driver {
 
     fn drain_steering_items(
         &mut self,
-        command: &PromptCommand,
     ) -> Result<(Vec<ConversationItem>, Vec<OperationId>), AgentError> {
         let mut items = Vec::new();
         let mut operations = Vec::new();
@@ -1234,10 +1244,6 @@ impl Driver {
                     )
                 })?,
             );
-            let _ = command.shared.events.publish(
-                EventContext::turn(command.turn_id),
-                AgentEventKind::SteeringApplied,
-            );
         }
         Ok((items, operations))
     }
@@ -1246,7 +1252,7 @@ impl Driver {
         &mut self,
         command: &PromptCommand,
     ) -> Result<bool, AgentError> {
-        let (items, operations) = self.drain_steering_items(command)?;
+        let (items, operations) = self.drain_steering_items()?;
         let applied = !items.is_empty();
         if !applied {
             if let Err(error) = self
@@ -1289,6 +1295,12 @@ impl Driver {
         }
         let consumed = plan.notices.clone();
         self.publish_commit_plan(command.turn_id, plan).await?;
+        for _ in operations {
+            let _ = command.shared.events.publish(
+                EventContext::turn(command.turn_id),
+                AgentEventKind::SteeringApplied,
+            );
+        }
         self.observe_notice_delivery(
             command.turn_id,
             crate::JobNoticeDelivery::Boundary,

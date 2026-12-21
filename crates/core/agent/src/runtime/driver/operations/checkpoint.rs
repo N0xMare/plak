@@ -148,6 +148,11 @@ impl Driver {
             &telemetry,
         )))
         .await?;
+        if let Some(saved) = &mut self.turn_history
+            && !saved.advance(published.canonical().history())
+        {
+            self.turn_history = None;
+        }
         self.settle_checkpoint_publication(
             &published,
             &consumed,

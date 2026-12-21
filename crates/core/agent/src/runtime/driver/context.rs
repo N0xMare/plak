@@ -4,7 +4,6 @@ use crate::runtime::PromptCommand;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::context::{context_status_projection, context_status_request_ids};
 use crate::runtime::driver::Driver;
-use crate::runtime::driver::turn_position::turn_position;
 use crate::{
     AgentContextStatusRequest, AgentSessionEndpointError, RuntimeLifecycle, RuntimeTopology,
 };
@@ -90,7 +89,7 @@ impl Driver {
         (turn_id, attempt_id): (TurnId, AttemptId),
     ) -> Result<ContextStatus, AgentSessionEndpointError> {
         let trigger_percent = self.read_compaction_trigger_percent().await;
-        let position = turn_position(input.history());
+        let position = self.history_position(input.history());
         let prepared_at = self.clock.now();
         let model_request = ModelRequest::from_parts(
             self.stable_request_prefix.clone(),
@@ -102,10 +101,14 @@ impl Driver {
         let plan = descriptor
             .validate_request(model_request)
             .map_err(|_| AgentSessionEndpointError::Unavailable)?;
-        let authority = Arc::clone(&self.model)
-            .revalidate_runtime_authority(prepared_at)
-            .await
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
+        let authority = crate::executor::timeout(
+            self.config.model_operation_timeout,
+            Arc::clone(&self.model).revalidate_runtime_authority(prepared_at),
+        )
+        .await
+        .map_err(|_| AgentSessionEndpointError::Unavailable)?
+        .map_err(|_| AgentSessionEndpointError::Unavailable)?;
+        let prepared_at = self.clock.now();
         validate_configuration_runtime_authority(
             &self.provider_configuration,
             &descriptor,

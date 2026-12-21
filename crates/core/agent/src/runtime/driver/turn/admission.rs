@@ -1,16 +1,15 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, Arc, AssertUnwindSafe, BTreeSet,
     ConversationItem, Driver, DriverRestoredStartup, EventContext, FutureExt, HistorySegmentKind,
-    ModelError, ModelErrorPhase, ModelOperationRoot, OperationId, Ordering, PromptCommand,
-    Provenance, QueuedSteering, RestoredEffectDecision, TerminalProposal, TurnResult,
-    actor_panic_error, remove_known_turn,
+    ModelError, ModelErrorPhase, ModelOperationRoot, OperationId, PromptCommand, Provenance,
+    QueuedSteering, RestoredEffectDecision, TurnResult, actor_panic_error,
 };
 
 impl Driver {
     pub(in crate::runtime::driver) async fn run_restored_startup(
         &mut self,
         restored: DriverRestoredStartup,
-    ) -> Result<(), AgentError> {
+    ) -> Result<bool, AgentError> {
         let DriverRestoredStartup {
             frame,
             effect,
@@ -18,7 +17,7 @@ impl Driver {
         } = restored;
         // Named before anything can stop the turn, so a cancel that wins the
         // race with the restored frame's start still owes its prompt a note.
-        self.restored_turn = Some(command.turn_id);
+        self.prompt_in_history = Some(command.turn_id);
         self.active_root = Some(command.clone());
         command.shared.start()?;
         // This process's observation view has not seen the original start.
@@ -43,8 +42,7 @@ impl Driver {
             .authority
             .checkpoint()
             .ledger()
-            .operations()
-            .into_iter()
+            .iter_operations()
             .filter(|record| !record.is_folded())
             .map(|record| OperationId(record.operation_id()))
             .collect::<BTreeSet<_>>();
@@ -111,21 +109,7 @@ impl Driver {
             let error = actor_panic_error();
             (Err(error.clone()), Some(error))
         };
-        let proposal = TerminalProposal::from_result(result);
-        let recovery_required = proposal.recovery_required();
-        let committed = self.commit_and_publish_terminal(&command, proposal).await;
-        self.restored_turn = None;
-        committed?;
-        self.active_root = None;
-        self.active_model_root_scope = None;
-        remove_known_turn(&self.known_turns, command.turn_id);
-        if recovery_required {
-            self.accepting.store(false, Ordering::Release);
-        }
-        if let Some(error) = fatal_error {
-            return Err(error);
-        }
-        Ok(())
+        self.finish_active_turn(&command, result, fatal_error).await
     }
 
     /// Runs one admitted root turn to its result.
@@ -189,13 +173,17 @@ impl Driver {
             },
         )
         .map_err(|_| AgentError::new(AgentErrorKind::InvalidInput, "prompt item is invalid"))?;
-        self.append_history_with_notices(
-            command.turn_id,
-            Some(HistorySegmentKind::RecentIntent),
-            [user_item],
-            true,
-        )
-        .await?;
+        let admitted = self
+            .append_history_with_notices(
+                command.turn_id,
+                Some(HistorySegmentKind::RecentIntent),
+                [user_item],
+                true,
+            )
+            .await?;
+        self.turn_history = Some(super::super::model::TurnHistory::admitted(
+            admitted.canonical().history(),
+        ));
         self.appended_prompt = Some(prompt_entry);
         Ok(())
     }

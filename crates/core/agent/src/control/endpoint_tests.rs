@@ -41,6 +41,13 @@ async fn lost_command_reply_is_unknown_not_a_definite_refusal() -> Result<(), Bo
     .err()
     .ok_or("lost reply must not be accepted")?;
     assert_eq!(error.kind(), ControlErrorKind::OutcomeUnknown);
+    assert_eq!(
+        error
+            .agent_source()
+            .ok_or("missing acknowledgement source")?
+            .kind(),
+        crate::AgentErrorKind::OutcomeUnknown
+    );
     task.await?;
     Ok(())
 }

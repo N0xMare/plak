@@ -65,10 +65,11 @@ impl Driver {
         &mut self,
         descriptor: &ResolvedModelDescriptor,
         round: &AdmittedRound,
+        deadline: crate::executor::Instant,
     ) -> Result<bool, AgentError> {
         let now = self.clock.now();
         let (authority, now) = self
-            .round_request_authority(Arc::clone(&self.model), now)
+            .round_request_authority(Arc::clone(&self.model), now, deadline)
             .await?;
         if validate_configuration_runtime_authority(
             &self.provider_configuration,

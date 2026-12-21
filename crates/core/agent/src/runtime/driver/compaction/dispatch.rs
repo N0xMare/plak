@@ -16,11 +16,10 @@ use crate::runtime::driver::model_cleanup::{
 use crate::runtime::driver::{Driver, ModelStartAdmission};
 use crate::runtime::operation_record::typed::Phase;
 use crate::runtime::operation_record::working_lifecycle_for_root;
-use crate::runtime::request_slots::RequestSlot;
 use crate::runtime::terminal::cancelled_error;
 use crate::{
-    AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentEventKind,
-    AgentSessionEndpointError, CheckpointId, EventContext, TelemetryObservationKind,
+    AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError,
+    CheckpointId, TelemetryObservationKind,
 };
 use futures_util::StreamExt;
 use plakous_model::{
@@ -82,33 +81,6 @@ impl Driver {
             .await
     }
 
-    /// The compaction summary is a model request too: it waits for a slot in
-    /// the host's shared budget before its own deadline starts.
-    async fn take_compaction_request_slot(
-        &mut self,
-        cancellation: plakous_model::CancellationToken,
-    ) -> Result<Option<RequestSlot>, AgentError> {
-        let Some(slots) = self.request_slots.clone() else {
-            return Ok(None);
-        };
-        if let Some(slot) = slots.try_take() {
-            return Ok(Some(slot));
-        }
-        if let Some(root) = &self.active_root {
-            let _ = root.shared.events.publish(
-                EventContext::turn(root.turn_id),
-                AgentEventKind::ModelRequestQueued {
-                    slots: slots.label().to_owned(),
-                },
-            );
-        }
-        tokio::select! {
-            slot = slots.take() => Ok(Some(slot)),
-            () = cancellation.cancelled() => Err(cancelled_error()),
-            () = self.shutdown.cancelled() => Err(cancelled_error()),
-        }
-    }
-
     async fn run_compaction_call(
         &mut self,
         live: &mut LiveCompaction,
@@ -127,9 +99,8 @@ impl Driver {
         live: &mut LiveCompaction,
         parking: &plakous_model::ModelDispatchParking,
     ) -> Result<ModelResponse, AgentError> {
-        self.wait_for_placement(live.cancellation.clone()).await?;
         self.request_slot = self
-            .take_compaction_request_slot(live.cancellation.clone())
+            .take_request_slot(live.cancellation.clone(), None)
             .await?;
         let wait_elapsed_before = self.credential_wait_elapsed;
         let held_before = self.placement_wait_elapsed;
@@ -145,25 +116,16 @@ impl Driver {
         let model = Arc::clone(&live.runtime.model);
         let provider_configuration = Arc::clone(&live.runtime.provider_configuration);
         let descriptor = provider_configuration.effective().descriptor().clone();
+        let mut marked = false;
         let start = loop {
-            self.wait_for_placement(cancellation.clone()).await?;
-            if self.request_slot.is_none() {
-                let queued_at = crate::executor::now();
-                self.request_slot = self
-                    .take_compaction_request_slot(cancellation.clone())
-                    .await?;
-                slot_wait_elapsed = slot_wait_elapsed.saturating_add(queued_at.elapsed());
-            }
+            slot_wait_elapsed += self.resume_request_slot(&cancellation).await?;
             deadline_at = base_deadline
                 + self
                     .credential_wait_elapsed
                     .saturating_sub(wait_elapsed_before)
                 + self.placement_wait_elapsed.saturating_sub(held_before)
                 + slot_wait_elapsed;
-            let provider_dispatch_gate = Arc::clone(&self.provider_dispatch_gate);
-            let dispatch_guard = provider_dispatch_gate.lock().await;
             if self.placement_unavailable() {
-                drop(dispatch_guard);
                 continue;
             }
             if self.shutdown.is_cancelled() || cancellation.is_cancelled() {
@@ -172,20 +134,21 @@ impl Driver {
             if crate::executor::now() >= deadline_at {
                 return Err(self.model_timeout_error());
             }
-            let dispatch_checked_at = self.clock.now();
-            let dispatch_authority = match Arc::clone(&model)
-                .revalidate_runtime_authority(dispatch_checked_at)
-                .await
+            let (dispatch_authority, dispatch_checked_at) = match self
+                .check_compaction_authority(Arc::clone(&model), self.clock.now(), deadline_at)
+                .await?
             {
                 Ok(authority) => authority,
                 Err(plakous_model::RuntimeModelAuthorityError::AwaitingCredential) => {
-                    drop(dispatch_guard);
                     self.wait_for_credential(Arc::clone(&model), cancellation.clone())
                         .await?;
                     continue;
                 }
                 Err(error) => return Err(self.authority_error(error)),
             };
+            if crate::executor::now() >= deadline_at {
+                return Err(self.model_timeout_error());
+            }
             validate_configuration_runtime_authority(
                 &provider_configuration,
                 &descriptor,
@@ -203,20 +166,35 @@ impl Driver {
                 )
                 .map_err(ModelError::from)
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-            self.transition_compaction_operations(
-                identity,
-                compaction_operation,
-                provider_operation,
-                identity.dispatched_checkpoint,
-                [Phase::Dispatched, Phase::Dispatched],
-            )
-            .await?;
+            if self.placement_unavailable() {
+                continue;
+            }
+            if !marked {
+                self.transition_compaction_operations(
+                    identity,
+                    compaction_operation,
+                    provider_operation,
+                    identity.dispatched_checkpoint,
+                    [Phase::Dispatched, Phase::Dispatched],
+                )
+                .await?;
+                marked = true;
+            }
+            if self.placement_unavailable() {
+                continue;
+            }
             self.start_authority().admit().await?;
             if self.shutdown.is_cancelled() || cancellation.is_cancelled() {
                 return Err(cancelled_error());
             }
             if crate::executor::now() >= deadline_at {
                 return Err(self.model_timeout_error());
+            }
+            dispatch_authority
+                .validate(&descriptor, self.clock.now())
+                .map_err(|error| self.authority_error(error))?;
+            if self.placement_unavailable() {
+                continue;
             }
             let mut start = live.take_prepared()?.start(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -236,24 +214,24 @@ impl Driver {
             ModelStartAdmission::Pending(mut start) => loop {
                 tokio::select! {
                     () = cancellation.cancelled() => {
-                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
-                        return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
+                        let cleanup = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
+                        return Err(cleanup.compaction_failure(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed")));
                     }
                     () = self.shutdown.cancelled() => {
                         cancellation.cancel();
-                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
-                        return Err(ambiguous_compaction_error("runtime stopped after compaction dispatch"));
+                        let cleanup = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
+                        return Err(cleanup.compaction_failure(ambiguous_compaction_error("runtime stopped after compaction dispatch")));
                     }
                     () = &mut timeout => {
                         cancellation.cancel();
-                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
-                        return Err(self.abandoned_compaction_timeout());
+                        let cleanup = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
+                        return Err(cleanup.compaction_failure(self.abandoned_compaction_timeout()));
                     }
                     control = self.control_receiver.recv() => {
                         let Some(control) = control else {
                             cancellation.cancel();
-                            let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
-                            return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed"));
+                            let cleanup = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
+                            return Err(cleanup.compaction_failure(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed")));
                         };
                         Box::pin(self.handle_control(live.active(), control)).await;
                     }
@@ -264,19 +242,19 @@ impl Driver {
         loop {
             let next = tokio::select! {
                 () = cancellation.cancelled() => {
-                    let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
-                    return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
+                    let cleanup = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                    return Err(cleanup.compaction_failure(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed")));
                 }
                 () = self.shutdown.cancelled() => {
                     cancellation.cancel();
-                    let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
-                    return Err(ambiguous_compaction_error("runtime stopped after compaction dispatch"));
+                    let cleanup = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                    return Err(cleanup.compaction_failure(ambiguous_compaction_error("runtime stopped after compaction dispatch")));
                 }
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
                         cancellation.cancel();
-                        let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
-                        return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed"));
+                        let cleanup = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                        return Err(cleanup.compaction_failure(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed")));
                     };
                     Box::pin(self.handle_control(live.active(), control)).await;
                     continue;
@@ -326,7 +304,7 @@ impl Driver {
             .zip(phases)
         {
             ledger = ledger
-                .advance(operation.0, [phase])
+                .advance_staged(operation.0, [phase])
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle_for_root(

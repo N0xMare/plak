@@ -1,10 +1,6 @@
 //! The working checkpoints this build can recover, and exact reopen rehydration.
 //!
-//! A quiescent checkpoint of the current format epoch reopens unless its
-//! provider configuration names a retired composition tool mode. A working checkpoint reopens when a newly
-//! opened owner abandons its unfinished turn — the abandonment fold is the
-//! one authority for that — or restores its recorded continuation. There are
-//! no ranges, wildcards or checkpoint-supplied authority.
+//! A working checkpoint reopens through the same recovery predicate as inspection.
 
 use plakous_model::{Digest, Timestamp};
 use thiserror::Error;
@@ -19,7 +15,7 @@ use super::{
 pub struct UnsupportedRecoveryScope;
 
 /// Accepts every head the one recovery predicate does not refuse (spec 01
-/// §5.5) and whose tool mode is not a retired composition mode.
+/// §5.5).
 pub(crate) fn require_recoverable(
     checkpoint: &DriverState,
 ) -> Result<(), UnsupportedRecoveryScope> {

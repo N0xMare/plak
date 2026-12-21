@@ -1,6 +1,7 @@
 //! Cooperative credential parking, never dispatch or persistence authority.
 
 use super::Driver;
+use crate::executor::Instant;
 use crate::runtime::PromptCommand;
 use crate::runtime::terminal::cancelled_error;
 use crate::{AgentError, AgentEventKind, EventContext};
@@ -10,7 +11,6 @@ use plakous_model::{
 };
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::OwnedMutexGuard;
 
 const AUTHORITY_ACQUISITION_WINDOW: Duration = Duration::from_secs(60);
 type RoundAuthority = Result<(RuntimeModelAuthority, Timestamp), RuntimeModelAuthorityError>;
@@ -46,15 +46,23 @@ impl Driver {
         model: Arc<dyn LanguageModel>,
         checked_at: Timestamp,
     ) -> Result<(RuntimeModelAuthority, Timestamp), AgentError> {
-        self.authority_for_request(model, checked_at, false).await
+        self.authority_for_request(
+            model,
+            checked_at,
+            false,
+            crate::executor::now() + self.config.model_operation_timeout,
+        )
+        .await
     }
 
     pub(super) async fn round_request_authority(
         &mut self,
         model: Arc<dyn LanguageModel>,
         checked_at: Timestamp,
+        deadline: Instant,
     ) -> Result<(RuntimeModelAuthority, Timestamp), AgentError> {
-        self.authority_for_request(model, checked_at, true).await
+        self.authority_for_request(model, checked_at, true, deadline)
+            .await
     }
 
     async fn authority_for_request(
@@ -62,6 +70,7 @@ impl Driver {
         model: Arc<dyn LanguageModel>,
         mut checked_at: Timestamp,
         turn_round: bool,
+        mut deadline: Instant,
     ) -> Result<(RuntimeModelAuthority, Timestamp), AgentError> {
         loop {
             if self.shutdown.is_cancelled()
@@ -73,13 +82,11 @@ impl Driver {
                 return Err(cancelled_error());
             }
             let result = if turn_round {
-                self.check_round_authority(Arc::clone(&model), checked_at, &mut None)
+                self.check_round_authority(Arc::clone(&model), checked_at, deadline)
                     .await?
             } else {
-                Arc::clone(&model)
-                    .revalidate_runtime_authority(checked_at)
-                    .await
-                    .map(|authority| (authority, checked_at))
+                self.check_compaction_authority(Arc::clone(&model), checked_at, deadline)
+                    .await?
             };
             match result {
                 Ok(authority) => return Ok(authority),
@@ -88,8 +95,10 @@ impl Driver {
                         .active_root
                         .as_ref()
                         .map_or_else(|| self.shutdown.clone(), |root| root.cancellation.clone());
+                    let parked = self.credential_wait_elapsed;
                     self.wait_for_credential(Arc::clone(&model), cancellation)
                         .await?;
+                    deadline += self.credential_wait_elapsed.saturating_sub(parked);
                     checked_at = self.clock.now();
                 }
                 Err(error) => return Err(self.authority_error(error)),
@@ -97,31 +106,48 @@ impl Driver {
         }
     }
 
+    pub(super) async fn check_compaction_authority(
+        &mut self,
+        model: Arc<dyn LanguageModel>,
+        checked_at: Timestamp,
+        deadline: Instant,
+    ) -> Result<RoundAuthority, AgentError> {
+        let active = self.active_root.clone();
+        let result = self
+            .during_round_authority(
+                active.as_ref(),
+                deadline,
+                model.revalidate_runtime_authority(checked_at),
+            )
+            .await?;
+        Ok(result.map(|authority| (authority, self.clock.now())))
+    }
     /// Checks a turn round before dispatch, while still accepting its
     /// cancellation command. The paid compaction path never uses this scope.
     pub(super) async fn check_round_authority(
         &mut self,
         model: Arc<dyn LanguageModel>,
         checked_at: Timestamp,
-        dispatch_guard: &mut Option<OwnedMutexGuard<()>>,
+        deadline: Instant,
     ) -> Result<RoundAuthority, AgentError> {
         let active = self.active_root.clone();
         let active = active.as_ref();
         let mut check = authority_acquisition::Check::new(
             model.revalidate_runtime_authority(checked_at),
-            AUTHORITY_ACQUISITION_WINDOW,
+            AUTHORITY_ACQUISITION_WINDOW
+                .min(deadline.saturating_duration_since(crate::executor::now())),
         );
         loop {
-            match self.during_round_authority(active, check.step()).await? {
-                authority_acquisition::Step::Break((result, waited)) => {
-                    let now = if waited { self.clock.now() } else { checked_at };
+            match self
+                .during_round_authority(active, deadline, check.step())
+                .await?
+            {
+                authority_acquisition::Step::Break((result, _)) => {
+                    let now = self.clock.now();
                     return Ok(result.map(|authority| (authority, now)));
                 }
                 authority_acquisition::Step::Continue(backoff) => {
-                    if !self
-                        .park_round_authority(active, backoff, dispatch_guard)
-                        .await?
-                    {
+                    if !self.park_round_authority(active, backoff, deadline).await? {
                         return Ok(Err(RuntimeModelAuthorityError::AcquisitionTimedOut));
                     }
                 }
@@ -136,49 +162,51 @@ impl Driver {
         &mut self,
         active: Option<&PromptCommand>,
         backoff: authority_acquisition::Backoff,
-        dispatch_guard: &mut Option<OwnedMutexGuard<()>>,
+        deadline: Instant,
     ) -> Result<bool, AgentError> {
         let need_slot = self.request_slot.take().is_some();
-        let need_gate = dispatch_guard.take().is_some();
         let started = crate::executor::now();
-        self.during_round_authority(active, crate::executor::sleep(backoff.delay))
+        self.during_round_authority(active, deadline, crate::executor::sleep(backoff.delay))
             .await?;
         let remaining = backoff.remaining.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Ok(false);
         }
-        let restore = async {
-            if need_slot && let Some(command) = active {
-                self.request_slot = self.take_request_slot(command).await?;
-            }
-            if need_gate {
-                let gate = Arc::clone(&self.provider_dispatch_gate);
-                *dispatch_guard = Some(
-                    self.during_round_authority(active, gate.lock_owned())
-                        .await?,
-                );
-            }
-            Ok(())
-        };
-        match crate::executor::timeout(remaining, restore).await {
-            Ok(result) => result.map(|()| true),
-            Err(_) => Ok(false),
+        if need_slot && let Some(command) = active {
+            let until = deadline.min(started + backoff.remaining);
+            self.request_slot = self
+                .take_request_slot(command.cancellation.clone(), Some(until))
+                .await?;
         }
+        Ok(started.elapsed() < backoff.remaining)
     }
 
     async fn during_round_authority<T>(
         &mut self,
         active: Option<&PromptCommand>,
+        deadline: Instant,
         work: impl Future<Output = T>,
     ) -> Result<T, AgentError> {
         let cancellation =
             active.map_or_else(|| self.shutdown.clone(), |root| root.cancellation.clone());
+        let expiry = crate::executor::sleep_until(deadline);
+        tokio::pin!(expiry);
+        let interruption = self.authority.reader();
         tokio::pin!(work);
         loop {
+            if crate::executor::now() >= deadline {
+                return Err(self.model_timeout_error());
+            }
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return Err(cancelled_error()),
                 () = self.shutdown.cancelled() => return Err(cancelled_error()),
+                () = &mut expiry => return Err(self.model_timeout_error()),
+                () = crate::executor::sleep(Duration::from_millis(100)), if active.is_none() => {
+                    if interruption.cooperative_wait_interrupted() {
+                        return Err(cancelled_error());
+                    }
+                }
                 result = &mut work => return Ok(result),
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else { return Err(cancelled_error()); };
@@ -227,13 +255,17 @@ impl Driver {
         };
         let started = crate::executor::now();
         let clock = Arc::clone(&self.clock);
+        let timeout = self.config.model_operation_timeout;
         let mut ready = Box::pin(async move {
             let mut delay = Duration::from_millis(250);
             loop {
                 Arc::clone(&model).wait_for_runtime_authority().await?;
-                match Arc::clone(&model)
-                    .revalidate_runtime_authority(clock.now())
-                    .await
+                match crate::executor::timeout(
+                    timeout,
+                    Arc::clone(&model).revalidate_runtime_authority(clock.now()),
+                )
+                .await
+                .map_err(|_| RuntimeModelAuthorityError::AcquisitionTimedOut)?
                 {
                     Ok(_) => return Ok(()),
                     Err(RuntimeModelAuthorityError::AwaitingCredential) => {

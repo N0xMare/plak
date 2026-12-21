@@ -33,17 +33,16 @@ pub(in crate::runtime) fn has_unapplied_steering(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
 ) -> bool {
-    ledger.operations().into_iter().any(|record| {
-        same_turn_control(ledger, record, turn_id)
+    ledger.iter_commands().any(|command| {
+        command.turn_id() == Some(turn_id)
+            && command.disposition() == DurableCommandDisposition::Accepted
             && matches!(
-                ledger
-                    .operation_command(record)
-                    .map(crate::DurableCommandRecord::effect),
-                Some(DurableActorCommandEffect::SteerQueued { .. })
+                command.effect(),
+                DurableActorCommandEffect::SteerQueued { position: 1.. }
             )
-            && record
-                .operation()
-                .as_command()
+            && ledger
+                .command_operation(command)
+                .and_then(|record| record.operation().as_command())
                 .and_then(crate::runtime::operation_record::typed::CommandOp::report)
                 .is_some_and(steering_not_applied)
     })

@@ -303,7 +303,7 @@ pub(super) fn finalize_retained_operations(
                 )),
             )?;
             ledger = ledger
-                .advance(
+                .advance_staged(
                     operation.0,
                     [
                         Phase::Call(CallPhase::settled(report, true)),
@@ -314,14 +314,14 @@ pub(super) fn finalize_retained_operations(
             continue;
         }
         if record.class() == OperationClass::Prepared {
-            ledger = finalize_not_started(&ledger, record, checkpoint_id, history_identity)?;
+            ledger = finalize_not_started(ledger, operation.0, checkpoint_id, history_identity)?;
             continue;
         }
         if record.class() == OperationClass::Dispatched
             && pending_steering(source, record, fold.turn_id)
         {
             ledger = ledger
-                .advance(
+                .advance_staged(
                     operation.0,
                     [Phase::Command(CommandPhase::Settled {
                         not_dispatched: false,
@@ -337,7 +337,7 @@ pub(super) fn finalize_retained_operations(
             .transpose()?
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         ledger = ledger
-            .advance(operation.0, [fold])
+            .advance_staged(operation.0, [fold])
             .map_err(runtime_manifest_error)?;
     }
     Ok(ledger)
@@ -381,12 +381,12 @@ pub(super) fn close_root(
 ) -> Result<RuntimeOperationLedger, AgentError> {
     let fold = facts.fold;
     match fold.root {
-        AbandonedRoot::Prepared => {
-            let record = ledger
-                .operation(fold.root_operation.0)
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            finalize_not_started(&ledger, record, checkpoint_id, history_identity)
-        }
+        AbandonedRoot::Prepared => finalize_not_started(
+            ledger,
+            fold.root_operation.0,
+            checkpoint_id,
+            history_identity,
+        ),
         AbandonedRoot::Dispatched => {
             cancel_dispatched_root(&ledger, facts, checkpoint_id, history_identity)
         }

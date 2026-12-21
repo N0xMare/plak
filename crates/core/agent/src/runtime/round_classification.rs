@@ -69,8 +69,17 @@ pub(super) fn classify_round(
     input: RoundClassificationInput<'_>,
 ) -> Result<RoundDisposition, RoundClassificationError> {
     let response = input.response;
-    let calls = collect_local_calls(response, input.history)
-        .map_err(RoundClassificationError::InvalidCalls)?;
+    let calls = if response
+        .output()
+        .iter()
+        .flat_map(plakous_model::ConversationItem::blocks)
+        .any(|block| matches!(block, ContentBlock::ToolCall(_)))
+    {
+        collect_local_calls(response, input.history)
+            .map_err(RoundClassificationError::InvalidCalls)?
+    } else {
+        Vec::new()
+    };
     let visible_text = response
         .output()
         .iter()

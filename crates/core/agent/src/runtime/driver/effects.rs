@@ -30,9 +30,9 @@ use crate::tool_runtime::{
 };
 use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
-    AgentEventKind, CommandAck, ControlError, ControlErrorKind, DurableOperationKind,
-    EffectDecisionChoice, EffectDecisionRef, EffectDecisionResolution, EffectDecisionStatus,
-    EventContext, ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
+    AgentEventKind, ControlError, ControlErrorKind, DurableOperationKind, EffectDecisionChoice,
+    EffectDecisionRef, EffectDecisionResolution, EffectDecisionStatus, EventContext,
+    ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
 };
 use plakous_model::{AttemptId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection};
 use plakous_tools::{
@@ -416,7 +416,7 @@ impl Driver {
             operation_id,
             decision_ref,
             &audit_identity,
-            self.config.effect_decision_timeout,
+            expires_at,
         ))
         .await
     }
@@ -512,7 +512,6 @@ impl Driver {
                 expires_at: frame.decision_expires_at,
             },
         )?;
-        let remaining = timestamp_remaining(self.clock.now(), frame.decision_expires_at);
         Box::pin(self.drive_effect_decision(
             command,
             call,
@@ -520,7 +519,7 @@ impl Driver {
             frame.decision_operation,
             frame.decision.clone(),
             &audit_identity,
-            remaining,
+            frame.decision_expires_at,
         ))
         .await
     }
@@ -537,11 +536,11 @@ impl Driver {
         operation_id: OperationId,
         decision_ref: EffectDecisionRef,
         audit_identity: &ToolAuditIdentity,
-        remaining: std::time::Duration,
+        expires_at: plakous_model::Timestamp,
     ) -> Result<AuthorizationOutcome, AgentError> {
         let binding_digest = decision_ref.binding_digest();
         let mut pending = Some(pending);
-        let expiry = crate::executor::sleep(remaining);
+        let expiry = crate::executor::sleep(timestamp_remaining(self.clock.now(), expires_at));
         tokio::pin!(expiry);
 
         loop {
@@ -593,7 +592,8 @@ impl Driver {
                             command: incoming @ TurnCommand::ResolveEffectDecision { .. },
                             reply,
                         } => {
-                            let binding = match command_binding(&incoming) {
+                            let canonical_input = command_input(&incoming);
+                            let binding = match command_binding(&canonical_input) {
                                 Ok(binding) => binding,
                                 Err(error) => {
                                     let response = self.unrecorded_rejection(
@@ -605,28 +605,10 @@ impl Driver {
                                     continue;
                                 }
                             };
-                            let canonical_input = command_input(&incoming);
-                            if let Some(recorded) = self.command_ledger.get(incoming.command_id()) {
-                                let response = if recorded.binding == binding {
-                                    ActorCommandReply {
-                                        acknowledgement: CommandAck::duplicate(
-                                            incoming.command_id().clone(),
-                                            &recorded.acknowledgement,
-                                        ),
-                                        turn: None,
-                                        result: recorded.result.clone(),
-                                        effect: recorded.effect,
-                                    }
-                                } else {
-                                    self.unrecorded_rejection(
-                                        incoming.command_id().clone(),
-                                        incoming.target_turn_id(),
-                                        ControlError::new(
-                                            ControlErrorKind::IdentityConflict,
-                                            "command identity was reused with different canonical content",
-                                        ),
-                                    )
-                                };
+                            if let Some(recorded) = self.command_ledger.get(incoming.command_id()).cloned() {
+                                let response = self.duplicate_command_reply(
+                                    incoming.command_id().clone(), incoming.target_turn_id(), binding, recorded,
+                                ).await;
                                 let _ = reply.send(response);
                                 continue;
                             }
@@ -650,6 +632,15 @@ impl Driver {
                                     error,
                                 ).await;
                                 let _ = reply.send(response);
+                                continue;
+                            }
+                            if self.clock.now() >= expires_at {
+                                let response = self.record_rejection(
+                                    command_id, binding, canonical_input, Some(supplied.turn_id()),
+                                    ControlError::new(ControlErrorKind::Expired, "tool decision expired"),
+                                ).await;
+                                let _ = reply.send(response);
+                                expiry.set(crate::executor::sleep(std::time::Duration::ZERO));
                                 continue;
                             }
                             let Some(pending_capability) = pending.take() else {

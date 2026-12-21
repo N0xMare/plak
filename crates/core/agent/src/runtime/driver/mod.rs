@@ -40,7 +40,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::mpsc;
 mod admitted_round;
 mod cleanup;
 mod commands;
@@ -106,7 +106,6 @@ struct Driver {
     event_limits: SubscriptionLimits,
     authority: CheckpointOwner,
     known_turns: Arc<Mutex<BTreeMap<TurnId, Weak<TurnShared>>>>,
-    provider_dispatch_gate: Arc<AsyncMutex<()>>,
     control_sender: mpsc::Sender<ActorControl>,
     control_receiver: mpsc::Receiver<ActorControl>,
     #[cfg(test)]
@@ -180,9 +179,7 @@ struct Driver {
     /// failed turn in it gets a note after the prompt; one that ended before
     /// its prompt was appended has nothing to annotate.
     prompt_in_history: Option<TurnId>,
-    /// The restored turn this driver is running, from its restored
-    /// admission until its terminal.
-    restored_turn: Option<TurnId>,
+    turn_history: Option<model::TurnHistory>,
     /// The entry this root appended as its prompt, unknown for a resumed
     /// continuation whose prompt an earlier frame appended.
     appended_prompt: Option<EntryId>,
@@ -280,8 +277,10 @@ impl Driver {
     }
 
     async fn run_loop(&mut self) -> Result<(), AgentError> {
-        if let Some(restored) = self.restored.take() {
-            Box::pin(self.run_restored_startup(restored)).await?;
+        if let Some(restored) = self.restored.take()
+            && Box::pin(self.run_restored_startup(restored)).await?
+        {
+            return Ok(());
         }
         loop {
             let Some(command) = Box::pin(self.next_command()).await? else {
@@ -356,32 +355,47 @@ impl Driver {
             }
             self.begin_turn(&command);
             let (result, fatal_error) = self.run_admitted_turn(&command).await;
-            let proposal = if self.recovery_gated {
-                TerminalProposal::RecoveryRequired(Box::new(recovery_gate_error()))
-            } else {
-                TerminalProposal::from_result(result)
-            };
-            let recovery_required = proposal.recovery_required();
-            self.commit_and_publish_terminal(&command, proposal).await?;
-            self.active_root = None;
-            self.active_model_root_scope = None;
-            remove_known_turn(&self.known_turns, command.turn_id);
-            if self.recovery_gated {
-                return self.wait_recovery_gate().await;
-            }
-            if recovery_required {
-                self.accepting.store(false, Ordering::Release);
-                self.cancel_queued().await?;
+            if self
+                .finish_active_turn(&command, result, fatal_error)
+                .await?
+            {
                 return Ok(());
             }
-            if let Some(error) = fatal_error {
-                self.cancel_queued().await?;
-                return Err(error);
-            }
-            if self.shutdown.is_cancelled() {
-                return self.stop_without_active_root().await;
-            }
         }
+    }
+    async fn finish_active_turn(
+        &mut self,
+        command: &PromptCommand,
+        result: Result<crate::TurnResult, AgentError>,
+        fatal_error: Option<AgentError>,
+    ) -> Result<bool, AgentError> {
+        let proposal = if self.recovery_gated {
+            TerminalProposal::RecoveryRequired(Box::new(recovery_gate_error()))
+        } else {
+            TerminalProposal::from_result(result)
+        };
+        let recovery_required = proposal.recovery_required();
+        self.commit_and_publish_terminal(command, proposal).await?;
+        self.turn_history = None;
+        self.active_root = None;
+        self.active_model_root_scope = None;
+        remove_known_turn(&self.known_turns, command.turn_id);
+        if self.recovery_gated {
+            return self.wait_recovery_gate().await.map(|()| true);
+        }
+        if recovery_required {
+            self.accepting.store(false, Ordering::Release);
+            self.cancel_queued().await?;
+            return Ok(true);
+        }
+        if let Some(error) = fatal_error {
+            self.cancel_queued().await?;
+            return Err(error);
+        }
+        if self.shutdown.is_cancelled() {
+            return self.stop_without_active_root().await.map(|()| true);
+        }
+        Ok(false)
     }
 
     /// A stop with no active root (a shutdown, or an ingress whose last

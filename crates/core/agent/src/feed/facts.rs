@@ -39,14 +39,25 @@ pub(crate) fn genesis_facts(operation_id: &str, genesis: &DriverState) -> Vec<Fe
 /// # Errors
 ///
 /// Refuses ledger records whose exact encodings this build cannot read.
+#[cfg(test)]
 pub(crate) fn commit_facts(
     parent: &DriverState,
     successor: &Arc<DriverState>,
 ) -> Result<Vec<FeedFact>, AgentError> {
+    commit_delta_facts(
+        parent,
+        successor,
+        &successor.ledger().delta_since(parent.ledger()).advanced,
+    )
+}
+pub(crate) fn commit_delta_facts(
+    parent: &DriverState,
+    successor: &Arc<DriverState>,
+    advanced: &[(&LedgerOperation, usize)],
+) -> Result<Vec<FeedFact>, AgentError> {
     let mut facts = command_facts(parent, successor)?;
-    let advanced = successor.ledger().advanced_since(parent.ledger());
     let mut settled = Vec::new();
-    for &(record, start) in &advanced {
+    for &(record, start) in advanced {
         if let DurableOperationKind::Compaction { workflow_id } = record.kind() {
             let view = feed_views::compaction_view(record)?;
             let reason = if view.turn_fence {
@@ -92,7 +103,7 @@ pub(crate) fn commit_facts(
         )
     });
     facts.extend(history);
-    for &(record, start) in &advanced {
+    for &(record, start) in advanced {
         if let Some(kind) = operation_kind(parent, successor, record) {
             for phase in record.phase_kinds().into_iter().skip(start) {
                 if let Some(state) = reported_state(phase) {
@@ -109,7 +120,7 @@ pub(crate) fn commit_facts(
     facts.extend(terminal_facts(
         parent,
         successor,
-        &advanced,
+        advanced,
         closed_exchange,
     )?);
     facts.extend(settled);
@@ -123,12 +134,11 @@ fn command_facts(
     let ledger = successor.ledger();
     let last = parent
         .ledger()
-        .commands()
-        .last()
-        .map_or(0, |record| record.sequence());
+        .iter_commands()
+        .next_back()
+        .map_or(0, crate::DurableCommandRecord::sequence);
     ledger
-        .commands()
-        .into_iter()
+        .iter_commands()
         .filter(|record| record.sequence() > last)
         .map(|record| {
             let view = feed_views::command_view(record);
@@ -277,19 +287,15 @@ fn compaction_outcome(
             tokens_after,
         });
     }
-    let summary = successor
-        .ledger()
-        .operations()
-        .into_iter()
-        .find(|candidate| {
-            matches!(
-                candidate.kind(),
-                DurableOperationKind::Provider {
-                    root: RuntimeOperationRoot::SessionWorkflow(root),
-                    ..
-                } if root == workflow_id
-            )
-        });
+    let summary = successor.ledger().iter_operations().find(|candidate| {
+        matches!(
+            candidate.kind(),
+            DurableOperationKind::Provider {
+                root: RuntimeOperationRoot::SessionWorkflow(root),
+                ..
+            } if root == workflow_id
+        )
+    });
     let Some(summary) = summary else {
         return Ok(FeedWorkflowOutcome::NoEligibleRange);
     };
@@ -440,7 +446,9 @@ fn terminal_facts(
     closed_exchange: bool,
 ) -> Result<Vec<FeedFact>, AgentError> {
     let mut terminals = Vec::new();
-    let mut steering_settled = false;
+    let mut steering_settled = None;
+    let exchange_turn =
+        owning_turn(parent.lifecycle()).or_else(|| owning_turn(successor.lifecycle()));
     for &(record, start) in advanced {
         if !matches!(
             record.kind(),
@@ -458,7 +466,7 @@ fn terminal_facts(
         }
         match feed_views::command_operation(successor, record, start)? {
             CommandOperation::RootTerminal(terminal) => terminals.push(terminal),
-            CommandOperation::SteerNotApplied => steering_settled = true,
+            CommandOperation::SteerNotApplied => steering_settled = record.kind().turn_id(),
             CommandOperation::Other => {}
         }
     }
@@ -468,8 +476,8 @@ fn terminal_facts(
             turn_id: terminal.turn_id,
             command_id: terminal.command_id,
             outcome: terminal.outcome,
-            closed_exchange,
-            steering_settled_unapplied: steering_settled,
+            closed_exchange: closed_exchange && exchange_turn == Some(terminal.turn_id),
+            steering_settled_unapplied: steering_settled == Some(terminal.turn_id),
             usage: terminal.usage,
         })
         .collect())

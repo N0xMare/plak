@@ -755,6 +755,10 @@ impl PreparedCheckpoint {
         let owner = &mut self.0;
         let checkpoint = owner.checkpoint();
         let verdict = recovery_verdict(checkpoint.open_root(), &checkpoint, barrier);
+        if matches!(verdict, RecoveryVerdict::Restore) {
+            super::super::durable::turn_recovery::settle_restore_queue(owner, telemetry).await?;
+            return Ok(None);
+        }
         if let RecoveryVerdict::SettleWorkflow(closure) = verdict {
             Box::pin(publish_workflow_closure(owner, *closure, workflow)).await?;
             return Ok(Some(RootTurnRecovery {

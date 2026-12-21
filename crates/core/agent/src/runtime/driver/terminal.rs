@@ -165,6 +165,12 @@ impl Driver {
         mut proposal: TerminalProposal,
     ) -> Result<(), AgentError> {
         if !matches!(proposal, TerminalProposal::Completed(_))
+            && !self
+                .authority
+                .checkpoint()
+                .ledger()
+                .operation(command.operation_id.0)
+                .is_some_and(|record| record.class() == OperationClass::Prepared)
             && let Err(error) = self.cleanup_process_sessions(command.turn_id).await
         {
             proposal = proposal.with_cleanup_failure(error);

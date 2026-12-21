@@ -99,6 +99,40 @@ impl DecisionBatch {
     }
 }
 
+#[tokio::test]
+async fn staged_reads_run_before_a_mutation_in_the_same_batch() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut batch = DecisionBatch::new(directory.path(), 2, &[])?;
+    let mut registry = ToolRegistryBuilder::default();
+    let mut calls = Vec::new();
+    for (name, concurrency, effect) in [
+        ("read", ToolConcurrency::Parallel, ToolEffect::ReadOnly),
+        ("write", ToolConcurrency::Serial, ToolEffect::Mutating),
+    ] {
+        registry.register(ledger_retirement::probe_registration(
+            name,
+            batch.tool.clone(),
+            concurrency,
+            effect,
+        )?)?;
+        calls.push((name.to_owned(), "{}".to_owned()));
+    }
+    batch.registry = registry.freeze();
+    batch.model =
+        ledger_retirement::batch_model_for_calls(&batch.descriptor, &batch.authority, [calls])?;
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let agent = sessions
+        .create("create:read-write", batch.builder()?)
+        .await?;
+    let result = agent.prompt("read before writing").await?.result().await?;
+    assert_eq!(batch.ran(), [0x6000, 0x6001], "{:?}", result.outcome());
+    agent.shutdown().await?;
+    Ok(())
+}
+
 /// Starts `command` and crashes its driver once the batch pauses for an
 /// effect decision; returns that pause's address.
 async fn crash_at_the_decision(
@@ -138,6 +172,194 @@ async fn crash_at_the_decision(
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     Ok(address)
+}
+
+#[tokio::test]
+async fn an_answer_at_the_advertised_expiry_cannot_start_the_tool() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+    let clock = reresolution_tests::SettableClock::at(10);
+    let builder = batch
+        .builder()?
+        .identity_sources(clock.clone(), Arc::new(SystemIdGenerator));
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let agent = sessions.create("create:live-expiry", builder).await?;
+    let mut turn = agent.prompt("request approval").await?;
+    let mut events = turn.take_events()?;
+    let (decision, expiry) = loop {
+        let event = events.recv().await?;
+        if let AgentEventKind::EffectDecisionRequired {
+            decision,
+            expires_at,
+            ..
+        } = event.kind()
+        {
+            break (decision.clone(), *expires_at);
+        }
+    };
+    clock.set(expiry.seconds());
+    let error = turn
+        .control()
+        .allow_effect(decision, EffectDecisionAuditId::new("test:expired")?)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ControlErrorKind::Expired);
+    tokio::time::timeout(Duration::from_secs(10), turn.result()).await??;
+    assert_eq!(batch.ran(), [] as [u128; 0]);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_required_after_restore_drains_the_queued_turn() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+    batch.tool = Arc::new(plakous_test_support::ScriptedTool::new([
+        ToolOutcome::outcome_unknown_text("uncertain write"),
+    ]));
+    batch.registry = mutating_tool_registry_over(batch.tool.clone())?;
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let address = crash_at_the_decision(
+        &sessions,
+        &batch,
+        "unknown",
+        &CommandId::new("root:unknown")?,
+    )
+    .await?;
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open("open:unknown", address, batch.builder()?)
+        .await?
+    else {
+        return Err("expected decision".into());
+    };
+    let queued = agent.prompt("never run").await?;
+    let decision = turn.pending_decision().ok_or("missing decision")?.clone();
+    turn.control()
+        .allow_effect(decision, EffectDecisionAuditId::new("test:unknown")?)
+        .await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::RecoveryRequired(_)),
+        "{:?}",
+        result.outcome()
+    );
+    let queued = tokio::time::timeout(Duration::from_secs(10), queued.result()).await??;
+    assert!(
+        matches!(
+            queued.outcome(),
+            TurnResultOutcome::Cancelled(_) | TurnResultOutcome::RecoveryRequired(_)
+        ),
+        "{:?}",
+        queued.outcome()
+    );
+    assert_eq!(batch.ran(), [0x6000]);
+    let _ = agent.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn accepted_controls_prevent_rearming_a_crashed_decision() -> TestResult {
+    for action in ["steer", "cancel", "deny"] {
+        let directory = tempfile::tempdir()?;
+        let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+        let store = Arc::new(TestCreateStore::recording_snapshots());
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+        let mut address =
+            crash_at_the_decision(&sessions, &batch, action, &CommandId::new("root:control")?)
+                .await?;
+        let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+            .open("open:before-control", address, batch.builder()?)
+            .await?
+        else {
+            return Err("expected decision".into());
+        };
+        let decision = decode_restored_continuation(&agent.checkpoint())?.decision;
+        match action {
+            "steer" => {
+                turn.control().steer("change course").await?;
+            }
+            "cancel" => {
+                turn.control().cancel().await?;
+            }
+            _ => {
+                turn.control()
+                    .deny_tool(decision, ToolPolicyDenial::new("no"))
+                    .await?;
+            }
+        }
+        agent.abort_driver_for_test();
+        tokio::task::yield_now().await;
+        address.checkpoint_id = lock_mutex(&store.accepted_commits)
+            .iter()
+            .map(|(head, _)| head)
+            .find(|head| {
+                head.ledger().command_count() == 2 && decode_restored_continuation(head).is_ok()
+            })
+            .ok_or("missing control cut")?
+            .id();
+        store.rewind(address.checkpoint_id)?;
+        let DurableRuntimeOpen::Opened(agent) = sessions
+            .open("open:after-control", address, batch.builder()?)
+            .await?
+        else {
+            return Err(format!("rearmed after {action}").into());
+        };
+        assert_eq!(batch.ran(), [] as [u128; 0]);
+        assert!(
+            agent
+                .checkpoint()
+                .ledger()
+                .iter_operations()
+                .all(LedgerOperation::is_folded)
+        );
+        assert!(committed_tool_result_texts(&agent.checkpoint())[0].contains("not started"));
+        agent.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_a_decision_cancels_queued_roots_before_admission() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let mut address =
+        crash_at_the_decision(&sessions, &batch, "queue", &CommandId::new("root:queue")?).await?;
+    let DurableRuntimeOpen::RestoredWorking { agent, turn: _turn } = sessions
+        .open("open:before-queue", address, batch.builder()?)
+        .await?
+    else {
+        return Err("expected decision".into());
+    };
+    let id = CommandId::new("queued:root")?;
+    let _queued = agent.start(id.clone(), "queued").await?;
+    address.checkpoint_id = agent.checkpoint().id();
+    agent.abort_driver_for_test();
+    tokio::task::yield_now().await;
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open("open:after-queue", address, batch.builder()?)
+        .await?
+    else {
+        return Err("lost decision".into());
+    };
+    let terminal = terminal_record_at_checkpoint(&agent.checkpoint(), &id)?;
+    assert!(matches!(
+        terminal.outcome,
+        DurableTerminalOutcome::Cancelled(_)
+    ));
+    turn.control().cancel().await?;
+    turn.result().result().await?;
+    agent.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test]

@@ -1317,6 +1317,14 @@ impl crate::RuntimeOperationLedger {
         id: u64,
         phases: impl IntoIterator<Item = Phase>,
     ) -> Result<Self, StateError> {
+        self.clone().advance_staged(id, phases)
+    }
+
+    pub(in crate::runtime) fn advance_staged(
+        self,
+        id: u64,
+        phases: impl IntoIterator<Item = Phase>,
+    ) -> Result<Self, StateError> {
         let operation = self
             .operation(id)
             .ok_or(StateError::InvalidLedger)?

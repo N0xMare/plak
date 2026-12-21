@@ -475,17 +475,6 @@ fn every_builtin_tool_error_roundtrips_with_exact_canonical_bytes() -> TestResul
 }
 
 #[test]
-fn durable_store_invalid_fact_roundtrips() -> TestResult {
-    let original = AgentError::from_store(SessionStoreError::Invalid(
-        StoreInvalidReason::SessionNotArchived,
-    ));
-    let durable = DurableAgentError::from_error(&original)?;
-    let restored = durable.into_error()?;
-    assert_eq!(restored.store_error(), original.store_error());
-    Ok(())
-}
-
-#[test]
 fn every_closed_store_fact_roundtrips_with_exact_canonical_bytes() -> TestResult {
     let facts = [
         SessionStoreError::Invalid(StoreInvalidReason::BranchRevisionExhausted),

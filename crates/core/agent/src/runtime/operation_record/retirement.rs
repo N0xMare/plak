@@ -55,12 +55,13 @@ fn retire_at(
         return Ok(ledger.clone());
     };
     for turn in owned {
-        let root = ledger.operations().into_iter().find(|record| matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if bound == turn)).ok_or_else(corrupt)?;
+        let root = ledger.iter_operations().find(|record| {
+            matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if bound == turn)
+        }).ok_or_else(corrupt)?;
         pins.insert(root.operation_id());
     }
     let removable = ledger
-        .operations()
-        .iter()
+        .iter_operations()
         .filter(|record| !pins.contains(&record.operation_id()))
         .count();
     if removable == 0 || (ledger.operation_count() < emergency && removable < sweep) {
@@ -170,7 +171,7 @@ pub(in crate::runtime) fn validate_live_retirement(
         .map(|record| record.operation_id())
         .chain(pins.iter().copied())
         .collect::<BTreeSet<_>>();
-    for record in retained.operations() {
+    for record in retained.iter_operations() {
         dependencies.extend(record_dependencies(record, turn)?);
     }
     close_dependencies(source, &mut dependencies, turn)?;
@@ -183,7 +184,7 @@ pub(in crate::runtime) fn validate_live_retirement(
     if !preserves_command_readers(source, retained, turn) {
         return Err(corrupt());
     }
-    for record in source.operations() {
+    for record in source.iter_operations() {
         if retained.operation(record.operation_id()).is_none()
             && (record.operation_id() >= p
                 || pins.contains(&record.operation_id())
@@ -281,19 +282,18 @@ fn workflow(record: &LedgerOperation) -> Option<crate::SessionWorkflowId> {
 }
 
 fn provider_pins(ledger: &RuntimeOperationLedger, turn: TurnId, pins: &mut BTreeSet<u64>) {
-    let records = ledger.operations();
-    let root = records
-        .iter()
+    let root = ledger
+        .iter_operations()
         .find(|record| {
             matches!(record.kind(),
         DurableOperationKind::Command { turn_id: Some(root) } if *root == turn)
         })
-        .map_or(0, |record| record.operation_id());
+        .map_or(0, LedgerOperation::operation_id);
     let mut response = None;
     let mut finalized = None;
     let mut success = None;
     let mut workflows = BTreeSet::new();
-    for record in &records {
+    for record in ledger.iter_operations() {
         let DurableOperationKind::Provider {
             root: provider_root,
             ..
@@ -332,7 +332,7 @@ fn provider_pins(ledger: &RuntimeOperationLedger, turn: TurnId, pins: &mut BTree
     {
         pins.extend([fold.operation_id(), provider.operation_id()]);
     }
-    for record in records {
+    for record in ledger.iter_operations() {
         if matches!(record.kind(), DurableOperationKind::Compaction { workflow_id }
             | DurableOperationKind::Provider { root: ModelOperationRoot::SessionWorkflow(workflow_id), .. }
             if workflows.contains(workflow_id))

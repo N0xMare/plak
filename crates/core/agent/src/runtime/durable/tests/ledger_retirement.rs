@@ -127,8 +127,19 @@ pub(super) fn probe_registry(
     concurrency: ToolConcurrency,
     effect: ToolEffect,
 ) -> TestResult<FrozenToolRegistry> {
+    let mut registry = ToolRegistryBuilder::default();
+    registry.register(probe_registration("probe", probe, concurrency, effect)?)?;
+    Ok(registry.freeze())
+}
+
+pub(super) fn probe_registration(
+    name: &str,
+    probe: Arc<dyn plakous_tools::ToolExecutor>,
+    concurrency: ToolConcurrency,
+    effect: ToolEffect,
+) -> TestResult<ToolRegistration> {
     let definition = ToolDefinition::new(
-        ToolName::new("probe")?,
+        ToolName::new(name)?,
         "1.0.0",
         "Parallel headroom probe.",
         ToolInputContract::structured(
@@ -138,15 +149,13 @@ pub(super) fn probe_registry(
         concurrency,
         effect,
     )?;
-    let mut registry = ToolRegistryBuilder::default();
-    registry.register(ToolRegistration::new(
-        RegisteredToolId::new("probe.registration")?,
-        ToolExecutorId::new("probe.executor")?,
+    Ok(ToolRegistration::new(
+        RegisteredToolId::new(format!("{name}.registration"))?,
+        ToolExecutorId::new(format!("{name}.executor"))?,
         plakous_tools::ToolExecutorBindingIdentity::new(1, &[b"probe.executor"])?,
         definition,
         probe,
-    ))?;
-    Ok(registry.freeze())
+    ))
 }
 
 #[derive(Default)]

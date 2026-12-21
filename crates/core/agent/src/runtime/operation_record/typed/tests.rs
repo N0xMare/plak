@@ -91,7 +91,9 @@ fn operation_updates_preserve_order_and_refuse_rewritten_phases() -> TestResult 
             report: CommandReport::NotApplied(NotApplied::TurnEnded),
         })])?;
     assert_eq!(
-        updated.replace_operation(LedgerOperation::new(rewritten)),
+        updated
+            .clone()
+            .replace_operation(LedgerOperation::new(rewritten)),
         Err(StateError::InvalidLedger)
     );
     let unresolved = |ledger: &RuntimeOperationLedger| {

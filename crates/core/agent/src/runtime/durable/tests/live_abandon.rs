@@ -224,13 +224,8 @@ async fn an_abandoned_queued_root_reports_nothing_started() -> TestResult {
     Ok(())
 }
 
-/// An abandon of the running turn while a second turn is queued: the
-/// queued root's prepared command is not the running turn's own, so the
-/// closure fold admits no row for it and the report cannot be built. The
-/// turn is cancelled anyway, as a plain cancel ends it, and the abandon
-/// reports the failure typed.
 #[tokio::test]
-async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
+async fn queued_root_does_not_mask_an_active_model_abandonment() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -244,7 +239,7 @@ async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
         )
         .with_block_call_after(0),
     );
-    let store = Arc::new(TestCreateStore::default());
+    let store = Arc::new(TestCreateStore::recording_snapshots());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
@@ -252,7 +247,12 @@ async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
             durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&model)),
         )
         .await?;
-    let first = agent.prompt("hold the model").await?;
+    let active_id = CommandId::new("root:active")?;
+    let first = agent
+        .start(active_id.clone(), "hold the model")
+        .await?
+        .into_turn()
+        .ok_or("active turn")?;
     tokio::time::timeout(Duration::from_secs(30), async {
         while model.calls.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -260,7 +260,14 @@ async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
     })
     .await
     .map_err(|_| "the first model request never started")?;
-    let queued = agent.prompt("queued behind it").await?;
+    let queued_id = CommandId::new("root:queued")?;
+    let queued = agent
+        .start(queued_id.clone(), "queued behind it")
+        .await?
+        .into_turn()
+        .ok_or("queued turn")?;
+    let cut = agent.checkpoint();
+    let address = DurableSessionAddress::new(agent.session_id(), agent.branch_id(), cut.id());
     let control = first.control();
     let abandoned = control.abandon(crate::AbandonmentCause::ProcessLost).await;
     let result = tokio::time::timeout(Duration::from_secs(30), first.result()).await??;
@@ -269,23 +276,44 @@ async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
         .find(|record| record.turn_id == control.turn_id)
         .and_then(|record| record.abandonment);
     let text = history_text(&result);
-    eprintln!(
-        "F5 abandon={abandoned:?} outcome={:?} report={report:?} note_user={}",
-        result.outcome(),
-        text.contains("the user cancelled")
-    );
     let TurnResultOutcome::Cancelled(_) = result.outcome() else {
         return Err(format!("expected a cancelled turn, got {:?}", result.outcome()).into());
     };
-    let error = abandoned
-        .err()
-        .ok_or("the report failure was not reported")?;
-    assert_eq!(error.kind(), ControlErrorKind::Internal);
-    assert!(report.is_none(), "a failed report leaves a plain cancel");
-    assert!(text.contains("the user cancelled"), "{text}");
+    abandoned?;
+    assert_eq!(
+        report.ok_or("missing report")?.claim(),
+        crate::AbandonedTurnClaim::ModelRequest
+    );
+    assert!(!text.contains("the user cancelled"));
     queued.control().cancel().await?;
     let _ = tokio::time::timeout(Duration::from_secs(30), queued.result()).await?;
     agent.shutdown().await?;
+    store.rewind(cut.id())?;
+    let calls = model.calls.load(Ordering::Acquire);
+    let DurableRuntimeOpen::Opened(reopened) = sessions
+        .open(
+            "open:active-queued",
+            address,
+            durable_artifact_test_builder(workspace, Arc::clone(&model)),
+        )
+        .await?
+    else {
+        return Err("unexpected restoration".into());
+    };
+    let head = reopened.checkpoint();
+    assert_eq!(
+        terminal_record_at_checkpoint(&head, &active_id)?
+            .abandonment
+            .ok_or("missing active abandonment")?
+            .claim(),
+        crate::AbandonedTurnClaim::ModelRequest
+    );
+    assert!(matches!(
+        terminal_record_at_checkpoint(&head, &queued_id)?.outcome,
+        DurableTerminalOutcome::Cancelled(_)
+    ));
+    assert_eq!(model.calls.load(Ordering::Acquire), calls);
+    reopened.shutdown().await?;
     Ok(())
 }
 

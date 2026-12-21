@@ -97,16 +97,14 @@ fn admitting_command(
     match root {
         RootId::Turn(turn) => {
             let receipt = ledger
-                .commands()
-                .into_iter()
+                .iter_commands()
                 .find(|c| c.turn_id() == Some(turn) && is_accepted_root(c))
                 .ok_or_else(corrupt)?;
             CommandId::new(receipt.command_id()).map_err(|_| corrupt())
         }
         RootId::SessionWorkflow(workflow) => {
             let record = ledger
-                .operations()
-                .into_iter()
+                .iter_operations()
                 .find(|r| {
                     r.operation()
                         .as_workflow()
@@ -127,8 +125,7 @@ fn close(
     let terminal = match root {
         RootId::Turn(turn) => {
             let receipt = ledger
-                .commands()
-                .into_iter()
+                .iter_commands()
                 .find(|c| {
                     c.command_id() == command.as_str()
                         && c.turn_id() == Some(turn)
@@ -142,7 +139,7 @@ fn close(
         }
         RootId::SessionWorkflow(workflow) => {
             let mut terminal = None;
-            for record in ledger.operations() {
+            for record in ledger.iter_operations() {
                 if record.root() != Some(root) {
                     continue;
                 }
@@ -175,9 +172,17 @@ fn close(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn operation_rows(
     prior: &DriverState,
     next: &DriverState,
+) -> Result<Vec<RowDelta>, AgentError> {
+    operation_delta_rows(prior, next, &next.ledger().delta_since(prior.ledger()))
+}
+pub(crate) fn operation_delta_rows(
+    prior: &DriverState,
+    next: &DriverState,
+    delta: &crate::manifest::LedgerDelta<'_>,
 ) -> Result<Vec<RowDelta>, AgentError> {
     let mut rows = Vec::new();
     let before = prior.ledger();
@@ -188,7 +193,7 @@ pub(crate) fn operation_rows(
     let new = next.lifecycle().operation_root().filter(|root| match root {
         RootId::Turn(turn) => {
             old == Some(*root)
-                || ledger.commands().into_iter().any(|c| {
+                || ledger.iter_commands().any(|c| {
                     c.turn_id() == Some(*turn)
                         && is_accepted_root(c)
                         && ledger.command_operation(c).is_some_and(|r| {
@@ -209,8 +214,8 @@ pub(crate) fn operation_rows(
             command: admitting_command(ledger, root)?,
         });
     }
-    command_rows(&mut rows, before, ledger)?;
-    for (record, start) in ledger.advanced_since(before) {
+    command_rows(&mut rows, before, ledger, delta)?;
+    for &(record, start) in &delta.advanced {
         match record.operation() {
             Operation::Command(_) => {}
             Operation::Workflow(workflow) => progress_row(
@@ -237,10 +242,7 @@ pub(crate) fn operation_rows(
     let open_attempts = prior.live_root().map_or_else(BTreeSet::new, |open| {
         open.attempts.iter().copied().collect::<BTreeSet<_>>()
     });
-    for record in before.operations() {
-        if ledger.operation(record.operation_id()).is_some() {
-            continue;
-        }
+    for record in &delta.removed {
         match record.operation() {
             Operation::Command(_) => {}
             Operation::Call(call) => {
@@ -310,33 +312,47 @@ fn command_rows(
     rows: &mut Vec<RowDelta>,
     before: &RuntimeOperationLedger,
     ledger: &RuntimeOperationLedger,
+    delta: &crate::manifest::LedgerDelta<'_>,
 ) -> Result<(), AgentError> {
-    let last = before.commands().last().map_or(0, |c| c.sequence());
+    let last = before
+        .iter_commands()
+        .next_back()
+        .map_or(0, DurableCommandRecord::sequence);
     // Retire the exact receipt, including a rejection with no operation.
     // Otherwise a new use of the id conflicts with the old admission on disk.
-    let commands = ledger.commands();
-    for command in before.commands() {
+    let mut commands = ledger.iter_commands().peekable();
+    for command in before.iter_commands() {
+        while commands
+            .next_if(|c| c.sequence() < command.sequence())
+            .is_some()
+        {}
         if commands
-            .binary_search_by_key(&command.sequence(), |c| c.sequence())
-            .is_err()
+            .next_if(|c| c.sequence() == command.sequence())
+            .is_none()
         {
             rows.push(RowDelta::ForgetCommand(
                 CommandId::new(command.command_id()).map_err(|_| corrupt())?,
             ));
         }
     }
-    for command in commands {
+    let changed = delta
+        .advanced
+        .iter()
+        .map(|(op, _)| *op)
+        .chain(delta.removed.iter().copied())
+        .filter(|op| op.is_command())
+        .map(LedgerOperation::operation_id)
+        .collect::<std::collections::HashSet<_>>();
+    for command in ledger.iter_commands() {
         // Retention may drop a finalized operation whose receipt it keeps.
-        let operation = ledger.command_operation(command);
-        let prior = before.command_operation(command);
         let retired = counter(ledger, command);
         if command.sequence() <= last
             && counter(before, command) == retired
-            && operation.map(LedgerOperation::phase_count)
-                == prior.map(LedgerOperation::phase_count)
+            && !command.op().is_some_and(|id| changed.contains(&id))
         {
             continue;
         }
+        let operation = ledger.command_operation(command);
         if command.sequence() > last
             && operation.is_none()
             && command.disposition() == DurableCommandDisposition::Accepted
@@ -661,8 +677,7 @@ fn attempt_rows(
     let purpose = purpose(root, attempt.root)?;
     let round = if purpose == AttemptPurpose::Round {
         let count = ledger
-            .operations()
-            .into_iter()
+            .iter_operations()
             .take_while(|r| r.operation_id() <= attempt.op)
             .filter(|r| {
                 r.operation()

@@ -63,14 +63,14 @@ async fn expired_admission_during_preparation_reresolves_before_the_next_dispatc
     Ok(())
 }
 
-struct SettableClock(AtomicU64);
+pub(super) struct SettableClock(AtomicU64);
 
 impl SettableClock {
-    fn at(seconds: u64) -> Arc<Self> {
+    pub(super) fn at(seconds: u64) -> Arc<Self> {
         Arc::new(Self(AtomicU64::new(seconds)))
     }
 
-    fn set(&self, seconds: u64) {
+    pub(super) fn set(&self, seconds: u64) {
         self.0.store(seconds, Ordering::Release);
     }
 }

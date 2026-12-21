@@ -53,8 +53,8 @@ pub use lifecycle::{
     RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
     RuntimeLifecycle, WorkingRecoveryPhase,
 };
-pub(crate) use records::RetentionAnchor;
 pub use records::RuntimeOperationLedger;
+pub(crate) use records::{LedgerDelta, RetentionAnchor};
 pub(crate) use revalidation::require_recoverable;
 pub use revalidation::{
     RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
@@ -546,6 +546,50 @@ impl DriverState {
             provider_state,
             jobs,
             durability,
+        })
+    }
+
+    /// Only a live successor inherits these validated bindings. Reopen and rebind use `new`.
+    pub(crate) fn successor(
+        &self,
+        topology: RuntimeTopology,
+        lifecycle: RuntimeLifecycle,
+        history: CanonicalHistory,
+        context: RuntimeContextState,
+        ledger: RuntimeOperationLedger,
+        provider_state: Option<ProviderState>,
+        jobs: JobLedger,
+        named_state: NamedState,
+    ) -> Result<Self, StateError> {
+        topology.validate()?;
+        let canonical = RuntimeCanonicalState::new(
+            self.canonical.stable_prefix.clone(),
+            history,
+            WorkingProjection::default(),
+            context,
+        )?;
+        canonical
+            .context
+            .validate_binding(topology.session_id, topology.branch_id)?;
+        validate_lifecycle(&lifecycle, &canonical, &ledger)?;
+        Ok(Self {
+            history_epoch: 0,
+            open_root: None,
+            expired_commands: Vec::new(),
+            named_state,
+            output_bound_rederived: self.output_bound_rederived,
+            provenance: self.provenance.clone(),
+            topology,
+            lifecycle,
+            harness_plan: self.harness_plan.clone(),
+            provider_configuration: self.provider_configuration.clone(),
+            canonical,
+            binding: self.binding.clone(),
+            tools: self.tools.clone(),
+            ledger,
+            provider_state,
+            jobs,
+            durability: self.durability,
         })
     }
 

@@ -43,23 +43,26 @@ fn a_mutating_effects_dispatch_never_shares_a_commit_with_its_settlement() -> Te
     // Refused: the dispatch fence and the settlement in one commit, and the
     // claim with the dispatch.
     let together = prior.advance(1, [Phase::Dispatched, settled()?])?;
-    assert!(require_one_phase_per_commit(&prior, &together, false).is_err());
+    assert!(require_one_phase_per_commit(&together.delta_since(&prior).advanced, false).is_err());
     let claim_and_dispatch =
         unclaimed.advance(1, [Phase::Call(fx::claimed()?), Phase::Dispatched])?;
-    assert!(require_one_phase_per_commit(&unclaimed, &claim_and_dispatch, false).is_err());
+    assert!(
+        require_one_phase_per_commit(&claim_and_dispatch.delta_since(&unclaimed).advanced, false)
+            .is_err()
+    );
 
     // The live path: each phase in its own commit.
     let dispatched = prior.advance(1, [Phase::Dispatched])?;
-    require_one_phase_per_commit(&prior, &dispatched, false)?;
+    require_one_phase_per_commit(&dispatched.delta_since(&prior).advanced, false)?;
     let completed = dispatched.advance(1, [settled()?])?;
-    require_one_phase_per_commit(&dispatched, &completed, false)?;
+    require_one_phase_per_commit(&completed.delta_since(&dispatched).advanced, false)?;
 
     // Accepted pairs: a settlement with the fold that keeps it, an unknown
     // outcome with the fold that closes it, and, in an operator's evidence
     // commit, a recovered claim's dispatch with the evidence that settles
     // and folds it.
     let folded = dispatched.advance(1, [settled()?, Phase::Call(CallPhase::Folded(Fold::Kept))])?;
-    require_one_phase_per_commit(&dispatched, &folded, false)?;
+    require_one_phase_per_commit(&folded.delta_since(&dispatched).advanced, false)?;
     let abandoned = dispatched.advance(
         1,
         [
@@ -67,7 +70,7 @@ fn a_mutating_effects_dispatch_never_shares_a_commit_with_its_settlement() -> Te
             Phase::Call(CallPhase::Folded(Fold::Abandoned)),
         ],
     )?;
-    require_one_phase_per_commit(&dispatched, &abandoned, false)?;
+    require_one_phase_per_commit(&abandoned.delta_since(&dispatched).advanced, false)?;
     let recovered = prior.advance(
         1,
         [
@@ -78,8 +81,8 @@ fn a_mutating_effects_dispatch_never_shares_a_commit_with_its_settlement() -> Te
     )?;
     // Only a commit that says it is operator evidence lands it: a live
     // path that ran the executor before committing the dispatch cannot.
-    assert!(require_one_phase_per_commit(&prior, &recovered, false).is_err());
-    require_one_phase_per_commit(&prior, &recovered, true)?;
+    assert!(require_one_phase_per_commit(&recovered.delta_since(&prior).advanced, false).is_err());
+    require_one_phase_per_commit(&recovered.delta_since(&prior).advanced, true)?;
 
     // A command's dispatch with its completion.
     let command =
@@ -94,7 +97,7 @@ fn a_mutating_effects_dispatch_never_shares_a_commit_with_its_settlement() -> Te
             }),
         ],
     )?;
-    require_one_phase_per_commit(&command, &control, false)?;
+    require_one_phase_per_commit(&control.delta_since(&command).advanced, false)?;
     Ok(())
 }
 

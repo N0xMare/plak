@@ -85,6 +85,9 @@ pub(super) fn local_terminal_from_ledger(
         let record = ledger
             .operation(obligation.operation_id())
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+        if crate::runtime::operation_record::queued_root(checkpoint, record, *turn_id) {
+            continue;
+        }
         if controls::same_turn_control(ledger, record, *turn_id)
             && obligation.kind() == RecoveryObligationKind::Command
             && matches!(
@@ -178,8 +181,7 @@ pub(super) fn local_terminal_from_ledger(
             // The history does not hold the output yet: it comes from the
             // one completed provider result the terminal names.
             let matching_responses = ledger
-                .operations()
-                .into_iter()
+                .iter_operations()
                 .filter(|record| operations.contains(&OperationId(record.operation_id())))
                 .filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
                 // Every provider record of the turn decoded above.
@@ -256,6 +258,9 @@ fn landed_terminal_recovery_fold(
     ];
     for record in &records {
         if operations.contains(&OperationId(record.operation_id())) || record.is_folded() {
+            continue;
+        }
+        if crate::runtime::operation_record::queued_root(checkpoint, record, turn_id) {
             continue;
         }
         if record.turn() != Some(turn_id) {

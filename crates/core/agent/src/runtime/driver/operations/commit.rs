@@ -60,7 +60,7 @@ impl Driver {
             let mut ledger = manifest.ledger().clone();
             for (operation_id, phase) in transitions {
                 ledger = ledger
-                    .advance(operation_id.0, [phase])
+                    .advance_staged(operation_id.0, [phase])
                     .map_err(runtime_manifest_error)?;
             }
             (
@@ -78,10 +78,8 @@ impl Driver {
             .and_then(|shared| shared.abandonment_report());
         if (required.is_empty() && !edits_ledger)
             || required.iter().any(|operation_id| {
-                !ledger.operations().into_iter().any(|record| {
-                    record.operation_id() == operation_id.0
-                        && record.turn() == Some(turn_id)
-                        && record.class() == OperationClass::Settled
+                !ledger.operation(operation_id.0).is_some_and(|record| {
+                    record.turn() == Some(turn_id) && record.class() == OperationClass::Settled
                 })
             })
         {
@@ -110,7 +108,7 @@ impl Driver {
                 abandonment.clone(),
             )?;
             ledger = ledger
-                .advance(operation_id.0, [fold])
+                .advance_staged(operation_id.0, [fold])
                 .map_err(runtime_manifest_error)?;
         }
         // Make the closed debt reclaimable before a continuation's append can
@@ -127,7 +125,7 @@ impl Driver {
         }
         for operation in appended {
             ledger = ledger
-                .append_new(operation)
+                .push_operation(crate::runtime::LedgerOperation::new(operation))
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;

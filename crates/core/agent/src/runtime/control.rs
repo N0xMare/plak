@@ -138,9 +138,8 @@ pub(super) fn control_agent_error(error: ControlError) -> AgentError {
     AgentError::new(kind, error.message())
 }
 
-pub(super) fn command_binding(command: &TurnCommand) -> Result<Digest, ControlError> {
-    let canonical = command_input(command).bytes;
-    Digest::sha256(DigestDomain::Blob, 1, &[&canonical]).map_err(|_| {
+pub(super) fn command_binding(input: &CommandInput) -> Result<Digest, ControlError> {
+    Digest::sha256(DigestDomain::Blob, 1, &[&input.bytes]).map_err(|_| {
         ControlError::new(
             ControlErrorKind::Internal,
             "command binding could not be constructed",
@@ -154,12 +153,23 @@ pub(super) struct CommandInput {
     pub(super) bytes: Vec<u8>,
 }
 
-pub(super) fn command_input(command: &TurnCommand) -> CommandInput {
-    fn frame(bytes: &mut Vec<u8>, value: &[u8]) {
-        bytes.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
-        bytes.extend_from_slice(value);
-    }
+fn frame(bytes: &mut Vec<u8>, value: &[u8]) {
+    bytes.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
+    bytes.extend_from_slice(value);
+}
 
+pub(super) fn decision_prefix(reference: &crate::EffectDecisionRef) -> Vec<u8> {
+    let mut canonical = Vec::with_capacity(256);
+    frame(&mut canonical, b"resolve-decision");
+    frame(&mut canonical, reference.event_id().as_uuid().as_bytes());
+    frame(&mut canonical, reference.turn_id().as_uuid().as_bytes());
+    frame(&mut canonical, reference.attempt_id().as_uuid().as_bytes());
+    frame(&mut canonical, reference.call_id().as_uuid().as_bytes());
+    frame(&mut canonical, reference.binding_digest().bytes());
+    canonical
+}
+
+pub(super) fn command_input(command: &TurnCommand) -> CommandInput {
     let mut canonical = Vec::with_capacity(256);
     let kind;
     match command {
@@ -195,12 +205,7 @@ pub(super) fn command_input(command: &TurnCommand) -> CommandInput {
             ..
         } => {
             kind = DurableCommandKind::ResolveDecision;
-            frame(&mut canonical, b"resolve-decision");
-            frame(&mut canonical, reference.event_id().as_uuid().as_bytes());
-            frame(&mut canonical, reference.turn_id().as_uuid().as_bytes());
-            frame(&mut canonical, reference.attempt_id().as_uuid().as_bytes());
-            frame(&mut canonical, reference.call_id().as_uuid().as_bytes());
-            frame(&mut canonical, reference.binding_digest().bytes());
+            canonical = decision_prefix(reference);
             match decision {
                 EffectDecisionChoice::Allow(decision_audit_id) => {
                     frame(&mut canonical, b"allow");
@@ -238,7 +243,7 @@ pub(crate) fn command_receipt(
         command.command_id().as_str(),
         sequence,
         turn_id,
-        command_binding(command)?,
+        command_binding(&input)?,
         input.kind,
         input.bytes,
         effect,

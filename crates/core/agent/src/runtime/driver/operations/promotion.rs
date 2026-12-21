@@ -145,6 +145,7 @@ impl Driver {
                 prepared_at,
                 provider_state.clone(),
                 cache_affinity.clone(),
+                crate::executor::now() + self.config.model_operation_timeout,
             )
             .await?;
         // The next round reads the same history, state and ledger once the

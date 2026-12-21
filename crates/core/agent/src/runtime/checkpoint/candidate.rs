@@ -12,14 +12,12 @@ use crate::manifest::{
 use crate::runtime::LedgerOperation;
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::operation_rows;
+use crate::runtime::operation_record::operation_delta_rows;
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, DriverState, HeadKind, RuntimeCanonicalState,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeTopology,
+    AgentError, AgentErrorKind, CheckpointId, DriverState, HeadKind, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeTopology,
 };
-use plakous_model::{
-    CanonicalHistory, HistorySegment, ModelOperationRoot, ProviderState, WorkingProjection,
-};
+use plakous_model::{CanonicalHistory, HistorySegment, ModelOperationRoot, ProviderState};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -133,8 +131,10 @@ pub(in crate::runtime) fn successor_candidate(
 ) -> Result<(Arc<DriverState>, Commit), AgentError> {
     let mut rows = Vec::new();
     let epoch = history_rows(prior, &facts, &mut rows);
-    let ledger = validate_successor_ledger(prior, facts.ledger, &facts.lifecycle)?;
-    require_one_phase_per_commit(prior.ledger(), &ledger, operator_evidence)?;
+    let staged = facts.ledger;
+    let delta = staged.delta_since(prior.ledger());
+    validate_successor_ledger(prior, &staged, &facts.lifecycle, &delta)?;
+    require_one_phase_per_commit(&delta.advanced, operator_evidence)?;
     let topology = prior.topology();
     let branch_revision = topology.branch_revision.checked_add(1).ok_or_else(|| {
         AgentError::new(
@@ -142,36 +142,25 @@ pub(in crate::runtime) fn successor_candidate(
             "branch revision space was exhausted",
         )
     })?;
-    let canonical = RuntimeCanonicalState::new(
-        prior.canonical().stable_prefix().clone(),
-        facts.history,
-        WorkingProjection::default(),
-        facts.context,
-    )
-    .map_err(runtime_manifest_error)?;
     let family = facts.family.filter(|_| epoch == prior.history_epoch());
-    let state = DriverState::new(
-        prior.provenance().clone(),
-        RuntimeTopology {
-            checkpoint_id: facts.checkpoint_id,
-            parent_checkpoint_id: Some(prior.id()),
-            branch_revision,
-            ..topology
-        },
-        facts.lifecycle,
-        prior.harness_plan_component().clone(),
-        prior.provider_configuration().clone(),
-        canonical,
-        prior.binding().clone(),
-        prior.tools().clone(),
-        ledger,
-        family,
-        facts.jobs,
-        facts.named_state,
-        prior.durability(),
-    )
-    .map_err(runtime_manifest_error)?
-    .with_history_epoch(epoch);
+    let state = prior
+        .successor(
+            RuntimeTopology {
+                checkpoint_id: facts.checkpoint_id,
+                parent_checkpoint_id: Some(prior.id()),
+                branch_revision,
+                ..topology
+            },
+            facts.lifecycle,
+            facts.history,
+            facts.context,
+            staged.clone().without_retirement_source(),
+            family,
+            facts.jobs,
+            facts.named_state,
+        )
+        .map_err(runtime_manifest_error)?
+        .with_history_epoch(epoch);
     if state.provider_state() != prior.provider_state() {
         if prior.provider_state().is_some() {
             rows.push(RowDelta::ProviderState(ProviderStateWrite::ClearAll));
@@ -191,10 +180,10 @@ pub(in crate::runtime) fn successor_candidate(
     rows.extend(state.auxiliary_rows(Some(prior))?);
     // The context includes the exact parent used to resume publication.
     rows.push(RowDelta::Context(state.context_bytes()?));
-    rows.extend(operation_rows(prior, &state)?);
+    rows.extend(operation_delta_rows(prior, &state, &delta)?);
     let (root, unretained) = advance_root(prior.live_root().cloned(), &rows, state.ledger());
     let state = Arc::new(state.with_open_root(root));
-    let facts = crate::feed::facts::commit_facts(prior, &state)?;
+    let facts = crate::feed::facts::commit_delta_facts(prior, &state, &delta.advanced)?;
     // A reopen rebuilds no closed root's calls, and its attempts only from
     // the progress rows its close wrote, so the live ledger drops the rest.
     let next = if unretained.is_empty() {
@@ -246,8 +235,7 @@ fn advance_root(
                 closed.extend(root.take().into_iter().flat_map(|open| open.attempts));
                 closed.extend(
                     ledger
-                        .operations()
-                        .into_iter()
+                        .iter_operations()
                         .filter(|record| {
                             record.operation().as_call().is_some() && record.root() == Some(*id)
                         })
@@ -278,11 +266,10 @@ fn advance_root(
 /// together (`Operation::commits_together`). This keeps a mutating call's
 /// dispatch durable in its own commit before its executor starts.
 fn require_one_phase_per_commit(
-    prior: &RuntimeOperationLedger,
-    ledger: &RuntimeOperationLedger,
+    advanced: &[(&LedgerOperation, usize)],
     operator_evidence: bool,
 ) -> Result<(), AgentError> {
-    for (operation, start) in ledger.advanced_since(prior) {
+    for &(operation, start) in advanced {
         if !operation
             .operation()
             .commits_together(start, operator_evidence)
@@ -297,9 +284,10 @@ fn require_one_phase_per_commit(
 }
 fn validate_successor_ledger(
     prior: &DriverState,
-    ledger: RuntimeOperationLedger,
+    ledger: &RuntimeOperationLedger,
     lifecycle: &RuntimeLifecycle,
-) -> Result<RuntimeOperationLedger, AgentError> {
+    delta: &crate::manifest::LedgerDelta<'_>,
+) -> Result<(), AgentError> {
     if !ledger.preserves_high_water_of(prior.ledger()) {
         return Err(AgentError::new(
             AgentErrorKind::Internal,
@@ -331,26 +319,22 @@ fn validate_successor_ledger(
                 "retirement source disagrees with its parent",
             ));
         }
-        crate::runtime::operation_record::validate_live_retirement(source, &ledger, *turn_id)?;
-    } else if !counter_successor_ok(prior.ledger(), &ledger, lifecycle) {
+        crate::runtime::operation_record::validate_live_retirement(source, ledger, *turn_id)?;
+    } else if !counter_successor_ok(prior.ledger(), ledger, lifecycle) {
         return Err(AgentError::new(
             AgentErrorKind::Internal,
             "checkpoint successor changed retired attempts without retirement",
         ));
     } else if matches!(lifecycle, RuntimeLifecycle::Working { .. })
         && matches!(prior.lifecycle(), RuntimeLifecycle::Working { .. })
-        && prior
-            .ledger()
-            .operations()
-            .iter()
-            .any(|record| ledger.operation(record.operation_id()).is_none())
+        && !delta.removed.is_empty()
     {
         return Err(AgentError::new(
             AgentErrorKind::Internal,
             "working ledger removal lacks its staged retirement evidence",
         ));
     }
-    Ok(ledger.without_retirement_source())
+    Ok(())
 }
 
 fn counter_successor_ok(
@@ -377,7 +361,7 @@ fn counter_successor_ok(
     if *turn_id == old_root {
         return false;
     }
-    let Some(command) = ledger.commands().into_iter().find(|command| {
+    let Some(command) = ledger.iter_commands().find(|command| {
         command.turn_id() == Some(*turn_id)
             && crate::runtime::operation_record::is_accepted_root(command)
     }) else {

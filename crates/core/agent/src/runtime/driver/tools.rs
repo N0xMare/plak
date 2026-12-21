@@ -163,6 +163,8 @@ impl Driver {
                 || !crate::runtime::operation_record::has_operation_headroom(charged, 0)
             {
                 headroom_refused = true;
+                Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
+                self.flush_reads(batch, &mut progress).await?;
                 let error = ToolRuntimeError::new(
                     ToolRuntimeErrorKind::ResourceLimit,
                     crate::runtime::operation_record::BATCH_HEADROOM_REFUSAL,
@@ -196,33 +198,8 @@ impl Driver {
                     reason,
                     detail,
                 } => {
-                    Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
-                    self.prepare_pending_reads(batch, &mut progress).await?;
-                    let result_entry_id = result_entry_ids[index];
-                    let operation_id = self
-                        .prepare_rejected_tool_operation(
-                            command.turn_id,
-                            attempt_id,
-                            source_index,
-                            &call,
-                            result_entry_id,
-                            &execution,
-                        )
+                    self.reject_tool(batch, &mut progress, index, source_index, &call, execution)
                         .await?;
-                    let (item, clip) = canonicalize_observed_tool_execution(
-                        result_entry_id,
-                        execution,
-                        &mut self.observation_budget,
-                    )?;
-
-                    publish_observation_clip(
-                        &command.shared,
-                        command.turn_id,
-                        attempt_id,
-                        call.call_id(),
-                        call.exposed_name(),
-                        clip,
-                    );
                     let _ = command.shared.events.publish(
                         EventContext::call(command.turn_id, attempt_id, call.call_id()),
                         AgentEventKind::ToolPreparationRejected {
@@ -237,39 +214,10 @@ impl Driver {
                             observation: Some(rejected_tool_call_observation(&call)),
                         },
                     );
-                    progress.items[index] = Some(item);
-                    progress.operations.push(operation_id);
                 }
                 ToolAdmission::RejectedAfterValidation { execution } => {
-                    Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
-                    self.prepare_pending_reads(batch, &mut progress).await?;
-                    let result_entry_id = result_entry_ids[index];
-                    let operation_id = self
-                        .prepare_rejected_tool_operation(
-                            command.turn_id,
-                            attempt_id,
-                            source_index,
-                            &call,
-                            result_entry_id,
-                            &execution,
-                        )
+                    self.reject_tool(batch, &mut progress, index, source_index, &call, execution)
                         .await?;
-                    let (item, clip) = canonicalize_observed_tool_execution(
-                        result_entry_id,
-                        execution,
-                        &mut self.observation_budget,
-                    )?;
-
-                    publish_observation_clip(
-                        &command.shared,
-                        command.turn_id,
-                        attempt_id,
-                        call.call_id(),
-                        call.exposed_name(),
-                        clip,
-                    );
-                    progress.items[index] = Some(item);
-                    progress.operations.push(operation_id);
                 }
                 ToolAdmission::Admitted {
                     execution,
@@ -293,7 +241,7 @@ impl Driver {
                     audit_identity,
                 } => {
                     Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
-                    self.prepare_pending_reads(batch, &mut progress).await?;
+                    self.flush_reads(batch, &mut progress).await?;
                     if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
                         self.settle_superseded_tool(
                             batch,
@@ -320,16 +268,7 @@ impl Driver {
             }
         }
         Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
-        self.prepare_pending_reads(batch, &mut progress).await?;
-        if !progress.read_only.is_empty() {
-            Box::pin(self.execute_read_only_group(
-                command,
-                attempt_id,
-                progress.read_only,
-                &mut progress.items,
-            ))
-            .await?;
-        }
+        self.flush_reads(batch, &mut progress).await?;
         self.reserved_top_level_operations = 0;
         let items = progress
             .items
@@ -347,6 +286,60 @@ impl Driver {
         })
     }
 
+    async fn reject_tool(
+        &mut self,
+        batch: ToolBatchInput<'_>,
+        progress: &mut ToolBatchProgress,
+        index: usize,
+        source_index: u32,
+        call: &ToolCallBlock,
+        execution: ToolExecutionResult,
+    ) -> Result<(), AgentError> {
+        Box::pin(self.flush_mutating_group(batch, progress)).await?;
+        self.flush_reads(batch, progress).await?;
+        let entry = batch.result_entry_ids[index];
+        let command = batch.command;
+        let operation = self
+            .prepare_rejected_tool_operation(
+                command.turn_id,
+                batch.attempt_id,
+                source_index,
+                call,
+                entry,
+                &execution,
+            )
+            .await?;
+        let (item, clip) =
+            canonicalize_observed_tool_execution(entry, execution, &mut self.observation_budget)?;
+        publish_observation_clip(
+            &command.shared,
+            command.turn_id,
+            batch.attempt_id,
+            call.call_id(),
+            call.exposed_name(),
+            clip,
+        );
+        progress.items[index] = Some(item);
+        progress.operations.push(operation);
+        Ok(())
+    }
+    async fn flush_reads(
+        &mut self,
+        batch: ToolBatchInput<'_>,
+        progress: &mut ToolBatchProgress,
+    ) -> Result<(), AgentError> {
+        self.prepare_pending_reads(batch, progress).await?;
+        if !progress.read_only.is_empty() {
+            Box::pin(self.execute_read_only_group(
+                batch.command,
+                batch.attempt_id,
+                std::mem::take(&mut progress.read_only),
+                &mut progress.items,
+            ))
+            .await?;
+        }
+        Ok(())
+    }
     async fn prepare_pending_reads(
         &mut self,
         batch: ToolBatchInput<'_>,
@@ -440,7 +433,7 @@ impl Driver {
                 authorized,
                 intent,
             } => {
-                self.prepare_pending_reads(batch, progress).await?;
+                self.flush_reads(batch, progress).await?;
                 if !self.tools.environment().is_remote()
                     && let Some(ToolConcurrency::ResourceExclusive(keys)) = self
                         .tools
@@ -644,15 +637,6 @@ impl Driver {
             provider_plan,
             ..
         } = batch;
-        if !progress.read_only.is_empty() {
-            Box::pin(self.execute_read_only_group(
-                command,
-                attempt_id,
-                std::mem::take(&mut progress.read_only),
-                &mut progress.items,
-            ))
-            .await?;
-        }
         let continuation = ToolBatchContinuation {
             provider_operation,
             provider_plan,

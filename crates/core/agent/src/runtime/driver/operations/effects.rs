@@ -95,7 +95,7 @@ impl Driver {
             let operation = Operation::prepared(operation_id.0, &kind, request?)
                 .map_err(runtime_manifest_error)?;
             ledger = ledger
-                .append_new(operation)
+                .push_operation(LedgerOperation::new(operation))
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;

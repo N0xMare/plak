@@ -75,6 +75,36 @@ pub(in crate::runtime) fn recovery_verdict(
         Ok(None) => {}
         Err(error) => return RecoveryVerdict::Refuse(error),
     }
+    let mut barrier = barrier;
+    if barrier == DecisionBarrier::Restore
+        && let Ok(frame) = decode_restored_continuation(head)
+    {
+        use crate::runtime::DurableActorCommandEffect as Effect;
+        let reference = crate::runtime::control::decision_prefix(&frame.decision);
+        let ledger = head.ledger();
+        if ledger.iter_commands().any(|receipt| {
+            receipt.turn_id() == Some(frame.root.turn_id)
+                && receipt.disposition() == crate::DurableCommandDisposition::Accepted
+                && match receipt.effect() {
+                    Effect::CancelRequested | Effect::CancelAlreadyRequested => true,
+                    Effect::EffectDecisionAllowed | Effect::EffectDecisionDenied => {
+                        receipt.input().starts_with(&reference)
+                    }
+                    Effect::SteerQueued { .. } => {
+                        ledger.command_operation(receipt).is_some_and(|op| {
+                            !op.is_folded()
+                                && !frame
+                                    .steering
+                                    .iter()
+                                    .any(|saved| saved.operation_id.0 == op.operation_id())
+                        })
+                    }
+                    _ => false,
+                }
+        }) {
+            barrier = DecisionBarrier::Close(crate::AbandonmentCause::Interrupted);
+        }
+    }
     let refusal = match newest_root_turn_closure(head, barrier) {
         Ok(Some(closure)) => {
             // A fenced in-turn compaction may be the only outstanding work
@@ -96,7 +126,10 @@ pub(in crate::runtime) fn recovery_verdict(
         Err(error) => return RecoveryVerdict::Refuse(error),
     };
     // Only an effect decision's continuation decodes here.
-    if root == open.root && decode_restored_continuation(head).is_ok() {
+    if barrier == DecisionBarrier::Restore
+        && root == open.root
+        && decode_restored_continuation(head).is_ok()
+    {
         return RecoveryVerdict::Restore;
     }
     RecoveryVerdict::Refuse(refusal)

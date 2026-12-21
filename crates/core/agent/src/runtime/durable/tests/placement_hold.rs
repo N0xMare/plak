@@ -1,5 +1,5 @@
 //! A held runner placement parks new paid model work before dispatch: no
-//! provider call, no dispatch gate, no request slot and no model budget
+//! provider call, no request slot and no model budget
 //! while held, and automatic release after its owner reopens admission.
 
 use super::*;
@@ -93,11 +93,18 @@ async fn held_agent(
     timeout: Option<Duration>,
     hold_after_prepare: bool,
     label: &str,
-) -> TestResult<(Agent, RunnerServices, tempfile::TempDir)> {
+) -> TestResult<(
+    Agent,
+    RunnerServices,
+    tempfile::TempDir,
+    crate::RequestSlots,
+)> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let services = placed_services(directory.path())?;
+    let slots = crate::RequestSlots::new("placement", std::num::NonZeroUsize::MIN);
     let mut builder = durable_artifact_test_builder(workspace, Arc::clone(&model))
+        .request_slots(slots.clone())
         .with_runner_services(services.clone());
     if hold_after_prepare {
         let mut hold = Some(services.clone());
@@ -115,14 +122,14 @@ async fn held_agent(
         RuntimeDurability::Required,
     )?;
     let agent = runtime.create(&format!("create:{label}"), builder).await?;
-    Ok((agent, services, directory))
+    Ok((agent, services, directory, slots))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn placement_hold_refusal_ends_before_paid_dispatch_or_after_preparation() -> TestResult {
     for after_prepare in [false, true] {
         let model = artifact_test_model(0, 140_000)?;
-        let (agent, services, _directory) =
+        let (agent, services, _directory, _slots) =
             held_agent(model.clone(), None, after_prepare, "placement-refusal").await?;
         if !after_prepare {
             services.refuse();
@@ -165,7 +172,7 @@ async fn placement_hold_refusal_ends_before_paid_dispatch_or_after_preparation()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_placement_parks_the_first_dispatch_until_release() -> TestResult {
     let model = artifact_test_model(0, 140_000)?;
-    let (agent, services, _directory) =
+    let (agent, services, _directory, slots) =
         held_agent(Arc::clone(&model), None, false, "placement-hold-first").await?;
     services.set_available(false);
     let turn = agent
@@ -182,9 +189,7 @@ async fn a_held_placement_parks_the_first_dispatch_until_release() -> TestResult
         0,
         "no paid dispatch while the placement is held"
     );
-    // The wait keeps neither the per-session dispatch gate nor the turn.
-    let gate = Arc::clone(&agent.inner.provider_dispatch_gate);
-    drop(tokio::time::timeout(Duration::from_secs(30), gate.lock()).await?);
+    assert_eq!(slots.in_flight(), 0);
     services.set_available(true);
     let result = tokio::time::timeout(Duration::from_secs(30), turn.result()).await??;
     assert!(
@@ -205,7 +210,7 @@ const BUDGET: Duration = Duration::from_secs(2);
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hold_after_preparation_is_excluded_from_the_model_budget() -> TestResult {
     let model = artifact_test_model(0, 141_000)?;
-    let (agent, services, _directory) = held_agent(
+    let (agent, services, _directory, _slots) = held_agent(
         Arc::clone(&model),
         Some(BUDGET),
         true,
@@ -244,7 +249,7 @@ async fn a_hold_after_preparation_is_excluded_from_the_model_budget() -> TestRes
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stop_ends_a_held_turn_without_dispatch_while_the_runner_stays_absent() -> TestResult {
     let model = artifact_test_model(0, 142_000)?;
-    let (agent, services, _directory) =
+    let (agent, services, _directory, _slots) =
         held_agent(Arc::clone(&model), None, false, "placement-hold-stop").await?;
     services.set_available(false);
     let turn = agent

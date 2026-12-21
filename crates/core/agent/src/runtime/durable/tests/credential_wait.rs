@@ -11,6 +11,7 @@ struct ParkedRoot {
     prepared: AtomicBool,
     login: Notify,
     other_account: AtomicBool,
+    stall: bool,
 }
 
 impl LanguageModel for ParkedRoot {
@@ -23,6 +24,9 @@ impl LanguageModel for ParkedRoot {
                 return Err(RuntimeModelAuthorityError::AccountChanged);
             }
             if self.prepared.load(Ordering::Acquire) {
+                if self.stall {
+                    return std::future::pending().await;
+                }
                 return Err(RuntimeModelAuthorityError::AwaitingCredential);
             }
             Arc::clone(&self.inner)
@@ -59,11 +63,13 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
         Cancel,
         Shutdown,
         DifferentAccount,
+        Timeout,
     }
     for end in [
         EndWait::Cancel,
         EndWait::Shutdown,
         EndWait::DifferentAccount,
+        EndWait::Timeout,
     ] {
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -80,9 +86,15 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
             prepared: AtomicBool::new(false),
             login: Notify::new(),
             other_account: AtomicBool::new(false),
+            stall: matches!(end, EndWait::Timeout),
         });
         let mut builder = durable_artifact_test_builder(workspace, Arc::clone(&inner));
         builder.model = parked.clone();
+        if parked.stall {
+            builder.config = builder
+                .config
+                .with_model_operation_timeout(Duration::from_millis(500));
+        }
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
@@ -93,6 +105,14 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
             .await?
             .into_turn()
             .ok_or("new turn")?;
+        if parked.stall {
+            let result = tokio::time::timeout(Duration::from_secs(10), turn.result()).await??;
+            assert!(parked.prepared.load(Ordering::Acquire));
+            assert!(matches!(result.outcome(), TurnResultOutcome::Failed(_)));
+            assert_eq!(inner.calls.load(Ordering::Acquire), 0);
+            agent.shutdown().await?;
+            continue;
+        }
         let turn_id = turn.turn_id;
         let mut events = turn.take_events()?;
         // A liveness bound only: generous, so load never trips it.
@@ -118,7 +138,7 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
             EndWait::Shutdown => {
                 let _ = agent.shutdown().await;
             }
-            EndWait::DifferentAccount => parked.login.notify_one(),
+            EndWait::DifferentAccount | EndWait::Timeout => parked.login.notify_one(),
         }
         let result = tokio::time::timeout(Duration::from_secs(30), turn.result()).await??;
         match end {
@@ -127,7 +147,7 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
                 "{end:?}: {:?}",
                 result.outcome()
             ),
-            EndWait::DifferentAccount => assert!(
+            EndWait::DifferentAccount | EndWait::Timeout => assert!(
                 matches!(result.outcome(), TurnResultOutcome::Failed(_)),
                 "{end:?}: {:?}",
                 result.outcome()

@@ -30,6 +30,12 @@ pub(crate) enum RetentionAnchor {
     NewRecord(Box<LedgerOperation>),
 }
 
+#[derive(Default)]
+pub(crate) struct LedgerDelta<'a> {
+    pub(crate) advanced: Vec<(&'a LedgerOperation, usize)>,
+    pub(crate) removed: Vec<&'a LedgerOperation>,
+}
+
 impl PartialEq for RuntimeOperationLedger {
     fn eq(&self, other: &Self) -> bool {
         self.next_op == other.next_op
@@ -102,13 +108,25 @@ impl RuntimeOperationLedger {
     /// Returns command records in admission order.
     #[must_use]
     pub fn commands(&self) -> Vec<&DurableCommandRecord> {
-        self.commands.iter().map(Arc::as_ref).collect()
+        self.iter_commands().collect()
     }
 
     /// Returns operations in allocation order.
     #[must_use]
     pub fn operations(&self) -> Vec<&LedgerOperation> {
-        self.operations.iter().map(Arc::as_ref).collect()
+        self.iter_operations().collect()
+    }
+
+    pub(crate) fn iter_commands(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &DurableCommandRecord> + ExactSizeIterator {
+        self.commands.iter().map(Arc::as_ref)
+    }
+
+    pub(crate) fn iter_operations(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &LedgerOperation> + ExactSizeIterator {
+        self.operations.iter().map(Arc::as_ref)
     }
 
     pub(crate) fn operation(&self, id: u64) -> Option<&LedgerOperation> {
@@ -119,21 +137,27 @@ impl RuntimeOperationLedger {
         Some(&self.operations[index])
     }
 
-    /// Each operation that gained phases since `parent`, with the index of
-    /// its first new phase, in operation order.
-    pub(crate) fn advanced_since<'a>(
-        &'a self,
-        parent: &RuntimeOperationLedger,
-    ) -> Vec<(&'a LedgerOperation, usize)> {
-        self.operations
-            .iter()
-            .filter_map(|operation| {
-                let start = parent
-                    .operation(operation.operation_id())
-                    .map_or(0, LedgerOperation::phase_count);
-                (operation.phase_count() > start).then_some((operation.as_ref(), start))
-            })
-            .collect()
+    /// Merge allocation order once for validation, storage and feed publication.
+    pub(crate) fn delta_since<'a>(&'a self, parent: &'a Self) -> LedgerDelta<'a> {
+        let mut delta = LedgerDelta::default();
+        if Arc::ptr_eq(&self.operations, &parent.operations) {
+            return delta;
+        }
+        let mut before = parent.iter_operations().peekable();
+        for record in self.iter_operations() {
+            let id = record.operation_id();
+            while let Some(old) = before.next_if(|old| old.operation_id() < id) {
+                delta.removed.push(old);
+            }
+            let start = before
+                .next_if(|old| old.operation_id() == id)
+                .map_or(0, LedgerOperation::phase_count);
+            if record.phase_count() > start {
+                delta.advanced.push((record, start));
+            }
+        }
+        delta.removed.extend(before);
+        delta
     }
 
     /// The operation an accepted command admitted, while the ledger keeps it.
@@ -194,6 +218,10 @@ impl RuntimeOperationLedger {
 
     /// Appends a newly allocated operation.
     pub(crate) fn append_operation(&self, operation: LedgerOperation) -> Result<Self, StateError> {
+        self.clone().push_operation(operation)
+    }
+
+    pub(crate) fn push_operation(mut self, operation: LedgerOperation) -> Result<Self, StateError> {
         if self.operation_count() >= MAX_RUNTIME_RECORDS
             || operation.operation_id() < self.next_op
             || process_session(&operation).is_some_and(|session| {
@@ -204,17 +232,19 @@ impl RuntimeOperationLedger {
         {
             return Err(StateError::InvalidLedger);
         }
-        let mut next = self.clone();
-        next.next_op = operation
+        self.next_op = operation
             .operation_id()
             .checked_add(1)
             .ok_or(StateError::InvalidLedger)?;
-        Arc::make_mut(&mut next.operations).push(Arc::new(operation));
-        Ok(next)
+        Arc::make_mut(&mut self.operations).push(Arc::new(operation));
+        Ok(self)
     }
 
     /// Replaces one operation with a strict extension of its phases.
-    pub(crate) fn replace_operation(&self, operation: LedgerOperation) -> Result<Self, StateError> {
+    pub(crate) fn replace_operation(
+        mut self,
+        operation: LedgerOperation,
+    ) -> Result<Self, StateError> {
         let index = self
             .operations
             .binary_search_by_key(&operation.operation_id(), |r| r.operation_id())
@@ -223,9 +253,8 @@ impl RuntimeOperationLedger {
         if operation.kind() != prior.kind() || operation.phase_count() <= prior.phase_count() {
             return Err(StateError::InvalidLedger);
         }
-        let mut next = self.clone();
-        Arc::make_mut(&mut next.operations)[index] = Arc::new(operation);
-        Ok(next)
+        Arc::make_mut(&mut self.operations)[index] = Arc::new(operation);
+        Ok(self)
     }
 
     /// Replaces one operation's newest phase, which the commit being built

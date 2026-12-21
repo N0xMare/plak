@@ -85,8 +85,7 @@ pub(in crate::runtime) fn decision_frame<'a>(
     }
     let root_command = manifest
         .ledger()
-        .commands()
-        .into_iter()
+        .iter_commands()
         .find(|record| record.command_id() == frame.root.command_id)
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     let root_operation = manifest

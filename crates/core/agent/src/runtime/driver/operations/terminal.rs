@@ -112,12 +112,7 @@ impl Driver {
         turn_id: TurnId,
         error: &AgentError,
     ) -> Result<TerminalPromptTail, AgentError> {
-        // A restored turn's prompt is in history from its original
-        // admission; its cancel owes that prompt a note even before the
-        // round loop runs (spec 01 §3.4). Its other terminals keep their rule.
-        let restored_cancel =
-            error.kind() == AgentErrorKind::Cancelled && self.restored_turn == Some(turn_id);
-        if self.prompt_in_history != Some(turn_id) && !restored_cancel {
+        if self.prompt_in_history != Some(turn_id) {
             return Ok(TerminalPromptTail::Unchanged);
         }
         let withhold = if matches!(

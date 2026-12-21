@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 /// A fresh digest salt, or none when the system has no randomness to give.
 fn fresh_access_salt() -> Option<[u8; 32]> {
@@ -39,7 +39,6 @@ impl PreparedAgent {
         let known_turns = Arc::new(Mutex::new(BTreeMap::new()));
         let checkpoint_owner = self.authority.start();
         let authority = checkpoint_owner.reader();
-        let provider_dispatch_gate = Arc::new(AsyncMutex::new(()));
         #[cfg(test)]
         let exit_probe = Arc::new(super::exit_probe::ExitProbe::default());
         let command_nonce = Arc::new(AtomicU64::new(1));
@@ -192,7 +191,6 @@ impl PreparedAgent {
             event_limits,
             authority: checkpoint_owner,
             known_turns: Arc::clone(&known_turns),
-            provider_dispatch_gate: Arc::clone(&provider_dispatch_gate),
             control_sender: controls.clone(),
             control_receiver,
             #[cfg(test)]
@@ -223,7 +221,7 @@ impl PreparedAgent {
             placement_wait_elapsed: std::time::Duration::ZERO,
             dispatch_parked_elapsed: std::time::Duration::ZERO,
             prompt_in_history: None,
-            restored_turn: None,
+            turn_history: None,
             appended_prompt: None,
             segment_refused_turn: None,
             admitted_round: None,
@@ -265,8 +263,6 @@ impl PreparedAgent {
 
         Agent {
             inner: Arc::new(AgentInner {
-                #[cfg(test)]
-                provider_dispatch_gate,
                 #[cfg(test)]
                 exit_probe,
                 credential_wait,

@@ -459,6 +459,13 @@ impl ControlError {
         rejection
     }
 
+    fn lost_acknowledgement(message: &'static str) -> Self {
+        Self::outcome_unknown(crate::AgentError::new(
+            crate::AgentErrorKind::OutcomeUnknown,
+            message,
+        ))
+    }
+
     pub(crate) fn outcome_unknown(error: crate::AgentError) -> Self {
         let mut rejection = Self::new(ControlErrorKind::OutcomeUnknown, error.message());
         rejection.source = Some(Box::new(error));
@@ -1101,12 +1108,9 @@ impl TurnControl {
     ///
     /// Returns a typed ingress failure or an error if this turn is no longer active.
     pub async fn notice(&self) -> Result<(), ControlError> {
-        self.enqueue_notice(None)?.await.map_err(|_| {
-            ControlError::new(
-                ControlErrorKind::OutcomeUnknown,
-                "notice acknowledgement was lost",
-            )
-        })?
+        self.enqueue_notice(None)?
+            .await
+            .map_err(|_| ControlError::lost_acknowledgement("notice acknowledgement was lost"))?
     }
 
     /// Queues a host notice observed at an exact checkpoint without waiting for admission.
@@ -1153,10 +1157,7 @@ impl TurnControl {
             })
             .map_err(|error| control_ingress_error(&error))?;
         receiver.await.map_err(|_| {
-            ControlError::new(
-                ControlErrorKind::OutcomeUnknown,
-                "background acknowledgement was lost",
-            )
+            ControlError::lost_acknowledgement("background acknowledgement was lost")
         })?
     }
 
@@ -1246,12 +1247,9 @@ pub(crate) async fn submit_actor_command(
         .try_send(ActorControl::Command { command, reply })
         .map_err(|error| control_ingress_error(&error))?;
     enqueued();
-    receiver.await.map_err(|_| {
-        ControlError::new(
-            ControlErrorKind::OutcomeUnknown,
-            "command acknowledgement was lost",
-        )
-    })
+    receiver
+        .await
+        .map_err(|_| ControlError::lost_acknowledgement("command acknowledgement was lost"))
 }
 
 fn control_ingress_error(error: &mpsc::error::TrySendError<ActorControl>) -> ControlError {

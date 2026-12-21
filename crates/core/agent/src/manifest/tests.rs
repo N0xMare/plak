@@ -1582,18 +1582,6 @@ fn effect_reconciliation_accepts_mixed_ambiguous_and_finalization_obligations() 
 }
 
 #[test]
-fn oversized_reconstructive_component_fails_closed() {
-    assert_eq!(
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::ContextState,
-            1,
-            vec![0; MAX_RUNTIME_COMPONENT_BYTES + 1],
-        ),
-        Err(StateError::ComponentSize)
-    );
-}
-
-#[test]
 fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> TestResult {
     use RuntimeComponentKind as Kind;
 
@@ -1610,13 +1598,7 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
         Kind::EffectPolicy,
     ] {
         let limit = MAX_RUNTIME_COMPONENT_BYTES;
-        for length in [
-            0,
-            MAX_RUNTIME_COMPONENT_BYTES,
-            MAX_RUNTIME_COMPONENT_BYTES + 1,
-            limit,
-            limit + 1,
-        ] {
+        for length in [0, limit, limit + 1] {
             let bytes = vec![0x5a; length];
             if length == 0 || length > limit {
                 assert_eq!(

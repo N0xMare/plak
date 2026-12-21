@@ -28,6 +28,8 @@ pub(super) use headroom::{
 pub(crate) use reader::OperationClass;
 #[cfg(test)]
 pub(in crate::runtime) use rows::call_rows_at;
+pub(crate) use rows::operation_delta_rows;
+#[cfg(test)]
 pub(crate) use rows::operation_rows;
 #[cfg(test)]
 pub(in crate::runtime) use rows::{attempt_rows_of, close_bodies_of, command_row, progress_row_of};
@@ -223,8 +225,7 @@ pub(super) fn compaction_success_lifecycle(
 ) -> Result<RuntimeLifecycle, AgentError> {
     let turn_id =
         ledger
-            .operations()
-            .into_iter()
+            .iter_operations()
             .find_map(|record| match (record.kind(), record.class()) {
                 (
                     DurableOperationKind::Command {
@@ -266,10 +267,9 @@ pub(crate) fn working_lifecycle_for_root(
     default_root: ModelOperationRoot,
     ledger: &RuntimeOperationLedger,
 ) -> Result<RuntimeLifecycle, AgentError> {
-    let operations = ledger.operations();
     let mut active_root = None;
-    for record in operations
-        .iter()
+    for record in ledger
+        .iter_operations()
         .filter(|record| record.class() != OperationClass::Folded)
     {
         if record.is_command() && record.class() == OperationClass::Prepared {
@@ -296,9 +296,10 @@ pub(crate) fn working_lifecycle_for_root(
         .or_else(|| {
             // Match the driver's queue: follow-ups first, FIFO within each
             // class. Once admitted, the store cannot swap an unfinished root.
-            operations
-                .iter()
-                .filter_map(|record| {
+            ledger
+                .iter_commands()
+                .filter_map(|command| {
+                    let record = ledger.command_operation(command)?;
                     let DurableOperationKind::Command {
                         turn_id: Some(turn),
                     } = *record.kind()
@@ -308,7 +309,6 @@ pub(crate) fn working_lifecycle_for_root(
                     if record.class() != OperationClass::Prepared {
                         return None;
                     }
-                    let command = ledger.operation_command(record)?;
                     if command.turn_id() != Some(turn) || !is_accepted_root(command) {
                         return None;
                     }
@@ -321,7 +321,7 @@ pub(crate) fn working_lifecycle_for_root(
         .unwrap_or(default_root);
     let mut obligations = Vec::new();
     let mut phase = WorkingRecoveryPhase::Finalization;
-    for record in &operations {
+    for record in ledger.iter_operations() {
         use OperationClass as C;
         use RecoveryObligationKind as K;
         let (kind, action) = match (record.kind().obligation_kind(), record.class()) {

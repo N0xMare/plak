@@ -59,7 +59,7 @@ impl Driver {
             }
             terminals.extend(self.runner_terminal_call(id, &phase));
             ledger = ledger
-                .advance(id.0, [phase])
+                .advance_staged(id.0, [phase])
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;

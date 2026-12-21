@@ -720,7 +720,7 @@ fn terminal_closure_state(
             && root == operation
         {
             ledger = ledger
-                .advance(
+                .advance_staged(
                     operation.0,
                     [Phase::Command(CommandPhase::Settled {
                         not_dispatched: false,
@@ -735,7 +735,7 @@ fn terminal_closure_state(
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
             .and_then(|record| fold_phase(record, checkpoint_id, history.identity(), None))?;
         ledger = ledger
-            .advance(operation.0, [fold])
+            .advance_staged(operation.0, [fold])
             .map_err(runtime_manifest_error)?;
     }
     Ok(RootClosureState {
@@ -771,6 +771,67 @@ struct RootClosureState {
     turn_id: TurnId,
     command_id: CommandId,
     provider_state: Option<ProviderState>,
+}
+
+fn close_queued_roots(
+    source: &DriverState,
+    turn: TurnId,
+    mut ledger: RuntimeOperationLedger,
+    id: CheckpointId,
+    history: Digest,
+) -> Result<RuntimeOperationLedger, AgentError> {
+    for record in source.ledger().iter_operations() {
+        if crate::runtime::operation_record::queued_root(source, record, turn) {
+            ledger = finalize_not_started(ledger, record.operation_id(), id, history)?;
+        }
+    }
+    Ok(ledger)
+}
+
+pub(in crate::runtime) async fn settle_restore_queue(
+    owner: &mut CheckpointOwner,
+    telemetry: &DurabilityCommitTelemetry,
+) -> Result<(), AgentError> {
+    let source = owner.checkpoint();
+    let RuntimeLifecycle::Working {
+        root: RuntimeWorkingRoot::Turn { turn_id, .. },
+        ..
+    } = source.lifecycle()
+    else {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    };
+    if !source
+        .ledger()
+        .iter_operations()
+        .any(|op| crate::runtime::operation_record::queued_root(&source, op, *turn_id))
+    {
+        return Ok(());
+    }
+    let checkpoint_id = owner.recovery_id()?;
+    let history = source.canonical().history().clone();
+    let ledger = close_queued_roots(
+        &source,
+        *turn_id,
+        source.ledger().clone(),
+        checkpoint_id,
+        history.identity(),
+    )?;
+    owner
+        .publish(
+            SuccessorFacts {
+                checkpoint_id,
+                lifecycle: working_lifecycle(*turn_id, &ledger)?,
+                history,
+                ledger,
+                jobs: source.jobs().clone(),
+                named_state: source.named_state().clone(),
+                context: source.canonical().context().retained_for_exact_resume(),
+                family: source.provider_state().cloned(),
+            },
+            telemetry,
+        )
+        .await?;
+    Ok(())
 }
 
 pub(in crate::runtime) async fn recover_root_turn_publication(
@@ -832,6 +893,7 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
         }
         .map_err(runtime_manifest_error)?;
     }
+    let ledger = close_queued_roots(&source, turn_id, ledger, checkpoint_id, history.identity())?;
     let lifecycle = working_lifecycle(turn_id, &ledger)?;
     if !matches!(lifecycle, RuntimeLifecycle::Quiescent) {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));

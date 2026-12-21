@@ -190,11 +190,13 @@ pub(in crate::runtime) fn provider_outcome(record: &LedgerOperation) -> Option<P
 /// records, for readers that only ask whether there is one.
 pub(in crate::runtime) fn recorded_provider_response(
     record: &LedgerOperation,
-) -> Option<ModelResponse> {
-    provider_outcome(record).and_then(|outcome| match outcome.result {
-        ProviderAttemptResult::Response(response) => Some(response),
-        ProviderAttemptResult::Failure(_) => None,
-    })
+) -> Option<&ModelResponse> {
+    record
+        .operation()
+        .as_attempt()
+        .filter(|attempt| matches!(attempt.root, ModelOperationRoot::Turn(_)))
+        .and_then(super::typed::AttemptOp::outcome)
+        .and_then(ProviderOutcome::response)
 }
 
 /// What continuation provenance reads from a recorded response, kept

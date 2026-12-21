@@ -10,7 +10,6 @@ use super::{
     in_turn_compaction, is_accepted_root, last_root_turn, replay, runtime_manifest_error,
     terminal_record_for_command,
 };
-use crate::runtime::LedgerOperation;
 use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::typed::{
@@ -104,6 +103,9 @@ pub(super) fn abandonment_fold(
         let record = ledger
             .operation(obligation.operation_id())
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+        if crate::runtime::operation_record::queued_root(checkpoint, record, turn_id) {
+            continue;
+        }
         if controls::same_turn_control(ledger, record, turn_id)
             && obligation.kind() == RecoveryObligationKind::Command
             && match obligation.action() {
@@ -189,7 +191,7 @@ pub(super) fn abandonment_fold(
     let asked_for_a_tool = facts.tool_batch.is_some();
     let root_without_work = root_operation.is_some_and(|operation| {
         root_is_only_turn_operation(ledger, turn_id, operation)
-            && ledger.operations().into_iter().any(|record| {
+            && ledger.iter_operations().any(|record| {
                 record.operation_id() == operation.0
                     && matches!(
                         record.class(),
@@ -209,14 +211,14 @@ pub(super) fn abandonment_fold(
     };
     let root_dispatched_without_result = asked_for_a_tool
         && settled_operations.iter().all(|operation| {
-            ledger.operations().into_iter().any(|record| {
+            ledger.iter_operations().any(|record| {
                 record.operation_id() == operation.0
                     && (matches!(record.kind(), DurableOperationKind::Provider { .. })
                         || controls::same_turn_control(ledger, record, turn_id))
             })
         })
         && root_operation.is_some_and(|operation| {
-            ledger.operations().into_iter().any(|record| {
+            ledger.iter_operations().any(|record| {
                 record.operation_id() == operation.0 && record.class() == OperationClass::Dispatched
             })
         });
@@ -241,7 +243,7 @@ pub(super) fn abandonment_fold(
     let command_id = CommandId::new(root_command.command_id())
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     let (root_operation, root) = if let Some(operation) = root_operation {
-        let prepared = ledger.operations().into_iter().any(|record| {
+        let prepared = ledger.iter_operations().any(|record| {
             record.operation_id() == operation.0 && record.class() == OperationClass::Prepared
         });
         (
@@ -290,7 +292,7 @@ pub(super) fn root_is_only_turn_operation(
     turn_id: TurnId,
     root: OperationId,
 ) -> bool {
-    ledger.operations().into_iter().all(|record| {
+    ledger.iter_operations().all(|record| {
         record.turn() != Some(turn_id)
             || record.operation_id() == root.0
             || controls::same_turn_control(ledger, record, turn_id)
@@ -303,8 +305,7 @@ pub(super) fn root_turn_command(
     turn_id: TurnId,
 ) -> Result<&DurableCommandRecord, AgentError> {
     ledger
-        .commands()
-        .into_iter()
+        .iter_commands()
         .find(|command| command.turn_id() == Some(turn_id) && is_accepted_root(command))
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
 }
@@ -377,16 +378,19 @@ pub(super) fn abandoned_turn_segment_with_note(
 /// Settles an operation that never started as not dispatched and folds it,
 /// in one checkpoint.
 pub(super) fn finalize_not_started(
-    ledger: &RuntimeOperationLedger,
-    record: &LedgerOperation,
+    ledger: RuntimeOperationLedger,
+    operation_id: u64,
     checkpoint_id: CheckpointId,
     history_identity: Digest,
 ) -> Result<RuntimeOperationLedger, AgentError> {
+    let record = ledger
+        .operation(operation_id)
+        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     let phases = if let DurableOperationKind::Command {
         turn_id: Some(turn_id),
     } = record.kind()
     {
-        let command = root_turn_command(ledger, *turn_id)?;
+        let command = root_turn_command(&ledger, *turn_id)?;
         let evidence = typed::CommandReport::PendingTerminal(Box::new(
             PendingTerminalResultRecord {
                 remedy: None,
@@ -398,7 +402,7 @@ pub(super) fn finalize_not_started(
                     &AgentError::new(
                         AgentErrorKind::Session,
                         if root_is_only_turn_operation(
-                            ledger,
+                            &ledger,
                             *turn_id,
                             OperationId(record.operation_id()),
                         ) {
@@ -426,7 +430,7 @@ pub(super) fn finalize_not_started(
         ]
     };
     ledger
-        .advance(record.operation_id(), phases)
+        .advance_staged(operation_id, phases)
         .map_err(runtime_manifest_error)
 }
 

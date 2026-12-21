@@ -31,6 +31,55 @@ use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator}
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// An admission fixes both the closed prefix and this turn's position. Keep
+/// the proof only while publications extend the same history allocation.
+pub(super) struct TurnHistory {
+    tip: plakous_model::CanonicalHistory,
+    prefix: Option<plakous_model::ConversationPrefixIdentity>,
+    position: Option<plakous_model::TurnPosition>,
+}
+
+impl TurnHistory {
+    pub(super) fn admitted(history: &plakous_model::CanonicalHistory) -> Self {
+        let closed = history.without_last_segment();
+        let count = closed.item_count();
+        let prefix = (count > 0)
+            .then(|| {
+                ConversationView::from_shared(closed, plakous_model::WorkingProjection::default())
+                    .semantic_prefix_identity(count)
+                    .ok()
+            })
+            .flatten();
+        Self {
+            tip: history.clone(),
+            prefix,
+            position: super::turn_position::turn_position(history),
+        }
+    }
+
+    fn covers(&self, history: &plakous_model::CanonicalHistory) -> bool {
+        history.shares_storage_with(&self.tip)
+            || history.append_delta_since(&self.tip).is_some_and(|delta| {
+                delta.iter().all(|segment| {
+                    !matches!(
+                        segment.kind(),
+                        plakous_model::HistorySegmentKind::RecentIntent
+                            | plakous_model::HistorySegmentKind::Compaction
+                    )
+                })
+            })
+    }
+
+    pub(super) fn advance(&mut self, history: &plakous_model::CanonicalHistory) -> bool {
+        if !self.covers(history) {
+            return false;
+        }
+        self.tip = history.clone();
+        true
+    }
+}
+
 impl Driver {
     fn request_conversation(&self) -> ConversationView {
         self.conversation()
@@ -42,11 +91,16 @@ impl Driver {
         mut context: ModelPreparationContext,
     ) -> ModelPreparationContext {
         let manifest = self.authority.checkpoint();
-        if let Some(prefix) = completed_history_prefix(
-            manifest.canonical().history(),
-            manifest.lifecycle(),
-            plan.request().input(),
-        ) {
+        let input = plan.request().input();
+        let prefix = if let Some(saved) = &self.turn_history
+            && input.working().segments().is_empty()
+            && (input.shares_history_with(&saved.tip) || saved.covers(input.history()))
+        {
+            saved.prefix
+        } else {
+            completed_history_prefix(manifest.canonical().history(), manifest.lifecycle(), input)
+        };
+        if let Some(prefix) = prefix {
             context = context.with_completed_history_prefix(prefix);
         }
         context
@@ -61,9 +115,8 @@ impl Driver {
             .with_completed_history_prefix(plan, context)
             .with_request_anchor(self.request_anchor.clone());
         let manifest = self.authority.checkpoint();
-        let context = context.with_turn_position(super::turn_position::turn_position(
-            manifest.canonical().history(),
-        ));
+        let context =
+            context.with_turn_position(self.history_position(manifest.canonical().history()));
         let Some((metadata, response_id)) =
             previous_response(manifest.ledger(), plan, context.authority())
         else {
@@ -72,6 +125,16 @@ impl Driver {
         context
             .with_previous_response_metadata(metadata)
             .with_previous_response_id(response_id)
+    }
+
+    pub(super) fn history_position(
+        &self,
+        history: &plakous_model::CanonicalHistory,
+    ) -> Option<plakous_model::TurnPosition> {
+        match &self.turn_history {
+            Some(saved) if saved.covers(history) => saved.position,
+            _ => super::turn_position::turn_position(history),
+        }
     }
 
     pub(super) fn active_model_preparation_state(
@@ -161,7 +224,10 @@ impl Driver {
         attempt_id: AttemptId,
         request: RoundRequest,
     ) -> ModelOperationResult {
-        self.request_slot = match self.take_request_slot(command).await {
+        self.request_slot = match self
+            .take_request_slot(command.cancellation.clone(), None)
+            .await
+        {
             Ok(slot) => slot,
             Err(error) => {
                 return ModelOperationResult {
@@ -291,6 +357,29 @@ impl Driver {
             .saturating_add(self.dispatch_parked_elapsed.saturating_sub(dispatch))
     }
 
+    /// A placement hold releases any slot. Reacquire it and check placement
+    /// again, reporting only queue time not already charged to the hold.
+    pub(super) async fn resume_request_slot(
+        &mut self,
+        cancellation: &plakous_model::CancellationToken,
+    ) -> Result<Duration, AgentError> {
+        let mut queued = Duration::ZERO;
+        loop {
+            self.wait_for_placement(cancellation.clone()).await?;
+            if self.request_slots.is_some() && self.request_slot.is_none() {
+                let started = crate::executor::now();
+                let held = self.placement_wait_elapsed;
+                self.request_slot = self.take_request_slot(cancellation.clone(), None).await?;
+                queued += started
+                    .elapsed()
+                    .saturating_sub(self.placement_wait_elapsed.saturating_sub(held));
+            }
+            if !self.placement_unavailable() {
+                return Ok(queued);
+            }
+        }
+    }
+
     /// Takes a slot in the host's shared request budget, if it set one,
     /// before any deadline of this request starts, once a held placement
     /// has released. A full budget publishes one `ModelRequestQueued` and
@@ -298,34 +387,55 @@ impl Driver {
     /// the wait without taking a slot.
     pub(super) async fn take_request_slot(
         &mut self,
-        command: &PromptCommand,
+        cancellation: plakous_model::CancellationToken,
+        deadline: Option<crate::executor::Instant>,
     ) -> Result<Option<RequestSlot>, AgentError> {
-        self.wait_for_placement(command.cancellation.clone())
-            .await?;
+        if deadline.is_none() {
+            self.wait_for_placement(cancellation.clone()).await?;
+        }
         let Some(slots) = self.request_slots.clone() else {
             return Ok(None);
         };
         if let Some(slot) = slots.try_take() {
             return Ok(Some(slot));
         }
-        let _ = command.shared.events.publish(
-            EventContext::turn(command.turn_id),
-            AgentEventKind::ModelRequestQueued {
-                slots: slots.label().to_owned(),
-            },
-        );
+        let active = self.active_root.clone();
+        if let Some(command) = &active {
+            let _ = command.shared.events.publish(
+                EventContext::turn(command.turn_id),
+                AgentEventKind::ModelRequestQueued {
+                    slots: slots.label().to_owned(),
+                },
+            );
+        }
+        let interruption = self.authority.reader();
+        let expiry = async {
+            if let Some(at) = deadline {
+                crate::executor::sleep_until(at).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(expiry);
         let take = slots.take();
         tokio::pin!(take);
         loop {
             tokio::select! {
+                biased;
+                () = &mut expiry => return Err(self.model_timeout_error()),
                 slot = &mut take => return Ok(Some(slot)),
-                () = command.cancellation.cancelled() => return Err(cancelled_error()),
+                () = cancellation.cancelled() => return Err(cancelled_error()),
                 () = self.shutdown.cancelled() => return Err(cancelled_error()),
+                () = crate::executor::sleep(Duration::from_millis(100)), if active.is_none() => {
+                    if interruption.cooperative_wait_interrupted() {
+                        return Err(cancelled_error());
+                    }
+                }
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
                         return Err(cancelled_error());
                     };
-                    Box::pin(self.handle_control(Some(command), control)).await;
+                    Box::pin(self.handle_control(active.as_ref(), control)).await;
                 }
             }
         }
@@ -357,18 +467,37 @@ impl Driver {
         let descriptor = self.provider_configuration.effective().descriptor().clone();
         let (plan, prepared, prepared_at) = match request {
             RoundRequest::Fresh(request) => {
-                Box::pin(self.prepare_round(command, attempt_id, &descriptor, *request)).await?
+                Box::pin(self.prepare_round(
+                    command,
+                    attempt_id,
+                    &descriptor,
+                    *request,
+                    base_deadline,
+                ))
+                .await?
             }
             RoundRequest::Admitted(admitted)
                 if !self
-                    .admitted_round_authorized(&descriptor, &admitted)
+                    .admitted_round_authorized(&descriptor, &admitted, base_deadline)
                     .await? =>
             {
                 // The runtime authority changed since the admission (a
                 // refreshed credential, another account or an expired
                 // window): the round prepares afresh under the current one.
                 let request = self.model_request(command, attempt_id, false)?;
-                Box::pin(self.prepare_round(command, attempt_id, &descriptor, request)).await?
+                Box::pin(
+                    self.prepare_round(
+                        command,
+                        attempt_id,
+                        &descriptor,
+                        request,
+                        base_deadline
+                            + self
+                                .credential_wait_elapsed
+                                .saturating_sub(wait_elapsed_before),
+                    ),
+                )
+                .await?
             }
             RoundRequest::Admitted(admitted) => {
                 let _ = command.shared.events.publish(
@@ -507,20 +636,9 @@ impl Driver {
         } else {
             (None, None)
         };
-        let start = loop {
-            self.wait_for_placement(command.cancellation.clone())
-                .await?;
-            if self.request_slot.is_none() {
-                let queued_at = crate::executor::now();
-                let held_at = self.placement_wait_elapsed;
-                self.request_slot = self.take_request_slot(command).await?;
-                // Placement parking inside the slot wait is counted once.
-                slot_wait_elapsed = slot_wait_elapsed.saturating_add(
-                    queued_at
-                        .elapsed()
-                        .saturating_sub(self.placement_wait_elapsed.saturating_sub(held_at)),
-                );
-            }
+        let mut marked = false;
+        let (start, authority) = loop {
+            slot_wait_elapsed += self.resume_request_slot(&command.cancellation).await?;
             operation_deadline = base_deadline
                 + self
                     .credential_wait_elapsed
@@ -530,31 +648,23 @@ impl Driver {
             if crate::executor::now() >= operation_deadline {
                 return Err(self.model_timeout_error());
             }
-            let provider_dispatch_gate = Arc::clone(&self.provider_dispatch_gate);
-            let mut dispatch_guard = Some(provider_dispatch_gate.lock_owned().await);
             if self.placement_unavailable() {
-                // Held while this round queued: park again without the gate.
-                drop(dispatch_guard);
                 continue;
             }
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
                 return Err(cancelled_error());
-            }
-            if crate::executor::now() >= operation_deadline {
-                return Err(self.model_timeout_error());
             }
             let dispatch_checked_at = self.clock.now();
             let (dispatch_authority, dispatch_checked_at) = match self
                 .check_round_authority(
                     Arc::clone(&self.model),
                     dispatch_checked_at,
-                    &mut dispatch_guard,
+                    operation_deadline,
                 )
                 .await?
             {
                 Ok(authority) => authority,
                 Err(plakous_model::RuntimeModelAuthorityError::AwaitingCredential) => {
-                    drop(dispatch_guard);
                     self.wait_for_credential(Arc::clone(&self.model), command.cancellation.clone())
                         .await?;
                     continue;
@@ -584,18 +694,25 @@ impl Driver {
                 )
                 .map_err(ModelError::from)
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-            command
-                .shared
-                .transition(crate::state::TurnTransition::BeginModelStreaming)?;
-            let mut context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
-                .with_ordinary_round()
-                .with_dispatch_timeout(self.config.model_operation_timeout)
-                .with_dispatch_parking(parking.clone());
-            if let Some(fence) = fence {
-                context = context.with_dispatch_fence(fence);
-            } else {
-                self.transition_operation(command.turn_id, prepared_operation, Phase::Dispatched)
+            if self.placement_unavailable() {
+                continue;
+            }
+            if !marked {
+                command
+                    .shared
+                    .transition(crate::state::TurnTransition::BeginModelStreaming)?;
+                if fence.is_none() {
+                    self.transition_operation(
+                        command.turn_id,
+                        prepared_operation,
+                        Phase::Dispatched,
+                    )
                     .await?;
+                }
+                marked = true;
+            }
+            if self.placement_unavailable() {
+                continue;
             }
             self.start_authority().admit().await?;
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
@@ -603,6 +720,19 @@ impl Driver {
             }
             if crate::executor::now() >= operation_deadline {
                 return Err(self.model_timeout_error());
+            }
+            dispatch_authority
+                .validate(&descriptor, self.clock.now())
+                .map_err(|error| self.authority_error(error))?;
+            if self.placement_unavailable() {
+                continue;
+            }
+            let mut context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
+                .with_ordinary_round()
+                .with_dispatch_timeout(self.config.model_operation_timeout)
+                .with_dispatch_parking(parking.clone());
+            if let Some(fence) = fence {
+                context = context.with_dispatch_fence(fence);
             }
             let mut start = prepared.start(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -612,10 +742,11 @@ impl Driver {
                     AgentEventKind::ModelDispatchStarted,
                 );
             }
-            break match start.as_mut().poll(&mut task_context) {
+            let admission = match start.as_mut().poll(&mut task_context) {
                 std::task::Poll::Pending => ModelStartAdmission::Pending(start),
                 std::task::Poll::Ready(result) => ModelStartAdmission::Ready(result),
             };
+            break (admission, dispatch_authority);
         };
         let digest = plan.digest();
         // Time the dispatch parked before sending moves the start bound.
@@ -665,7 +796,7 @@ impl Driver {
                         return Err(self.project_cancelled_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                     }
                     intent = next_dispatch_intent(&mut dispatch_intent) => {
-                        self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
+                        self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
                     }
                     () = &mut first_park, if !queued_published => {
                         queued_published = true;
@@ -709,7 +840,7 @@ impl Driver {
                     return Err(self.project_cancelled_model_error(join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await));
                 }
                 intent = next_dispatch_intent(&mut dispatch_intent) => {
-                    self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
+                    self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
                     continue;
                 }
                 // A stream whose head is still pending can park too.
@@ -847,6 +978,8 @@ impl Driver {
         attempt_id: AttemptId,
         operation: OperationId,
         intent: Option<DispatchIntent>,
+        authority: &plakous_model::RuntimeModelAuthority,
+        deadline: crate::executor::Instant,
     ) -> Result<(), AgentError> {
         let Some(DispatchIntent {
             locator,
@@ -856,9 +989,25 @@ impl Driver {
         else {
             return Ok(());
         };
-        if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() || ack.is_closed() {
-            return Err(cancelled_error());
-        }
+        let validate = |driver: &Self| {
+            if command.cancellation.is_cancelled()
+                || driver.shutdown.is_cancelled()
+                || ack.is_closed()
+            {
+                return Err(cancelled_error());
+            }
+            if crate::executor::now() >= deadline {
+                return Err(driver.model_timeout_error());
+            }
+            authority
+                .validate(
+                    driver.provider_configuration.effective().descriptor(),
+                    driver.clock.now(),
+                )
+                .map_err(|error| driver.authority_error(error))
+        };
+        self.resume_request_slot(&command.cancellation).await?;
+        validate(self)?;
         // An inadmissible locator records the dispatch without one.
         let locator = locator.and_then(|locator| {
             Relay::located(
@@ -905,9 +1054,8 @@ impl Driver {
         };
         self.transition_operation(command.turn_id, operation, Phase::Attempt(phase))
             .await?;
-        if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
-            return Err(cancelled_error());
-        }
+        self.resume_request_slot(&command.cancellation).await?;
+        validate(self)?;
         if retry.is_none() {
             let _ = command.shared.events.publish(
                 EventContext::attempt(command.turn_id, attempt_id),
@@ -926,6 +1074,7 @@ impl Driver {
         attempt_id: AttemptId,
         descriptor: &ResolvedModelDescriptor,
         request: ModelRequest,
+        deadline: crate::executor::Instant,
     ) -> Result<(ValidatedRequestPlan, PreparedModelCall, Timestamp), AgentError> {
         let plan = self.validate_round_request(descriptor, request)?;
         let _ = command.shared.events.publish(
@@ -950,6 +1099,7 @@ impl Driver {
                 prepared_at,
                 provider_state,
                 cache_affinity,
+                deadline,
             )
             .await?;
         Ok((plan, prepared, prepared_at))
@@ -981,9 +1131,10 @@ impl Driver {
         prepared_at: Timestamp,
         provider_state: Option<ProviderState>,
         cache_affinity: ModelCacheAffinity,
+        deadline: crate::executor::Instant,
     ) -> Result<(PreparedModelCall, Timestamp), AgentError> {
         let (authority, prepared_at) = self
-            .round_request_authority(Arc::clone(&self.model), prepared_at)
+            .round_request_authority(Arc::clone(&self.model), prepared_at, deadline)
             .await?;
         validate_configuration_runtime_authority(
             &self.provider_configuration,
@@ -1289,6 +1440,14 @@ mod completed_history_tests {
             )?,
         ])?;
         let input = ConversationView::from_shared(history.clone(), WorkingProjection::default());
+        let mut saved =
+            super::TurnHistory::admitted(&history.without_last_segment().without_last_segment());
+        assert!(saved.advance(&history));
+        assert_eq!(saved.prefix, Some(input.semantic_prefix_identity(2)?));
+        assert_eq!(
+            saved.position,
+            super::super::turn_position::turn_position(&history)
+        );
         let working = RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::Turn {
                 turn_id: TurnId::try_from(uuid::Uuid::from_u128(6))?,
@@ -1313,6 +1472,7 @@ mod completed_history_tests {
             item(4, Actor::Assistant, "continuing")?,
             item(5, Actor::User, "steer")?,
         ])?;
+        assert!(!saved.covers(selected.history()));
         assert_eq!(
             completed_history_prefix(&history, &working, &selected),
             Some(selected.semantic_prefix_identity(1)?),

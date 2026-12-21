@@ -23,11 +23,11 @@ use crate::runtime::round_classification::{
     output_limit_retry_eligible, round_failure_action,
 };
 use crate::runtime::terminal::{
-    DurableAgentError, actor_panic_error, cancelled_error, remove_known_turn, turn_lifecycle_error,
+    DurableAgentError, actor_panic_error, cancelled_error, turn_lifecycle_error,
 };
 use crate::runtime::{
     DriverRestoredStartup, OperationId, PromptCommand, QueuedSteering, RestoredEffectDecision,
-    TerminalProposal, TurnResult,
+    TurnResult,
 };
 use crate::tool_runtime::PendingEffectDecision;
 use crate::{
@@ -44,7 +44,6 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 /// The note the harness injects when a turn reaches its model-operation limit.
 ///

@@ -60,7 +60,7 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
     };
     let mut commands = BTreeMap::new();
     let mut next_command = 1_u64;
-    for record in ledger.commands() {
+    for record in ledger.iter_commands() {
         next_command = next_command.max(record.sequence().checked_add(1).ok_or_else(|| {
             AgentError::new(
                 AgentErrorKind::Session,
@@ -211,8 +211,7 @@ pub(in crate::runtime) fn terminal_record_at_checkpoint(
 ) -> Result<DurableTerminalResultRecord, AgentError> {
     let ledger = checkpoint.ledger();
     let command = ledger
-        .commands()
-        .into_iter()
+        .iter_commands()
         .find(|command| command.command_id() == command_id.as_str())
         .ok_or_else(|| {
             AgentError::new(
