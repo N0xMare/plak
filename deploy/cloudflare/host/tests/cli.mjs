@@ -464,6 +464,7 @@ expectExit(lostDone, 7, "a run whose connection is lost");
 oneLine(lostDone, "the unknown outcome");
 check(lostDone.stderr.includes("do not resend") && lostDone.stderr.includes("; try: plak log "),
     "the unknown outcome says not to resend", lostDone.stderr);
+check(!lostDone.stderr.includes("--request-id"), "a delivered prompt has no create retry hint", lostDone.stderr);
 // A connection lost while the cut answer is read: read again after a new
 // attach. Lost for good, the turn's own outcome, with the answer unread.
 cutter.state.deny = false;

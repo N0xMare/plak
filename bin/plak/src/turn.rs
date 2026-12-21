@@ -276,7 +276,6 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
             })?;
     }
     Ok(Created {
-        request_id,
         session,
         node,
         machine,
@@ -286,7 +285,6 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
 
 /// A session `create` made.
 pub struct Created {
-    pub request_id: uuid::Uuid,
     pub session: String,
     pub node: wire::NodeAddress,
     pub machine: String,
@@ -300,20 +298,6 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
     let images = images(&args.image)?;
     let mut connection = crate::connect(&host).await?;
     let created = create(&mut connection, &args.new).await?;
-    let request_id = created.request_id;
-    run_created(out, connection, created, args, text, images)
-        .await
-        .map_err(|failure| failure.with_create_id(request_id))
-}
-
-async fn run_created(
-    out: &Out,
-    mut connection: Connection,
-    created: Created,
-    args: RunArgs,
-    text: String,
-    images: Vec<DraftImage>,
-) -> Result<Exit, Failure> {
     let session = created.session;
     if out.json {
         out.object(&json!({"type": "session", "session": session,
