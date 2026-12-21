@@ -22,6 +22,7 @@ struct ParkingModel {
     hang: bool,
     in_stream: AtomicBool,
     metered: AtomicBool,
+    relay_hold: Option<plakous_tools::internal::runner::RunnerServices>,
 }
 
 impl ParkingModel {
@@ -32,6 +33,7 @@ impl ParkingModel {
             hang,
             in_stream: AtomicBool::new(false),
             metered: AtomicBool::new(false),
+            relay_hold: None,
         })
     }
 }
@@ -71,12 +73,19 @@ impl LanguageModel for ParkingModel {
     ) -> Result<PreparedModelCall, ModelPreparationError> {
         let inner = Arc::clone(&self.inner).prepare_call(plan, context)?;
         let record = inner.record().clone();
-        let deferred = inner.deferred_dispatch();
+        let deferred = inner.deferred_dispatch() || self.relay_hold.is_some();
         let model = Arc::clone(&self);
         Ok(PreparedModelCall::new(record, move |context| {
             Box::pin(async move {
                 let parking = context.dispatch_parking().cloned();
                 model.metered.store(parking.is_some(), Ordering::Release);
+                if let Some(services) = &model.relay_hold {
+                    services.set_available(false);
+                    let fence = context.dispatch_fence().expect("relay dispatch fence");
+                    assert!(fence.acknowledge(None).await);
+                    // Keep start pending long enough to exercise its rearmed timer.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 if model.in_stream.load(Ordering::Acquire) {
                     let head = async move {
                         park(model.parked, parking.as_ref()).await;
@@ -143,6 +152,51 @@ async fn parked_agent(
     )?;
     let agent = runtime.create(&format!("create:{label}"), builder).await?;
     Ok((agent, inner, model, directory))
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_admission_and_start_exclude_placement_and_slot_waits() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let services = placement_hold::placed_services(directory.path())?;
+    let slots = crate::RequestSlots::new("relay", std::num::NonZeroUsize::MIN);
+    let inner = artifact_test_model(0, 145_000)?;
+    let mut builder = durable_artifact_test_builder(workspace, inner.clone())
+        .request_slots(slots.clone())
+        .with_runner_services(services.clone());
+    let mut model = ParkingModel::new(builder.model.clone(), Duration::ZERO, false);
+    Arc::get_mut(&mut model).ok_or("shared model")?.relay_hold = Some(services.clone());
+    builder.model = model;
+    builder.config = builder
+        .config
+        .with_model_operation_timeout(Duration::from_secs(1));
+    let runtime = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let agent = runtime.create("create:relay-placement", builder).await?;
+    let turn = agent.prompt("hold before acknowledgement").await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while services.is_available() || slots.in_flight() != 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await?;
+    let other = slots.take().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    services.set_available(true);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(inner.calls.load(Ordering::Acquire), 0);
+    drop(other);
+    let result = turn.result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(inner.calls.load(Ordering::Acquire), 1);
+    agent.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

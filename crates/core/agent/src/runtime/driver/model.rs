@@ -750,11 +750,14 @@ impl Driver {
         };
         let digest = plan.digest();
         // Time the dispatch parked before sending moves the start bound.
-        let mut unparked = Some(crate::executor::sleep_until(operation_deadline));
-        let operation_timeout = parking.expiry(|parked| match unparked.take() {
-            Some(sleep) if parked.is_zero() => sleep,
-            _ => crate::executor::sleep_until(operation_deadline + parked),
-        });
+        let start_timeout = |deadline| {
+            let mut unparked = Some(crate::executor::sleep_until(deadline));
+            parking.expiry(move |parked| match unparked.take() {
+                Some(sleep) if parked.is_zero() => sleep,
+                _ => crate::executor::sleep_until(deadline + parked),
+            })
+        };
+        let operation_timeout = start_timeout(operation_deadline);
         tokio::pin!(operation_timeout);
         let first_park = parking.expiry(|parked| async move {
             if parked.is_zero() {
@@ -796,7 +799,11 @@ impl Driver {
                         return Err(self.project_cancelled_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                     }
                     intent = next_dispatch_intent(&mut dispatch_intent) => {
-                        self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
+                        let waited = self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
+                        if !waited.is_zero() {
+                            operation_deadline += waited;
+                            operation_timeout.set(start_timeout(operation_deadline));
+                        }
                     }
                     () = &mut first_park, if !queued_published => {
                         queued_published = true;
@@ -840,7 +847,7 @@ impl Driver {
                     return Err(self.project_cancelled_model_error(join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await));
                 }
                 intent = next_dispatch_intent(&mut dispatch_intent) => {
-                    self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
+                    operation_deadline += self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent, &authority, operation_deadline + parking.parked()).await?;
                     continue;
                 }
                 // A stream whose head is still pending can park too.
@@ -980,23 +987,25 @@ impl Driver {
         intent: Option<DispatchIntent>,
         authority: &plakous_model::RuntimeModelAuthority,
         deadline: crate::executor::Instant,
-    ) -> Result<(), AgentError> {
+    ) -> Result<Duration, AgentError> {
         let Some(DispatchIntent {
             locator,
             retry,
             ack,
         }) = intent
         else {
-            return Ok(());
+            return Ok(Duration::ZERO);
         };
-        let validate = |driver: &Self| {
+        let held_before = self.placement_wait_elapsed;
+        let validate = |driver: &Self, queued: Duration| {
             if command.cancellation.is_cancelled()
                 || driver.shutdown.is_cancelled()
                 || ack.is_closed()
             {
                 return Err(cancelled_error());
             }
-            if crate::executor::now() >= deadline {
+            let waited = driver.placement_wait_elapsed.saturating_sub(held_before) + queued;
+            if crate::executor::now() >= deadline + waited {
                 return Err(driver.model_timeout_error());
             }
             authority
@@ -1004,10 +1013,11 @@ impl Driver {
                     driver.provider_configuration.effective().descriptor(),
                     driver.clock.now(),
                 )
-                .map_err(|error| driver.authority_error(error))
+                .map_err(|error| driver.authority_error(error))?;
+            Ok(waited)
         };
-        self.resume_request_slot(&command.cancellation).await?;
-        validate(self)?;
+        let mut queued = self.resume_request_slot(&command.cancellation).await?;
+        let waited = validate(self, queued)?;
         // An inadmissible locator records the dispatch without one.
         let locator = locator.and_then(|locator| {
             Relay::located(
@@ -1042,7 +1052,7 @@ impl Driver {
                 })
         {
             let _ = ack.send(());
-            return Ok(());
+            return Ok(waited);
         }
         let relay = match (locator, retry) {
             (None, Some(_)) => Relay::Unlocated,
@@ -1054,8 +1064,8 @@ impl Driver {
         };
         self.transition_operation(command.turn_id, operation, Phase::Attempt(phase))
             .await?;
-        self.resume_request_slot(&command.cancellation).await?;
-        validate(self)?;
+        queued += self.resume_request_slot(&command.cancellation).await?;
+        let waited = validate(self, queued)?;
         if retry.is_none() {
             let _ = command.shared.events.publish(
                 EventContext::attempt(command.turn_id, attempt_id),
@@ -1063,7 +1073,7 @@ impl Driver {
             );
         }
         let _ = ack.send(());
-        Ok(())
+        Ok(waited)
     }
 
     /// Validates and prepares a round request under the current provider state and
