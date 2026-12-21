@@ -1,11 +1,11 @@
 //! A scriptable offline model for tests, examples and embedder demos.
 //!
-//! [`FauxModel`] is a complete Custom [`LanguageModel`] that answers each
-//! dispatched model call with the next scripted [`FauxReply`]. Replies stream
+//! [`crate::faux::FauxModel`] is a custom [`plakous_model::LanguageModel`] that answers each
+//! dispatched model call with the next scripted [`crate::faux::FauxReply`]. Replies stream
 //! through the same structural events a provider emits: text, visible
 //! reasoning and tool calls, optionally in small chunks, with optional usage.
-//! A reply can also fail with a chosen [`ModelErrorKind`] or park until the
-//! turn is cancelled. Every dispatched [`ModelRequest`] is captured for
+//! A reply can also fail with a chosen [`plakous_model::ModelErrorKind`] or park until the
+//! turn is cancelled. Every dispatched [`plakous_model::ModelRequest`] is captured for
 //! inspection. It needs no credential, network or provider feature.
 //!
 //! ```no_run

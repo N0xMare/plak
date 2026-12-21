@@ -75,7 +75,7 @@ const PROCESS_WAIT_AGREEMENTS: &str = "Background processes report automatically
 pub const PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS: &str = "Your turn is an assignment: submit_result is the outcome, using the assignment schema. Assistant text is not a result.";
 
 /// The first line of the identity tail. Production assembles the tail once
-/// ([`crate::prompt_impl::plan::PromptPlan::assemble`]) and never searches for it; the
+/// and never searches for it; the
 /// render pins in the crate above use the marker to assert the tail is present
 /// exactly once.
 pub const PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER: &str = "Workspace root:";

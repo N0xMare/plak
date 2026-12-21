@@ -8,8 +8,8 @@
 //! absent. Fork and rebind publication is read from the change feed, not a
 //! separate cross-store receipt reconciliation API.
 //!
-//! `SessionLocator::from_str` returns [`InvalidSessionLocator`] on malformed
-//! input. [`SessionRecoveryAction`] and [`SessionRecoveryPhase`] re-export
+//! `SessionLocator::from_str` returns [`crate::sessions::InvalidSessionLocator`] on malformed
+//! input. [`crate::sessions::SessionRecoveryAction`] and [`crate::sessions::SessionRecoveryPhase`] re-export
 //! the agent's exhaustive recovery enums.
 
 use std::fmt;
@@ -47,7 +47,8 @@ pub const RUNTIME_STORE_SCHEMA_VERSION: i64 =
 /// Encoding epoch of newly published runtime rows.
 pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::ROW_FORMAT_EPOCH;
 /// Oldest runtime encoding epoch this build reads in place; an older store is
-/// refused and its settled sessions cross by export and import.
+/// refused. Settled sessions can cross a cut by export and import only if the
+/// cut preserves history and binding encodings. The epoch-43 cut does not.
 pub const OLDEST_RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::OLDEST_ROW_FORMAT_EPOCH;
 
 mod attached;

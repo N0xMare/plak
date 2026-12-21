@@ -111,8 +111,7 @@ impl SessionStorePressure {
     }
 
     /// Whether a subordinate handle held this new work below the store's
-    /// ordinary threshold
-    /// ([`AgentSessions::with_subordinate_admission`](super::AgentSessions::with_subordinate_admission)).
+    /// ordinary threshold.
     #[must_use]
     pub const fn subordinate(&self) -> bool {
         matches!(self.admission, SessionStoreAdmission::Ordinary)

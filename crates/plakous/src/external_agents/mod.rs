@@ -2,10 +2,10 @@
 //! platform's cloud, the Amp Threads API v2 client behind it, and the
 //! `external_agent_*` tool pack a line presents to its model.
 //!
-//! The seam is Sans-IO over the portable [`HttpTransport`]: the same client
+//! The seam is Sans-IO over the portable `HttpTransport`: the same client
 //! runs natively and on `wasm32-unknown-unknown` behind a fetch or service
 //! binding, and through a credential gateway that holds the token
-//! ([`AmpExternalAgent::through_gateway`], feature `gateway-client`). A
+//! (`AmpExternalAgent::through_gateway`, feature `gateway-client`). A
 //! provider maps one platform's API onto the portable types here, so a later
 //! platform plugs in without changing the tools' contracts.
 

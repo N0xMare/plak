@@ -24,7 +24,7 @@ use super::{CellValue, OutputItem};
 /// Why a [`CellStore`] could not keep or return a suspended cell.
 pub type CellStoreError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Where a [`CellSession`] keeps its cells, their nested answers and its
+/// Where a [`CellSession`](super::CellSession) keeps its cells, their nested answers and its
 /// retained state, by key.
 ///
 /// A cell's key is written before it first runs and whenever it suspends,

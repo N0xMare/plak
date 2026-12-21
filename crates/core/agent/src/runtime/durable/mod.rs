@@ -22,7 +22,7 @@ pub(in crate::runtime) mod workflow_closure;
 /// Creates and opens durable sessions over one row store.
 ///
 /// Fresh authority comes from the selected model and builder-owned plan,
-/// tools, workspace and policy, never a historical [`crate::RevalidationFact`].
+/// tools, workspace and policy, never a historical `RevalidationFact`.
 pub struct DurableSessionRuntime {
     store: Arc<dyn RowStore>,
     durability: RuntimeDurability,
