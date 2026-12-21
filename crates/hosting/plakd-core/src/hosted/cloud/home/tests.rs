@@ -592,6 +592,12 @@ fn terminal_creation_refusals_settle_and_replay() {
                 )?,
                 expected
             );
+            tx.put_settings(1, &settings(&["browser"]))?;
+            assert!(tx.settings_at(1)?.is_none());
+            tx.sweep(1 + lifecycle::CONTROL_REPLAY_MS)?;
+            assert!(tx.recorded_creation(REQUEST, "")?.is_some());
+            tx.sweep(2 + lifecycle::CONTROL_REPLAY_MS)?;
+            assert!(tx.recorded_creation(REQUEST, "")?.is_none());
             Ok(())
         });
     }
@@ -1188,8 +1194,7 @@ fn upgraded_held_blob_without_a_pruned_receipt_survives_sweep_and_reclaims_on_de
             tx.sweep(367 * 86_400_000)?;
             assert_eq!(tx.read_command_images("fresh-stage")?, []);
             assert_eq!(tx.read_command_images(STOP)?.len(), 1);
-            // Deleting the only real tree reclaims the held blob and its hold
-            // row even though the terminal refused creation stays for replay.
+            // Deleting the only real tree reclaims the held blob and its hold row.
             assert!(matches!(
                 tx.delete_session(REQUEST, 367 * 86_400_000)?,
                 LifecycleResult::Deleted { .. }
@@ -1213,7 +1218,7 @@ fn upgraded_held_blob_without_a_pruned_receipt_survives_sweep_and_reclaims_on_de
                     &[Text(refused_req)],
                     |row| Ok(row.text(0)?.to_owned()),
                 )?,
-                Some(refused_json.clone())
+                None
             );
             Ok(())
         });

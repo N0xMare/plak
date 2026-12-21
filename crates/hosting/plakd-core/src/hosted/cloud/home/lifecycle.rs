@@ -229,7 +229,8 @@ pub(super) fn prune_settings(tx: &impl Sql) -> Result<()> {
     tx.run(
         "DELETE FROM home_settings WHERE revision<>(SELECT MAX(revision) FROM home_settings)
          AND NOT EXISTS (SELECT 1 FROM home_new_session
-         WHERE settings_revision=home_settings.revision)",
+         WHERE settings_revision=home_settings.revision
+         AND (result IS NULL OR json_extract(result,'$.kind')<>'refused'))",
         &[],
     )?;
     Ok(())
@@ -696,6 +697,20 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let tx = self.object.sql();
         reconcile_images(tx)?;
         prune_controls(tx, now)?;
+        // Give refusals stored before timestamps a full replay window from
+        // the first sweep. Created and pending sessions retain their IDs.
+        tx.run(
+            "UPDATE home_new_session SET result=json_set(result,'$.settled_at',?1)
+             WHERE json_extract(result,'$.kind')='refused' AND json_extract(result,'$.settled_at') IS NULL",
+            &[I64(now)],
+        )?;
+        if tx.run(
+            "DELETE FROM home_new_session WHERE json_extract(result,'$.kind')='refused'
+             AND json_extract(result,'$.settled_at')<?1",
+            &[I64(now.saturating_sub(CONTROL_REPLAY_MS))],
+        )? > 0 {
+            prune_settings(tx)?;
+        }
         tx.run(
             "DELETE FROM home_blob WHERE created_at < ?1 AND NOT EXISTS
              (SELECT 1 FROM home_stop_session WHERE request_id=command_id)",

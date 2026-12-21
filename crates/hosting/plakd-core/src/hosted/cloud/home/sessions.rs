@@ -909,7 +909,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             _ => SessionCreation::REFUSED,
                         };
                         (
-                            "UPDATE home_new_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            "UPDATE home_new_session SET result=CASE WHEN json_extract(?1,'$.kind')='refused'
+                             THEN json_set(?1,'$.settled_at',?3) ELSE ?1 END
+                             WHERE request_id=?2 AND result IS NULL",
                             serde_json::to_string(&result)?,
                         )
                     }
@@ -966,10 +968,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     }
                     _ => return Err(Error::Protocol("unexpected Home delivery")),
                 };
-                // Control rows record when they settled; their replay fence ages from it.
                 let binds = [Text(&result), Text(&envelope.msg_id), I64(now)];
-                let binds = if statement.contains("?3") { &binds[..] } else { &binds[..2] };
-                let changed = operation.sql().run(statement, binds)?;
+                let changed = operation.sql().run(statement, &binds)?;
                 if changed != 1 {
                     return Err(Error::Protocol("missing pending Home delivery"));
                 }
