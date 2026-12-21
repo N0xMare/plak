@@ -1,5 +1,8 @@
 //! Mutating effect admission and exact decision resolution.
 
+#[cfg(test)]
+mod presentation_tests;
+
 use crate::runtime::config::{timestamp_after, timestamp_remaining};
 use crate::runtime::continuation::{
     AwaitEffectDecisionV1, ContinuationBindingReference, ContinuationRoot, ContinuationSteering,
@@ -19,8 +22,9 @@ use crate::runtime::observation::{
     normalized_tool_failure, tool_call_observation, tool_result_content_bytes,
     tool_result_observation_with_subject, validate_pending_effect_decision,
 };
+use crate::runtime::operation_record::tool_operation_terminal_phase;
 use crate::runtime::operation_record::typed::{
-    CallPhase, CallReport, CallRequest, CallUnobserved, Phase, Request,
+    CallPhase, CallRequest, CallUnobserved, Phase, Request,
 };
 use crate::runtime::terminal::{cancelled_error, tool_terminal_status};
 use crate::runtime::{OperationId, PromptCommand, ToolExecutionResult};
@@ -199,11 +203,14 @@ impl Driver {
                 .and_then(|execution| execution.value.as_ref()),
             outcome.as_ref().ok(),
         );
-        let terminal = Phase::Call(if dispatched && outcome_unknown {
-            CallPhase::Unresolved(CallUnobserved::reported(result_entry_id, &exact)?)
+        let terminal = if dispatched && outcome_unknown {
+            Phase::Call(CallPhase::Unresolved(CallUnobserved::reported(
+                result_entry_id,
+                &exact,
+            )?))
         } else {
-            CallPhase::settled(CallReport::effect(result_entry_id, &exact)?, !dispatched)
-        });
+            tool_operation_terminal_phase(&exact, dispatched, result_entry_id)?
+        };
         self.transition_operation(command.turn_id, operation_id, terminal)
             .await?;
         if let Some(update) = process_session_update {
@@ -213,13 +220,13 @@ impl Driver {
         if let Some(error) = observer.take_error() {
             return Err(error);
         }
-        if let Some(error) = boundary_error {
-            return Err(error);
-        }
         if let Some(error) = uncertainty {
             return Err(error);
         }
         let exact = exact?;
+        if let Some(error) = boundary_error {
+            return Err(error);
+        }
         let observation = tool_result_observation_with_subject(
             &exact.result,
             exact.presentation_subject.as_deref(),
@@ -241,14 +248,16 @@ impl Driver {
             call.exposed_name(),
             clip,
         );
-        let _ = command.shared.events.publish(
-            EventContext::call(command.turn_id, attempt_id, call_id),
-            AgentEventKind::ToolCompleted {
-                identity: audit_identity.clone(),
-                lineage,
-                observation: Some(observation),
-            },
-        );
+        if dispatched {
+            command.shared.events.observe(
+                EventContext::call(command.turn_id, attempt_id, call_id),
+                AgentEventKind::ToolCompleted {
+                    identity: audit_identity.clone(),
+                    lineage,
+                    observation: Some(observation),
+                },
+            );
+        }
         Ok(item)
     }
 
@@ -731,7 +740,7 @@ impl Driver {
         audit_identity: &ToolAuditIdentity,
         resolution: EffectDecisionResolution,
     ) {
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::call(command.turn_id, decision.attempt_id(), decision.call_id()),
             AgentEventKind::EffectDecisionResolved {
                 identity: audit_identity.clone(),
@@ -766,6 +775,15 @@ pub(super) async fn present_effect_result(
         &plakous_model::CancellationToken,
     ),
 ) -> Result<ToolExecutionResult, AgentError> {
+    // Once dispatched, losing the model-facing result cannot certify a
+    // settled effect. Both serial and indexed calls must require recovery.
+    let presentation_error = |error: ToolRuntimeError| {
+        if dispatched {
+            mutating_outcome_unknown(Some(&error))
+        } else {
+            AgentError::from_tool(&error)
+        }
+    };
     let value = outcome
         .as_mut()
         .ok()
@@ -774,7 +792,7 @@ pub(super) async fn present_effect_result(
         Ok(outcome) => {
             let raised = presentation
                 .raise(receipt, outcome.clone())
-                .map_err(|error| AgentError::from_tool(&error))?;
+                .map_err(presentation_error)?;
             let presented = crate::runtime::ToolPresentation::present_outcome(
                 raised.clone(),
                 invocation,
@@ -788,7 +806,7 @@ pub(super) async fn present_effect_result(
                         raised,
                         "normalization cancelled after tool completed",
                     )
-                    .map_err(|error| AgentError::from_tool(&error))?;
+                    .map_err(presentation_error)?;
                     crate::runtime::ToolPresentation::present_outcome(
                         omitted,
                         invocation,
@@ -796,9 +814,9 @@ pub(super) async fn present_effect_result(
                         &plakous_model::CancellationToken::new(),
                     )
                     .await
-                    .map_err(|error| AgentError::from_tool(&error))?
+                    .map_err(presentation_error)?
                 }
-                result => result.map_err(|error| AgentError::from_tool(&error))?,
+                result => result.map_err(presentation_error)?,
             };
             (
                 result,
