@@ -223,8 +223,8 @@ epoch-43 cut. The credential gateway protocol supports its previous version.
 - Before starting the destination, replace named template account references
   with provider kinds and install or migrate the gateway. Verify its
   dedicated command link and run `plakd gateway check`. See the
-  [gateway migration](docs/user-guide/gateway.md#migrate-an-existing-service-once)
-  and [host service guide](docs/user-guide/host-service.md) for the full
+  [gateway migration](https://github.com/N0xMare/plak/blob/v0.0.5/docs/user-guide/gateway.md#migrate-an-existing-service-once)
+  and [host service guide](https://github.com/N0xMare/plak/blob/v0.0.5/docs/user-guide/host-service.md) for the full
   procedure, refusal diagnostics and rollback limits.
 - OAuth provider compatibility review dates are advisory, not calendar
   lockouts. Provider evidence still has to pass the route's compatibility
