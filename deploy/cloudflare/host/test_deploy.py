@@ -5,8 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import bundle
-import deploy
+if __package__:
+    from . import bundle, deploy
+else:
+    import bundle
+    import deploy
 
 
 class Deployment(unittest.TestCase):

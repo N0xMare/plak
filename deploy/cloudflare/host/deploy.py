@@ -62,7 +62,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bundle import verify
+if __package__:
+    from .bundle import verify
+else:
+    from bundle import verify
 
 HOST = Path(__file__).resolve().parent
 COMPATIBILITY_DATE = "2026-11-29"
