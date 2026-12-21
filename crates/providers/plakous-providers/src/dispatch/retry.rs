@@ -274,7 +274,7 @@ impl RetryPolicy {
         if facts.hosted_effects_possible || physical >= self.max_physical || !replayable {
             return RetryWait::Exhausted;
         }
-        let delay = match retry_after {
+        let delay = match retry_after.filter(|delay| !delay.is_zero()) {
             Some(advice) if advice > self.max_total_delay.saturating_sub(waited) => {
                 return RetryWait::AdviceBeyondBudget;
             }
@@ -560,16 +560,17 @@ fn decline(
     }
 }
 
-/// Parses `Retry-After` in whole seconds or HTTP-date form.
+/// Parses positive `Retry-After` advice. Expired advice uses normal backoff.
 #[must_use]
 pub fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
-    if value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return value.parse::<u64>().ok().map(Duration::from_secs);
-    }
-    let date = httpdate::parse_http_date(value).ok()?;
-    Some(
-        date.duration_since(super::wall_now()?)
-            .unwrap_or(Duration::ZERO),
-    )
+    let delay = if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        Duration::from_secs(value.parse().ok()?)
+    } else {
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(super::wall_now()?)
+            .ok()?
+    };
+    (!delay.is_zero()).then_some(delay)
 }

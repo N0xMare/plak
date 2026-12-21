@@ -884,14 +884,14 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
         }
         if case == TerminalCase::ChatHttpRateLimit {
             // A turn retries a refused 429 to the policy budget of four
-            // requests; the first three refusals ask for an immediate retry.
+            // requests. Positive advice keeps all three waits deterministic.
             let body = r#"{"error":{"code":429,"message":"rate limited"}}"#;
             for _ in 0..3 {
                 let (stream, _) = listener.accept().await?;
                 let mut stream = acceptor.accept(stream).await?;
                 requests.push(read_request(&mut stream).await?);
                 let response = format!(
-                    "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 0\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).await?;

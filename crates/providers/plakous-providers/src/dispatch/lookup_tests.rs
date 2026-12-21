@@ -31,7 +31,8 @@ fn lookup_status_retry_classes() {
 async fn lookup_retains_shared_retry_after_parsing_for_seconds_dates_and_garbage() {
     for (value, expected) in [
         ("12", Some(Duration::from_secs(12))),
-        ("Tue, 14 Nov 2023 22:13:20 GMT", Some(Duration::ZERO)),
+        ("Tue, 14 Nov 2023 22:13:20 GMT", None),
+        ("0", None),
         ("garbage", None),
     ] {
         let result = super::lookup::run(

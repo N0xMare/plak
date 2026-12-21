@@ -629,6 +629,26 @@ fn row(
     }
 }
 
+#[test]
+fn expired_retry_advice_keeps_the_second_exponential_wait() {
+    use super::retry::{AttemptFacts, FailurePoint, Jitter, RetryPolicy, retry_after};
+    for advice in [
+        retry_after("0"),
+        retry_after("Tue, 14 Nov 2023 22:13:20 GMT"),
+        Some(Duration::ZERO),
+    ] {
+        let wait = RetryPolicy::TURN.next_wait(
+            AttemptFacts::default(),
+            2,
+            FailurePoint::Refused,
+            advice,
+            Duration::ZERO,
+            Jitter::LONGEST,
+        );
+        assert_eq!(wait.delay(), Some(Duration::from_secs(2)));
+    }
+}
+
 #[tokio::test]
 async fn the_retry_matrix_holds_for_every_failure_point() {
     use ModelRetryDeclineReason::{Budget, ServerEffect as Effect};
