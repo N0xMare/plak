@@ -9,6 +9,9 @@ mod perf 'tools/perf/perf.just'
 mod dev 'tools/dev/dev.just'
 mod upstream 'tools/dev/upstream.just'
 
+_default:
+    @just --list
+
 # Global fmt/structure, affected-package clippy, then the touched packages' tests.
 [doc("static and touched-package parallel tests; --rdeps includes dependent tests")]
 fast *PACKAGES:
@@ -66,7 +69,7 @@ fmt:
     source tools/gate/dev-tools-prefix.sh; \
     export PATH="$(plak_dev_tools_prefix "$root")/bin:$PATH"; \
     cargo fmt --all; \
-    ruff format tools tests/tooling
+    ruff format tools tests/tooling deploy/cloudflare/host/*.py
 
 [doc("workspace all-features clippy, warnings denied")]
 clippy:
