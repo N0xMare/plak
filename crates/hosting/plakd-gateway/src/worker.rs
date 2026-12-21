@@ -21,6 +21,8 @@ use crate::holder::HolderLock;
 
 type Call = Box<dyn FnOnce(&mut GatewayAccounts) + Send>;
 type CallQueue = Arc<Mutex<Option<mpsc::Sender<Call>>>>;
+// Leave room for a deferred provider reply within the client's 30-second wait.
+const WORKER_WAIT: Duration = Duration::from_secs(8);
 
 /// Hands calls to the account worker thread.
 pub(crate) struct AccountWorker {
@@ -75,21 +77,38 @@ impl AccountWorker {
     }
 
     /// Runs `operation` on the worker; `None` once the worker closed or the
-    /// call panicked.
+    /// call panicked or exceeded its deadline.
     pub(crate) fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut GatewayAccounts) -> T + Send + 'static,
     ) -> Option<T> {
+        self.run_until(Instant::now() + WORKER_WAIT, operation).ok()
+    }
+
+    fn run_until<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        operation: impl FnOnce(&mut GatewayAccounts) -> T + Send + 'static,
+    ) -> Result<T, AdminRefusal> {
         let (reply, result) = mpsc::sync_channel(1);
         self.calls
             .lock()
-            .ok()?
-            .as_ref()?
+            .map_err(|_| AdminRefusal::Unavailable {})?
+            .as_ref()
+            .ok_or(AdminRefusal::Unavailable {})?
             .send(Box::new(move |accounts| {
-                let _ = reply.send(operation(accounts));
+                if Instant::now() < deadline {
+                    let _ = reply.send(operation(accounts));
+                }
             }))
-            .ok()?;
-        result.recv().ok()
+            .map_err(|_| AdminRefusal::Unavailable {})?;
+        result
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                // A mutation may already have started on the worker.
+                mpsc::RecvTimeoutError::Timeout => AdminRefusal::OutcomeUnknown {},
+                mpsc::RecvTimeoutError::Disconnected => AdminRefusal::Unavailable {},
+            })
     }
 
     pub(crate) fn call(
@@ -100,10 +119,11 @@ impl AccountWorker {
     ) -> AdminResponse {
         let caller = caller.clone();
         let scopes = scopes.cloned();
-        self.run(move |accounts| accounts.call(&caller, scopes.as_ref(), request))
-            .unwrap_or(AdminResponse::Refused {
-                refusal: AdminRefusal::Unavailable {},
-            })
+        self.run_until(Instant::now() + WORKER_WAIT, move |accounts| {
+            accounts.call(&caller, scopes.as_ref(), request)
+        })
+        .map(crate::accounts::AccountReply::wait)
+        .unwrap_or_else(|refusal| AdminResponse::Refused { refusal })
     }
 
     pub(crate) fn attempt_info(&self, attempt: &UuidText) -> Option<(Principal, GatewayAccount)> {
@@ -172,6 +192,30 @@ fn redact_worker_panics() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_waiter_does_not_run_a_queued_mutation_later() {
+        let (_dir, home) = crate::tests::home();
+        let state = crate::tests::state_for(&home);
+        let (release, wait) = mpsc::channel();
+        let (ran, observed) = mpsc::channel();
+        state
+            .accounts
+            .calls
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(Box::new(move |_| wait.recv().unwrap()))
+            .unwrap();
+        let result = state
+            .accounts
+            .run_until(Instant::now(), move |_| ran.send(()).unwrap());
+        assert_eq!(result, Err(AdminRefusal::OutcomeUnknown {}));
+        release.send(()).unwrap();
+        assert_eq!(state.accounts.run(|_| ()), Some(()));
+        assert!(observed.try_recv().is_err());
+    }
 
     #[test]
     fn a_panicking_call_refuses_then_the_worker_serves_status() {

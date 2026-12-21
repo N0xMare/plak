@@ -1,9 +1,8 @@
 //! The account verbs behind the admin endpoint: the home's subscription
 //! logins under the gateway's state root, its API-key files, and the logins
 //! in flight. Caller keys, flags and drain never come through here. The
-//! account worker thread owns this and its executor; every call blocks on
-//! that executor. A device-code login's provider wait runs there, and each
-//! poll only observes it.
+//! account worker owns the attempt book. Its executor runs provider waits
+//! independently so local reads can proceed during a login or usage probe.
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -47,6 +46,23 @@ const ROSTER: [Vertical; 7] = [
 const MAX_PENDING_LOGINS: usize = 3;
 const LOGIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const PROVIDER_WAIT: Duration = Duration::from_secs(20);
+
+pub(crate) enum AccountReply {
+    Ready(AdminResponse),
+    Pending(std::sync::mpsc::Receiver<AdminResponse>, AdminRefusal),
+}
+
+impl AccountReply {
+    pub(crate) fn wait(self) -> AdminResponse {
+        match self {
+            Self::Ready(response) => response,
+            Self::Pending(result, failure) => result
+                .recv_timeout(PROVIDER_WAIT)
+                .unwrap_or_else(|_| refused(failure)),
+        }
+    }
+}
 
 /// Why a store call failed.
 #[derive(Debug)]
@@ -268,8 +284,8 @@ impl GatewayAccounts {
         caller: &Principal,
         scopes: Option<&ScopeSet>,
         request: AdminRequest,
-    ) -> AdminResponse {
-        match request {
+    ) -> AccountReply {
+        AccountReply::Ready(match request {
             AdminRequest::List {} => self
                 .authorized_accounts(caller, scopes)
                 .map_or_else(refused, |accounts| AdminResponse::Accounts { accounts }),
@@ -287,11 +303,11 @@ impl GatewayAccounts {
                 replace_newer,
             } => self.login_start(caller, account, notice_revision.as_str(), replace_newer),
             AdminRequest::LoginComplete { attempt, pasted } => {
-                self.login_complete(caller, &attempt, pasted.expose())
+                return self.login_complete(caller, &attempt, pasted);
             }
             AdminRequest::LoginPoll { attempt } => self.login_poll(caller, &attempt),
             AdminRequest::LoginCancel { attempt } => self.login_cancel(caller, &attempt),
-            AdminRequest::Allowance { account } => self.allowance(&account),
+            AdminRequest::Allowance { account } => return self.allowance(account),
             AdminRequest::Disable { .. }
             | AdminRequest::Enable { .. }
             | AdminRequest::CallerAdd { .. }
@@ -299,7 +315,28 @@ impl GatewayAccounts {
             | AdminRequest::CallerRotate { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Drain {} => refused(AdminRefusal::Unavailable {}),
+        })
+    }
+
+    fn provider_call(
+        &self,
+        failure: AdminRefusal,
+        work: impl Future<Output = AdminResponse> + Send + 'static,
+    ) -> AccountReply {
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        if self
+            .block_on(async move {
+                tokio::spawn(async move {
+                    if let Ok(response) = tokio::time::timeout(PROVIDER_WAIT, work).await {
+                        let _ = reply.send(response);
+                    }
+                });
+            })
+            .is_err()
+        {
+            return AccountReply::Ready(refused(AdminRefusal::Unavailable {}));
         }
+        AccountReply::Pending(result, failure)
     }
 
     /// Who started login `attempt`, and for which account.
@@ -745,20 +782,27 @@ impl GatewayAccounts {
             subscriptions
                 .acknowledge_exact(provider, notice_revision)
                 .await?;
-            if caller.is_local_admin() {
-                subscriptions
-                    .begin_login(provider, NativeLoginMode::Remote)
-                    .await
-            } else {
-                subscriptions
-                    .begin_login_preserving_account(provider, NativeLoginMode::Remote)
-                    .await
-            }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                if caller.is_local_admin() {
+                    subscriptions
+                        .begin_login(provider, NativeLoginMode::Remote)
+                        .await
+                } else {
+                    subscriptions
+                        .begin_login_preserving_account(provider, NativeLoginMode::Remote)
+                        .await
+                }
+            })
+            .await
+            .unwrap_or(Err(NativeSubscriptionError::LoginTokenTransport))
         })
         .map(|pending| (pending, retired_newer))
         .map_err(|error| match error {
             AccountError::Subscription(NativeSubscriptionError::AccountReplacementRefused) => {
                 AdminRefusal::LocalAdminRequired {}
+            }
+            AccountError::Subscription(NativeSubscriptionError::LoginTokenTransport) => {
+                AdminRefusal::Unavailable {}
             }
             _ => rejected(error),
         })
@@ -768,19 +812,20 @@ impl GatewayAccounts {
         &mut self,
         caller: &Principal,
         attempt: &UuidText,
-        pasted: &str,
-    ) -> AdminResponse {
+        pasted: SecretText,
+    ) -> AccountReply {
+        let reject = |reason| AccountReply::Ready(refused(reason));
         let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
-            return refused(AdminRefusal::AttemptUnknown {});
+            return reject(AdminRefusal::AttemptUnknown {});
         };
         if found.method != LoginMethod::Paste {
-            return refused(AdminRefusal::PasteInvalid {});
+            return reject(AdminRefusal::PasteInvalid {});
         }
         let Some(pending) = &found.pending else {
-            return refused(AdminRefusal::AttemptUnknown {});
+            return reject(AdminRefusal::AttemptUnknown {});
         };
-        if pending.validate_remote_input(pasted).is_err() {
-            return refused(AdminRefusal::PasteInvalid {});
+        if pending.validate_remote_input(pasted.expose()).is_err() {
+            return reject(AdminRefusal::PasteInvalid {});
         }
         let Ok(Attempt {
             id,
@@ -788,12 +833,11 @@ impl GatewayAccounts {
             ..
         }) = self.attempts.take_for(caller, attempt)
         else {
-            return refused(AdminRefusal::AttemptUnknown {});
+            return reject(AdminRefusal::AttemptUnknown {});
         };
-        match self.block_on(pending.complete_remote(pasted)) {
-            Ok(result) => completed(id, result),
-            Err(_) => refused(AdminRefusal::ProviderRejected {}),
-        }
+        self.provider_call(AdminRefusal::OutcomeUnknown {}, async move {
+            completed(id, pending.complete_remote(pasted.expose()).await)
+        })
     }
 
     fn login_poll(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
@@ -828,23 +872,26 @@ impl GatewayAccounts {
         progress(found.id, LoginPhase::Cancelled)
     }
 
-    fn allowance(&self, account: &GatewayAccount) -> AdminResponse {
-        let parsed = match account_ref(account) {
-            _ if is_service_key(account) => return crate::allowance::not_observed(account),
-            Err(refusal) => return refused(refusal),
+    fn allowance(&self, account: GatewayAccount) -> AccountReply {
+        let parsed = match account_ref(&account) {
+            _ if is_service_key(&account) => {
+                return AccountReply::Ready(crate::allowance::not_observed(&account));
+            }
+            Err(refusal) => return AccountReply::Ready(refused(refusal)),
             Ok(parsed) if parsed.vertical().is_api() => {
-                return crate::allowance::not_observed(account);
+                return AccountReply::Ready(crate::allowance::not_observed(&account));
             }
             Ok(parsed) => parsed,
         };
         let Ok((provider, subscriptions)) = self.selected(&parsed) else {
-            return refused(AdminRefusal::Unavailable {});
+            return AccountReply::Ready(refused(AdminRefusal::Unavailable {}));
         };
-        self.block_on(async move { subscriptions.subscription_usage(provider).await })
-            .map_or_else(
-                |_| refused(AdminRefusal::Unavailable {}),
-                |observation| crate::allowance::subscription(account, observation),
+        self.provider_call(AdminRefusal::Unavailable {}, async move {
+            crate::allowance::subscription(
+                &account,
+                subscriptions.subscription_usage(provider).await,
             )
+        })
     }
 
     fn block_on<F: Future>(&self, future: F) -> Result<F::Output, AccountError> {
@@ -1058,6 +1105,20 @@ fn completed(
         Err(NativeSubscriptionError::AccountReplacementRefused) => {
             refused(AdminRefusal::LocalAdminRequired {})
         }
+        Err(NativeSubscriptionError::LoginPersistence | NativeSubscriptionError::Internal) => {
+            refused(AdminRefusal::OutcomeUnknown {})
+        }
+        Err(
+            NativeSubscriptionError::UnsafeStorage
+            | NativeSubscriptionError::AccountBusy
+            | NativeSubscriptionError::CredentialUnavailable
+            | NativeSubscriptionError::GatewayCustody
+            | NativeSubscriptionError::GatewayUnavailable
+            | NativeSubscriptionError::CredentialProfileChanged
+            | NativeSubscriptionError::CredentialWrittenByNewerBuild
+            | NativeSubscriptionError::Transport(_)
+            | NativeSubscriptionError::LoginTokenTransport,
+        ) => refused(AdminRefusal::Unavailable {}),
         Err(_) => refused(AdminRefusal::ProviderRejected {}),
     }
 }
@@ -1086,6 +1147,44 @@ mod tests {
 
     fn account(text: &str) -> GatewayAccount {
         GatewayAccount::new(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn completion_distinguishes_local_failures_from_provider_rejection() {
+        use NativeSubscriptionError as Error;
+        let id = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
+        for (error, expected) in [
+            (Error::LoginPersistence, AdminRefusal::OutcomeUnknown {}),
+            (Error::GatewayCustody, AdminRefusal::Unavailable {}),
+            (Error::UnsafeStorage, AdminRefusal::Unavailable {}),
+            (Error::LoginTokenRejected, AdminRefusal::ProviderRejected {}),
+        ] {
+            assert_eq!(completed(id.clone(), Err(error)), refused(expected));
+        }
+    }
+
+    #[test]
+    fn account_worker_serves_list_while_provider_waits() {
+        let (_dir, home) = crate::tests::home();
+        let state = crate::tests::state_for(&home);
+        let (release, wait) = oneshot::channel();
+        let reply = state
+            .accounts
+            .run(move |accounts| {
+                accounts.provider_call(AdminRefusal::Unavailable {}, async move {
+                    wait.await.unwrap();
+                    refused(AdminRefusal::ProviderRejected {})
+                })
+            })
+            .unwrap();
+        assert!(matches!(
+            state
+                .accounts
+                .call(&Principal::LocalAdmin, None, AdminRequest::List {}),
+            AdminResponse::Accounts { .. }
+        ));
+        release.send(()).unwrap();
+        assert_eq!(reply.wait(), refused(AdminRefusal::ProviderRejected {}));
     }
 
     // The account store is a dependency, so inject its sync error at the
@@ -1120,7 +1219,7 @@ mod tests {
         ] {
             let present = matches!(request, AdminRequest::KeySet { .. });
             crate::io_file::FAIL_SYNC.set(true);
-            let response = accounts.call(&Principal::LocalAdmin, None, request);
+            let response = accounts.call(&Principal::LocalAdmin, None, request).wait();
             assert_eq!(
                 plakd_accounts::secrets::resolve_api_key(&home, account.as_str())
                     .unwrap()
