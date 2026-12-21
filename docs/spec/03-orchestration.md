@@ -132,8 +132,12 @@ kind. Commit the exact resolved reference in the node and spawn receipt
 before bind. Replay, reopen, mail, recovery and followup keep it, including
 quota retries; a changed choice affects only new spawns.
 
-Hosted children use their card's composition when it specifies one and the
-presented composition otherwise. OAuth re-resolution follows
+Hosted children use their card's composition when it specifies a concrete mode,
+otherwise their own presented composition. When the card follows the catalog and
+the child has not yet reported, it falls back to a same-account, same-tuple peer
+that follows the catalog and has reported, then to the model's catalog mode
+(`CodeModeJs` for `CodeModeOnly` API rows, else `Direct`); cards without
+`FollowCatalog` fall back to `Direct`. OAuth re-resolution follows
 chapter 01 section 7.4 on the child's exact tuple between rounds: charge its
 own turn, report the remedy on refusal before inference, and never fail over.
 This check also applies when a Start, followup or mail wake occurs after the

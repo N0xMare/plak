@@ -45,8 +45,8 @@ pub trait ExchangeObservation: Send {
         false
     }
 
-    /// Records whether the exchange ran on a fresh, reused or stale-replaced
-    /// connection, just before its response status.
+    /// Records the connection-use classification for the exchange, just before
+    /// its response status.
     fn connection(&mut self, _connection: ConnectionUse) {}
 
     /// Records a validated response status, without headers.

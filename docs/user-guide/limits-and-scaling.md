@@ -6,7 +6,7 @@ one. Each number comes from the code that enforces it.
 
 ## Session directory
 
-One `list` or `watch` frame can hold 1 MiB, roughly 1,400 to 1,500 sessions
+One `list` or `watch` frame can hold 1 MiB, roughly 1,000 to 1,600 sessions
 depending on entry size. Archived sessions count only with `include_archived`.
 This limit never blocks session creation or caps storage. If the result is too
 large, filter it, use `session_lookup` for one session, or delete sessions you

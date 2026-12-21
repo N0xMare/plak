@@ -536,8 +536,8 @@ impl Failure {
         self.http2_io
     }
 
-    /// Whether the failed exchange ran on a fresh, reused or stale-replaced
-    /// connection, when the failure came after a connection was chosen.
+    /// The connection-use classification for the failed exchange, when the
+    /// failure came after a connection was chosen.
     #[must_use]
     pub const fn connection_use(self) -> Option<ConnectionUse> {
         self.connection
