@@ -6,10 +6,12 @@ use super::*;
 /// after its canonical batch commits.
 fn replacement_fixture(
     workspace: Arc<WorkspacePolicy>,
-    ceiling: u64,
     entry_base: u128,
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
-    let descriptor = placeholder_test_descriptor(ceiling, false)?;
+    // At two bytes per token the clipped batch needs about 24,770 tokens.
+    // Leave an excess of about 1,400: after the shrink margin the 1,000-byte
+    // result fits and the larger result falls below the 2 KiB retention floor.
+    let descriptor = placeholder_test_descriptor(23_500, false)?;
     let model = Arc::new(
         ArtifactModel::new(
             descriptor.clone(),
@@ -20,8 +22,9 @@ fn replacement_fixture(
         )
         .with_scripted_tool_calls([(0, "probe", format!("{}{{}}", " ".repeat(43_000)))])
         .with_second_direct_tool()?
-        .with_byte_derived_context_tokens(),
+        .with_history_meter(plakous_test_support::semantic_history_tokens),
     );
+    model.context_token_multiplier.store(2, Ordering::Release);
     let registry = oversized_tool_registry(&[1_000, 15_000])?;
     let configured = configured_test_model(
         model.clone(),
@@ -49,7 +52,7 @@ fn replacement_fixture(
 async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let (builder, model) = replacement_fixture(Arc::clone(&workspace), 23_300, 86_000)?;
+    let (builder, model) = replacement_fixture(Arc::clone(&workspace), 86_000)?;
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let agent = sessions
@@ -115,7 +118,7 @@ async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement
     }));
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     let history = agent.checkpoint().canonical().history().clone();
-    let marker_count = history
+    let results = history
         .segments()
         .iter()
         .flat_map(HistorySegment::items)
@@ -124,19 +127,25 @@ async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement
             ContentBlock::ToolResult(result) => result.parts().first(),
             _ => None,
         })
-        .filter(|part| {
-            matches!(part, ToolResultPart::Text(text)
-            if text.text() == crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED)
+        .filter_map(|part| match part {
+            ToolResultPart::Text(text) => Some(text.text()),
+            _ => None,
         })
-        .count();
-    assert_eq!(marker_count, 1);
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        [
+            "x".repeat(1_000).as_str(),
+            crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED
+        ]
+    );
     let address = DurableSessionAddress::new(
         agent.session_id(),
         agent.branch_id(),
         agent.checkpoint().id(),
     );
     agent.shutdown().await?;
-    let (reopen_builder, reopened_model) = replacement_fixture(workspace, 23_300, 86_500)?;
+    let (reopen_builder, reopened_model) = replacement_fixture(workspace, 86_500)?;
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open("open:observation-replacement", address, reopen_builder)
         .await?
@@ -152,7 +161,7 @@ async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement
 async fn failed_tool_exchange_promotion_emits_no_replacement_observation() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let (builder, _) = replacement_fixture(workspace, 23_300, 87_500)?;
+    let (builder, _) = replacement_fixture(workspace, 87_500)?;
     let store = Arc::new(TestCreateStore::default());
     store
         .fail_tool_exchange_promotion

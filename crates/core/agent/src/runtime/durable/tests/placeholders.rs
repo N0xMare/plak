@@ -172,7 +172,15 @@ pub(super) fn placeholder_fixture_with_descriptor(
                 .iter()
                 .map(|round| (*round, "probe", "{}".to_owned())),
         )
-        .with_byte_derived_context_tokens(),
+        .with_history_meter(|history| {
+            u64::try_from(
+                history
+                    .retained_bytes_upper_bound()
+                    .saturating_sub(CanonicalHistory::default().retained_bytes_upper_bound()),
+            )
+            .unwrap_or(u64::MAX)
+            .div_ceil(4)
+        }),
     );
     placeholder_builder(workspace, descriptor, bodies, durability, model)
 }

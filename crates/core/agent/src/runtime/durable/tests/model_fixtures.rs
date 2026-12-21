@@ -207,7 +207,7 @@ pub(super) struct ArtifactModel {
     /// The placeholder rung shrinks canonical history, so a fixture whose count
     /// ignores content cannot observe it working. `ceil(bytes/4)` is the same
     /// upper bound the runtime's own meters use.
-    pub(super) byte_derived_context_tokens: bool,
+    history_meter: Option<fn(&CanonicalHistory) -> u64>,
     pub(super) context_token_multiplier: AtomicUsize,
     /// Exercises a summary-only envelope tighter than ordinary round input.
     pub(super) summary_context_overhead: AtomicUsize,
@@ -310,7 +310,7 @@ impl ArtifactModel {
             held_call_release: Mutex::new(None),
             context_tokens_from_prepare: None,
             context_growth_ends_at_fold: AtomicBool::new(false),
-            byte_derived_context_tokens: false,
+            history_meter: None,
             context_token_multiplier: AtomicUsize::new(1),
             summary_context_overhead: AtomicUsize::new(0),
             ordinary_context_overhead: AtomicUsize::new(0),
@@ -442,8 +442,8 @@ impl ArtifactModel {
         self
     }
 
-    pub(super) fn with_byte_derived_context_tokens(mut self) -> Self {
-        self.byte_derived_context_tokens = true;
+    pub(super) fn with_history_meter(mut self, meter: fn(&CanonicalHistory) -> u64) -> Self {
+        self.history_meter = Some(meter);
         self
     }
 
@@ -666,18 +666,8 @@ impl LanguageModel for ArtifactModel {
         .map_err(PreparedCallError::from)?;
         let wire_size = u64::try_from(wire_digest.bytes().len())
             .map_err(|_| PreparedCallError::InvalidWireSize)?;
-        let mut counted_tokens = if self.byte_derived_context_tokens {
-            // Meter the growth attributable to the input, excluding the
-            // empty history allocation shared by all its prefixes.
-            u64::try_from(
-                plan.request()
-                    .input()
-                    .history()
-                    .retained_bytes_upper_bound()
-                    .saturating_sub(CanonicalHistory::default().retained_bytes_upper_bound()),
-            )
-            .unwrap_or(u64::MAX)
-            .div_ceil(4)
+        let mut counted_tokens = if let Some(meter) = self.history_meter {
+            meter(plan.request().input().history())
         } else if shrink_proof_measurement(plan.request().metadata()) {
             // The publication proof re-measures source and successor. Count
             // canonical history bytes so a fold has to shrink real content.
@@ -723,7 +713,7 @@ impl LanguageModel for ArtifactModel {
         // provider's input count, so a round anchors the measure the way a
         // real provider's usage does.
         let reported_input = self.item_provider_input_tokens.load(Ordering::Acquire);
-        let counted_usage = (self.byte_derived_context_tokens
+        let counted_usage = (self.history_meter.is_some()
             || self.context_tokens_from_prepare.is_some())
         .then(|| {
             Usage::new(
