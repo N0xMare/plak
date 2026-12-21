@@ -29,6 +29,33 @@ fn attach_starts_at_the_current_epoch() -> TestResult {
 }
 
 #[test]
+fn failed_terminal_observation_frees_the_only_running_slot() -> TestResult {
+    let fixture = fixture(1, 64 * 1024)?;
+    publish_started(&fixture)?;
+    let pipeline = EventPipeline::new(fixture.hub.clone());
+    let before = fixture.hub.attach(ViewRequest::metadata())?.snapshot;
+    // An attempt-scoped terminal is rejected without exhausting the ID source.
+    pipeline.observe(
+        EventContext::attempt(fixture.turn_id, fixture.attempt_id),
+        AgentEventKind::TurnCompleted {
+            usage: TurnUsage::default(),
+        },
+    );
+    let after = fixture.hub.attach(ViewRequest::metadata())?.snapshot;
+    assert_eq!(after.cursor(), before.cursor());
+    assert_eq!(after.turns(), []);
+    {
+        let state = lock(&fixture.hub.inner.state);
+        assert!(state.turn_parents.is_empty());
+        assert!(state.attempt_parents.is_empty());
+        assert!(state.turn_evicted_through.is_empty());
+    }
+    let next = TurnId::try_from(Uuid::from_u128(7))?;
+    pipeline.publish(EventContext::turn(next), AgentEventKind::TurnStarted)?;
+    Ok(())
+}
+
+#[test]
 fn rejected_event_preserves_projection_indexes_and_cursor_exactly() -> TestResult {
     let fixture = fixture(16, 256 * 1024)?;
     publish_started(&fixture)?;

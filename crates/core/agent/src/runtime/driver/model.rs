@@ -401,7 +401,7 @@ impl Driver {
         }
         let active = self.active_root.clone();
         if let Some(command) = &active {
-            let _ = command.shared.events.publish(
+            command.shared.events.observe(
                 EventContext::turn(command.turn_id),
                 AgentEventKind::ModelRequestQueued {
                     slots: slots.label().to_owned(),
@@ -500,7 +500,7 @@ impl Driver {
                 .await?
             }
             RoundRequest::Admitted(admitted) => {
-                let _ = command.shared.events.publish(
+                command.shared.events.observe(
                     EventContext::attempt(command.turn_id, attempt_id)
                         .with_feed_seq(self.authority.head_feed_seq()),
                     AgentEventKind::ModelStarted,
@@ -562,7 +562,7 @@ impl Driver {
             .ok()
             .and_then(ContextStatus::occupancy_estimate_tokens);
         *request_context_status = sent_status.as_ref().ok().cloned().map(Box::new);
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::attempt(command.turn_id, attempt_id),
             AgentEventKind::RequestPrepared {
                 input_parts: sent_status
@@ -727,7 +727,7 @@ impl Driver {
             let mut start = prepared.start(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
             if dispatch_intent.is_none() {
-                let _ = command.shared.events.publish(
+                command.shared.events.observe(
                     EventContext::attempt(command.turn_id, attempt_id),
                     AgentEventKind::ModelDispatchStarted,
                 );
@@ -797,7 +797,7 @@ impl Driver {
                     }
                     () = &mut first_park, if !queued_published => {
                         queued_published = true;
-                        let _ = command.shared.events.publish(
+                        command.shared.events.observe(
                             EventContext::turn(command.turn_id),
                             AgentEventKind::ModelRequestQueued { slots: String::new() },
                         );
@@ -843,7 +843,7 @@ impl Driver {
                 // A stream whose head is still pending can park too.
                 () = &mut first_park, if !queued_published => {
                     queued_published = true;
-                    let _ = command.shared.events.publish(
+                    command.shared.events.observe(
                         EventContext::turn(command.turn_id),
                         AgentEventKind::ModelRequestQueued { slots: String::new() },
                     );
@@ -914,6 +914,7 @@ impl Driver {
                 );
                 continue;
             }
+            let context = EventContext::attempt(command.turn_id, attempt_id);
             if matches!(
                 &event,
                 ModelEvent::TextDelta(_)
@@ -921,6 +922,11 @@ impl Driver {
                     | ModelEvent::ToolInputDelta(_)
             ) {
                 *output_deltas = output_deltas.saturating_add(1);
+                let _ = command
+                    .shared
+                    .events
+                    .publish(context, AgentEventKind::model(event));
+                continue;
             }
             if let ModelEvent::Usage(update) = &event {
                 *observed_usage = Some(update.usage());
@@ -955,10 +961,10 @@ impl Driver {
                 *observed_usage = response.usage().or(*observed_usage);
                 completed = Some(response.clone());
             }
-            let _ = command.shared.events.publish(
-                EventContext::attempt(command.turn_id, attempt_id),
-                AgentEventKind::model(event),
-            );
+            command
+                .shared
+                .events
+                .observe(context, AgentEventKind::model(event));
         }
         completed.ok_or_else(|| {
             self.model_failure(
@@ -1057,7 +1063,7 @@ impl Driver {
         queued += self.resume_request_slot(&command.cancellation).await?;
         let waited = validate(self, queued)?;
         if retry.is_none() {
-            let _ = command.shared.events.publish(
+            command.shared.events.observe(
                 EventContext::attempt(command.turn_id, attempt_id),
                 AgentEventKind::ModelDispatchStarted,
             );
@@ -1077,7 +1083,7 @@ impl Driver {
         deadline: crate::executor::Instant,
     ) -> Result<(ValidatedRequestPlan, PreparedModelCall, Timestamp), AgentError> {
         let plan = self.validate_round_request(descriptor, request)?;
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::attempt(command.turn_id, attempt_id)
                 .with_feed_seq(self.authority.head_feed_seq()),
             AgentEventKind::ModelStarted,

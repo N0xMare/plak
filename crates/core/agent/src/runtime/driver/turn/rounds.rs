@@ -55,10 +55,10 @@ impl Driver {
             [item],
         )
         .await?;
-        let _ = command
+        command
             .shared
             .events
-            .publish(EventContext::turn(command.turn_id), event);
+            .observe(EventContext::turn(command.turn_id), event);
         Ok(())
     }
 
@@ -109,7 +109,7 @@ impl Driver {
             HistorySegmentKind::Conversation,
         )
         .await?;
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::turn(command.turn_id),
             AgentEventKind::OutputLimitRetry { bound },
         );
@@ -276,7 +276,7 @@ impl Driver {
                 Ok(RoundDisposition::ToolsRequested(_)) | Err(_) => Ok(None),
                 Ok(_) => crate::runtime::terminal::response_segment(&response),
             };
-            let _ = command.shared.events.publish(
+            command.shared.events.observe(
                 EventContext::attempt(command.turn_id, attempt_id),
                 AgentEventKind::ResponseSettled {
                     discardable: segment.is_err()

@@ -2,6 +2,47 @@
 use super::*;
 
 #[tokio::test]
+async fn missing_structural_model_event_ends_observation_but_not_the_turn() -> TestResult {
+    struct MissResponseStart {
+        model: Arc<ArtifactModel>,
+        missed: AtomicBool,
+    }
+
+    impl plakous_model::IdGenerator for MissResponseStart {
+        fn next_uuid(&self, now: Timestamp) -> Result<uuid::Uuid, plakous_model::IdentityError> {
+            if self.model.calls.load(Ordering::Acquire) > 0
+                && !self.missed.swap(true, Ordering::AcqRel)
+            {
+                return Err(plakous_model::IdentityError::Exhausted);
+            }
+            SystemIdGenerator.next_uuid(now)
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let model = artifact_test_model(0, 0x0fee_f000)?;
+    let builder = durable_artifact_test_builder(workspace, Arc::clone(&model))
+        .event_identity_source(Arc::new(MissResponseStart {
+            model,
+            missed: AtomicBool::new(false),
+        }));
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let agent = sessions.create("create:lost-model-event", builder).await?;
+    let mut turn = agent.prompt("finish the round").await?;
+    let mut events = turn.take_events()?;
+    assert_eq!(turn.result().await?.model_rounds(), 1);
+    assert!(
+        matches!(events.recv().await, Err(crate::TurnEventError::TerminalFailure { error }) if error.kind() == AgentErrorKind::Identity)
+    );
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn delayed_model_start_observation_retains_its_committed_prefix() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);

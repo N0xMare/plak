@@ -28,6 +28,14 @@ impl EventPipeline {
         kind: AgentEventKind,
     ) -> Result<Arc<AgentEvent>, AgentError> {
         let _publication = lock(&self.publication);
+        self.publish_locked(context, kind)
+    }
+
+    fn publish_locked(
+        &self,
+        context: EventContext,
+        kind: AgentEventKind,
+    ) -> Result<Arc<AgentEvent>, AgentError> {
         let event_id = self.hub.reserve_event_id().map_err(pipeline_view_error)?;
         let prepared = self
             .hub
@@ -38,13 +46,27 @@ impl EventPipeline {
 
     /// A missing structural event ends observation, not the authoritative turn.
     pub(crate) fn observe(&self, context: EventContext, kind: AgentEventKind) {
-        if let Err(error) = self.publish(context, kind)
+        let terminal = matches!(
+            kind,
+            AgentEventKind::TurnCompleted { .. } | AgentEventKind::TurnFailed { .. }
+        );
+        let publication = lock(&self.publication);
+        if let Err(error) = self.publish_locked(context, kind)
             && let Some(turn) = context.turn_id
         {
-            let failure = lock(&self.hub.inner.state)
+            let mut state = lock(&self.hub.inner.state);
+            if terminal && state.view.retire_unpublished_turn(turn) {
+                state.turn_parents.remove(&turn);
+                state.attempt_parents.retain(|(owner, _), _| *owner != turn);
+                state.call_parents.retain(|(owner, _, _), _| *owner != turn);
+                state.turn_evicted_through.remove(&turn);
+            }
+            let failure = state
                 .turn_subscribers
                 .get(&turn)
                 .map(|subscribers| subscribers.failure.clone());
+            drop(state);
+            drop(publication);
             if let Some(failure) = failure {
                 failure.send_replace(Some(error));
             }

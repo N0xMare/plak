@@ -103,6 +103,34 @@ pub(super) enum AttachDelta {
     Noop,
 }
 
+impl super::ProjectionState {
+    /// Retire only a live turn, without synthesizing an event or advancing the cursor.
+    pub(in crate::event) fn retire_unpublished_turn(&mut self, turn_id: TurnId) -> bool {
+        let Ok(index) = self
+            .attach
+            .turns
+            .binary_search_by_key(&turn_id, TurnView::turn_id)
+        else {
+            return false;
+        };
+        if self.attach.turns[index].state != TurnViewState::Running {
+            return false;
+        }
+        self.attach.turns.remove(index);
+        self.attach
+            .pending
+            .retain(|pending| pending.decision.turn_id() != turn_id);
+        super::apply_projection_delta(
+            self,
+            super::TransitionPlan {
+                attach: AttachDelta::Noop,
+                validation: super::ValidationDelta::Terminal(turn_id),
+            },
+        );
+        true
+    }
+}
+
 impl AttachState {
     pub(in crate::event) fn new(retained_turns: usize) -> Self {
         Self {
