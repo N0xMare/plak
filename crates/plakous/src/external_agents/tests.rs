@@ -1484,6 +1484,9 @@ impl ExternalAgentProvider for Slow {
     fn status(&self, thread: ExternalThreadId) -> ExternalAgentFuture<'_, ExternalThreadStatus> {
         use std::sync::atomic::Ordering;
         Box::pin(async move {
+            if thread.as_str() == THREAD {
+                std::future::pending::<()>().await;
+            }
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.peak.fetch_max(now, Ordering::SeqCst);
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -1579,4 +1582,17 @@ async fn wait_polls_every_thread_at_once_and_frames_their_replies() {
         out["settled"][0]["last_reply"],
         format!("done {}", threads[0])
     );
+    let (_, any) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        call(
+            &registry,
+            "external_agent_wait",
+            json!({"thread_ids":[THREAD,threads[0]],"wait_for":"any","timeout_seconds":10}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(any["timed_out"], false);
+    assert_eq!(any["pending"][0]["id"], THREAD);
+    assert_eq!(any["settled"][0]["thread"]["id"], threads[0]);
 }

@@ -909,6 +909,14 @@ async fn first_terminal_await_over_every_own_job_returns_when_one_ends() -> Test
     )
     .await?;
     assert!(before.elapsed() < Duration::from_secs(30));
+    assert_eq!(
+        outcome.wait_fact(),
+        Some(plakous_tools::WaitFact::new(
+            0,
+            2,
+            plakous_tools::WaitWake::Settled
+        ))
+    );
     let value: Value = serde_json::from_str(&outcome.joined_text())?;
     let tasks = value["tasks"].as_array().ok_or("tasks")?;
     assert_eq!(tasks.len(), 2);

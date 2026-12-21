@@ -210,6 +210,7 @@ pub(crate) struct HttpLink {
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
     expired: AtomicBool,
+    closed: AtomicBool,
 }
 
 impl HttpLink {
@@ -223,13 +224,20 @@ impl HttpLink {
             session: Mutex::new(None),
             version: Mutex::new(None),
             expired: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         }
     }
 
-    /// Whether the server expired the session since the last call, which
-    /// leaves the link without one until a new `initialize`.
-    pub(crate) fn take_expired(&self) -> bool {
-        self.expired.swap(false, Ordering::AcqRel)
+    pub(crate) fn renewed(&self) {
+        self.expired.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Whether the session is expired and waits for a new `initialize`.
@@ -273,6 +281,12 @@ impl HttpLink {
         message: &Value,
         sent: &AtomicBool,
     ) -> Result<Vec<Incoming>, McpError> {
+        if self.is_closed() {
+            return Err(McpError::new(
+                McpErrorKind::Closed,
+                "the HTTP client was closed",
+            ));
+        }
         let body = serde_json::to_vec(message).map_err(|error| {
             McpError::with_source(McpErrorKind::Request, "encoding failed", error)
         })?;

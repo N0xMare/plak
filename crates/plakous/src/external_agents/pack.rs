@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{Either, join_all, select};
+use futures_util::future::{Either, select};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
@@ -801,15 +802,41 @@ async fn wait_threads(provider: Arc<dyn ExternalAgentProvider>, mut wait: WaitCa
         // Every pending thread is polled at once (at most MAX_WAIT_THREADS),
         // so one slow thread does not delay the others' answers.
         let wait = &wait;
-        let polls = join_all(pending.into_iter().map(|(thread_id, last_summary)| {
-            let provider = Arc::clone(&provider);
-            async move {
-                let polled = poll_thread(provider.as_ref(), &thread_id, wait, reply_budget).await;
-                (thread_id, last_summary, polled)
+        let mut polls: FuturesUnordered<_> = pending
+            .iter()
+            .enumerate()
+            .map(|(index, (thread_id, _))| {
+                let provider = Arc::clone(&provider);
+                async move {
+                    let polled =
+                        poll_thread(provider.as_ref(), thread_id, wait, reply_budget).await;
+                    (index, polled)
+                }
+            })
+            .collect();
+        let mut results: Vec<_> = pending.iter().map(|_| None).collect();
+        let mut timeout = std::pin::pin!(sleep_portable(deadline.saturating_sub(now_portable())));
+        let mut expired = false;
+        while !polls.is_empty() {
+            let Either::Left((Some((index, polled)), _)) =
+                select(polls.next(), timeout.as_mut()).await
+            else {
+                expired = true;
+                break;
+            };
+            let done = wait.wait_for == WaitFor::Any
+                && matches!(polled, Polled::Settled(_) | Polled::Failed(_));
+            results[index] = Some(polled);
+            if done {
+                break;
             }
-        }))
-        .await;
-        for (thread_id, last_summary, polled) in polls {
+        }
+        drop(polls);
+        for ((thread_id, last_summary), polled) in pending.into_iter().zip(results) {
+            let Some(polled) = polled else {
+                still_pending.push((thread_id, last_summary));
+                continue;
+            };
             match polled {
                 Polled::Settled(entry) => settled.push(entry),
                 Polled::Pending(summary) => still_pending.push((thread_id, Some(summary))),
@@ -828,7 +855,7 @@ async fn wait_threads(provider: Arc<dyn ExternalAgentProvider>, mut wait: WaitCa
         pending = still_pending;
         let done = pending.is_empty() || (wait.wait_for == WaitFor::Any && !settled.is_empty());
         let now = now_portable();
-        if done || now >= deadline {
+        if done || expired || now >= deadline {
             let timed_out = !done;
             let pending_views: Vec<Value> = pending
                 .into_iter()

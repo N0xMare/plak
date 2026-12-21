@@ -199,6 +199,7 @@ impl StdioLink {
     /// Terminates the process and joins its group.
     pub(crate) async fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        lock(&self.pending).clear();
         self.reader.abort();
         let handle = lock(&self.handle).take();
         if let Some(handle) = handle {

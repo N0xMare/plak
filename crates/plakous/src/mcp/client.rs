@@ -119,10 +119,19 @@ impl McpClient {
         startup: Duration,
     ) -> Result<Self, McpError> {
         let prefix = format!("mcp server {server}");
-        let link = StdioLink::spawn(process, environment)
+        let started = tokio::time::Instant::now();
+        let link = within(startup, StdioLink::spawn(process, environment))
             .await
+            .map_err(|()| {
+                McpError::new(McpErrorKind::Startup, format!("{prefix} spawn timed out"))
+            })?
             .map_err(|error| error.prefixed(&prefix))?;
-        Self::initialize(server, Link::Stdio(link), startup).await
+        Self::initialize(
+            server,
+            Link::Stdio(link),
+            startup.saturating_sub(started.elapsed()),
+        )
+        .await
     }
 
     async fn initialize(
@@ -161,6 +170,7 @@ impl McpClient {
     /// Completes `initialize` once; a failed attempt leaves the next
     /// request to try again.
     async fn open(&self) -> Result<(), McpError> {
+        self.check_open()?;
         if self.session.get().is_some() {
             return Ok(());
         }
@@ -186,6 +196,10 @@ impl McpClient {
     /// Sends `initialize` and `notifications/initialized`, checking the
     /// negotiated revision.
     async fn initialize_exchange(&self, limit: Duration) -> Result<InitializeResult, McpError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = tokio::time::Instant::now();
+        #[cfg(target_arch = "wasm32")]
+        let started = plakous_model::local_runtime::current().now();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = protocol::request(id, "initialize", Some(protocol::initialize_params()));
         let result = answer(self.exchange(Some(id), message, limit).await?)?;
@@ -213,10 +227,20 @@ impl McpClient {
         if let Link::Http(link) = &self.link {
             link.set_version(&result.protocol_version);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let elapsed = started.elapsed();
+        #[cfg(target_arch = "wasm32")]
+        let elapsed = plakous_model::local_runtime::current()
+            .now()
+            .saturating_sub(started);
+        let remaining = limit
+            .checked_sub(elapsed)
+            .filter(|time| !time.is_zero())
+            .ok_or_else(|| McpError::new(McpErrorKind::Request, "initialize timed out"))?;
         self.exchange(
             None,
             protocol::notification("notifications/initialized"),
-            limit,
+            remaining,
         )
         .await?;
         Ok(result)
@@ -233,9 +257,12 @@ impl McpClient {
         let Link::Http(link) = &self.link else {
             return Ok(());
         };
-        if !link.take_expired() {
+        let _opening = self.opening.lock().await;
+        self.check_open()?;
+        if !link.is_expired() {
             return Ok(());
         }
+        link.expire();
         *lock(&self.listed) = None;
         let resumed = self.initialize_exchange(limit).await.and_then(|result| {
             if result.protocol_version == self.protocol_version() {
@@ -251,7 +278,9 @@ impl McpClient {
                 ))
             }
         });
-        if resumed.is_err() {
+        if resumed.is_ok() {
+            link.renewed();
+        } else {
             link.expire();
         }
         resumed.map_err(|error| error.prefixed("a new session"))
@@ -296,10 +325,20 @@ impl McpClient {
     #[must_use]
     pub fn is_closed(&self) -> bool {
         match &self.link {
-            Link::Http(_) => false,
+            Link::Http(link) => link.is_closed(),
             #[cfg(not(target_arch = "wasm32"))]
             Link::Stdio(link) => link.is_closed(),
         }
+    }
+
+    fn check_open(&self) -> Result<(), McpError> {
+        if self.is_closed() {
+            return Err(McpError::new(
+                McpErrorKind::Closed,
+                "the connection was closed",
+            ));
+        }
+        Ok(())
     }
 
     /// The retained stderr tail of a stdio server, operator text only.
@@ -374,7 +413,9 @@ impl McpClient {
             .iter()
             .map(|tool| Ok((tool.name.clone(), listed_tool_digest(&self.server, tool)?)))
             .collect::<Result<_, McpError>>()?;
-        *lock(&self.listed) = Some(digests);
+        let mut listed = lock(&self.listed);
+        self.check_open()?;
+        *listed = Some(digests);
         Ok(tools)
     }
 
@@ -457,6 +498,8 @@ impl McpClient {
     pub async fn close(&self) {
         match &self.link {
             Link::Http(link) => {
+                link.mark_closed();
+                *lock(&self.listed) = None;
                 let link = Arc::clone(link);
                 let _ = detached(within(
                     Duration::from_secs(2),
@@ -465,7 +508,10 @@ impl McpClient {
                 .await;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Link::Stdio(link) => link.close().await,
+            Link::Stdio(link) => {
+                *lock(&self.listed) = None;
+                link.close().await;
+            }
         }
     }
 

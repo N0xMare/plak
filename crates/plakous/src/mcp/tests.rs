@@ -223,6 +223,7 @@ impl HttpTransport for Mock {
         let (status, headers, body) = self.0.answer(&request);
         let open = self.0.framing == Framing::OpenEventStream;
         Box::pin(async move {
+            tokio::task::yield_now().await;
             let middle = body.len() / 2;
             let chunks = vec![Ok(body[..middle].to_vec()), Ok(body[middle..].to_vec())];
             let chunks = futures_util::stream::iter(chunks);
@@ -329,6 +330,16 @@ async fn the_http_client_keeps_lebops_wire_contract() -> TestResult {
     assert!(!found.is_error);
     assert_eq!(found.json(), Some(json!({"hits": ["a", "b"]})));
     client.close().await;
+    assert!(client.is_closed());
+    assert_eq!(
+        client
+            .ping()
+            .await
+            .err()
+            .ok_or("closed client pinged")?
+            .kind(),
+        McpErrorKind::Closed
+    );
 
     let seen = server.seen();
     let methods = seen
@@ -421,6 +432,32 @@ async fn refused_credentials_are_an_authorization_failure_not_sent_again() -> Te
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn startup_budget_includes_the_initialized_notification() -> TestResult {
+    struct Slow(Mock);
+    impl HttpTransport for Slow {
+        fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+            let response = self.0.send(request);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                response.await
+            })
+        }
+    }
+    let error = McpClient::connect_http(
+        McpServerName::new("lebop")?,
+        lebop_endpoint(TOKEN)?,
+        Arc::new(Slow(Mock(Lebop::new(Framing::Json)))),
+        Duration::from_millis(100),
+    )
+    .await
+    .err()
+    .ok_or("connected beyond the startup deadline")?;
+    assert_eq!(error.kind(), McpErrorKind::Startup);
+    assert!(error.message().contains("no answer within"), "{error}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_unsupported_protocol_fails_and_an_expired_session_is_renewed() -> TestResult {
     let server = Arc::new(Lebop {
@@ -444,7 +481,7 @@ async fn an_unsupported_protocol_fails_and_an_expired_session_is_renewed() -> Te
     // The expired call is not replayed; the next request opens a new session
     // with `initialize` (sent without the dead session id) and then runs.
     let before = server.seen().len();
-    client.ping().await?;
+    tokio::try_join!(client.ping(), client.ping())?;
     let methods = server.seen()[before..]
         .iter()
         .map(|seen| {
@@ -459,6 +496,7 @@ async fn an_unsupported_protocol_fails_and_an_expired_session_is_renewed() -> Te
         [
             (json!("initialize"), false),
             (json!("notifications/initialized"), true),
+            (json!("ping"), true),
             (json!("ping"), true),
         ]
     );
@@ -595,6 +633,30 @@ async fn the_stdio_bridge_round_trips_and_settles_a_dead_server() -> TestResult 
     let error = client.ping().await.err().ok_or("pinged")?;
     assert_eq!(error.kind(), McpErrorKind::Closed);
     client.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_stdio_releases_a_pending_request() -> TestResult {
+    let (environment, _workspace, server) = stdio_environment(|peer| stdio_server(peer, 0))?;
+    let client = McpClient::spawn_stdio(
+        McpServerName::new("local")?,
+        McpStdioServer::new("local-mcp", []),
+        &environment,
+        Duration::from_secs(5),
+    )
+    .await?;
+    let mut ping = std::pin::pin!(client.ping());
+    assert!(futures_util::poll!(&mut ping).is_pending());
+    client.close().await;
+    assert!(client.is_closed());
+    let error = tokio::time::timeout(Duration::from_secs(1), ping)
+        .await?
+        .err()
+        .ok_or("answered after close")?;
+    assert_eq!(error.kind(), McpErrorKind::Closed);
+    assert!(error.may_have_acted());
+    server.abort();
     Ok(())
 }
 

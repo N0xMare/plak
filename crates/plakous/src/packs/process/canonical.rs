@@ -901,14 +901,14 @@ impl ProcessSessionTools {
         let mut preempt = control.preempt().clone();
         let deadline =
             super::ops::Instant::now() + std::time::Duration::from_millis(request.yield_time_ms);
-        loop {
+        let wake = loop {
             changes.borrow_and_update();
             if sessions.iter().any(|(_, session)| {
                 session
                     .as_ref()
                     .is_ok_and(BoundProcessSession::leftover_unobserved)
             }) {
-                break;
+                break plakous_tools::WaitWake::Settled;
             }
             control.check_cancelled().map_err(backend_runtime_error)?;
             if reads_runner {
@@ -942,14 +942,17 @@ impl ProcessSessionTools {
                 }
                 None => sessions.iter().all(terminal),
             };
-            if settled
-                || super::ops::Instant::now() >= deadline
-                || matches!(
-                    *control.preempt().borrow(),
-                    plakous_tools::ToolPreempt::Steer | plakous_tools::ToolPreempt::Notice(_)
-                )
-            {
-                break;
+            if settled {
+                break plakous_tools::WaitWake::Settled;
+            }
+            if super::ops::Instant::now() >= deadline {
+                break plakous_tools::WaitWake::Timeout;
+            }
+            if matches!(
+                *control.preempt().borrow(),
+                plakous_tools::ToolPreempt::Steer | plakous_tools::ToolPreempt::Notice(_)
+            ) {
+                break plakous_tools::WaitWake::Interrupted;
             }
             let wake = if reads_runner {
                 let wake = (super::ops::Instant::now() + read_interval).min(deadline);
@@ -959,7 +962,7 @@ impl ProcessSessionTools {
                 deadline
             };
             await_process_change(&mut changes, &mut preempt, wake, control).await;
-        }
+        };
         let page_budget = (request.max_output_bytes / sessions.len().max(1)).max(1);
         let any_promoted = sessions.iter().any(|(_, session)| {
             session
@@ -1053,21 +1056,7 @@ impl ProcessSessionTools {
             }
             tasks.push(task);
         }
-        let yielded = tasks.iter().any(|task| task["status"] == "running")
-            && matches!(
-                *control.preempt().borrow(),
-                plakous_tools::ToolPreempt::Steer | plakous_tools::ToolPreempt::Notice(_)
-            );
-        let unsettled = tasks
-            .iter()
-            .any(|task| task["status"] == "running" || task["status"] == "leftover");
-        let wake = if yielded {
-            plakous_tools::WaitWake::Interrupted
-        } else if unsettled {
-            plakous_tools::WaitWake::Timeout
-        } else {
-            plakous_tools::WaitWake::Settled
-        };
+        let yielded = wake == plakous_tools::WaitWake::Interrupted;
         let targets = u32::try_from(tasks.len()).unwrap_or(u32::MAX);
         let outcome = ToolOutcome::success_text(
             serde_json::to_string(&json!({"tasks":tasks})).map_err(projection_arguments)?,
