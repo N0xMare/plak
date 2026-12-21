@@ -597,9 +597,15 @@ fn remove_image_payloads(
                     Ok(total.saturating_add(content(value, maximum, block)?))
                 })
             }
-            serde_json::Value::Object(object) => object
-                .get_mut("content")
-                .map_or(Ok(0), |value| content(value, maximum, true)),
+            serde_json::Value::Object(object) => {
+                let mut total = 0_u64;
+                for key in ["content", "output"] {
+                    if let Some(parts) = object.get_mut(key) {
+                        total = total.saturating_add(content(parts, maximum, true)?);
+                    }
+                }
+                Ok(total)
+            }
             _ => Ok(0),
         }
     }

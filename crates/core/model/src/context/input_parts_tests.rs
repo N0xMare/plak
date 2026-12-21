@@ -31,6 +31,29 @@ fn measuring_parts_does_not_change_wire_item_accounting() {
 }
 
 #[test]
+fn responses_tool_output_images_use_the_dialect_bound() {
+    use super::{ContextContractError, ContextWireInput};
+
+    for kind in ["function_call_output", "custom_tool_call_output"] {
+        let body = serde_json::to_vec(&serde_json::json!({"input":[{
+            "type":kind, "output":[
+                {"type":"input_text","text":"caption"},
+                {"type":"input_image","image_url":format!("data:image/png;base64,{}", "A".repeat(65536))}
+            ]
+        }]})).expect("wire");
+        let (input, parts) =
+            ContextWireInput::measure_wire_and_parts(&body, Some(1234)).expect("bounded image");
+        assert_eq!(input.image_tokens(), 1234);
+        assert!(input.upper_bound() < 1500);
+        assert!(parts.image_transport_bytes() > 65000);
+        assert_eq!(
+            ContextWireInput::measure_wire(&body, None),
+            Err(ContextContractError::ImageBoundUnavailable)
+        );
+    }
+}
+
+#[test]
 fn responses_body_splits_instructions_tools_input_and_reasoning_items() {
     let body = br#"{"model":"m","instructions":"be brief","tools":[{"type":"function","name":"a"},{"type":"function","name":"b"}],"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"reasoning","encrypted_content":"xxxxxxxx"},{"type":"compaction","encrypted_content":"yyyy"}],"include":["reasoning.encrypted_content"]}"#;
     let parts = ContextInputParts::measure_wire(body).expect("object body");
