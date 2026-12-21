@@ -33,6 +33,7 @@ pub fn activity_label(name: &str, kind: ActivityKind) -> Cow<'static, str> {
 }
 
 fn builtin_activity_label(name: &str, kind: ActivityKind) -> &'static str {
+    use super::ToolOperation as Op;
     if matches!(
         name,
         "wait" | "wait_js" | "wait_py" | "process_session_poll" | "write_stdin"
@@ -68,14 +69,12 @@ fn builtin_activity_label(name: &str, kind: ActivityKind) -> &'static str {
         | "process_session_terminate"
         | "process_wait"
         | "process_stop" => "running command",
-        "read" | "read_file" | "view_file" | "view_image" | "inspect_image" | "Read"
-        | "web_fetch" | "WebFetch" | "fetch" | "fetch_url" | "web__run" | "open_url"
-        | "list_dir" | "list_directory" | "ls" => "reading",
-        "search_repository" | "grep" | "Grep" | "glob" | "Glob" | "codebase_search"
-        | "file_search" | "web_search" | "WebSearch" | "x_search" => "searching",
-        "edit" | "apply_patch" | "search_replace" | "edit_file" | "write_file" | "create_file"
-        | "Edit" | "Write" | "write" => "editing",
-        _ => "working",
+        _ => match Op::classify_name(name, kind) {
+            Op::Read | Op::Fetch | Op::List => "reading",
+            Op::Search | Op::WebSearch | Op::XSearch => "searching",
+            Op::Edit | Op::Write => "editing",
+            _ => "working",
+        },
     }
 }
 

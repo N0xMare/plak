@@ -107,6 +107,9 @@ pub enum ProfileDifference {
 #[serde(deny_unknown_fields)]
 pub struct TemplateRow {
     pub name: String,
+    /// When present, only this configured runner name is eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     pub account: String,
     pub model: String,
     pub effort: Option<String>,

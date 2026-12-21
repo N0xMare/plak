@@ -10,6 +10,14 @@ use crate::required;
 use super::shared::SharedPlacementReason;
 use super::{ProfileDifference, ProfilesView, SESSION_PREVIEW_BYTES, TemplateRow};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSource {
+    Profile,
+    Template,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -38,6 +46,10 @@ pub struct SessionRow {
     pub superseded_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<SessionSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_revision: Option<u64>,
     pub differences: Vec<ProfileDifference>,
     pub created_at: u64,
     pub updated_at: u64,

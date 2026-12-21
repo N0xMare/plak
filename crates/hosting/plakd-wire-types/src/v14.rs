@@ -5,7 +5,7 @@ use crate::views::transcript::{RowKey, TranscriptScope};
 use crate::wire::{AttachmentId, ClientDraftId, NodeAddress, RequestId, RunnerLabel};
 use serde::{Deserialize, Serialize};
 
-use crate::lifecycle::HostLifecycleTarget;
+pub use crate::lifecycle::{HostLifecyclePhase, HostLifecycleReason, HostLifecycleTarget};
 
 mod directory;
 pub use directory::*;
@@ -58,6 +58,29 @@ pub enum Op {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpV14 {
+    /// Enable optional metadata and typed pending creation on this socket.
+    EnableExtensions,
+    SessionLookup {
+        session: String,
+    },
+    QueueItemRead {
+        attachment: AttachmentId,
+        id: String,
+        revision: u64,
+        #[serde(default)]
+        offset: u64,
+    },
+    AgentHistory {
+        attachment: AttachmentId,
+        agent: String,
+        cursor: HistoryCursor,
+    },
+    AgentTranscriptRow {
+        attachment: AttachmentId,
+        agent: String,
+        row: RowKey,
+        offset: u64,
+    },
     Attach {
         node: NodeAddress,
         /// Resume only an exact retained viewport for this node in this host generation.
@@ -184,27 +207,6 @@ fn retry_hint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum HostLifecyclePhase {
-    Starting,
-    Draining,
-    Restarting,
-    Stopping,
-    Running,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum HostLifecycleReason {
-    Startup,
-    PairedUpgrade,
-    CrossKeyUpgrade,
-    Shutdown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
 pub enum BlobRefusal {
     Malformed,
     TooLarge,
@@ -232,6 +234,14 @@ pub enum Answer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnswerV14 {
+    QueueItem {
+        id: String,
+        revision: u64,
+        offset: u64,
+        end: u64,
+        text: String,
+        last: bool,
+    },
     Attached {
         attachment: AttachmentId,
         transcript: AttachTranscript,
@@ -265,6 +275,8 @@ pub enum RequestRefusal {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "refusal", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestRefusalV14 {
+    CreationPending,
+    QueueItemChanged,
     /// Prune, line-head rebind, or a cursor outside the attachment's scope.
     CursorExpired,
     PlacementRefused {
@@ -277,8 +289,28 @@ pub enum RequestRefusalV14 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Observation {
-    Draft(ObservationV14),
     Shared(Box<SharedObservation>),
+    Draft(ObservationV14),
+}
+
+/// Extended queue preview. Legacy snapshots still decode as Shared.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct QueueItem {
+    pub id: String,
+    pub revision: u64,
+    pub rejected: bool,
+    pub text: String,
+    pub images: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub image_count: usize,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -290,6 +322,16 @@ pub enum Observation {
     deny_unknown_fields
 )]
 pub enum ObservationV14 {
+    /// Authoritative association for a committed transcript key. Absence
+    /// means the projector could not identify the originating submission.
+    TranscriptAdmission {
+        row: RowKey,
+        client_id: ClientDraftId,
+    },
+    QueueSnapshot {
+        items: Vec<QueueItem>,
+        drain: crate::observation::QueueDrainState,
+    },
     Extension(SurfaceObservation),
     TemplateReadiness(Vec<TemplateRow>),
     TranscriptStream(TranscriptStream),

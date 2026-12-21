@@ -18,7 +18,7 @@ pub fn schema() -> Value {
     definitions.retain(|name, _| reachable.contains(name.as_str()));
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "plakd wire v2",
+        "title": format!("plak wire v{}",super::WIRE_VERSION),
         "wire_version": super::WIRE_VERSION,
         "binary_id": null,
         "client_frame": client,

@@ -184,7 +184,7 @@ impl ToolOperation {
         })
     }
 
-    fn classify_name(name: &str, kind: ActivityKind) -> Self {
+    pub(super) fn classify_name(name: &str, kind: ActivityKind) -> Self {
         // The topology tools carry their own verb. Collapsing every
         // `ActivityKind::Agent` row to `Agent` printed `▸ ✓ Agent · 6.3s` for
         // a `wait_agents`, which says nothing about what is being waited on.

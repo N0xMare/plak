@@ -58,6 +58,25 @@ fn round_trip<T: DeserializeOwned + Serialize>(
 }
 
 #[test]
+fn opt_in_extensions_round_trip_without_changing_legacy_frames()
+-> Result<(), Box<dyn std::error::Error>> {
+    let requests = r#"{"frame":"request","id":1,"op":{"op":"enable_extensions"}}
+{"frame":"request","id":2,"op":{"op":"session_lookup","session":"s1"}}
+{"frame":"request","id":3,"op":{"op":"queue_item_read","attachment":7,"id":"q","revision":2,"offset":0}}
+{"frame":"request","id":4,"op":{"op":"agent_history","attachment":7,"agent":"child","cursor":"older"}}
+{"frame":"request","id":5,"op":{"op":"agent_transcript_row","attachment":7,"agent":"child","row":{"anchor":31,"lane":"runtime","ordinal":0},"offset":0}}"#;
+    let replies = r#"{"frame":"response","id":3,"outcome":{"ok":{"answer":"queue_item","id":"q","revision":2,"offset":0,"end":3,"text":"abc","last":true}}}
+{"frame":"response","id":6,"outcome":{"refused":{"refusal":"queue_item_changed"}}}
+{"frame":"response","id":7,"outcome":{"refused":{"refusal":"creation_pending"}}}
+{"frame":"event","attachment":7,"seq":1,"class":"state","observation":{"kind":"queue_snapshot","body":{"items":[{"id":"q","revision":2,"rejected":false,"text":"a…","images":[],"truncated":true,"image_count":2}],"drain":"restored_paused"}},"blobs":[]}
+{"frame":"event","attachment":7,"seq":2,"class":"state","observation":{"kind":"transcript_admission","body":{"row":{"anchor":31,"lane":"runtime","ordinal":0},"client_id":"00000000-0000-4000-8000-000000000001"}},"blobs":[]}"#;
+    round_trip::<ClientFrame>(requests)?;
+    round_trip::<HostFrame>(replies)?;
+    schema::validate("client_frame", requests)?;
+    schema::validate("host_frame", replies)
+}
+
+#[test]
 fn examples_round_trip_as_complete_frames() -> Result<(), Box<dyn std::error::Error>> {
     let client = round_trip::<ClientFrame>(CLIENT)?;
     let host = round_trip::<HostFrame>(HOST)?;

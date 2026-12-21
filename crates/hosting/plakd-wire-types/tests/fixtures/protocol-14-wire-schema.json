@@ -359,6 +359,49 @@
           "additionalProperties": false,
           "properties": {
             "answer": {
+              "const": "queue_item",
+              "type": "string"
+            },
+            "end": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "last": {
+              "type": "boolean"
+            },
+            "offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "answer",
+            "id",
+            "revision",
+            "offset",
+            "end",
+            "text",
+            "last"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
               "const": "attached",
               "type": "string"
             },
@@ -4982,10 +5025,10 @@
     "Observation": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ObservationV14"
+          "$ref": "#/$defs/SharedObservation"
         },
         {
-          "$ref": "#/$defs/SharedObservation"
+          "$ref": "#/$defs/ObservationV14"
         }
       ]
     },
@@ -5021,9 +5064,73 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Authoritative association for a committed transcript key. Absence\nmeans the projector could not identify the originating submission.",
           "properties": {
             "body": {
-              "$ref": "#/$defs/SurfaceObservation"
+              "additionalProperties": false,
+              "properties": {
+                "client_id": {
+                  "$ref": "#/$defs/ClientDraftId"
+                },
+                "row": {
+                  "$ref": "#/$defs/RowKey"
+                }
+              },
+              "required": [
+                "row",
+                "client_id"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "transcript_admission",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "drain": {
+                  "$ref": "#/$defs/QueueDrainState"
+                },
+                "items": {
+                  "items": {
+                    "$ref": "#/$defs/QueueItem2"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items",
+                "drain"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "queue_snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/SurfaceObservation2"
             },
             "kind": {
               "const": "extension",
@@ -5107,7 +5214,7 @@
           "additionalProperties": false,
           "properties": {
             "body": {
-              "$ref": "#/$defs/UsageLimitsView"
+              "$ref": "#/$defs/UsageLimitsView2"
             },
             "kind": {
               "const": "usage_limits",
@@ -5152,6 +5259,132 @@
     },
     "OpV14": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Enable optional metadata and typed pending creation on this socket.",
+          "properties": {
+            "op": {
+              "const": "enable_extensions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "session_lookup",
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "offset": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_item_read",
+              "type": "string"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "id",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cursor": {
+              "$ref": "#/$defs/HistoryCursor"
+            },
+            "op": {
+              "const": "agent_history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "agent",
+            "cursor"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "agent_transcript_row",
+              "type": "string"
+            },
+            "row": {
+              "$ref": "#/$defs/RowKey"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "agent",
+            "row",
+            "offset"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -5986,6 +6219,48 @@
       ],
       "type": "object"
     },
+    "QueueItem2": {
+      "additionalProperties": false,
+      "description": "Extended queue preview. Legacy snapshots still decode as Shared.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "image_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "images": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rejected": {
+          "type": "boolean"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "rejected",
+        "text",
+        "images"
+      ],
+      "type": "object"
+    },
     "ReadyCatalog": {
       "additionalProperties": false,
       "description": "The exact Ready catalog the host discovered: one section per account, in\nproduct order. One shape for the picker, the host configuration, and the\nJSONL face.",
@@ -6540,6 +6815,32 @@
     },
     "RequestRefusalV14": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "refusal": {
+              "const": "creation_pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "refusal": {
+              "const": "queue_item_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "description": "Prune, line-head rebind, or a cursor outside the attachment's scope.",
@@ -8474,6 +8775,24 @@
         "session": {
           "type": "string"
         },
+        "settings_revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "superseded_by": {
           "type": [
             "string",
@@ -8516,6 +8835,13 @@
         "environment"
       ],
       "type": "object"
+    },
+    "SessionSource": {
+      "enum": [
+        "profile",
+        "template"
+      ],
+      "type": "string"
     },
     "SessionUsageView": {
       "additionalProperties": false,
@@ -12837,7 +13163,7 @@
         }
       ]
     },
-    "SurfaceObservation": {
+    "SurfaceObservation2": {
       "anyOf": [
         {
           "$ref": "#/$defs/SurfaceObservationV14"
@@ -12945,6 +13271,13 @@
         },
         "readiness": {
           "$ref": "#/$defs/TemplateReadiness"
+        },
+        "runner": {
+          "description": "When present, only this configured runner name is eligible.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "service_tier": {
           "anyOf": [
@@ -14146,7 +14479,7 @@
       ],
       "type": "object"
     },
-    "UsageLimitsView": {
+    "UsageLimitsView2": {
       "additionalProperties": false,
       "properties": {
         "session": {
@@ -14162,7 +14495,7 @@
         },
         "verticals": {
           "items": {
-            "$ref": "#/$defs/VerticalUsageView"
+            "$ref": "#/$defs/VerticalUsageView2"
           },
           "type": "array"
         }
@@ -14173,7 +14506,7 @@
       ],
       "type": "object"
     },
-    "UsageMeterReading": {
+    "UsageMeterReading2": {
       "oneOf": [
         {
           "enum": [
@@ -14244,7 +14577,7 @@
         }
       ]
     },
-    "UsageMeterView": {
+    "UsageMeterView2": {
       "additionalProperties": false,
       "properties": {
         "group": {
@@ -14257,7 +14590,7 @@
           "type": "string"
         },
         "reading": {
-          "$ref": "#/$defs/UsageMeterReading"
+          "$ref": "#/$defs/UsageMeterReading2"
         },
         "resets_at": {
           "type": [
@@ -14401,7 +14734,7 @@
       ],
       "type": "string"
     },
-    "VerticalUsageState": {
+    "VerticalUsageState2": {
       "oneOf": [
         {
           "enum": [
@@ -14417,7 +14750,7 @@
               "properties": {
                 "meters": {
                   "items": {
-                    "$ref": "#/$defs/UsageMeterView"
+                    "$ref": "#/$defs/UsageMeterView2"
                   },
                   "type": "array"
                 }
@@ -14456,7 +14789,7 @@
         }
       ]
     },
-    "VerticalUsageView": {
+    "VerticalUsageView2": {
       "additionalProperties": false,
       "properties": {
         "account_email": {
@@ -14494,7 +14827,7 @@
           ]
         },
         "state": {
-          "$ref": "#/$defs/VerticalUsageState"
+          "$ref": "#/$defs/VerticalUsageState2"
         },
         "vertical": {
           "$ref": "#/$defs/UsageVertical"
@@ -15350,6 +15683,6 @@
   "host_frame": {
     "$ref": "#/$defs/HostFrame"
   },
-  "title": "plakd wire v2",
+  "title": "plak wire v14",
   "wire_version": 14
 }
