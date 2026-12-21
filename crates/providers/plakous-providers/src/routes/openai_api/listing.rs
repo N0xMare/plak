@@ -1,10 +1,11 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::{Arc, CredentialFields, RouteTransport, platform_credential_for_generation};
+use super::{Arc, RouteTransport, platform_credential_for_generation};
 use super::{
     CredentialReference, EndpointOrigin, ErrorPhase, ModelErrorKind, OPENAI_PLATFORM_ORIGIN,
     OpenAiError, OpenAiKeySource, OpenAiPlatformModelFacts, ReasoningEffort, RetryClass,
     platform_generation_grant,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::custody::CredentialFields;
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 use crate::auth::custody::ProbeRead;
 use crate::registry::catalog;
@@ -136,7 +137,7 @@ pub fn openai_api_models(listed: &[OpenAiListedModel]) -> Result<Vec<OpenAiApiMo
             let status = classify(&id, facts, row);
             let profile = facts
                 .filter(|_| status == OpenAiApiModelStatus::Usable)
-                .map(OpenAiPlatformModelFacts::model_id);
+                .map(OpenAiPlatformModelFacts::profile_id);
             OpenAiApiModel {
                 id,
                 profile,
@@ -212,6 +213,30 @@ pub struct OpenAiApiModel {
     price_threshold_input_tokens: Option<u64>,
 }
 
+#[test]
+fn profile_names_the_family_while_v2_hashes_the_model() -> Result<(), OpenAiError> {
+    let rows = openai_api_models(&[OpenAiListedModel {
+        id: "gpt-5.6-luna".into(),
+    }])?;
+    let model = &rows[0];
+    assert_eq!(
+        model.profile(),
+        Some(OpenAiPlatformModelFacts::Gpt56Luna.profile_id())
+    );
+    assert_ne!(model.profile(), Some(model.id.as_str()));
+    assert_eq!(
+        model.facts_digest(),
+        catalog::facts_digest(
+            b"openai.api-model-facts.v2",
+            &model.id,
+            Some(&model.id),
+            &model.efforts,
+            model.max_tokens
+        )
+    );
+    Ok(())
+}
+
 impl OpenAiApiModel {
     catalog::model_accessors!(OpenAiApiModelStatus);
 
@@ -232,7 +257,8 @@ impl OpenAiApiModel {
         catalog::facts_digest(
             b"openai.api-model-facts.v2",
             &self.id,
-            Some(self.profile.unwrap_or_default()),
+            // v2 recorded the admitted model id in the profile position.
+            Some(self.profile.map_or("", |_| self.id.as_str())),
             &self.efforts,
             self.max_tokens,
         )

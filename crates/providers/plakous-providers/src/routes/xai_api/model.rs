@@ -11,8 +11,8 @@ use std::sync::Arc;
 pub use crate::auth::api_key::ApiKey;
 use crate::auth::api_key::CredentialProviderTag;
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
-    CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, RefreshRequest,
+    AccountFacts, CredentialField, CustodyError, CustodySlot, CustodyStatus, IdentityDigest,
+    KeyHeaderForm,
 };
 use crate::codec::responses::configuration::compile_provider_configuration;
 use crate::codec::side::SideRoute;
@@ -222,7 +222,7 @@ pub fn xai_api_key_generation(
 pub(super) fn bearer(
     source: &XaiPlatformKeySource,
     grant: &XaiPlatformKeyGeneration,
-) -> Result<crate::auth::custody::CredentialField, XaiPlatformBuildError> {
+) -> Result<CredentialField, XaiPlatformBuildError> {
     if &xai_api_key_generation(source)? != grant {
         return Err(XaiPlatformBuildError::Authentication);
     }
@@ -233,7 +233,7 @@ pub(super) fn bearer(
     {
         return Err(XaiPlatformBuildError::Authentication);
     }
-    Ok(crate::auth::custody::CredentialField::exact(bytes))
+    Ok(CredentialField::exact(bytes))
 }
 
 /// The Grok 4.6 selection of `behavior`.
@@ -360,56 +360,20 @@ fn descriptor(
 
 /// The key source as the route's custodian: one generation, Ready while the
 /// source still grants it.
-struct PlatformKey {
+struct KeyGrant {
     source: Arc<XaiPlatformKeySource>,
     grant: XaiPlatformKeyGeneration,
-    facts: AccountFacts,
 }
 
-impl CredentialCustodian for PlatformKey {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move {
-            if slot != &self.facts.slot {
-                return Err(CustodyError::UnknownAccount);
-            }
-            self.source
-                .prepare()
-                .await
-                .map_err(|_| CustodyError::Unavailable)?;
-            if xai_api_key_generation(self.source.as_ref()).as_ref() != Ok(&self.grant) {
-                return Err(CustodyError::AccountChanged);
-            }
-            Ok(self.facts.clone())
-        })
+impl crate::routes::platform::Grant for KeyGrant {
+    fn prepare(&self) -> crate::auth::api_key::ApiKeyFuture<'_> {
+        self.source.prepare()
     }
-
-    fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move {
-            let RefreshRequest::IfDue { expected } = request else {
-                return Err(CustodyError::Disabled);
-            };
-            self.facts.check_fence(&expected)?;
-            self.facts(slot).await
-        })
+    fn current(&self) -> bool {
+        xai_api_key_generation(self.source.as_ref()).as_ref() == Ok(&self.grant)
     }
-
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        Box::pin(async move {
-            self.facts(slot).await?.check_fence(expected)?;
-            let field = bearer(self.source.as_ref(), &self.grant)
-                .map_err(|_| CustodyError::AccountChanged)?;
-            let mut fields = CredentialFields::new();
-            fields.push("authorization", field);
-            Ok(fields)
-        })
+    fn bearer(&self) -> Result<CredentialField, CustodyError> {
+        bearer(self.source.as_ref(), &self.grant).map_err(|_| CustodyError::AccountChanged)
     }
 }
 
@@ -644,9 +608,8 @@ impl XaiPlatformModel {
             crate::auth::CredentialGeneration::new(authority.generation())
                 .map_err(|_| Build::Configuration)?,
         );
-        let key = PlatformKey {
-            source,
-            grant,
+        let key = crate::routes::platform::PlatformKey {
+            grant: KeyGrant { source, grant },
             facts,
         };
         let guard = DispatchGuard::new(Arc::new(key), slot, None);

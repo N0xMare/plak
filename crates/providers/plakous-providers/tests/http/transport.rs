@@ -18,15 +18,14 @@ use plakous_providers::transport::{
     sensitive_header_value,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, TestError>;
@@ -66,30 +65,17 @@ struct Endpoint {
     origin: Origin,
 }
 
-async fn make_endpoint(alpn: &[&[u8]]) -> TestResult<Endpoint> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = alpn.iter().map(|value| value.to_vec()).collect();
+mod peer;
+use peer::read_request;
 
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+async fn make_endpoint(alpn: &[&[u8]]) -> TestResult<Endpoint> {
+    let (client_config, acceptor, _) = peer::tls(alpn)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let origin = Origin::parse(&format!("https://{address}"))?;
     Ok(Endpoint {
         listener,
-        acceptor: TlsAcceptor::from(Arc::new(server_config)),
+        acceptor,
         client_config,
         origin,
     })
@@ -97,51 +83,6 @@ async fn make_endpoint(alpn: &[&[u8]]) -> TestResult<Endpoint> {
 
 fn make_client(config: ClientConfig, limits: Limits) -> TestResult<Client> {
     Ok(Client::with_tls_config(limits, config)?)
-}
-
-async fn read_request(stream: &mut TlsStream<TcpStream>) -> TestResult<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its head",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-            break end + 4;
-        }
-        if request.len() > 128 * 1_024 {
-            return Err(io::Error::other("test request head exceeded bound").into());
-        }
-    };
-    let head = std::str::from_utf8(&request[..header_end])?;
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let total = header_end.saturating_add(content_length);
-    while request.len() < total {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its body",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
 }
 
 async fn responding_server(

@@ -65,6 +65,7 @@ impl Chunker {
     }
 
     fn cut_events(&mut self) {
+        let mut start = 0;
         let mut index = self.scanned;
         while index < self.pending.len() {
             let byte = self.pending[index];
@@ -114,21 +115,19 @@ impl Chunker {
                 }
             };
             if event_end {
-                let rest = self.pending.split_off(index);
-                let event = std::mem::replace(&mut self.pending, rest);
-                for piece in event.chunks(self.max) {
+                for piece in self.pending[start..index].chunks(self.max) {
                     self.ready.push_back(piece.to_vec());
                 }
-                index = 0;
+                start = index;
                 self.scan = LineScan::Content;
-            } else if index >= self.max && self.scan == LineScan::Content {
-                let rest = self.pending.split_off(self.max);
-                let piece = std::mem::replace(&mut self.pending, rest);
-                self.ready.push_back(piece);
-                index -= self.max;
+            } else if index - start >= self.max && self.scan == LineScan::Content {
+                self.ready
+                    .push_back(self.pending[start..start + self.max].to_vec());
+                start += self.max;
             }
         }
-        self.scanned = index;
+        self.pending.drain(..start);
+        self.scanned = index - start;
     }
 }
 

@@ -18,19 +18,12 @@ use plakous_providers::routes::openai_api::{
     OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts, OpenAiProjectId, PlatformProjectPolicy,
     PlatformStoragePolicy,
 };
-use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use plakous_providers::transport::Client;
 use std::error::Error;
 use std::io;
 use std::num::NonZeroU32;
 use std::str::FromStr as _;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -192,49 +185,6 @@ fn request_with_options(
     .build()?)
 }
 
-async fn read_wire_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its head",
-            ));
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-            break end + 4;
-        }
-        if request.len() > 128 * 1_024 {
-            return Err(io::Error::other("request head exceeded fixture bound"));
-        }
-    };
-    let head = String::from_utf8_lossy(&request[..header_end]);
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let total = header_end.saturating_add(content_length);
-    while request.len() < total {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its body",
-            ));
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
-}
-
 type FixtureEndpoint = (
     Client,
     plakous_providers::transport::Origin,
@@ -243,49 +193,10 @@ type FixtureEndpoint = (
 async fn endpoint(response: Vec<u8>) -> TestResult<FixtureEndpoint> {
     endpoint_mode(response, false).await
 }
+#[path = "../../http/platform_peer.rs"]
+mod platform_peer;
 async fn endpoint_mode(response: Vec<u8>, stall: bool) -> TestResult<FixtureEndpoint> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let client = Client::with_tls_config_and_identity(
-        Limits::default(),
-        client_config,
-        TlsConfigIdentity::from_parts(1, &[b"openai-platform-local-tls-v1", certificate.as_ref()])?,
-    )?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = plakous_providers::transport::Origin::parse(&format!(
-        "https://{}/",
-        listener.local_addr()?
-    ))?;
-    let acceptor = TlsAcceptor::from(Arc::new(server_config));
-
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        let mut stream = acceptor.accept(stream).await?;
-        let request = read_wire_request(&mut stream).await?;
-        stream.write_all(&response).await?;
-        if stall {
-            let mut byte = [0_u8; 1];
-            let _closed = stream.read(&mut byte).await;
-        } else {
-            stream.shutdown().await?;
-        }
-        Ok(request)
-    });
-    Ok((client, origin, peer))
+    platform_peer::endpoint(b"openai-platform-local-tls-v1", response, stall).await
 }
 fn authority(facts: OpenAiPlatformModelFacts) -> TestResult<OpenAiPlatformConfigurationAuthority> {
     authority_with_key(facts, "synthetic-platform-key")

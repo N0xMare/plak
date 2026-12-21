@@ -32,7 +32,7 @@ const MAX_EFFORTS: usize = 16;
 const OUTPUT_DEFAULT: u32 = 4_096;
 const REASONING_OUTPUT_DEFAULT: u32 = 16_384;
 /// Output reservations; the first is the floor and the last the ceiling.
-const OUTPUT_RUNGS: [u32; 4] = [4_096, 8_192, 16_384, 32_768];
+pub(crate) const OUTPUT_RUNGS: [u32; 4] = [4_096, 8_192, 16_384, 32_768];
 
 /// The catalog and each literal's endpoint list
 /// (`/api/v1/models/{author}/{slug}/endpoints`).
@@ -404,6 +404,14 @@ pub enum AdmissionError {
     UnprovenPromptBound,
 }
 
+pub(crate) struct Envelope<'a> {
+    pub(crate) endpoints: Vec<&'a Endpoint>,
+    #[cfg(feature = "openrouter")]
+    pub(crate) output_default: u32,
+    pub(crate) output_bound: u32,
+    context_length: u64,
+}
+
 impl ModelEvidence {
     /// Whether `endpoint`'s own parameters prove the wire `api`.
     fn eligible(api: Api, endpoint: &Endpoint, reasoning: bool, tools: bool) -> bool {
@@ -426,7 +434,9 @@ impl ModelEvidence {
     /// Whether any endpoint serves a complete tool request on `api`.
     #[must_use]
     pub fn admits(&self, api: Api, reasoning: bool) -> bool {
-        !self.eligible_endpoints(api, reasoning, true).is_empty()
+        self.endpoints
+            .iter()
+            .any(|endpoint| Self::eligible(api, endpoint, reasoning, true))
     }
 
     /// The output reservation on `api`: the smallest attested completion
@@ -434,7 +444,11 @@ impl ModelEvidence {
     /// rung and at least the floor. Chat also covers rounds without tools.
     #[must_use]
     pub fn output_bound(&self, api: Api, reasoning: bool) -> Option<NonZeroU32> {
-        let endpoints = self.eligible_endpoints(api, reasoning, api != Api::Chat);
+        NonZeroU32::new(self.envelope(api, reasoning, api != Api::Chat).output_bound)
+    }
+
+    pub(crate) fn envelope(&self, api: Api, reasoning: bool, tools: bool) -> Envelope<'_> {
+        let endpoints = self.eligible_endpoints(api, reasoning, tools);
         let reasons = (endpoints.iter()).any(|e| e.supported_parameters.contains("reasoning"));
         let default = if reasoning || reasons {
             REASONING_OUTPUT_DEFAULT
@@ -450,7 +464,13 @@ impl ModelEvidence {
             .into_iter()
             .rev()
             .find(|r| u64::from(*r) <= budget);
-        NonZeroU32::new(rung.unwrap_or(OUTPUT_RUNGS[0]))
+        Envelope {
+            endpoints,
+            #[cfg(feature = "openrouter")]
+            output_default: default,
+            output_bound: rung.unwrap_or(OUTPUT_RUNGS[0]),
+            context_length: self.context_length,
+        }
     }
 
     /// The largest input every eligible endpoint on `api` accepts next to
@@ -464,12 +484,25 @@ impl ModelEvidence {
         reasoning: bool,
         output: NonZeroU32,
     ) -> Result<u64, AdmissionError> {
-        if !self.admits(api, reasoning) {
+        let envelope = self.envelope(api, reasoning, api != Api::Chat);
+        if !envelope
+            .endpoints
+            .iter()
+            .any(|e| e.supported_parameters.contains("tools"))
+        {
             return Err(AdmissionError::Unbounded);
         }
-        let output = u64::from(output.get());
+        envelope.projected_input(u64::from(output.get()))
+    }
+}
+
+impl Envelope<'_> {
+    pub(crate) fn projected_input(&self, output: u64) -> Result<u64, AdmissionError> {
+        if self.endpoints.is_empty() {
+            return Err(AdmissionError::Unbounded);
+        }
         let mut input = self.context_length.saturating_sub(output);
-        for endpoint in self.eligible_endpoints(api, reasoning, api != Api::Chat) {
+        for endpoint in &self.endpoints {
             if endpoint
                 .max_completion_tokens
                 .is_none_or(|bound| bound < output)

@@ -8,9 +8,8 @@ mod ports;
 mod types;
 
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
-    CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, PinQuery, RefreshRequest,
-    UpstreamPin,
+    AccountFacts, CredentialField, CustodyError, CustodySlot, CustodyStatus, IdentityDigest,
+    KeyHeaderForm, PinQuery, UpstreamPin,
 };
 use crate::codec::responses::ResponsesHttpConfig;
 pub use crate::codec::responses::ResponsesProviderConfigurationError;
@@ -315,63 +314,29 @@ impl OpenAiPlatformConfigurationAuthority {
     }
 }
 
-struct PlatformKey {
+struct KeyGrant {
     source: Arc<OpenAiKeySource>,
     reference: CredentialReference,
     origin: EndpointOrigin,
     grant: OpenAiKeyGeneration,
-    facts: AccountFacts,
 }
-impl CredentialCustodian for PlatformKey {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move {
-            if slot != &self.facts.slot {
-                return Err(CustodyError::UnknownAccount);
-            }
-            self.source
-                .prepare()
-                .await
-                .map_err(|_| CustodyError::Unavailable)?;
-            if platform_generation_grant(self.source.as_ref(), &self.reference, &self.origin)
-                .as_ref()
-                != Ok(&self.grant)
-            {
-                return Err(CustodyError::AccountChanged);
-            }
-            Ok(self.facts.clone())
-        })
+
+impl super::platform::Grant for KeyGrant {
+    fn prepare(&self) -> crate::auth::api_key::ApiKeyFuture<'_> {
+        self.source.prepare()
     }
-    fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move {
-            let RefreshRequest::IfDue { expected } = request else {
-                return Err(CustodyError::Disabled);
-            };
-            self.facts.check_fence(&expected)?;
-            self.facts(slot).await
-        })
+    fn current(&self) -> bool {
+        platform_generation_grant(self.source.as_ref(), &self.reference, &self.origin).as_ref()
+            == Ok(&self.grant)
     }
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        Box::pin(async move {
-            self.facts(slot).await?.check_fence(expected)?;
-            let field = platform_credential_for_generation(
-                self.source.as_ref(),
-                &self.reference,
-                &self.origin,
-                &self.grant,
-            )
-            .map_err(|_| CustodyError::AccountChanged)?;
-            let mut fields = CredentialFields::new();
-            fields.push("authorization", field);
-            Ok(fields)
-        })
+    fn bearer(&self) -> Result<CredentialField, CustodyError> {
+        platform_credential_for_generation(
+            self.source.as_ref(),
+            &self.reference,
+            &self.origin,
+            &self.grant,
+        )
+        .map_err(|_| CustodyError::AccountChanged)
     }
 }
 
@@ -557,11 +522,13 @@ impl OpenAiPlatformModel {
             crate::auth::CredentialGeneration::new(grant.generation_number())
                 .map_err(|_| Build::Configuration)?,
         );
-        let key = PlatformKey {
-            source: local.source,
-            reference: config.credential.clone(),
-            origin: config.origin.clone(),
-            grant,
+        let key = crate::routes::platform::PlatformKey {
+            grant: KeyGrant {
+                source: local.source,
+                reference: config.credential.clone(),
+                origin: config.origin.clone(),
+                grant,
+            },
             facts,
         };
         let guard = DispatchGuard::new(Arc::new(key), slot, None);

@@ -20,7 +20,7 @@ use super::{
     OpenRouterRouteIdentity, REVIEWED_AT,
 };
 use crate::registry::Api;
-use crate::registry::openrouter::{Endpoint, ModelEvidence, ReasoningFacts};
+use crate::registry::openrouter::{Endpoint, ModelEvidence, OUTPUT_RUNGS, ReasoningFacts};
 
 /// Each wire's dialect revision.
 const fn dialect_revision(api: Api) -> u32 {
@@ -31,11 +31,6 @@ const fn dialect_revision(api: Api) -> u32 {
 }
 
 const ROUTING: &str = "routing=gateway-managed;endpoint-claim=none;cross-protocol-fallback=false";
-const OUTPUT_DEFAULT: u32 = 4_096;
-const REASONING_OUTPUT_DEFAULT: u32 = 16_384;
-const OUTPUT_CEILING: u32 = 32_768;
-const OUTPUT_FLOOR: u32 = 4_096;
-const OUTPUT_RUNGS: [u32; 4] = [4_096, 8_192, 16_384, 32_768];
 
 /// The capability note and the reviewed instant the wire declares.
 pub(super) const fn capability_note(api: Api) -> (&'static str, u64) {
@@ -80,16 +75,6 @@ fn uses_parameter(api: Api, parameter: &str) -> bool {
     matches!(parameter, "tools" | "max_tokens" | "reasoning")
         || (parameter == "stop" && api != Api::Responses)
         || (parameter == "tool_choice" && api != Api::Chat)
-}
-
-fn eligible(api: Api, endpoint: &Endpoint, reasoning: bool, tools: bool) -> bool {
-    let parameters = &endpoint.supported_parameters;
-    let auto = endpoint.tool_choice.unwrap_or_default().auto == Some(true);
-    (!tools || parameters.contains("tools"))
-        && parameters.contains("max_tokens")
-        && (api == Api::Chat || parameters.contains("tool_choice"))
-        && (api != Api::Messages || auto)
-        && (!reasoning || parameters.contains("reasoning"))
 }
 
 /// The reasoning facts as discovery recorded them: an absent flag is false.
@@ -139,50 +124,10 @@ struct EndpointFacts {
     reasoning: bool,
 }
 
-fn projected_input(evidence: &ModelEvidence, endpoints: &[&Endpoint], output: u64) -> Option<u64> {
-    if endpoints.is_empty() {
-        return None;
-    }
-    let mut input = evidence.context_length.saturating_sub(output);
-    for endpoint in endpoints {
-        if endpoint
-            .max_completion_tokens
-            .is_none_or(|bound| bound < output)
-        {
-            return None;
-        }
-        let context = endpoint.context_length.map(|c| c.saturating_sub(output));
-        let prompt = match (endpoint.max_prompt_tokens, context) {
-            (Some(prompt), Some(context)) => prompt.min(context),
-            (Some(bound), None) | (None, Some(bound)) => bound,
-            (None, None) => return None,
-        };
-        input = input.min(prompt);
-    }
-    (input > 0).then_some(input)
-}
-
 fn envelope(evidence: &ModelEvidence, api: Api, reasoning: bool, tools: bool) -> Envelope {
-    let endpoints: Vec<_> = (evidence.endpoints.iter())
-        .filter(|endpoint| eligible(api, endpoint, reasoning, tools))
-        .collect();
-    let reasons = (endpoints.iter()).any(|e| e.supported_parameters.contains("reasoning"));
-    let output_default = if reasoning || reasons {
-        REASONING_OUTPUT_DEFAULT
-    } else {
-        OUTPUT_DEFAULT
-    };
-    let half = evidence.context_length / 2;
-    let budget = (endpoints.iter())
-        .filter_map(|endpoint| endpoint.max_completion_tokens)
-        .min()
-        .unwrap_or(u64::from(output_default))
-        .min(u64::from(OUTPUT_CEILING))
-        .min(half);
-    let output_bound = (OUTPUT_RUNGS.iter().rev())
-        .find(|rung| u64::from(**rung) <= budget)
-        .map_or(budget, |rung| u64::from(*rung))
-        .max(u64::from(OUTPUT_FLOOR));
+    let bounds = evidence.envelope(api, reasoning, tools);
+    let endpoints = &bounds.endpoints;
+    let output_bound = u64::from(bounds.output_bound);
     let minimum =
         |bound: fn(&Endpoint) -> Option<u64>| endpoints.iter().map(|e| bound(e)).min().flatten();
     let explicit = api != Api::Chat;
@@ -211,14 +156,14 @@ fn envelope(evidence: &ModelEvidence, api: Api, reasoning: bool, tools: bool) ->
                 }
             })
             .collect(),
-        output_default,
-        output_ceiling: OUTPUT_CEILING,
-        output_half_window_cap: half,
-        output_floor: OUTPUT_FLOOR,
+        output_default: bounds.output_default,
+        output_ceiling: OUTPUT_RUNGS[OUTPUT_RUNGS.len() - 1],
+        output_half_window_cap: evidence.context_length / 2,
+        output_floor: OUTPUT_RUNGS[0],
         output_rungs: OUTPUT_RUNGS,
         output_bound,
         input_ceiling: evidence.context_length.saturating_sub(output_bound),
-        maximum_projected_input: projected_input(evidence, &endpoints, output_bound),
+        maximum_projected_input: bounds.projected_input(output_bound).ok(),
     }
 }
 
