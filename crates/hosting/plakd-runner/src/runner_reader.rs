@@ -198,7 +198,17 @@ fn answer(question: &Value) -> Option<Value> {
                 .get("components")?
                 .as_array()?
                 .iter()
-                .map(|component| unhex(Some(component)).map(OsString::from_vec))
+                .map(|component| {
+                    let name = OsString::from_vec(unhex(Some(component))?);
+                    match Path::new(&name).components().next()? {
+                        std::path::Component::Normal(part)
+                            if part == name && !name.as_bytes().contains(&0) =>
+                        {
+                            Some(name)
+                        }
+                        _ => None,
+                    }
+                })
                 .collect::<Option<Vec<_>>>()?;
             let limit = usize::try_from(question.get("limit")?.as_u64()?).ok()?;
             let entries = reader

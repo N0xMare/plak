@@ -9,6 +9,31 @@ use plakous::tools::{
 use std::path::Path;
 use std::sync::Arc;
 
+#[test]
+fn instruction_chain_requires_single_normal_names() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    let read = |name: &str| {
+        answer_node(
+            &json!({
+                "op": "read_instruction_chain", "path": bytes(root.path()),
+                "components": [hex(name.as_bytes())], "limit": 1024,
+            }),
+            None,
+            &|path| path == root.path(),
+        )
+    };
+    assert!(read("sub").is_ok());
+    for name in [
+        "", ".", "..", "/", "/sub", "sub/", "sub/.", "sub/file", "a\0b",
+    ] {
+        assert!(
+            matches!(read(name), Err(ServeFailure::Unsupported)),
+            "{name:?}"
+        );
+    }
+}
+
 fn runner_serving(
     runtime: &tokio::runtime::Runtime,
     workspace: &Path,
