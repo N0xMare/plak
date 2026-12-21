@@ -207,10 +207,25 @@ impl fmt::Debug for McpHttpEndpoint {
 pub(crate) struct HttpLink {
     endpoint: McpHttpEndpoint,
     transport: std::sync::Arc<dyn HttpTransport + Send + Sync>,
-    session: Mutex<Option<String>>,
-    version: Mutex<Option<String>>,
-    expired: AtomicBool,
+    session: Mutex<HttpSession>,
     closed: AtomicBool,
+}
+
+#[derive(Default)]
+struct HttpSession {
+    id: Option<String>,
+    version: Option<String>,
+    generation: u64,
+    expired: bool,
+}
+
+impl HttpSession {
+    fn expire(&mut self) {
+        self.id = None;
+        self.version = None;
+        self.generation += 1;
+        self.expired = true;
+    }
 }
 
 impl HttpLink {
@@ -221,15 +236,13 @@ impl HttpLink {
         Self {
             endpoint,
             transport,
-            session: Mutex::new(None),
-            version: Mutex::new(None),
-            expired: AtomicBool::new(false),
+            session: Mutex::default(),
             closed: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn renewed(&self) {
-        self.expired.store(false, Ordering::Release);
+        lock(&self.session).expired = false;
     }
 
     pub(crate) fn mark_closed(&self) {
@@ -242,30 +255,32 @@ impl HttpLink {
 
     /// Whether the session is expired and waits for a new `initialize`.
     pub(crate) fn is_expired(&self) -> bool {
-        self.expired.load(Ordering::Acquire)
+        lock(&self.session).expired
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        lock(&self.session).generation
     }
 
     /// Asks for another `initialize` before the next request.
     pub(crate) fn expire(&self) {
-        *lock(&self.session) = None;
-        *lock(&self.version) = None;
-        self.expired.store(true, Ordering::Release);
+        lock(&self.session).expire();
     }
 
     /// Sends the negotiated `MCP-Protocol-Version` on every later request.
     pub(crate) fn set_version(&self, version: &str) {
-        *lock(&self.version) = Some(version.to_owned());
+        lock(&self.session).version = Some(version.to_owned());
     }
 
-    fn request(&self, method: &str) -> HttpRequest {
+    fn request(&self, method: &str, state: &HttpSession) -> HttpRequest {
         let mut request = HttpRequest::new(method, self.endpoint.url.clone());
         for header in &self.endpoint.headers {
             request = request.header(header.name.clone(), header.value.clone());
         }
-        if let Some(session) = lock(&self.session).clone() {
+        if let Some(session) = state.id.clone() {
             request = request.header(SESSION_ID, session);
         }
-        if let Some(version) = lock(&self.version).clone() {
+        if let Some(version) = state.version.clone() {
             request = request.header(PROTOCOL_VERSION, version);
         }
         request
@@ -280,6 +295,7 @@ impl HttpLink {
         &self,
         message: &Value,
         sent: &AtomicBool,
+        generation: u64,
     ) -> Result<Vec<Incoming>, McpError> {
         if self.is_closed() {
             return Err(McpError::new(
@@ -290,8 +306,17 @@ impl HttpLink {
         let body = serde_json::to_vec(message).map_err(|error| {
             McpError::with_source(McpErrorKind::Request, "encoding failed", error)
         })?;
-        let request = self
-            .request("POST")
+        let (request, had_session) = {
+            let state = lock(&self.session);
+            if state.generation != generation {
+                return Err(McpError::new(
+                    McpErrorKind::Closed,
+                    "the HTTP session changed before dispatch",
+                ));
+            }
+            (self.request("POST", &state), state.id.is_some())
+        };
+        let request = request
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
             .body(body);
@@ -311,12 +336,18 @@ impl HttpLink {
             header(response.headers(), SESSION_ID),
             header(response.headers(), "content-type"),
         );
-        if let Some(session) = session.filter(|id| check_value(id).is_ok()) {
-            *lock(&self.session) = Some(session);
+        {
+            let mut state = lock(&self.session);
+            if state.generation == generation {
+                if status == 404 && had_session {
+                    state.expire();
+                } else if message["method"] == "initialize" {
+                    state.id = session.filter(|id| check_value(id).is_ok());
+                }
+            }
         }
         let event_stream = content_type
             .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"));
-        let had_session = lock(&self.session).is_some();
         match status {
             200 => {}
             202 => return Ok(Vec::new()),
@@ -327,7 +358,6 @@ impl HttpLink {
                 ));
             }
             404 if had_session => {
-                self.expire();
                 return Err(McpError::new(
                     McpErrorKind::Closed,
                     "the http session expired (HTTP 404)",
@@ -394,11 +424,16 @@ impl HttpLink {
     /// Ends the server session with `DELETE`; every failure, including a
     /// `404` or `405`, is ignored.
     pub(crate) async fn close(&self) {
-        if lock(&self.session).is_none() {
-            return;
-        }
-        let _ = self.transport.send(self.request("DELETE")).await;
-        *lock(&self.session) = None;
+        let request = {
+            let mut state = lock(&self.session);
+            if state.id.is_none() {
+                return;
+            }
+            let request = self.request("DELETE", &state);
+            state.expire();
+            request
+        };
+        let _ = self.transport.send(request).await;
     }
 }
 

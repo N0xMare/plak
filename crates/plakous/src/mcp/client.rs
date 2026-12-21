@@ -57,7 +57,12 @@ pub struct McpClient {
     /// Serializes nested (`call_frozen`) tool invocations to one server.
     call_gate: futures_util::lock::Mutex<()>,
     /// Digests of the last listing, by tool name.
-    listed: Mutex<Option<BTreeMap<String, Digest>>>,
+    listed: Mutex<Option<Listing>>,
+}
+
+struct Listing {
+    generation: u64,
+    digests: BTreeMap<String, Digest>,
 }
 
 impl std::fmt::Debug for McpClient {
@@ -202,7 +207,8 @@ impl McpClient {
         let started = plakous_model::local_runtime::current().now();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = protocol::request(id, "initialize", Some(protocol::initialize_params()));
-        let result = answer(self.exchange(Some(id), message, limit).await?)?;
+        let generation = self.generation();
+        let result = answer(self.exchange(Some(id), message, limit, generation).await?)?;
         let result: InitializeResult = serde_json::from_value(result).map_err(|error| {
             McpError::with_source(
                 McpErrorKind::Startup,
@@ -241,26 +247,37 @@ impl McpClient {
             None,
             protocol::notification("notifications/initialized"),
             remaining,
+            generation,
         )
         .await?;
         Ok(result)
     }
 
+    fn generation(&self) -> u64 {
+        match &self.link {
+            Link::Http(link) => link.generation(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Link::Stdio(_) => 0,
+        }
+    }
+
     /// Initializes a new HTTP session after the server expired the last
     /// one. The tools are listed again before the next call, so a tool that
     /// changed meanwhile fails instead of running.
-    async fn resume(&self, limit: Duration) -> Result<(), McpError> {
+    async fn resume(&self, limit: Duration) -> Result<u64, McpError> {
+        self.open().await?;
         #[cfg_attr(
             target_arch = "wasm32",
             allow(irrefutable_let_patterns, reason = "wasm32 has no stdio link")
         )]
         let Link::Http(link) = &self.link else {
-            return Ok(());
+            return Ok(0);
         };
         let _opening = self.opening.lock().await;
         self.check_open()?;
+        let generation = link.generation();
         if !link.is_expired() {
-            return Ok(());
+            return Ok(generation);
         }
         link.expire();
         *lock(&self.listed) = None;
@@ -283,7 +300,8 @@ impl McpClient {
         } else {
             link.expire();
         }
-        resumed.map_err(|error| error.prefixed("a new session"))
+        resumed.map_err(|error| error.prefixed("a new session"))?;
+        Ok(link.generation())
     }
 
     /// Bounds each later request.
@@ -372,6 +390,10 @@ impl McpClient {
     /// Returns a listing error.
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
         let prefix = format!("mcp server {} tools/list", self.server);
+        let generation = self
+            .resume(self.call_timeout)
+            .await
+            .map_err(|error| error.prefixed(&prefix))?;
         let bound = |reason: &str| McpError::new(McpErrorKind::Listing, reason.to_owned());
         let (mut tools, mut bytes, mut cursor) = (Vec::new(), 0_usize, None::<String>);
         let (mut cursors, mut names) = (HashSet::new(), HashSet::new());
@@ -383,7 +405,12 @@ impl McpClient {
             }
             let params = cursor.as_ref().map(|cursor| json!({"cursor": cursor}));
             let page = self
-                .request("tools/list", params, self.call_timeout)
+                .request_on(
+                    "tools/list",
+                    params,
+                    self.call_timeout,
+                    Session::Validated(generation),
+                )
                 .await
                 .and_then(|page| {
                     serde_json::from_value::<ToolsPage>(page).map_err(|error| {
@@ -415,7 +442,13 @@ impl McpClient {
             .collect::<Result<_, McpError>>()?;
         let mut listed = lock(&self.listed);
         self.check_open()?;
-        *listed = Some(digests);
+        if generation != self.generation() {
+            return Err(bound("the session changed during listing").prefixed(&prefix));
+        }
+        *listed = Some(Listing {
+            generation,
+            digests,
+        });
         Ok(tools)
     }
 
@@ -438,15 +471,19 @@ impl McpClient {
     /// session its call will use. An expired session is renewed first, and
     /// a connection without a listing on that session lists it: a rebuilt
     /// pack checks drift at its first call, not at bind.
-    pub(crate) async fn is_current(&self, tool: &str, digest: Digest) -> Result<bool, McpError> {
-        self.open().await?;
+    pub(crate) async fn validated_generation(
+        &self,
+        tool: &str,
+        digest: Digest,
+    ) -> Result<Option<u64>, McpError> {
         self.resume(self.call_timeout).await?;
         if lock(&self.listed).is_none() {
             self.list_tools().await?;
         }
         Ok(lock(&self.listed)
             .as_ref()
-            .is_some_and(|listed| listed.get(tool) == Some(&digest)))
+            .filter(|listed| listed.digests.get(tool) == Some(&digest))
+            .map(|listed| listed.generation))
     }
 
     /// Calls one tool. A result with `isError` is a completed call.
@@ -463,15 +500,17 @@ impl McpClient {
         self.call_on(name, arguments, Session::Renew).await
     }
 
-    /// Calls a tool [`Self::is_current`] validated, on the session it
+    /// Calls a tool [`Self::validated_generation`] validated, on the session it
     /// validated it on: a session that expired since is not renewed, and
     /// the call is not sent.
     pub(crate) async fn call_validated(
         &self,
         name: &str,
         arguments: Map<String, Value>,
+        generation: u64,
     ) -> Result<McpCallResult, McpError> {
-        self.call_on(name, arguments, Session::Validated).await
+        self.call_on(name, arguments, Session::Validated(generation))
+            .await
     }
 
     async fn call_on(
@@ -531,29 +570,19 @@ impl McpClient {
         limit: Duration,
         session: Session,
     ) -> Result<Value, McpError> {
-        match session {
-            Session::Renew => {
-                self.open().await?;
-                self.resume(limit).await?;
-            }
-            Session::Validated => {
-                let expired = match &self.link {
-                    Link::Http(link) => link.is_expired(),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Link::Stdio(_) => false,
-                };
-                if self.session.get().is_none() || expired {
-                    return Err(McpError::new(
-                        McpErrorKind::Closed,
-                        "the session its tool was checked on ended before the call",
-                    ));
-                }
-            }
-        }
+        let generation = match session {
+            Session::Renew => self.resume(limit).await?,
+            Session::Validated(generation) => generation,
+        };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         answer(
-            self.exchange(Some(id), protocol::request(id, method, params), limit)
-                .await?,
+            self.exchange(
+                Some(id),
+                protocol::request(id, method, params),
+                limit,
+                generation,
+            )
+            .await?,
         )
     }
 
@@ -563,34 +592,33 @@ impl McpClient {
         id: Option<u64>,
         message: Value,
         limit: Duration,
+        generation: u64,
     ) -> Result<Option<Incoming>, McpError> {
         let sent = Arc::new(AtomicBool::new(false));
-        let outcome = match &self.link {
-            Link::Http(link) => {
-                let (link, flag) = (Arc::clone(link), Arc::clone(&sent));
-                let posted = detached(within(
-                    limit,
-                    async move { link.post(&message, &flag).await },
-                ))
-                .await;
-                match posted {
-                    Some(Ok(Ok(messages))) => {
-                        Ok(Ok(id.and_then(|id| {
+        let outcome =
+            match &self.link {
+                Link::Http(link) => {
+                    let (link, flag) = (Arc::clone(link), Arc::clone(&sent));
+                    let posted = detached(within(limit, async move {
+                        link.post(&message, &flag, generation).await
+                    }))
+                    .await;
+                    match posted {
+                        Some(Ok(Ok(messages))) => Ok(Ok(id.and_then(|id| {
                             messages.into_iter().find(|message| message.answers(id))
-                        })))
+                        }))),
+                        Some(Ok(Err(error))) => Ok(Err(error)),
+                        Some(Err(())) => Err(()),
+                        None => Ok(Err(McpError::new(
+                            McpErrorKind::Closed,
+                            "the exchange was dropped",
+                        )
+                        .sent())),
                     }
-                    Some(Ok(Err(error))) => Ok(Err(error)),
-                    Some(Err(())) => Err(()),
-                    None => Ok(Err(McpError::new(
-                        McpErrorKind::Closed,
-                        "the exchange was dropped",
-                    )
-                    .sent())),
                 }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            Link::Stdio(link) => within(limit, link.exchange(id, &message, &sent)).await,
-        };
+                #[cfg(not(target_arch = "wasm32"))]
+                Link::Stdio(link) => within(limit, link.exchange(id, &message, &sent)).await,
+            };
         outcome.unwrap_or_else(|()| {
             let error = McpError::new(
                 McpErrorKind::Request,
@@ -611,7 +639,7 @@ enum Session {
     /// Initialize or renew one as needed.
     Renew,
     /// Only the current one, which a check already used.
-    Validated,
+    Validated(u64),
 }
 
 /// The result of a request's reply; a JSON-RPC error is a definite refusal.

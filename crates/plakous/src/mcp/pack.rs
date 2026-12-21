@@ -249,19 +249,19 @@ async fn checked_call(
             "mcp call cancelled before dispatch",
         )
     };
-    let current = Box::pin(client.is_current(tool, record.definition_digest()));
-    match select(Box::pin(cancellation.cancelled()), current).await {
+    let current = Box::pin(client.validated_generation(tool, record.definition_digest()));
+    let generation = match select(Box::pin(cancellation.cancelled()), current).await {
         Either::Left(_) => return Err(before()),
-        Either::Right((Ok(true), _)) => {}
-        Either::Right((Ok(false), _)) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
+        Either::Right((Ok(Some(generation)), _)) => generation,
+        Either::Right((Ok(None), _)) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
         Either::Right((Err(error), _)) => {
             return ToolOutcome::failure_text(format!("{header}\n{error}; the call was not sent"))
                 .map(Err);
         }
-    }
+    };
     // Cancellation wins every poll, so a call is first polled, and can be
     // written, only while the token has not fired.
-    let mut call = std::pin::pin!(client.call_validated(tool, arguments));
+    let mut call = std::pin::pin!(client.call_validated(tool, arguments, generation));
     let mut cancelled = std::pin::pin!(cancellation.cancelled());
     let mut dispatched = false;
     let raced = std::future::poll_fn(|cx| {

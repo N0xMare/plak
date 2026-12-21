@@ -78,6 +78,7 @@ struct Lebop {
     changed: AtomicBool,
     /// Cancelled when a `tools/list` arrives.
     cancel_on_list: Mutex<Option<CancellationToken>>,
+    delay_last_page: Mutex<Option<(CancellationToken, CancellationToken)>>,
     seen: Mutex<Vec<Seen>>,
 }
 
@@ -89,6 +90,7 @@ impl Lebop {
             expire_next: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             cancel_on_list: Mutex::new(None),
+            delay_last_page: Mutex::new(None),
             seen: Mutex::new(Vec::new()),
         })
     }
@@ -221,8 +223,23 @@ struct Mock(Arc<Lebop>);
 impl HttpTransport for Mock {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
         let (status, headers, body) = self.0.answer(&request);
+        let delay = if serde_json::from_slice::<Value>(request.body_bytes())
+            .is_ok_and(|message| message["params"]["cursor"] == "page-2")
+        {
+            self.0
+                .delay_last_page
+                .lock()
+                .ok()
+                .and_then(|mut delay| delay.take())
+        } else {
+            None
+        };
         let open = self.0.framing == Framing::OpenEventStream;
         Box::pin(async move {
+            if let Some((arrived, release)) = delay {
+                arrived.cancel();
+                release.cancelled().await;
+            }
             tokio::task::yield_now().await;
             let middle = body.len() / 2;
             let chunks = vec![Ok(body[..middle].to_vec()), Ok(body[middle..].to_vec())];
@@ -1137,6 +1154,53 @@ fn a_definition_digest_follows_the_value_not_its_spelling() -> TestResult {
     assert_ne!(
         digest(r#"{"type":"object","maxProperties":2,"é":{}}"#)?,
         whole
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delayed_listing_and_validation_cannot_cross_renewal() -> TestResult {
+    let server = Lebop::new(Framing::Json);
+    let client = connect(&server, TOKEN).await?;
+    let listing = client.freeze(None, &McpToolSelection::All).await?;
+    let note = &listing.records()[0];
+    let generation = client
+        .validated_generation(note.mcp_name(), note.definition_digest())
+        .await?
+        .ok_or("missing tool")?;
+    let arrived = CancellationToken::new();
+    let release = CancellationToken::new();
+    *server.delay_last_page.lock().map_err(|_| "poisoned")? =
+        Some((arrived.clone(), release.clone()));
+    let mut stale = std::pin::pin!(client.list_tools());
+    tokio::select! {
+        () = arrived.cancelled() => {},
+        _ = &mut stale => return Err("listing did not pause".into()),
+    }
+    server.expire_next.store(true, Ordering::Release);
+    assert_eq!(
+        client.ping().await.err().ok_or("pinged")?.kind(),
+        McpErrorKind::Closed
+    );
+    server.changed.store(true, Ordering::Release);
+    client.ping().await?;
+    release.cancel();
+    assert!(stale.await.is_err());
+    let error = client
+        .call_validated(note.mcp_name(), serde_json::Map::new(), generation)
+        .await
+        .err()
+        .ok_or("sent stale call")?;
+    assert!(!error.may_have_acted());
+    let outcome = client
+        .call_frozen(note, serde_json::Map::new(), &CancellationToken::new())
+        .await?;
+    assert!(matches!(outcome, Err(outcome) if outcome.joined_text().contains("changed since")));
+    assert!(
+        !server
+            .seen()
+            .iter()
+            .any(|seen| seen.body["method"] == "tools/call")
     );
     Ok(())
 }
