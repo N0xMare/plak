@@ -34,8 +34,48 @@ pub(super) const fn compatibility_notice(
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+macro_rules! compiled_operations {
+    () => {
+        fn offline_status<'a>(&self, s: &'a NativeSubscriptions)
+        -> Operation<'a, NativeAuthStatus>;
+        fn upstream_account_fingerprint<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+        ) -> Operation<'a, Option<plakous_model::Digest>>;
+        fn access_expires_at<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, u64>;
+        fn refresh<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+            force: bool,
+        ) -> Operation<'a, NativeAuthStatus>;
+        fn revoke<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
+        fn logout<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
+        fn catalog<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+            gate: Arc<dyn SubscriptionRequestGate>,
+        ) -> Operation<'a, Vec<NativeModelSummary>>;
+        fn begin_login<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+            mode: NativeLoginMode,
+            replaced: bool,
+        ) -> Operation<'a, PendingNativeLogin>;
+        fn usage_reader<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+        ) -> Operation<'a, NativeFuture<'static, SubscriptionUsageRead>>;
+        fn login_custody<'a>(
+            &self,
+            s: &'a NativeSubscriptions,
+        ) -> Operation<'a, Arc<dyn plakous_providers::auth::custody::CredentialCustodian>>;
+    };
+}
+
 pub(super) trait NativeVertical: Sync {
-    fn route_ids(&self) -> super::provider::RoutePins;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    compiled_operations!();
     fn notice(&self) -> CompatibilityNotice;
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable;
     fn maximum_output_tokens(&self, model: &str) -> Option<u32>;
@@ -53,49 +93,6 @@ pub(super) trait NativeVertical: Sync {
         resolved: &ResolvedNativeModel,
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeSubscriptionError>;
-
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn offline_status<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn upstream_account_fingerprint<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-    ) -> Operation<'a, Option<plakous_model::Digest>>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn access_expires_at<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, u64>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn refresh<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-        force: bool,
-    ) -> Operation<'a, NativeAuthStatus>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn revoke<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn logout<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn catalog<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-        gate: Arc<dyn SubscriptionRequestGate>,
-    ) -> Operation<'a, Vec<NativeModelSummary>>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn begin_login<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-        mode: NativeLoginMode,
-        replaced: bool,
-    ) -> Operation<'a, PendingNativeLogin>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn usage_reader<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-    ) -> Operation<'a, NativeFuture<'static, SubscriptionUsageRead>>;
-    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-    fn login_custody<'a>(
-        &self,
-        s: &'a NativeSubscriptions,
-    ) -> Operation<'a, Arc<dyn plakous_providers::auth::custody::CredentialCustodian>>;
 }
 
 pub(super) const VERTICALS: &[&dyn NativeVertical] = &[

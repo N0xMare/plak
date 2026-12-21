@@ -165,15 +165,6 @@ impl NativeVertical for Vertical {
         map_xai_offline_status
     );
 
-    fn route_ids(&self) -> super::provider::RoutePins {
-        super::provider::RoutePins {
-            protocol: xai::SUPERGROK_RESPONSES_DIALECT.protocol_id(),
-            route: xai::SUPERGROK_RESPONSES_DIALECT.route().route_id(),
-            adapter_revision: xai::XAI_RESPONSES_ADAPTER_REVISION,
-            source_revision: xai::XAI_GROK_BUILD_SOURCE_REVISION,
-        }
-    }
-
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::hosted_retrieval::SUPERGROK_HOSTED_RETRIEVAL
     }

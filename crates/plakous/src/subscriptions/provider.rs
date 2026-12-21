@@ -1,19 +1,7 @@
 //! The built-in native providers and their pinned route tuples.
 
-use super::{
-    CredentialSelectionId, ModelAdapterProfileId, ModelId, NativeSubscriptionError, PRIMARY_SLOT,
-    ProtocolId, ProviderAuthorityClassId, ProviderProfileRevisionId, ProviderRouteSelection,
-    RouteId,
-};
-
-pub use crate::native_provider::NativeProvider;
-
-pub(super) struct RoutePins {
-    pub(super) protocol: &'static str,
-    pub(super) route: &'static str,
-    pub(super) adapter_revision: &'static str,
-    pub(super) source_revision: &'static str,
-}
+use super::{ModelId, NativeProvider, NativeSubscriptionError};
+use plakous_model::ProviderRouteSelection;
 
 impl NativeProvider {
     /// Release-owned hosted retrieval facts for this compiled native route.
@@ -61,21 +49,10 @@ pub(super) fn route_selection(
     vertical: &dyn super::vertical::NativeVertical,
     requested_model: ModelId,
 ) -> Result<ProviderRouteSelection, NativeSubscriptionError> {
-    let pins = vertical.route_ids();
-    let profile = ModelAdapterProfileId::new(vertical.notice().profile_id)
-        .map_err(|_| NativeSubscriptionError::Internal)?;
-    Ok(ProviderRouteSelection::new(
-        ProtocolId::new(pins.protocol).map_err(|_| NativeSubscriptionError::Internal)?,
-        RouteId::new(pins.route).map_err(|_| NativeSubscriptionError::Internal)?,
-        profile.clone(),
-        ProviderProfileRevisionId::new(pins.adapter_revision)
-            .map_err(|_| NativeSubscriptionError::Internal)?,
-        profile,
-        ProviderProfileRevisionId::new(pins.source_revision)
-            .map_err(|_| NativeSubscriptionError::Internal)?,
-        ProviderAuthorityClassId::new("oauth-subscription")
-            .map_err(|_| NativeSubscriptionError::Internal)?,
-        CredentialSelectionId::new(PRIMARY_SLOT).map_err(|_| NativeSubscriptionError::Internal)?,
-        requested_model,
-    ))
+    vertical
+        .notice()
+        .provider
+        .pins()
+        .and_then(|pins| pins.selection(requested_model))
+        .ok_or(NativeSubscriptionError::Internal)
 }

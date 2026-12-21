@@ -27,8 +27,6 @@ macro_rules! route {
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod catalog;
-#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-mod catalog_share;
 #[cfg(feature = "claude")]
 mod claude;
 #[cfg(feature = "codex")]
@@ -40,32 +38,7 @@ mod credential;
 #[doc(hidden)]
 pub mod custody;
 mod error;
-#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-mod gateway_reresolve;
-#[cfg(all(
-    feature = "gateway-client",
-    any(feature = "claude", feature = "codex", feature = "grok")
-))]
-mod gateway_routes;
-#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-pub use catalog_share::{CatalogKey, CatalogShare, ShareFuture};
-#[cfg(all(feature = "gateway-client", feature = "codex"))]
-pub use gateway_routes::GatewayCodexCatalog;
-#[cfg(all(feature = "gateway-client", feature = "claude"))]
-pub use gateway_routes::claude_with_gateway;
-#[cfg(all(feature = "gateway-client", feature = "grok"))]
-pub use gateway_routes::grok_with_gateway;
-#[cfg(all(
-    feature = "gateway-client",
-    any(feature = "claude", feature = "codex", feature = "grok")
-))]
-pub use gateway_routes::{
-    GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
-};
-#[cfg(all(feature = "gateway-client", feature = "codex"))]
-pub use plakous_providers::routes::codex_oauth::CodexCatalogSnapshot;
-#[cfg(all(feature = "gateway-client", feature = "grok"))]
-pub use plakous_providers::routes::supergrok_oauth::XaiCatalogSnapshot;
+include!("subscriptions/gateway_exports.rs");
 #[cfg(feature = "grok")]
 mod grok;
 #[cfg(feature = "codex")]
@@ -102,19 +75,23 @@ pub mod test_support;
 mod usage;
 mod vertical;
 
-pub use crate::native_provider::NativeToolMode;
+mod native_provider;
 pub use error::NativeSubscriptionError;
 pub use login::PendingNativeLogin;
 pub use login_types::{
     CompatibilityNotice, NativeDeviceCode, NativeLoginCompletion, NativeLoginEffects,
     NativeLoginInstructions, NativeLoginMode,
 };
+use model_catalog::catalog_operation_deadline;
 use models::require_exact_native_tool_mode;
 pub use models::{
     CatalogPublicationSkipped, NativeModelCatalog, NativeModelSelector, NativeModelSelectorError,
     NativeModelSummary, NativeModelVisibility, NativeServiceTierSummary,
     NativeToolModeRequirementError,
 };
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use native_provider::PRIMARY_SLOT;
+pub use native_provider::{NativeProvider, NativeToolMode};
 pub use paths::SubscriptionPaths;
 #[cfg(feature = "gateway-client")]
 pub use plakous_model::subscription_limit::SubscriptionGateClock;
@@ -123,9 +100,14 @@ pub use plakous_model::subscription_limit::{
     SubscriptionRequestLimits, SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,
 };
 use plakous_model::{
-    CredentialSelectionId, ModelAdapterProfileId, ModelId, ProtocolId, ProviderAuthorityClassId,
-    ProviderProfileRevisionId, ProviderRouteSelection, ReasoningEffort, RouteId,
-    SelectedProviderConfiguration, SessionLineage, SubscriptionUsageRead,
+    CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
+    LanguageModel, ResolvedModelDescriptor, RuntimeModelAuthority, SubscriptionUsageUnavailable,
+    Timestamp,
+};
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
+use plakous_model::{ModelError, ModelPreparationContext};
+use plakous_model::{
+    ModelId, ReasoningEffort, SelectedProviderConfiguration, SessionLineage, SubscriptionUsageRead,
 };
 #[cfg(any(
     feature = "codex",
@@ -134,29 +116,20 @@ use plakous_model::{
     feature = "auth"
 ))]
 pub use plakous_providers::auth::CompatibilityDrift;
-pub use provider::{NativeProvider, native_provider_route_selection};
+pub use provider::native_provider_route_selection;
 pub use resolution::{ResolvedNativeModel, ResolvedProvider};
 pub use resolution_error::NativeModelResolutionError;
 pub use runtime::NativeSubscriptions;
+use runtime::{MODEL_CATALOG_DEADLINE, timestamp_now};
 pub use status::{CompatibilityStatus, ForcedRefresh, NativeAuthStatus, NativeSubscriptionStatus};
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use std::future::Future;
 use std::{
     error::Error,
     fmt,
     sync::Arc,
     time::{Duration, Instant},
 };
-const PRIMARY_SLOT: &str = "primary";
-use model_catalog::catalog_operation_deadline;
-use plakous_model::{
-    CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
-    LanguageModel, ResolvedModelDescriptor, RuntimeModelAuthority, SubscriptionUsageUnavailable,
-    Timestamp,
-};
-#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
-use plakous_model::{ModelError, ModelPreparationContext};
-use runtime::{MODEL_CATALOG_DEADLINE, timestamp_now};
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use std::future::Future;
 #[cfg(any(feature = "codex", feature = "grok"))]
 use telemetry::credential_refresh_observer;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]

@@ -257,8 +257,6 @@ pub mod prompts {
     };
 }
 
-mod native_provider;
-
 /// Release-qualified retrieval facts for portable hosted line construction.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -361,21 +359,14 @@ pub mod subscriptions;
 /// subscription request gate.
 #[cfg(target_arch = "wasm32")]
 pub mod subscriptions {
-    pub use crate::native_provider::{NativeProvider, NativeToolMode};
+    mod native_provider;
+    pub use native_provider::{NativeProvider, NativeToolMode};
     pub use plakous_model::subscription_limit::{
         InMemorySubscriptionRequestGate, SubscriptionGateClock, SubscriptionRequestGate,
         SubscriptionRequestLimits, TurnScopedSubscriptionRequestGate,
     };
 
-    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-    mod catalog_share;
-    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-    mod gateway_reresolve;
-    #[cfg(all(
-        feature = "gateway-client",
-        any(feature = "claude", feature = "codex", feature = "grok")
-    ))]
-    mod gateway_routes;
+    include!("subscriptions/gateway_exports.rs");
     #[cfg(all(feature = "gateway-client", feature = "codex"))]
     mod guidance;
     #[cfg(all(
@@ -383,25 +374,6 @@ pub mod subscriptions {
         any(feature = "claude", feature = "codex", feature = "grok")
     ))]
     mod scope;
-    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-    pub use catalog_share::{CatalogKey, CatalogShare, ShareFuture};
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use gateway_routes::GatewayCodexCatalog;
-    #[cfg(all(feature = "gateway-client", feature = "claude"))]
-    pub use gateway_routes::claude_with_gateway;
-    #[cfg(all(feature = "gateway-client", feature = "grok"))]
-    pub use gateway_routes::grok_with_gateway;
-    #[cfg(all(
-        feature = "gateway-client",
-        any(feature = "claude", feature = "codex", feature = "grok")
-    ))]
-    pub use gateway_routes::{
-        GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
-    };
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use plakous_providers::routes::codex_oauth::CodexCatalogSnapshot;
-    #[cfg(all(feature = "gateway-client", feature = "grok"))]
-    pub use plakous_providers::routes::supergrok_oauth::XaiCatalogSnapshot;
 }
 
 mod providers;
@@ -603,7 +575,7 @@ pub mod tools {
             feature = "openrouter",
             feature = "xai"
         ))]
-        pub use crate::packs::web::ImageGenPack;
+        pub use crate::packs::web::image_gen::ImageGenPack;
         pub use crate::packs::web::{
             DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_SECONDS, FetchUrlLimits,
             MAX_FETCH_MAX_BYTES, MAX_FETCH_REDIRECTS, MAX_FETCH_TIMEOUT_SECONDS,

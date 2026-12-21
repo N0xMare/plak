@@ -17,9 +17,7 @@ use std::sync::Arc;
 
 use plakous_model::subscription_limit::TurnScopedSubscriptionRequestGate;
 use plakous_model::{
-    Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, CredentialSelectionId,
-    LanguageModel, ModelAdapterProfileId, ModelId, ProtocolId, ProviderAuthorityClassId,
-    ProviderProfileRevisionId, ProviderRouteSelection, RouteId, RuntimeModelAuthority,
+    Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, LanguageModel, ModelId, ProviderRouteSelection, RuntimeModelAuthority,
     SelectedProviderConfiguration, Timestamp,
 };
 use plakous_providers::auth::custody::{
@@ -188,59 +186,9 @@ pub fn gateway_route_selection(
     provider: NativeProvider,
     model: &str,
 ) -> Result<ProviderRouteSelection> {
-    let ids: [&str; 6] = match provider {
-        #[cfg(feature = "claude")]
-        NativeProvider::Claude => {
-            use plakous_providers::routes::claude_oauth as pins;
-            [
-                pins::CLAUDE_OAUTH_PROTOCOL_ID,
-                pins::CLAUDE_OAUTH_ROUTE_ID,
-                pins::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-                pins::CLAUDE_OAUTH_ADAPTER_REVISION,
-                pins::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-                pins::CLAUDE_OAUTH_SOURCE_REVISION,
-            ]
-        }
-        #[cfg(feature = "codex")]
-        NativeProvider::Codex => {
-            use plakous_providers::routes::codex_oauth as pins;
-            [
-                pins::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
-                pins::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
-                pins::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-                plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION,
-                pins::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-                pins::OPENAI_CODEX_SOURCE_REVISION,
-            ]
-        }
-        #[cfg(feature = "grok")]
-        NativeProvider::Xai => {
-            use plakous_providers::routes::supergrok_oauth as pins;
-            [
-                pins::SUPERGROK_RESPONSES_DIALECT.protocol_id(),
-                pins::SUPERGROK_RESPONSES_DIALECT.route().route_id(),
-                pins::XAI_GROK_COMPATIBILITY_PROFILE,
-                pins::XAI_RESPONSES_ADAPTER_REVISION,
-                pins::XAI_GROK_COMPATIBILITY_PROFILE,
-                pins::XAI_GROK_BUILD_SOURCE_REVISION,
-            ]
-        }
-        #[allow(unreachable_patterns, reason = "every compiled route is matched above")]
-        _ => return Err(GatewaySubscriptionError::Unavailable),
-    };
-    let invalid = |_| GatewaySubscriptionError::Configuration("invalid route pin".to_owned());
-    Ok(ProviderRouteSelection::new(
-        ProtocolId::new(ids[0]).map_err(invalid)?,
-        RouteId::new(ids[1]).map_err(invalid)?,
-        ModelAdapterProfileId::new(ids[2]).map_err(invalid)?,
-        ProviderProfileRevisionId::new(ids[3]).map_err(invalid)?,
-        ModelAdapterProfileId::new(ids[4]).map_err(invalid)?,
-        ProviderProfileRevisionId::new(ids[5]).map_err(invalid)?,
-        ProviderAuthorityClassId::new("oauth-subscription").map_err(invalid)?,
-        CredentialSelectionId::new("primary").map_err(invalid)?,
-        ModelId::new(model)
-            .map_err(|_| GatewaySubscriptionError::Configuration("invalid model id".to_owned()))?,
-    ))
+    let pins = provider.pins().ok_or(GatewaySubscriptionError::Unavailable)?;
+    let model = ModelId::new(model).map_err(|_| GatewaySubscriptionError::Configuration("invalid model id".to_owned()))?;
+    pins.selection(model).ok_or_else(|| GatewaySubscriptionError::Configuration("invalid route pin".to_owned()))
 }
 
 /// The gateway account `account`, once its login accepted the pinned notice

@@ -95,11 +95,7 @@ impl SubscriptionPaths {
             #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
             named: Some(NamedSlot {
                 provider,
-                vertical: match provider {
-                    NativeProvider::Codex => "codex",
-                    NativeProvider::Xai => "grok",
-                    NativeProvider::Claude => "claude",
-                },
+                vertical: provider.account_kind(),
                 name: name.to_owned(),
             }),
         })

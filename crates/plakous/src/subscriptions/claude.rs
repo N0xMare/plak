@@ -329,15 +329,6 @@ impl NativeVertical for Vertical {
         })
     }
 
-    fn route_ids(&self) -> super::provider::RoutePins {
-        super::provider::RoutePins {
-            protocol: claude_oauth::CLAUDE_OAUTH_PROTOCOL_ID,
-            route: claude_oauth::CLAUDE_OAUTH_ROUTE_ID,
-            adapter_revision: claude_oauth::CLAUDE_OAUTH_ADAPTER_REVISION,
-            source_revision: claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION,
-        }
-    }
-
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::hosted_retrieval::CLAUDE_OAUTH_HOSTED_RETRIEVAL
     }

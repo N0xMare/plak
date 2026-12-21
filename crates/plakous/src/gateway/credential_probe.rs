@@ -12,7 +12,6 @@ use plakous_providers::transport::{
     Bytes, Client, ExchangeControl, HeaderName, Limits, Method, Origin, Request,
     sensitive_header_value,
 };
-use serde_json::Value;
 
 use super::GatewayCustody;
 
@@ -60,83 +59,111 @@ pub enum CredentialProbeFailure {
 
 use CredentialProbeFailure as Failure;
 
-fn probe_read(kind: &str) -> Option<ProbeRead> {
+struct Probe {
+    read: ProbeRead,
+    refresh: bool,
+    scope_limited: bool,
+    validate: fn(&[u8], bool) -> Result<(), Failure>,
+}
+
+fn probe_read(kind: &str) -> Option<Probe> {
+    #[cfg(any(feature = "openai", feature = "anthropic", feature = "xai"))]
+    let models = |read| Probe {
+        read,
+        refresh: false,
+        scope_limited: false,
+        validate: |body, _| check_json(body, |json| json["data"].is_array()),
+    };
     match kind {
         #[cfg(feature = "openai")]
-        "openai" => Some(plakous_providers::routes::openai_api::models_probe()),
+        "openai" => Some(models(plakous_providers::routes::openai_api::models_probe())),
         #[cfg(feature = "anthropic")]
-        "anthropic" => Some(plakous_providers::routes::anthropic_api::models_probe()),
+        "anthropic" => Some(models(
+            plakous_providers::routes::anthropic_api::models_probe(),
+        )),
         #[cfg(feature = "xai")]
-        "xai-api" => Some(plakous_providers::routes::xai_api::models_probe()),
+        "xai-api" => Some(models(plakous_providers::routes::xai_api::models_probe())),
         #[cfg(feature = "openrouter")]
-        "openrouter" => Some(plakous_providers::routes::openrouter::key_usage_probe()),
+        "openrouter" => Some(Probe {
+            read: plakous_providers::routes::openrouter::key_usage_probe(),
+            refresh: false,
+            scope_limited: false,
+            validate: check_openrouter,
+        }),
         #[cfg(feature = "claude")]
-        "claude" => Some(plakous_providers::routes::claude_oauth::usage_probe()),
+        "claude" => Some(Probe {
+            read: plakous_providers::routes::claude_oauth::usage_probe(),
+            refresh: true,
+            scope_limited: true,
+            validate: check_claude,
+        }),
         #[cfg(feature = "grok")]
-        "grok" => Some(plakous_providers::routes::supergrok_oauth::usage_probe()),
+        "grok" => Some(Probe {
+            read: plakous_providers::routes::supergrok_oauth::usage_probe(),
+            refresh: true,
+            scope_limited: false,
+            validate: |body, _| check_json(body, |json| json["config"].is_object()),
+        }),
         #[cfg(feature = "codex")]
-        "codex" => Some(plakous_providers::routes::codex_oauth::catalog_probe()),
+        "codex" => Some(Probe {
+            read: plakous_providers::routes::codex_oauth::catalog_probe(),
+            refresh: true,
+            scope_limited: false,
+            validate: |body, _| check_json(body, |json| json["models"].is_array()),
+        }),
         _ => None,
     }
 }
 
-fn check_reply(kind: &str, body: &[u8], environment: bool) -> Result<(), Failure> {
-    #[cfg(not(feature = "openrouter"))]
-    let _ = environment;
-    match kind {
-        #[cfg(feature = "openrouter")]
-        "openrouter" => {
-            let usage = plakous_providers::routes::openrouter::decode_openrouter_key_usage(
-                body,
-                SystemClock.now(),
-            )
+#[cfg(any(
+    feature = "openai",
+    feature = "anthropic",
+    feature = "xai",
+    feature = "grok",
+    feature = "codex"
+))]
+fn check_json(body: &[u8], valid: fn(&serde_json::Value) -> bool) -> Result<(), Failure> {
+    let json = serde_json::from_slice(body).map_err(|_| Failure::InvalidReply)?;
+    valid(&json).then_some(()).ok_or(Failure::InvalidReply)
+}
+
+#[cfg(feature = "openrouter")]
+fn check_openrouter(body: &[u8], environment: bool) -> Result<(), Failure> {
+    let usage =
+        plakous_providers::routes::openrouter::decode_openrouter_key_usage(body, SystemClock.now())
             .map_err(|_| Failure::InvalidReply)?;
-            if usage.is_provisioning_key() {
-                return Err(Failure::ProvisioningKey { environment });
-            }
-            if usage
-                .limit_remaining()
-                .is_some_and(|remaining| remaining <= 0.0)
-            {
-                return Err(Failure::LimitExhausted);
-            }
-            Ok(())
-        }
-        #[cfg(feature = "claude")]
-        "claude" => {
-            plakous_providers::routes::claude_usage::decode_claude_subscription_usage(
-                body,
-                SystemClock.now(),
-            )
-            .map_err(|_| Failure::InvalidReply)?;
-            // The allowance decoder deliberately accepts absent meters. For
-            // authentication, require recognizable usage data, not just {}.
-            serde_json::from_slice::<Value>(body)
-                .ok()
-                .and_then(|value| {
-                    value.as_object().map(|object| {
-                        object.keys().any(|key| {
-                            key.starts_with("five_hour")
-                                || key.starts_with("seven_day")
-                                || key == "limits"
-                        })
-                    })
-                })
-                .filter(|valid| *valid)
-                .map(|_| ())
-                .ok_or(Failure::InvalidReply)
-        }
-        "grok" | "codex" | "openai" | "anthropic" | "xai-api" => {
-            let json: Value = serde_json::from_slice(body).map_err(|_| Failure::InvalidReply)?;
-            let valid = match kind {
-                "grok" => json["config"].is_object(),
-                "codex" => json["models"].is_array(),
-                _ => json["data"].is_array(),
-            };
-            valid.then_some(()).ok_or(Failure::InvalidReply)
-        }
-        _ => Err(Failure::Unsupported),
+    if usage.is_provisioning_key() {
+        return Err(Failure::ProvisioningKey { environment });
     }
+    if usage
+        .limit_remaining()
+        .is_some_and(|remaining| remaining <= 0.0)
+    {
+        return Err(Failure::LimitExhausted);
+    }
+    Ok(())
+}
+#[cfg(feature = "claude")]
+fn check_claude(body: &[u8], _: bool) -> Result<(), Failure> {
+    plakous_providers::routes::claude_usage::decode_claude_subscription_usage(
+        body,
+        SystemClock.now(),
+    )
+    .map_err(|_| Failure::InvalidReply)?;
+    // The allowance decoder deliberately accepts absent meters. For
+    // authentication, require recognizable usage data, not just {}.
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value.as_object().map(|object| {
+                object.keys().any(|key| {
+                    key.starts_with("five_hour") || key.starts_with("seven_day") || key == "limits"
+                })
+            })
+        })
+        .filter(|valid| *valid)
+        .map(|_| ())
+        .ok_or(Failure::InvalidReply)
 }
 
 fn not_ready(status: CustodyStatus) -> Failure {
@@ -231,16 +258,16 @@ impl GatewayCustody {
         binding: &mut Option<IdentityDigest>,
         deadline: Instant,
     ) -> Result<(), Failure> {
-        let kind = slot.kind();
+        let probe = probe_read(slot.kind()).ok_or(Failure::Unsupported)?;
         let ProbeRead {
             origin,
             path,
             mut headers,
-        } = probe_read(kind).ok_or(Failure::Unsupported)?;
+        } = probe.read;
         let custodian = self.custodian();
         let mut facts = custodian.facts(slot).await.map_err(custody_failure)?;
         bind_account(binding, facts.account_binding)?;
-        if matches!(kind, "claude" | "codex" | "grok")
+        if probe.refresh
             && facts.status == CustodyStatus::Ready
             && let Some(expected) = facts.expected_fence()
         {
@@ -287,7 +314,7 @@ impl GatewayCustody {
         let mut body = response.into_body();
         let failure = match status {
             200 => None,
-            403 if kind == "claude" => Some(Failure::ScopeNotVerifiable),
+            403 if probe.scope_limited => Some(Failure::ScopeNotVerifiable),
             401 | 403 => Some(Failure::Unauthorized { environment }),
             _ => Some(Failure::Upstream(status)),
         };
@@ -299,7 +326,7 @@ impl GatewayCustody {
         while let Some(chunk) = body.next_chunk().await {
             bytes.extend_from_slice(&chunk.map_err(|_| Failure::Transport)?);
         }
-        check_reply(kind, &bytes, environment)
+        (probe.validate)(&bytes, environment)
     }
 }
 

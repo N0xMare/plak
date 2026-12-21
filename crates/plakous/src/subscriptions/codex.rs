@@ -20,7 +20,6 @@ use plakous_providers::routes::codex_oauth::{
     self as openai, CodexModelResolver, CodexSubscriptionCredentialManager as Manager,
     CodexSubscriptionLocalAdmin, NativeCodexAuthError as AuthError,
 };
-use plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION;
 use plakous_providers::transport::Client;
 
 pub(super) fn codex_native_http_config() -> Result<ResponsesHttpConfig, NativeSubscriptionError> {
@@ -365,14 +364,6 @@ pub(super) struct Vertical;
 impl NativeVertical for Vertical {
     manager_operations!(map_codex_error, refresh_after_rejection, map_codex_status);
 
-    fn route_ids(&self) -> super::provider::RoutePins {
-        super::provider::RoutePins {
-            protocol: openai::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
-            route: openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
-            adapter_revision: OPENAI_RESPONSES_ADAPTER_REVISION,
-            source_revision: openai::OPENAI_CODEX_SOURCE_REVISION,
-        }
-    }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::hosted_retrieval::CODEX_HOSTED_RETRIEVAL
     }

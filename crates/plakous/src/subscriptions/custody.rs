@@ -364,15 +364,6 @@ mod gateway {
         pub(in crate::subscriptions) transport: RouteTransport,
     }
 
-    /// The account kind a gateway names `provider`'s logins by.
-    const fn kind(provider: NativeProvider) -> &'static str {
-        match provider {
-            NativeProvider::Codex => "codex",
-            NativeProvider::Xai => "grok",
-            NativeProvider::Claude => "claude",
-        }
-    }
-
     /// A gateway refusal as the facade's error.
     pub(in crate::subscriptions) fn gateway_error(error: &CustodyError) -> NativeSubscriptionError {
         match error {
@@ -476,7 +467,7 @@ mod gateway {
             CustodySlot::new(
                 self.state
                     .source_scope()
-                    .unwrap_or_else(|| kind(provider).to_owned()),
+                    .unwrap_or_else(|| provider.account_kind().to_owned()),
             )
             .map_err(|_| NativeSubscriptionError::AuthenticationBinding)
         }

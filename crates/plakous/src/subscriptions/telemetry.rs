@@ -44,13 +44,9 @@ pub(super) fn credential_refresh_observer(
         .clone()?;
     let label = CredentialProviderLabel::new(provider.as_str()).ok()?;
     Some(Arc::new(FacadeCredentialObserver {
-        account: plakous_agent::CredentialAccountLabel::new(&account.unwrap_or_else(|| {
-            if provider == NativeProvider::Xai {
-                "grok".into()
-            } else {
-                provider.as_str().into()
-            }
-        }))
+        account: plakous_agent::CredentialAccountLabel::new(
+            &account.unwrap_or_else(|| provider.account_kind().into()),
+        )
         .ok(),
         provider: label,
         emitter,

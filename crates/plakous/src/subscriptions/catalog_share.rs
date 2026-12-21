@@ -68,8 +68,9 @@ pub trait CatalogShare<S> {
     /// The document kept under `key`, if any.
     fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<S>>;
 
-    /// Offers `snapshot` under `key`. The host may decline or fail; the
-    /// caller neither waits on nor reports the outcome.
+    /// Offers `snapshot` under `key`. The caller awaits this future. Enqueue
+    /// the write or decline it promptly, without waiting for durable storage;
+    /// publication failures do not invalidate the live catalog.
     fn put<'a>(&'a self, key: &'a CatalogKey, snapshot: &'a S) -> ShareFuture<'a, ()>;
 }
 

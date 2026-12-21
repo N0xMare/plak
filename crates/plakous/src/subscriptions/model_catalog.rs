@@ -172,15 +172,18 @@ impl NativeSubscriptions {
         let lock = self.acquire_compatibility_lock(provider).await?;
         let status = self.status_unlocked(provider).await?;
         let mut catalog = self.discover_catalog(provider, status, gate).await?;
-        lock.verify()?;
-        if self
-            .state
-            .persist_catalog_snapshot(provider, catalog.models())
-            .is_err()
-        {
-            catalog.publication_skipped = Some(CatalogPublicationSkipped::SnapshotWriteFailed);
-        }
-        Ok(catalog)
+        let state = self.state.clone();
+        super::run_blocking(move || {
+            lock.verify()?;
+            if state
+                .persist_catalog_snapshot(provider, catalog.models())
+                .is_err()
+            {
+                catalog.publication_skipped = Some(CatalogPublicationSkipped::SnapshotWriteFailed);
+            }
+            Ok(catalog)
+        })
+        .await?
     }
 
     #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
