@@ -21,6 +21,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify release tag and final installer pin
+        if: github.ref_type == 'tag' && github.event_name == 'push'
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          case "$GITHUB_REF_NAME" in
+            "v$version") grep -Fq "PLAK_VERSION=$version " README.md || { echo 'README installer pin must match the release'; exit 1; } ;;
+            "v$version-rc."?*) ;;
+            *) echo "Expected v$version or v$version-rc.*"; exit 1 ;;
+          esac
       - name: Verify recorded upstream currency
         if: github.ref_type == 'tag' && github.event_name == 'push'
         run: python3 tools/dev/upstream_currency.py verify --tag-at "$(git log -1 --format=%cI)"
@@ -58,11 +67,8 @@ jobs:
           python3 tools/gate/check_public_compile.py --fetch
       - name: Static checks, policy, deny and clippy
         run: |
-          cargo fmt --all --check
-          ruff check tools tests/tooling
-          python3 tools/gate/check_workspace.py
+          tools/gate/dev-check.sh --steps static
           tools/gate/dev-tools.sh deny
-          cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
       - name: Crates.io packaging and public compile contracts
         run: tools/gate/dev-check.sh --steps contracts
       - name: Parallel offline tests
