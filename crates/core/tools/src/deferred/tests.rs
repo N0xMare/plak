@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used, clippy::unwrap_used, reason = "unit tests")]
+#![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -224,6 +224,24 @@ fn exposure_defaults_to_deferred_and_reads_both_spellings() {
             .collect::<Vec<_>>(),
         ["sessions", "mcp:linear"]
     );
+}
+
+#[test]
+fn full_mcp_listing_coexists_with_deferred_packs() {
+    let runs = Arc::default();
+    let mut entries = tools(&runs);
+    entries.extend((0..512).map(|index| {
+        tool(
+            "mcp:full",
+            &format!("lookup_{index}"),
+            "Lookup.",
+            ToolEffect::ReadOnly,
+            &runs,
+        )
+    }));
+    let catalog = DeferredCatalog::new(entries, Arc::new(AlwaysAllowPolicy)).unwrap();
+    assert_eq!(names(&catalog.search("lookup_511")), ["lookup_511"]);
+    catalog.identity_digest().unwrap();
 }
 
 #[test]

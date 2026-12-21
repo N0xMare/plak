@@ -32,7 +32,7 @@ use crate::{
     RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
     ToolFuture, ToolInvocation, ToolInvocationRequest, ToolOutcome, ToolOwnerClass, ToolPack,
     ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolRegistration, ToolRegistryBuilder,
-    ToolRuntimeError, ToolRuntimeErrorKind, object_schema,
+    ToolRegistryLimits, ToolRuntimeError, ToolRuntimeErrorKind, object_schema,
 };
 
 /// The Direct name of [`DeferredCatalog::search`].
@@ -186,7 +186,11 @@ impl DeferredCatalog {
         tools: Vec<DeferredTool>,
         policy: Arc<dyn ToolPolicy>,
     ) -> Result<Self, ToolRuntimeError> {
-        let mut builder = ToolRegistryBuilder::default();
+        // A full 512-tool MCP listing can coexist with deferred packs.
+        let mut builder = ToolRegistryBuilder::new(ToolRegistryLimits {
+            max_tools: 1024,
+            ..ToolRegistryLimits::default()
+        });
         for tool in &tools {
             if tool.namespace.is_empty()
                 || tool
