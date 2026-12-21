@@ -342,8 +342,7 @@ fn commit_content(object: &[u8]) -> Result<String, VcsError> {
     match field(b"jj:trees")? {
         Some(trees) => {
             let labels = field(b"jj:conflict-labels")?
-                .map(|labels| labels.split('\n').collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_default(|labels| labels.split('\n').collect::<Vec<_>>());
             Ok(tree_content(&trees.split(' ').collect::<Vec<_>>(), &labels))
         }
         None => Ok(tree_content(&[field(b"tree")?.ok_or_else(invalid)?], &[])),

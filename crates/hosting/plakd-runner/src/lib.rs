@@ -11,12 +11,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(
     test,
-    allow(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::unwrap_in_result,
-        reason = "unit tests"
-    )
+    allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")
 )]
 
 mod catalog;

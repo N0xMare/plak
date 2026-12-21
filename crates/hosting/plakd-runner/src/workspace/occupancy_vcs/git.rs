@@ -1399,8 +1399,7 @@ pub(super) fn git_worktree_dirty(path: &Path) -> bool {
             "--ignore-submodules=dirty",
         ],
     )
-    .map(|output| output.status.success() && !output.stdout.is_empty())
-    .unwrap_or(false)
+    .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
 }
 
 /// `(ahead, behind)` of `child` against `parent` since `base`.

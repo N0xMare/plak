@@ -12,20 +12,5 @@
 //! no tree, and knows nothing about topology beyond the copy shape it is asked
 //! for.
 
-#![allow(
-    clippy::missing_panics_doc,
-    clippy::map_unwrap_or,
-    reason = "the set this crate actually trips"
-)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::unwrap_in_result,
-        reason = "unit tests"
-    )
-)]
-
 pub mod git_redirect_fence;
 pub mod occupancy_vcs;

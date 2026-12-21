@@ -466,10 +466,6 @@ impl std::fmt::Debug for TerminalJob {
 /// Frames the host sends.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "frames are encoded at once, never stored"
-)]
 pub enum HostFrame {
     /// The answer to [`Hello`].
     Bind(Bind),
@@ -535,10 +531,6 @@ pub enum HostFrame {
 /// Frames the runner sends.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "frames are encoded at once, never stored"
-)]
 pub enum RunnerFrame {
     /// The runner's first frame.
     Hello(Hello),
