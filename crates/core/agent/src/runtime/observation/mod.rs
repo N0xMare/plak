@@ -42,7 +42,7 @@ pub(super) fn compaction_session_event_outcome(
         Ok(AgentCompactSessionOutcome::Failed { .. }) => CompactionEventOutcome::Failed,
         Ok(AgentCompactSessionOutcome::NoEligibleRange) => CompactionEventOutcome::NoEligibleRange,
         Ok(AgentCompactSessionOutcome::NotNeeded) => CompactionEventOutcome::NotNeeded,
-        Ok(AgentCompactSessionOutcome::Unavailable) | Err(_) => CompactionEventOutcome::Unavailable,
+        Err(_) => CompactionEventOutcome::Unavailable,
     }
 }
 

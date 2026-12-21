@@ -678,8 +678,6 @@ pub enum AgentCompactSessionOutcome {
         /// Redacted operator diagnostic when the live failure is still in hand.
         diagnostic: Option<String>,
     },
-    /// Exact preparation/admission was unavailable before dispatch.
-    Unavailable,
 }
 
 /// Which rung of the compaction ladder committed.

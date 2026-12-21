@@ -305,8 +305,7 @@ impl AgentSessions {
                     .await?,
                 diagnostic,
             },
-            Ok(AgentCompactSessionOutcome::Unavailable)
-            | Err(
+            Err(
                 AgentSessionEndpointError::Backpressure | AgentSessionEndpointError::Unavailable,
             ) => CompactSessionOutcome::Unavailable {
                 operation_id,

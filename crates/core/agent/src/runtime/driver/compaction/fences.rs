@@ -616,16 +616,6 @@ impl Driver {
                 );
                 Ok(TurnCompactionOutcome::Deferred)
             }
-            Ok(AgentCompactSessionOutcome::Unavailable) => {
-                publish_finished(
-                    workflow_id,
-                    CompactionEventOutcome::Unavailable,
-                    None,
-                    Some("compaction preparation or admission was unavailable".to_owned()),
-                    None,
-                );
-                Ok(TurnCompactionOutcome::Deferred)
-            }
             Err(error) => {
                 publish_finished(
                     workflow_id,
