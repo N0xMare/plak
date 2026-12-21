@@ -174,6 +174,16 @@ pub(super) fn placeholder_fixture_with_descriptor(
         )
         .with_byte_derived_context_tokens(),
     );
+    placeholder_builder(workspace, descriptor, bodies, durability, model)
+}
+
+pub(super) fn placeholder_builder(
+    workspace: Arc<WorkspacePolicy>,
+    descriptor: ResolvedModelDescriptor,
+    bodies: &[usize],
+    durability: LocalDurabilityDisposition,
+    model: Arc<ArtifactModel>,
+) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
     let authority = model.authority.clone();
     let runtime_model: Arc<dyn LanguageModel> = model.clone();
     let registry = oversized_tool_registry(bodies)?;

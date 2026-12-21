@@ -264,14 +264,24 @@ pub(in crate::runtime) fn execution_value_fixture(
 pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<LedgerOperation>> {
     // The decision pauses before the tool runs, so it needs no workspace.
     let workspace = Arc::new(WorkspacePolicy::without_workspace());
-    let (builder, _model) = placeholder_fixture(
-        workspace,
+    // The frozen row includes provider usage. Script that observation rather
+    // than deriving it from the host's in-memory history layout.
+    let descriptor = placeholder_test_descriptor(1_000_000, false)?;
+    let model = ArtifactModel::new(
+        descriptor.clone(),
+        artifact_authority(&descriptor, 1)?,
+        0,
         9_960,
-        1_000_000,
-        &[100],
-        &[0],
         false,
+    )
+    .with_scripted_tool_calls([(0, "probe", "{}".to_owned())])
+    .with_context_tokens_from_prepare(0, 179);
+    let (builder, _) = placeholder_builder(
+        workspace,
+        descriptor,
+        &[100],
         LocalDurabilityDisposition::DurableRequired,
+        Arc::new(model),
     )?;
     let mut descriptor =
         serde_json::to_value(plakous_tools::ExecutionBackendDescriptor::local_runner())?;
