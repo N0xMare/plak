@@ -22,7 +22,6 @@ impl FixtureCarrier {
     /// The runner end pinned to the host's printed public key.
     #[wasm_bindgen(constructor)]
     pub fn new(key: &str, host_key: &str, relay: &str) -> Result<Self, JsError> {
-        crate::install_panic_hook();
         let carrier = Carrier::runner(
             private_key(key).map_err(js_error)?,
             public_key(host_key).map_err(js_error)?,

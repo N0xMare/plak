@@ -49,7 +49,7 @@ extern "C" {
 
 /// Reports a panic before the isolate aborts.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn install_panic_hook() {
+fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| report_panic(&info.to_string())));
 }
 
@@ -58,6 +58,7 @@ pub(crate) fn install_panic_hook() {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 fn name_client_identity() {
+    install_panic_hook();
     // The module starts once per isolate, before any other identity can be
     // in effect, so the install cannot be refused.
     if let Ok(identity) = plakous::identity::ClientIdentity::at_library_version("plak") {

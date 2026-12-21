@@ -30,7 +30,6 @@ pub async fn read_session_workspace(
     placement: String,
     request: String,
 ) -> String {
-    crate::install_panic_hook();
     let refusal = |error: WorkspaceReadError| {
         json!({ "status": error.status(), "body": WorkspaceRefusal { error } }).to_string()
     };

@@ -27,7 +27,6 @@ pub async fn list_runner_directories(
     instance: String,
     request: String,
 ) -> String {
-    crate::install_panic_hook();
     let kind = |kind: &str| json!({ "kind": kind }).to_string();
     let Some(query) = DirectoryQuery::parse(&request) else {
         return kind("invalid");

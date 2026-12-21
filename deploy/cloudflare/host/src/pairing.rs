@@ -25,7 +25,6 @@ pub async fn prove_runner_pairing(
     relay: String,
     runner_key: String,
 ) -> Result<String, JsError> {
-    crate::install_panic_hook();
     let (host, machine) =
         RelayHost::candidate(&opener, &home, &relay, &key, &runner_key).map_err(js_error)?;
     let expected = Expected {

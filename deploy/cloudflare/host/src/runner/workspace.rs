@@ -25,7 +25,6 @@ pub async fn validate_runner_workspace(
     instance: String,
     path: String,
 ) -> String {
-    crate::install_panic_hook();
     let verdict = match RunnerConfig::parse(&home, &key, &runners).route(&opener, &name) {
         Some(route) => validate(route.host.as_ref(), route.expected(instance), &path)
             .await

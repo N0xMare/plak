@@ -689,7 +689,6 @@ impl LineObject {
         runners: RunnerOptions,
         tools: LineTools,
     ) -> Result<LineAdmission, JsError> {
-        crate::install_panic_hook();
         // Fail closed: a line without its gateway caller key cannot run.
         if gateway_key.is_empty() {
             return Err(JsError::new("GATEWAY_KEY is not configured"));
