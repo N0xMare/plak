@@ -62,11 +62,7 @@ impl LoopbackCallbackPage<'_> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
+#[allow(clippy::unwrap_used, reason = "unit test assertions")]
 mod tests {
     use super::{LoopbackCallbackOutcome, LoopbackCallbackPage, format_http11_text_response};
 

@@ -633,10 +633,6 @@ fn attach_route_context(
 /// Recovers one relayed ordinary round from the gateway's v3 journal without
 /// reserving or sending another upstream request.
 #[cfg(feature = "gateway-client")]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "recovery rebinds the route's immutable metadata without cloning Dispatch"
-)]
 pub(crate) async fn recover(
     spec: &'static RouteSpec,
     limits: DispatchLimits,

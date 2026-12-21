@@ -30,9 +30,6 @@ pub const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum StandardOpenAiHttpBuildError {
-    /// The selected target is not an admitted Codex subscription target.
-    #[error("OpenAI shared-host execution requires an admitted Codex target")]
-    UnsupportedRoute,
     /// A shared Responses construction fact was invalid.
     #[error("OpenAI shared Responses construction failed")]
     SharedBinding,

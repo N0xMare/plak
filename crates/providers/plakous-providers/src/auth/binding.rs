@@ -227,11 +227,7 @@ fn valid_token(value: &str, minimum: usize, maximum: usize) -> bool {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
+#[allow(clippy::unwrap_used, reason = "unit test assertions")]
 mod tests {
     #[test]
     fn login_selection_epoch_has_one_encoding() {

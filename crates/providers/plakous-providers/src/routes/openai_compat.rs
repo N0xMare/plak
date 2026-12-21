@@ -267,7 +267,7 @@ impl ChatClient {
         custody_binding: String,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
-        if transport.is_direct() || generation == 0 {
+        if transport.is_direct() {
             return Err(BuildError::Credential);
         }
         let authorization = Some(Zeroizing::new(field.into_header_bytes()));
@@ -290,6 +290,9 @@ impl ChatClient {
         credential_binding: Option<(&'static str, String)>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
+        if generation == 0 {
+            return Err(BuildError::Credential);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let transport = RouteTransport::with_client(
             transport.client(

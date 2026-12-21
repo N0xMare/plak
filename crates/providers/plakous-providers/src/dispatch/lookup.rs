@@ -140,9 +140,11 @@ impl LookupBudget {
     /// Uses the caller's absolute deadline for the entire operation, across retries and pages.
     #[must_use]
     pub fn from_deadline(deadline: Instant) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = ClockInstant::from_std(deadline);
         Self {
             attempt_timeout: ATTEMPT_CAP,
-            deadline: deadline.into(),
+            deadline,
             maximum_attempts: 3,
         }
     }
@@ -271,14 +273,19 @@ where
     Fut: Future<Output = Result<LookupReply, LookupError>>,
 {
     let cap = ClockInstant::now() + overall_cap;
+    let deadline = |now: ClockInstant| {
+        let at = (now + timeout).min(cap);
+        #[cfg(not(target_arch = "wasm32"))]
+        let at = at.into_std();
+        at
+    };
     if timeout.is_zero() || overall_cap.is_zero() {
-        let deadline = (ClockInstant::now() + timeout).min(cap);
-        return exchange(deadline.into()).await;
+        return exchange(deadline(ClockInstant::now())).await;
     }
     for attempt in 1..=maximum_attempts {
         let now = ClockInstant::now();
         dispatch(None)?;
-        let result = exchange((now + timeout).min(cap).into()).await;
+        let result = exchange(deadline(now)).await;
         if let Err(LookupError::Transport(failure)) = &result {
             dispatch(Some(*failure))?;
         }

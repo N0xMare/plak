@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, reason = "offline subscription store fixture")]
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

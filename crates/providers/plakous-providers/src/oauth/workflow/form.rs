@@ -101,9 +101,5 @@ pub fn unsigned_access_token_exp(token: &str, max_bytes: usize) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
+#[allow(clippy::expect_used, reason = "unit test assertions")]
 mod tests;

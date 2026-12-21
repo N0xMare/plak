@@ -13,9 +13,6 @@ pub enum ConfigError {
     /// The first-party Platform route was assigned a non-OpenAI origin.
     #[error("first-party OpenAI Platform route requires the official API origin")]
     NonOfficialPlatformOrigin,
-    /// The direct subscription route was assigned a non-ChatGPT origin.
-    #[error("direct Codex subscription route requires the official ChatGPT origin")]
-    NonOfficialCodexSubscriptionOrigin,
     /// A credential reference used an unsupported or unsafe shape.
     #[error("credential reference must be a bounded application identifier")]
     InvalidCredentialReference,
@@ -43,26 +40,12 @@ pub enum AuthError {
     /// The credential is not authorized for the route origin or audience.
     #[error("credential is not authorized for the configured route binding")]
     BindingMismatch,
-    /// This physical request already spent its single credential-resolution allowance.
-    #[error("subscription authorization was already resolved for this physical request")]
-    AuthorizationAlreadyResolved,
     /// Refresh or source access failed without exposing secret details.
     #[error("credential source failed")]
     SourceFailure,
     /// The credential's authority or custodian could not be reached.
     #[error("credential authority could not be reached")]
     Unreachable,
-    /// The turn-scoped inference input bound rejected this request body.
-    #[error("subscription inference input bound was exceeded")]
-    InferenceInputLimit,
-    /// Inference class, thread scope, or classified allowance was unavailable.
-    #[error("subscription inference reserved {reserved} of allowance {allowance}")]
-    InferenceClassLimit {
-        /// Reservations already charged, including abandoned permits.
-        reserved: u32,
-        /// Immutable inference-class allowance.
-        allowance: u32,
-    },
 }
 
 impl From<crate::auth::api_key::ApiKeyError> for AuthError {

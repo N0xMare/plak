@@ -875,7 +875,6 @@ impl<S: GatewayService> ServerInner<S> {
 
     /// Makes the upstream exchange and streams it as frames until it ends or
     /// the caller leaves, which drops the upstream exchange.
-    #[allow(clippy::too_many_arguments, reason = "internal relay pump state")]
     async fn pump(
         &self,
         principal: S::Principal,

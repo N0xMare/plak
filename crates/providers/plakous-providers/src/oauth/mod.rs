@@ -1310,9 +1310,5 @@ mod native {
 }
 
 #[cfg(all(test, feature = "auth-jwt", not(target_arch = "wasm32")))]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "offline OAuth fixture assertions"
-)]
+#[allow(clippy::unwrap_used, reason = "offline OAuth fixture assertions")]
 mod tests;

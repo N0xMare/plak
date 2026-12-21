@@ -65,10 +65,6 @@ impl RouteModel {
     /// override, gateway routing, wire identity, limits override, compaction
     /// trigger or bound configuration; `None` when this build carries no
     /// codec for that grammar.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "every member a route must supply; the rest default"
-    )]
     pub(crate) fn new(
         spec: &'static RouteSpec,
         guard: DispatchGuard,

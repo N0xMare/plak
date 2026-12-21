@@ -225,9 +225,5 @@ impl Responses {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests assert fixture values"
-)]
+#[allow(clippy::unwrap_used, reason = "unit tests assert fixture values")]
 mod tests;

@@ -360,7 +360,7 @@ fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<String> {
         return None;
     }
     #[cfg(target_arch = "wasm32")]
-    let now = plakous_model::local_runtime::wall_now().map(|now| now.seconds());
+    let now = plakous_model::local_runtime::wall_now().map(Timestamp::seconds);
     #[cfg(not(target_arch = "wasm32"))]
     let now = Some(plakous_model::SystemClock.now().seconds());
     let resets_at = single(headers, "anthropic-ratelimit-unified-reset")

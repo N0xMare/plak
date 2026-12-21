@@ -4,11 +4,9 @@
     not(target_arch = "wasm32"),
     doc = "Each [`Client::execute`] call submits exactly one HTTP request to an HTTPS
 origin or a plain-HTTP loopback origin ([`Origin::loopback_http`]), on a fresh
-DNS/TCP/TLS connection or, for a [`Client::pooled`] client, on an idle one
-a clean earlier exchange left. The crate deliberately has no redirect,
-proxy, decompression, retry, authentication, provider, model, or JSON
-semantics; the one exception is that a reused connection that fails before
-accepting any request byte is replaced once by a fresh one. An optional
+DNS/TCP/TLS connection. [`Client::pooled`] shares TLS configuration, not
+connections. The crate deliberately has no redirect, proxy, decompression,
+retry, authentication, provider, model, or JSON semantics. An optional
 [`AddressPolicy`] limits which resolved addresses a client connects to."
 )]
 //!

@@ -307,9 +307,5 @@ fn valid_callback_value(value: &str, maximum: usize) -> bool {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
+#[allow(clippy::expect_used, reason = "unit test assertions")]
 mod tests;

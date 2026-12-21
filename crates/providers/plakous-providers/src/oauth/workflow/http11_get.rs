@@ -100,11 +100,6 @@ pub const fn is_http_token_byte(byte: u8) -> bool {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
 mod tests {
     use super::{Http11GetRequest, parse_http11_get_request};
     use crate::oauth::workflow::OAuthWorkflowError;

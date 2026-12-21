@@ -941,7 +941,8 @@ impl SideRoute {
             }
         };
         let http = HttpCancellationToken::new();
-        let deadline = deadline.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = deadline.into_std();
         let control =
             ExchangeControl::streaming(deadline, http.clone()).with_body_deadline(Some(deadline));
         sends.total += 1;
@@ -1979,10 +1980,9 @@ fn decode_image(body: &[u8]) -> Result<Vec<u8>, SideError> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[allow(
-    clippy::expect_used,
     clippy::needless_pass_by_value,
     clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
+    reason = "unit test fixtures and assertions"
 )]
 mod tests {
     use super::*;
