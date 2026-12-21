@@ -102,7 +102,7 @@ fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
         &[Text(tree_key), super::super::sql::Bind::U64(u64::MAX)],
     )?;
     tx.run(
-        "DELETE FROM home_session_override WHERE tree=?1",
+        "UPDATE home_session_override SET deleted=2,title=NULL,title_set=0,archived=0 WHERE tree=?1",
         &[Text(tree_key)],
     )?;
     tx.run(
@@ -128,7 +128,8 @@ pub(super) fn prune_settings(tx: &impl Sql) -> Result<()> {
 /// requests keep their rows until their receipt arrives.
 pub(super) fn prune_controls(tx: &impl Sql, now: i64) -> Result<()> {
     tx.run(
-        "DELETE FROM home_stop_session WHERE settled_at IS NOT NULL AND settled_at<?1",
+        "DELETE FROM home_stop_session WHERE settled_at IS NOT NULL AND settled_at<?1
+         AND NOT EXISTS (SELECT 1 FROM home_blob WHERE command_id=request_id)",
         &[I64(now.saturating_sub(CONTROL_REPLAY_MS))],
     )?;
     Ok(())
@@ -506,13 +507,73 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(pending.is_some())
     }
 
+    // Revision 5 already reserves `deleted` on overrides. 1 fences admission
+    // through ambiguous close replies; 2 survives the tombstone until both
+    // remote cleanup operations acknowledge. Negative timestamps mark an
+    // unpublished directory change independently of deletion.
+    pub(super) fn reserve_delete(&self, tree: &str, now: i64) -> Result<bool> {
+        if !self.owns_tree(tree)? || self.has_pending_tree_outbox(tree)? {
+            return Ok(false);
+        }
+        self.object.sql().run(
+            "INSERT INTO home_session_override VALUES(?1,NULL,0,0,1,?2)
+             ON CONFLICT(tree) DO UPDATE SET deleted=1",
+            &[Text(&format!("tree:{tree}")), I64(now)],
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn cancel_delete(&self, tree: &str) -> Result<()> {
+        self.object.sql().run(
+            "UPDATE home_session_override SET deleted=0 WHERE tree=?1 AND deleted=1",
+            &[Text(&format!("tree:{tree}"))],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn finish_cleanup(&self, tree: &str) -> Result<()> {
+        self.object.sql().run(
+            "DELETE FROM home_session_override WHERE tree=?1 AND deleted=2",
+            &[Text(&format!("tree:{tree}"))],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn publication(&self, tree: &str, failed: bool) -> Result<()> {
+        self.object.sql().run("UPDATE home_session_override SET updated_at=-1-updated_at WHERE tree=?1 AND (updated_at>=0)=?2", &[Text(&format!("tree:{tree}")), I64(i64::from(failed))])?;
+        Ok(())
+    }
+
+    pub(super) fn lifecycle_work(&self) -> Result<Vec<(String, Option<String>, bool)>> {
+        let mut work = Vec::new();
+        self.object.sql().visit(
+            "SELECT substr(o.tree,6),json_extract(d.row,'$.session'),CAST(o.deleted AS TEXT)
+             FROM home_session_override o JOIN home_directory d ON d.tree=o.tree
+             WHERE o.deleted<>0 OR o.updated_at<0 LIMIT 32",
+            &[],
+            |row| {
+                work.push((
+                    row.text(0)?.to_owned(),
+                    if row.is_null(1)? {
+                        None
+                    } else {
+                        Some(row.text(1)?.to_owned())
+                    },
+                    row.text(2)? != "0",
+                ));
+                Ok(())
+            },
+        )?;
+        Ok(work)
+    }
+
     /// Tombstone a session in Home so it disappears from the directory and
     /// refuses future access, and forget the rows only a live session needs.
     pub fn delete_session(&self, session: &str, now: i64) -> Result<LifecycleResult> {
         let Some((tree_key, tree_id, _)) = self.find_session(session)? else {
             return Ok(LifecycleResult::UnknownSession);
         };
-        if self.has_pending_tree_outbox(&tree_id)? {
+        if self.owns_tree(&tree_id)? && !self.reserve_delete(&tree_id, now)? {
             return Ok(LifecycleResult::Busy);
         }
         purge_tree(self.object.sql(), &tree_key)?;
@@ -531,7 +592,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .object
             .sql()
             .optional(
-                "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NULL",
+                "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NULL
+                 UNION ALL SELECT tree FROM home_session_override WHERE tree=?1 AND deleted<>0 LIMIT 1",
                 &[Text(&format!("tree:{tree_id}"))],
                 |_| Ok(()),
             )?
@@ -545,7 +607,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let tx = self.object.sql();
         prune_controls(tx, now)?;
         tx.run(
-            "DELETE FROM home_blob WHERE created_at < ?1",
+            "DELETE FROM home_blob WHERE created_at < ?1 AND NOT EXISTS
+             (SELECT 1 FROM home_stop_session WHERE request_id=command_id)",
             &[I64(now.saturating_sub(BLOB_RETENTION_MS))],
         )?;
         Ok(())
@@ -690,7 +753,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let tx = self.object.sql();
         let cutoff = now.saturating_sub(BLOB_RETENTION_MS);
         tx.run(
-            "DELETE FROM home_blob WHERE created_at < ?1",
+            "DELETE FROM home_blob WHERE created_at < ?1 AND NOT EXISTS
+             (SELECT 1 FROM home_stop_session WHERE request_id=command_id)",
             &[I64(cutoff)],
         )?;
         if tx

@@ -61,8 +61,6 @@ struct Host {
     /// The root turn each read answers, the last one repeating;
     /// [`UNREADABLE`] fails the read.
     root_turns: RefCell<Vec<Option<String>>>,
-    /// Whether closing a tree for its delete leaves a delivery to it.
-    outbox_on_close: Cell<bool>,
     /// Whether a queue edit applies, or none when the line refuses it.
     edit_applies: Cell<Option<bool>>,
     edits: RefCell<Vec<(String, QueueEdit)>>,
@@ -293,16 +291,6 @@ impl HomeHost for Host {
 
     fn close_for_delete<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<bool>> {
         Box::pin(async move {
-            if self.outbox_on_close.get() {
-                self.database.transaction(|tx| {
-                    tx.run(
-                        "INSERT INTO object_protocol_outbox VALUES(?1,1,'m','{}')",
-                        &[crate::hosted::cloud::sql::Bind::Text(&format!(
-                            "tree:{tree}"
-                        ))],
-                    )
-                })?;
-            }
             Ok(self
                 .object_read("close_for_delete", json!([tree]))?
                 .as_deref()
@@ -526,7 +514,6 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         }))
         .unwrap(),
         root_turns: RefCell::new(vec![None]),
-        outbox_on_close: Cell::new(false),
         edit_applies: Cell::new(Some(true)),
         edits: RefCell::new(Vec::new()),
         tree_requests: RefCell::new(Vec::new()),
@@ -1469,6 +1456,7 @@ async fn a_session_stop_answers_stopped_once_its_turn_has_ended() {
 async fn an_idle_session_stops_its_processes_and_an_unlisted_one_is_unknown() {
     let sockets = attached(None);
     project_listed(&sockets);
+    sockets.host().stop_reply.replace("unknown".into());
     sockets
         .route(
             &0,
@@ -1478,7 +1466,7 @@ async fn an_idle_session_stops_its_processes_and_an_unlisted_one_is_unknown() {
         )
         .await
         .unwrap();
-    assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "stopped");
+    assert_eq!(reply(&sockets)["outcome"]["ok"]["runner_pending"], true);
     assert!(sockets.host().tree_requests.borrow().is_empty());
     assert_eq!(sockets.host().process_stops.take().len(), 1);
 
@@ -3519,24 +3507,27 @@ async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
     assert_eq!(reply(&waiting)["outcome"], delete_busy());
     assert_eq!(waiting.host().reads(), Vec::<String>::new());
 
-    // One that arrives while the tree closes leaves the session listed and
-    // the tree unforgotten.
+    // A reset after reservation must keep admission fenced until recovery.
     let racing = attached(None);
     project_listed(&racing);
-    racing.host().outbox_on_close.set(true);
-    racing.host().answer("close_for_delete", Some(json!(true)));
     racing
-        .route(&0, &delete_request(2), false, false)
-        .await
+        .run(|home| {
+            assert!(home.reserve_delete(TREE, NOW)?);
+            assert!(!home.owns_tree(TREE)?);
+            Ok(())
+        })
         .unwrap();
-    assert_eq!(reply(&racing)["outcome"], delete_busy());
-    assert_eq!(racing.host().reads(), ["close_for_delete"]);
-    assert_eq!(saved(&racing)["node"]["attachment"], 2);
+    racing.host().answer("close_for_delete", Some(json!(true)));
+    racing.retry().await.unwrap();
+    assert_eq!(
+        racing.host().reads(),
+        ["close_for_delete", "forget", "release_import"]
+    );
     assert!(
         racing
             .run(|home| home.find_session("s1"))
             .unwrap()
-            .is_some()
+            .is_none()
     );
 }
 
@@ -3822,10 +3813,11 @@ async fn a_failing_platform_call_fails_the_request_after_any_answer() {
         .route(&0, &request(3, &op), false, false)
         .await
         .unwrap();
-    assert_eq!(
-        reply(&rename)["outcome"]["refused"]["detail"],
-        "hosted session operation refused"
-    );
+    assert_eq!(reply(&rename)["outcome"]["ok"]["answer"], "renamed");
+    assert_eq!(rename.run(|home| home.lifecycle_work()).unwrap().len(), 1);
+    rename.host().fails.borrow_mut().clear();
+    rename.retry().await.unwrap();
+    assert!(rename.run(|home| home.lifecycle_work()).unwrap().is_empty());
 
     // A bye whose close fails fails the message.
     let bye = sockets(json!({"generation": "1"}));

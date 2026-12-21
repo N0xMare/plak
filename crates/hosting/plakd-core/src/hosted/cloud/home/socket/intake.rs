@@ -231,12 +231,54 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         self.notice(tree, Change::Committed)
     }
 
+    pub(super) async fn publish_lifecycle(&self, tree: &str) -> Result<()> {
+        if self.tree_changed(tree).is_err() {
+            self.run(|home| home.publication(tree, true))?;
+            self.host.arm(self.host.now_ms() + 1000).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn cleanup(&self, tree: &str, released: bool) -> Result<()> {
+        let forgotten = self.host.forget(tree).await.is_ok();
+        let dropped = self.host.release_import(tree).await.is_ok();
+        if self.tree_changed(tree).is_ok() && released && forgotten && dropped {
+            self.run(|home| home.finish_cleanup(tree))?;
+        }
+        Ok(())
+    }
+
     /// Answers the sockets whose `retry` is due.
     ///
     /// # Errors
     /// Fails when the sockets cannot be listed.
     pub async fn retry(&self) -> Result<()> {
         let now = self.host.now_ms();
+        for (tree, session, deleting) in self.run(|home| home.lifecycle_work())? {
+            if !deleting {
+                if self.tree_changed(&tree).is_ok() {
+                    self.run(|home| home.publication(&tree, false))?;
+                }
+                continue;
+            }
+            if self.closing.borrow().contains(&tree) {
+                continue;
+            }
+            if let Some(session) = session {
+                match self.host.close_for_delete(&tree).await {
+                    Ok(true) => {
+                        self.run(|home| home.delete_session(&session, now))?;
+                    }
+                    Ok(false) => {
+                        self.run(|home| home.cancel_delete(&tree))?;
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            self.cleanup(&tree, self.release_peers("", &tree).is_ok())
+                .await?;
+        }
         let mut due = Vec::new();
         for socket in self.host.sockets()? {
             let Some(connection) = self
@@ -296,7 +338,8 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Fails when the sockets cannot be listed or the expiry scheduled.
     pub fn alarm(&self) -> Result<Option<i64>> {
         let mut expiry: Option<i64> = None;
-        let mut deadline: Option<i64> = None;
+        let mut deadline = (!self.run(|home| home.lifecycle_work())?.is_empty())
+            .then(|| self.host.now_ms() + 1000);
         for socket in self.host.sockets()? {
             let Some(connection) = self.open_connection(&socket) else {
                 continue;

@@ -429,6 +429,7 @@ pub struct HomeSockets<H> {
     this: Weak<Self>,
     /// Identities the current settings admit, by principal and expiry.
     admitted: RefCell<HashSet<(String, i64)>>,
+    closing: RefCell<HashSet<String>>,
     /// What Lines last sent about their live text, waits and queues.
     live: RefCell<refresh::Live>,
     /// Each connection's pending messages and changes, by connection id,
@@ -445,6 +446,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             binary,
             this: this.clone(),
             admitted: RefCell::new(HashSet::new()),
+            closing: RefCell::new(HashSet::new()),
             live: RefCell::new(refresh::Live::default()),
             work: RefCell::new(HashMap::new()),
         })
@@ -899,8 +901,8 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         title,
                     } => {
-                        self.sockets.tree_changed(&tree_id)?;
                         self.ok(wire::Answer::Renamed { session, title })?;
+                        self.sockets.publish_lifecycle(&tree_id).await?;
                     }
                     LifecycleResult::UnknownSession => {
                         self.refuse(RequestRefusal::UnknownSession)?;
@@ -925,8 +927,8 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         archived,
                     } => {
-                        self.sockets.tree_changed(&tree_id)?;
                         self.ok(wire::Answer::ArchiveUpdated { session, archived })?;
+                        self.sockets.publish_lifecycle(&tree_id).await?;
                     }
                     _ => {
                         self.refuse(RequestRefusal::UnknownSession)?;
@@ -1129,10 +1131,20 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             self.refuse(RequestRefusal::UnknownSession)?;
             return Ok(());
         };
-        if sockets.run(|home| home.has_pending_tree_outbox(&tree))? {
+        host.arm(host.now_ms() + DELETE_WAIT_MS).await?;
+        if !sockets.run(|home| home.reserve_delete(&tree, host.now_ms()))? {
             self.refuse(busy(session))?;
             return Ok(());
         }
+        sockets.closing.borrow_mut().insert(tree.clone());
+        let result = self.close_reserved(session, tree.clone()).await;
+        sockets.closing.borrow_mut().remove(&tree);
+        result
+    }
+
+    async fn close_reserved(&mut self, session: String, tree: String) -> Result<()> {
+        let sockets = self.sockets;
+        let host = &sockets.host;
         let mut closed = host.close_for_delete(&tree).await?;
         if !closed && let Some(line) = host.root_line(&tree).await? {
             // A line that cannot answer leaves the session busy. Follow-ups
@@ -1157,6 +1169,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             }
         }
         if !closed {
+            sockets.run(|home| home.cancel_delete(&tree))?;
             self.refuse(busy(session))?;
             return Ok(());
         }
@@ -1165,11 +1178,9 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             LifecycleResult::Deleted { tree_id, session } => {
                 // Only a committed deletion erases the Tree and its Lines;
                 // the session stays deleted if either fails.
-                let _ = host.forget(&tree_id).await;
-                let _ = host.release_import(&tree_id).await;
-                self.release(&tree)?;
-                self.sockets.tree_changed(&tree_id)?;
+                let released = self.release(&tree).is_ok();
                 self.ok(wire::Answer::Deleted { session })?;
+                sockets.cleanup(&tree_id, released).await?;
             }
             LifecycleResult::Busy => {
                 self.refuse(busy(session))?;
@@ -1259,10 +1270,8 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         } else if let Some(turn) = turn {
             self.stop(&tree, turn, true).await?;
         } else {
-            self.stop_every_process(&tree).await;
-            self.ok(wire::Answer::Stopped {
-                runner_pending: false,
-            })?;
+            let runner_pending = self.stop_every_process(&tree).await;
+            self.ok(wire::Answer::Stopped { runner_pending })?;
         }
         Ok(())
     }
@@ -1355,9 +1364,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         };
         let identity = self.identity();
         let result = self.sockets.host.stop_session(&identity, &request).await?;
-        if stop {
-            self.stop_every_process(tree).await;
-        }
+        let runner_pending = stop && self.stop_every_process(tree).await;
         let accepted = result
             == SessionStop::Settled {
                 outcome: ControlReply::Accepted,
@@ -1373,9 +1380,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         loop {
             match self.sockets.host.root_turn(tree).await {
                 Ok(current) if current.as_deref() != Some(&request.turn) => {
-                    self.ok(wire::Answer::Stopped {
-                        runner_pending: false,
-                    })?;
+                    self.ok(wire::Answer::Stopped { runner_pending })?;
                     return Ok(());
                 }
                 Ok(_) => {}
@@ -1393,7 +1398,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     /// A session stop also stops every process of the session, its
     /// subagents' too, running turn or not; an interrupt leaves them. A
     /// session placed on no runner has none, and its lines refuse.
-    async fn stop_every_process(&self, tree: &str) {
+    async fn stop_every_process(&self, tree: &str) -> bool {
         let stop = ProcessStop {
             tree_id: tree.to_owned(),
             agent: None,
@@ -1401,11 +1406,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             interrupt: false,
         };
         // The turn's stop stands; a process left running stays listed.
-        let _ = self
+        !matches!(self
             .sockets
             .host
             .stop_processes(&self.identity(), &stop)
-            .await;
+            .await, Ok(kind) if kind == "accepted")
     }
 
     async fn node_request(

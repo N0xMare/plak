@@ -888,6 +888,12 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
         // StoredImage serializes bytes as compact base64, not a JSON integer array.
         let encoded = serde_json::to_string(&read).unwrap();
         assert!(encoded.len() < png.len() * 2);
+        tx.protocol().sql().run(
+            "INSERT INTO home_stop_session VALUES('cmd-img','draft','accepted',1)",
+            &[],
+        )?;
+        tx.sweep(now + 172_800_000)?;
+        assert_eq!(tx.read_command_images("cmd-img")?[0].bytes, png);
         // Re-staging under the same command_id is refused so chunks cannot mix.
         assert!(!tx.stage_command_images(
             "cmd-img",
@@ -896,7 +902,7 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
                 media_type: "image/png".into(),
                 bytes: png.clone(),
             }],
-            now,
+            now + 172_800_000,
         )?);
         // Deleting staged images reclaims storage cleanly.
         tx.delete_command_images("cmd-img")?;
@@ -1042,6 +1048,8 @@ fn deleting_a_session_drops_the_rows_only_it_needed() {
         assert!(tx.settings_at(1)?.is_none());
         assert!(tx.settings_at(2)?.is_some());
         assert!(tx.settings_at(3)?.is_some());
+        assert_eq!(tx.lifecycle_work()?, [(TREE.to_owned(), None, true)]);
+        tx.finish_cleanup(TREE)?;
         for (table, column) in [
             ("home_new_session", "tree_id"),
             ("home_session_override", "tree"),
