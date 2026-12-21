@@ -132,8 +132,12 @@ impl TreeBinding {
         Ok(self.current()?.root_line()?)
     }
 
-    pub fn close_for_delete(&self, now: i64) -> Result<bool, JsError> {
-        Ok(self.current()?.close_for_delete(now)?)
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported string arrays by value"
+    )]
+    pub fn close_for_delete(&self, now: i64, held: Vec<String>) -> Result<bool, JsError> {
+        Ok(self.current()?.close_for_delete(now, &held)?)
     }
 
     /// The line objects to erase after a delete, as JSON, or `null` while

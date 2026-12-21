@@ -1036,6 +1036,9 @@ fn control_line<S: Sql>(
             }
         }
         (LineControl::Close, Some(state)) => {
+            if state.phase == Phase::Open && state.paused {
+                edit_queue(protocol, &QueueEdit::DiscardHeld, now)?;
+            }
             // Nothing to release when no session was created.
             let next = match (state.phase, state.created) {
                 (Phase::Open, true) => Some(Phase::Closing),

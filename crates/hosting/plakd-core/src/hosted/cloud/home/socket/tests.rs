@@ -2187,8 +2187,8 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
     );
     project_listed(&sockets);
 
-    // A running turn its line cannot withdraw keeps the session busy.
-    host.edit_applies.set(None);
+    // A busy deletion leaves every queued follow-up intact.
+    host.edit_applies.set(Some(true));
     host.answer("close_for_delete", Some(json!(false)));
     host.answer("root_line", Some(json!("line:l1")));
     host.answer("deliver_now", Some(json!(false)));
@@ -2198,25 +2198,13 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
         host.reads(),
         ["close_for_delete", "root_line", "deliver_now"]
     );
-    let edits: Vec<_> = host
-        .edits
-        .take()
-        .into_iter()
-        .map(|(line, edit)| (line, serde_json::to_value(edit).unwrap()["op"].clone()))
-        .collect();
-    assert_eq!(
-        edits,
-        [
-            ("line:l1".to_owned(), json!("withdraw")),
-            ("line:l1".to_owned(), json!("discard_held"))
-        ]
-    );
+    assert!(host.edits.take().is_empty());
 
-    // A withdrawn prompt lets the line settle; the delete looks every
-    // 100 ms for five seconds, then gives up.
-    host.edit_applies.set(Some(true));
+    // An idle line can still have a busy tree. Poll for five seconds.
+    host.answer("deliver_now", Some(json!(true)));
     sockets.route(&0, &delete(3), false, false).await.unwrap();
     assert_eq!(reply(&sockets)["outcome"], busy);
+    assert!(host.edits.take().is_empty());
     let reads = host.reads();
     assert_eq!(
         reads

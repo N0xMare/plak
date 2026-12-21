@@ -708,7 +708,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
             "DELETE FROM home_new_session WHERE json_extract(result,'$.kind')='refused'
              AND json_extract(result,'$.settled_at')<?1",
             &[I64(now.saturating_sub(CONTROL_REPLAY_MS))],
-        )? > 0 {
+        )? > 0
+        {
             prune_settings(tx)?;
         }
         tx.run(

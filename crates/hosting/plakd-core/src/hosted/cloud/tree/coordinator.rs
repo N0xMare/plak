@@ -839,8 +839,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         })
     }
 
-    /// The root's line object, for a delete that first withdraws the
-    /// root's unstarted prompt.
+    /// The root's line object, for flushing facts before a delete.
     pub fn root_line(&self) -> Result<Option<String>> {
         self.store.inspect(|_, tree| {
             Ok(tree.and_then(|tree| {
@@ -853,13 +852,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Atomically checks that every node and root command is quiescent and, if so,
     /// enqueues `LineControl::Close` for every non-closed node line so Home can delete
     /// the session without leaving active turns or runner leases behind.
-    pub fn close_for_delete(&self, now: i64) -> Result<bool> {
+    /// `held` names only follow-ups the root Line reports paused under
+    /// Home's delete reservation. They cannot run until an operator resumes.
+    pub fn close_for_delete(&self, now: i64, held: &[String]) -> Result<bool> {
         self.store.inspect(|tx, tree| {
             let Some(tree) = tree else {
                 return Ok(true);
             };
             let busy = tree.nodes().values().any(|node| node.active_turn)
-                || tree.commands().values().any(AgentCommand::unresolved);
+                || tree.commands().values().any(|command| {
+                    command.unresolved()
+                        && !(command.recipient == tree.root_agent_id
+                            && command.kind == AgentCommandKind::RootBatch
+                            && held.contains(&command.command_id))
+                });
             if busy {
                 return Ok(false);
             }

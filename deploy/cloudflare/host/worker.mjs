@@ -217,7 +217,14 @@ export class Tree extends DurableObject {
         // delete does not wait for an active turn.
         if ((await this.#ready).admission.kind === "refused") return true;
         const tree = await this.#admitted();
-        const closed = Boolean(tree.close_for_delete(BigInt(Date.now())));
+        let closed = tree.close_for_delete(BigInt(Date.now()), []);
+        if (!closed) {
+            const line = tree.root_line();
+            const queue = line && await objectStub(this.env.LINE, line).queue();
+            if (queue?.paused) {
+                closed = tree.close_for_delete(BigInt(Date.now()), queue.items.map(item => item.id));
+            }
+        }
         if (closed) await this.#armFallback();
         return closed;
     }

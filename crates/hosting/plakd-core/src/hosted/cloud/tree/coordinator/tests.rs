@@ -1762,6 +1762,23 @@ fn operator_topology_controls_reach_exact_nodes_and_stop_all_children() {
 }
 
 #[test]
+fn delete_waits_for_unresolved_commands_except_paused_root_followups() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    drain(&tree, dir.path(), 10);
+    let command = "00000000-0000-4000-8000-0000000000c2";
+    let mut request = root_submission(command, "later");
+    if let TreeRequest::Submit { submission } = &mut request {
+        submission.target_turn_id = Some("queue".to_owned());
+    }
+    send(&tree, "home", 2, request, 20);
+    drain(&tree, dir.path(), 20);
+    assert!(!tree.close_for_delete(21, &["other".to_owned()]).unwrap());
+    assert!(tree.close_for_delete(22, &[command.to_owned()]).unwrap());
+}
+
+#[test]
 fn only_the_owning_line_withdraws_a_queued_root_command() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -3538,7 +3555,7 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
     // The line accepted the turn before its configure was refused.
     drain(&tree, dir, 11);
     assert!(
-        !tree.close_for_delete(12).unwrap(),
+        !tree.close_for_delete(12, &[]).unwrap(),
         "the accepted turn is open"
     );
     let line = line_for_node(ID, ID).unwrap();
@@ -3582,7 +3599,7 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
         "the refused root is forkable"
     );
     assert!(
-        tree.close_for_delete(21).unwrap(),
+        tree.close_for_delete(21, &[]).unwrap(),
         "the session is not busy"
     );
 }
@@ -3643,7 +3660,10 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
     drain(&tree, dir, 14);
     send(&tree, &src, 5, deferred(second), 15);
     assert_eq!(rows(&tree, waiting), 1);
-    assert!(!tree.close_for_delete(15).unwrap(), "the prompt is open");
+    assert!(
+        !tree.close_for_delete(15, &[]).unwrap(),
+        "the prompt is open"
+    );
     let withdrawn = TreeRequest::QueueWithdrawn {
         line: line.clone(),
         command: second.to_owned(),
@@ -3651,7 +3671,10 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
     send(&tree, &src, 6, withdrawn, 16);
     assert_eq!(rows(&tree, waiting), 0);
     assert_eq!(rows(&tree, "prompt was withdrawn before it started"), 1);
-    assert!(tree.close_for_delete(17).unwrap(), "the session is busy");
+    assert!(
+        tree.close_for_delete(17, &[]).unwrap(),
+        "the session is busy"
+    );
 }
 
 /// A line's notices reach its session as warnings once each per message:
@@ -4878,7 +4901,7 @@ fn a_child_line_refused_mid_turn_does_not_block_session_delete() {
     );
     assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
     assert!(
-        tree.close_for_delete(130).unwrap(),
+        tree.close_for_delete(130, &[]).unwrap(),
         "a faulted child's turn blocks delete"
     );
 }
@@ -5320,7 +5343,7 @@ fn local_job_wake_fences_stop_and_delete_until_its_terminal() {
     }
     send(&tree, &root, 1, facts(ID, 1, vec![wake]), 20);
     assert_eq!(tree.root_turn().unwrap(), Some(turn(7).to_string()));
-    assert!(!tree.close_for_delete(21).unwrap());
+    assert!(!tree.close_for_delete(21, &[]).unwrap());
     send(
         &tree,
         &root,
@@ -5329,7 +5352,7 @@ fn local_job_wake_fences_stop_and_delete_until_its_terminal() {
         22,
     );
     assert_eq!(tree.root_turn().unwrap(), None);
-    assert!(tree.close_for_delete(23).unwrap());
+    assert!(tree.close_for_delete(23, &[]).unwrap());
 }
 
 #[test]

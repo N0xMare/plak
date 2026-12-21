@@ -2140,7 +2140,11 @@ fn a_delete_drops_only_the_followups_a_paused_drain_holds() {
         line.tx(|p| take_due(p, 10)).release_images,
         Vec::<String>::new()
     );
-    assert!(line.tx(|p| edit_queue(p, &QueueEdit::DiscardHeld, 11)));
+    line.send(
+        "close",
+        Expectations::default(),
+        serde_json::to_value(LineControl::Close).unwrap(),
+    );
     line.restart(12);
     assert_eq!(
         line.tx(|p| take_due(p, 12)).release_images,

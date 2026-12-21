@@ -1210,19 +1210,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         let host = &sockets.host;
         let mut closed = host.close_for_delete(&tree).await?;
         if !closed && let Some(line) = host.root_line(&tree).await? {
-            // A line that cannot answer leaves the session busy. Follow-ups
-            // a paused drain holds start only if the operator resumes it;
-            // deleting the session drops them.
-            let withdrawn = host.edit_queue(&line, &QueueEdit::Withdraw).await;
-            let discarded = host.edit_queue(&line, &QueueEdit::DiscardHeld).await;
-            let applied = [withdrawn, discarded]
-                .into_iter()
-                .any(|edit| matches!(edit, Ok(Some(true))));
+            // Flush outstanding facts without changing the queue. Only the
+            // Tree's committed Close can discard held follow-ups.
             let end = host.now_ms() + DELETE_WAIT_MS;
             while !closed && host.now_ms() < end {
-                let idle = host.deliver_now(&line).await.unwrap_or(false);
-                // A turn still running keeps the session busy.
-                if !applied && !idle {
+                if !host.deliver_now(&line).await.unwrap_or(false) {
                     break;
                 }
                 closed = host.close_for_delete(&tree).await?;
