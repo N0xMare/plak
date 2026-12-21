@@ -40,6 +40,33 @@ fn mint_worktree_from(
 use plakous_test_support::vcs::{git_repo, jj_available, jj_repo};
 
 #[test]
+fn missing_git_pointer_cannot_seal_the_launch_checkout() {
+    assert_missing_identity_refused(git_repo().path(), ".git");
+}
+
+#[test]
+fn missing_jj_directory_cannot_seal_the_launch_checkout() {
+    if jj_available() {
+        assert_missing_identity_refused(jj_repo().path(), ".jj");
+    }
+}
+
+fn assert_missing_identity_refused(launch: &Path, identity: &str) {
+    let copy = mint_worktree_from(launch, "c1", launch, WorkspaceMode::Fork, None).unwrap();
+    let admin = copy.path.join(identity);
+    std::fs::rename(admin, copy.path.join("missing")).unwrap();
+    std::fs::write(launch.join("private.txt"), "launch only").unwrap();
+    let error = seal_candidate(
+        &copy.path,
+        &fixture_namespace("c1"),
+        "candidate",
+        &copy.base.commit,
+    )
+    .unwrap_err();
+    assert!(error.detail.contains("root"), "{error:?}");
+}
+
+#[test]
 fn tree_prefix_collision_refuses_mint_without_changing_existing_artifacts() {
     let repo = git_repo();
     let first = format!("1234abcd{}", "0".repeat(56));

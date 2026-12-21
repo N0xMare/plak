@@ -239,6 +239,14 @@ fn inspect_filter_attributes(
     Ok(toplevel)
 }
 
+pub(super) fn require_copy_root(path: &Path) -> Result<(), VcsError> {
+    let root = git_attribute_path(path, &["rev-parse", "--show-toplevel"])?;
+    if path.is_symlink() || path.canonicalize().ok().as_ref() != Some(&root) {
+        return Err(VcsError::seal_failed("copy is not a Git worktree root"));
+    }
+    Ok(())
+}
+
 fn git_attribute_path(path: &Path, args: &[&str]) -> Result<std::path::PathBuf, VcsError> {
     let result = attribute_query(path, args, GIT_QUERY_TIMEOUT)?;
     let name = result.stdout.strip_suffix(b"\n").unwrap_or(&result.stdout);

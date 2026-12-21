@@ -147,8 +147,10 @@ pub fn seal_candidate(
 ) -> Result<VcsSnapshot, VcsError> {
     let vcs = SessionVcs::of_copy(child_path)?;
     if vcs == SessionVcs::Jj {
-        jj::jj_require_workspace(child_path)?;
         return jj::seal(child_path, namespace, candidate_id, base_commit);
+    }
+    if copy_layout_kind(child_path).is_some() {
+        git::require_copy_root(child_path)?;
     }
     let namespace_guard = {
         let output = git_query(child_path, &["rev-parse", "--git-common-dir"])

@@ -382,6 +382,11 @@ impl Repo {
             .find(|ancestor| ancestor.join(".jj").is_dir())
             .ok_or_else(|| VcsError::mint_unavailable("path is not inside a JJ workspace"))?
             .to_owned();
+        if super::copy_layout_kind(path) == Some(super::SessionVcs::Jj)
+            && (root != path || path.is_symlink())
+        {
+            return Err(refused("copy is not a JJ workspace root"));
+        }
         let admin = root.join(".jj");
         let pointer = admin.join("repo");
         let metadata = pointer
