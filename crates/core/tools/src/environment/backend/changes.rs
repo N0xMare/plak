@@ -14,7 +14,7 @@ mod process;
 #[cfg(unix)]
 mod repository;
 #[cfg(all(test, unix))]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;
 
 use super::{ExecutionBackendFuture, OperationContext};

@@ -1040,7 +1040,6 @@ mod overflow_tests;
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
-    clippy::cast_possible_truncation,
     reason = "unit tests use expect for deterministic fixture clarity and measure short literal bodies"
 )]
 mod input_parts_tests;

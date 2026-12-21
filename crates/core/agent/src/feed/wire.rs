@@ -38,10 +38,6 @@ macro_rules! mirror {
                 }
             }
 
-            #[allow(
-                clippy::trivially_copy_pass_by_ref,
-                reason = "serde's `with` contract passes the field by reference"
-            )]
             pub(in crate::feed) fn serialize<S: Serializer>(
                 value: &Public,
                 serializer: S,

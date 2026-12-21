@@ -737,5 +737,5 @@ fn read_skill_text(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

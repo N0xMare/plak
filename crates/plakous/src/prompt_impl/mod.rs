@@ -15,10 +15,6 @@
 //! - `skills` — bounded Agent Skills discovery and its listing (native).
 
 #![forbid(unsafe_code)]
-#![allow(
-    clippy::doc_markdown,
-    reason = "doc comments name exact tool identifiers, account names, and composition ids"
-)]
 
 pub mod bases;
 pub mod content_filter;

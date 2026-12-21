@@ -156,11 +156,7 @@ pub(in crate::environment) struct PrefixFact {
 mod cleanup_contention_tests;
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "process policy regression assertions"
-)]
+#[allow(clippy::expect_used, reason = "process policy regression assertions")]
 mod process_policy_tests;
 
 #[cfg(test)]

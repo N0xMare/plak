@@ -38,10 +38,6 @@ impl TurnBudgets {
 
 /// What the attempt itself returned.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the canonical record keeps the complete typed response without an indirection"
-)]
 pub(in crate::runtime) enum ProviderAttemptResult {
     Response(ModelResponse),
     Failure(DurableAgentError),

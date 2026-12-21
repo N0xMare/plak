@@ -646,10 +646,6 @@ struct CanonicalHistoryWire<T = Vec<HistorySegment>> {
 }
 
 #[derive(Default)]
-#[allow(
-    dead_code,
-    reason = "test-only observations measure the production append path without instrumentation globals"
-)]
 struct AppendWork {
     root_handles_copied: usize,
     tree_nodes_created: usize,

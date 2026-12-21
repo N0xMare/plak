@@ -8,11 +8,6 @@
 //! without redacting it (the product transcript, spec 02 §2.6), so a rule
 //! change must also force that host's stored rows to be rebuilt.
 
-#![allow(
-    missing_docs,
-    reason = "unsupported sibling seam is documented as one implementation tier"
-)]
-
 use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 use regex::Regex;

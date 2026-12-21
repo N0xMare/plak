@@ -45,7 +45,6 @@ mod canonical_base64 {
 
     const MAX_ENCODED_BYTES: usize = MAX_CANONICAL_BLOCK_BYTES.div_ceil(3) * 4;
 
-    #[allow(clippy::ptr_arg, reason = "serde `with` passes the field by reference")]
     pub(super) fn serialize<S>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,

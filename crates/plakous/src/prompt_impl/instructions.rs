@@ -95,10 +95,6 @@ impl InstructionScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// One discovered instruction file: its stable id, where it came from, its
 /// bounded content, and the digest that labels the version observed.
-#[allow(
-    clippy::module_name_repetitions,
-    reason = "the type names the file kind, not the module"
-)]
 pub struct DiscoveredInstructionSource {
     source_id: String,
     scope: InstructionScope,

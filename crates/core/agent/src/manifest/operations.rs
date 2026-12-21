@@ -9,10 +9,6 @@ use super::{
 impl DurableCommandRecord {
     /// Creates one exact command/idempotency record. A rejected command, and
     /// only one, records the rejection effect and its rejection.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one argument per stored receipt field"
-    )]
     pub(crate) fn new(
         command_id: impl Into<String>,
         sequence: u64,

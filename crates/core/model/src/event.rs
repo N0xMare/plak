@@ -441,10 +441,6 @@ impl BlockCompleted {
 /// `cached_input_tokens` and `cache_write_tokens` are observational breakdowns
 /// when the wire supplies them. Neither cache counter is subtracted from context
 /// admission or semantic input measurement.
-#[allow(
-    clippy::struct_field_names,
-    reason = "the explicit token unit is part of the stable usage vocabulary"
-)]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Usage {
     input_tokens: u64,
@@ -892,7 +888,6 @@ fn invalid_event(message: impl Into<String>) -> ModelError {
 
 #[cfg(test)]
 #[allow(
-    clippy::expect_used,
     clippy::unwrap_used,
     reason = "unit tests may assert with expect/unwrap"
 )]

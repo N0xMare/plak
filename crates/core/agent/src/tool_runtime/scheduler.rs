@@ -598,9 +598,4 @@ fn resource_error(message: &'static str) -> ToolDispatchError {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
 mod tests;

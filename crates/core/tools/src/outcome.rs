@@ -613,9 +613,4 @@ fn bound_presentation_subject(raw: &str) -> Option<Arc<str>> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
 mod tests;

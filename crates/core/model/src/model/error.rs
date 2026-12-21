@@ -892,7 +892,6 @@ pub fn provider_rejection_is_context_overflow(code: Option<&str>, message: &str)
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
-    clippy::unwrap_used,
     reason = "unit tests may assert with expect/unwrap"
 )]
 mod tests;

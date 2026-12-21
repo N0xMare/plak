@@ -32,10 +32,5 @@ mod executor;
 pub(crate) use executor::ExecutorToolTaskOwner;
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
 #[cfg(not(target_arch = "wasm32"))]
 mod tests;

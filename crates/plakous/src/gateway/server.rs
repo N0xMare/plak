@@ -498,5 +498,5 @@ impl GatewayService for InProcessGateway {
 }
 
 #[cfg(all(test, any(feature = "openai", feature = "codex")))]
-#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

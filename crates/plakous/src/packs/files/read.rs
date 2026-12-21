@@ -481,7 +481,6 @@ fn exact_u64(value: f64, message: &'static str) -> Result<u64, ToolRuntimeError>
 
 #[cfg(test)]
 #[allow(
-    clippy::expect_used,
     clippy::unwrap_used,
     reason = "unit tests may assert with expect/unwrap"
 )]

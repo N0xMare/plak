@@ -14,10 +14,6 @@
 //! and writes it into the workspace.
 
 #![forbid(unsafe_code)]
-#![allow(
-    clippy::doc_markdown,
-    reason = "doc comments name exact provider tool identifiers"
-)]
 
 mod binding;
 #[cfg(feature = "web-fetch")]

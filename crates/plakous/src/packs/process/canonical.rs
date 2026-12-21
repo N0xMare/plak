@@ -18,10 +18,6 @@ use std::fmt::Write as _;
 #[serde(deny_unknown_fields)]
 // This is the closed wire DTO for four independent canonical process
 // capabilities, not one state machine encoded as flags.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "closed wire DTO carries independent process capabilities"
-)]
 pub(crate) struct CanonicalProcessStartRequest {
     pub(crate) command: String,
     pub(crate) workdir: PathBuf,

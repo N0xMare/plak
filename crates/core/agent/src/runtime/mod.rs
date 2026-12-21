@@ -316,10 +316,6 @@ pub struct WeakAgent {
 }
 
 /// One admitted logical turn with independent result, event, and control views.
-#[allow(
-    clippy::struct_field_names,
-    reason = "the explicit turn_id field distinguishes identity from the turn capability"
-)]
 /// Acknowledged start-command submission; duplicates never create a turn.
 pub struct TurnSubmission {
     acknowledgement: CommandAck,

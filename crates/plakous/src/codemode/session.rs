@@ -1047,10 +1047,6 @@ impl CellSession {
     /// Sends nested request `ordinal` of `cell`, or answers it without a
     /// call: an unknown tool, a policy denial, or a call that was sent
     /// before a reset to a tool that is not replay-safe.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "each input is one distinct fact of the request"
-    )]
     async fn dispatch(
         &self,
         record: &Record,

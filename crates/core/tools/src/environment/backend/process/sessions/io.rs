@@ -31,10 +31,6 @@ impl JoinedProcessSessions {
     ///
     /// Rejects unsupported modes, exhausted bounds, invalid paths, spawn/setup
     /// failures, or an already-cancelled operation.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "start consumes one exact request at its process-dispatch boundary"
-    )]
     pub fn start(
         &self,
         request: JoinedProcessStartRequest,

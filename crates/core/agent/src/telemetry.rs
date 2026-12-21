@@ -1051,8 +1051,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 #[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
     clippy::unnecessary_wraps,
     reason = "unit tests may assert with expect/unwrap and use TestResult for uniformity"
 )]

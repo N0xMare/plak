@@ -1,10 +1,5 @@
 //! Model-visible agent runtime observation text.
 
-#![allow(
-    clippy::doc_markdown,
-    reason = "doc comments name exact provider tool identifiers"
-)]
-
 /// Runtime turn loop, returned when the observation budget is exhausted for tool output.
 pub(crate) const PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED: &str = "Tool output was withheld for context capacity. The harness compacts automatically when enabled; retry with a smaller read or a narrower query afterwards.";
 

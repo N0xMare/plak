@@ -77,10 +77,6 @@ pub(crate) use compaction::{
 pub(crate) use operator_input::last_operator_input_unix_ms;
 pub use turn::OPERATION_BUDGET_WRAP_UP_NOTE;
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent per-turn recovery and paid-fold guards must persist separately"
-)]
 struct Driver {
     agent_id: DriverInstanceId,
     model: Arc<dyn LanguageModel>,

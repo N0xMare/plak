@@ -589,10 +589,6 @@ pub fn row_completed_effect(
 ///
 /// # Errors
 /// Returns an integrity error for a malformed terminal or the wrong history.
-#[allow(
-    clippy::type_complexity,
-    reason = "the result and its optional abandonment report travel together"
-)]
 pub fn row_turn_terminal(
     bytes: &[u8],
     state: &Arc<DriverState>,

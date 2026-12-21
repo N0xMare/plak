@@ -1,8 +1,3 @@
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "fixture builders take owned values for readability"
-)]
-
 use crate::packs::web::ImageGenFuture;
 use plakous_tools::{OperationContext, RetrievalError};
 use std::error::Error;

@@ -170,10 +170,6 @@ fn configured_test_model_with_family_revision(
     )
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the fixture retains one explicit complete provider-operation configuration"
-)]
 pub(super) fn configured_test_model_for_operation(
     model: Arc<dyn LanguageModel>,
     descriptor: ResolvedModelDescriptor,
@@ -196,10 +192,6 @@ pub(super) fn configured_test_model_for_operation(
     )
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the fixture retains one explicit complete provider-operation configuration"
-)]
 pub(super) fn configured_test_model_for_operation_with_tools(
     model: Arc<dyn LanguageModel>,
     descriptor: ResolvedModelDescriptor,

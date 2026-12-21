@@ -48,10 +48,6 @@ pub enum ToolCallerLineage {
 
 validated_struct! {
     /// Remote correlation, container, and caller lineage retained for replay.
-    #[allow(
-        clippy::struct_field_names,
-        reason = "the ID suffix distinguishes all canonical correlation identities"
-    )]
     #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
     #[serde(deny_unknown_fields)]
     pub struct ToolCorrelation {

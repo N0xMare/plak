@@ -320,10 +320,6 @@ impl ToolInvocation {
 
 /// Exact durably claimed effect facts delivered to the mutating executor.
 #[derive(Clone, Eq, PartialEq)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "the digest suffix distinguishes typed digest values from the semantic facts they bind"
-)]
 pub struct EffectExecutionBinding {
     intent_digest: Digest,
     claim_evidence_digest: Digest,
