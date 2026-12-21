@@ -141,7 +141,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     }
 }
 
-/// One value per SIGTERM or SIGINT, from the moment the daemon starts, so a
+/// One value per SIGTERM, SIGINT or SIGHUP, from the moment the daemon starts, so a
 /// stop sent while it prepares is not lost.
 fn stop_signals() -> Result<tokio::sync::mpsc::Receiver<()>> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -150,12 +150,14 @@ fn stop_signals() -> Result<tokio::sync::mpsc::Receiver<()>> {
     };
     let mut terminate = handler(SignalKind::terminate())?;
     let mut interrupt = handler(SignalKind::interrupt())?;
+    let mut hangup = handler(SignalKind::hangup())?;
     let (signals, stop) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 Some(()) = terminate.recv() => {}
                 Some(()) = interrupt.recv() => {}
+                Some(()) = hangup.recv() => {}
                 else => return,
             }
             if signals.send(()).await.is_err() {

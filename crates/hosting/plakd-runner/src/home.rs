@@ -33,7 +33,7 @@ pub struct RunnerToml {
     pub path: Option<String>,
     /// The `HOME` the runner's processes start with; unset, the user's.
     pub home: Option<String>,
-    /// The host identities paired with this runner (`plakd runner allow`).
+    /// The host identities paired with this runner (`plak-runner allow`).
     #[serde(default)]
     pub hosts: Vec<String>,
     /// How long the daemon stays up with nothing to keep, in seconds.
@@ -303,7 +303,7 @@ pub fn existing_host_id(home: &Path) -> crate::Result<String> {
     Ok(host_id)
 }
 
-/// A host identity as `plakd runner allow` takes it: a lowercase uuid.
+/// A host identity as `plak-runner allow` takes it: a lowercase uuid.
 pub fn validate_host_id(host_id: &str) -> crate::Result<()> {
     match uuid::Uuid::parse_str(host_id) {
         Ok(parsed) if parsed.hyphenated().to_string() == host_id => Ok(()),
