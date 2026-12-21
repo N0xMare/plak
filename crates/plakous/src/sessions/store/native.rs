@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use plakous_agent::internal::rows::{
@@ -21,6 +21,7 @@ use plakous_agent::internal::{
 use plakous_model::HistorySegment;
 use rusqlite::{Connection, OpenFlags};
 use rustix::fs::OFlags;
+use tokio::sync::Mutex;
 
 use super::MemoryStoreLimits;
 use super::rows::{self, Meta};
@@ -44,7 +45,12 @@ impl Drop for StoreLock {
 /// generation; a file store also holds `<database>.lock` until dropped, so
 /// a second process is refused with `StoreOwned`.
 pub struct SqliteRowStore {
-    connection: Mutex<Connection>,
+    database: Arc<Mutex<Database>>,
+    generation: u64,
+}
+
+struct Database {
+    connection: Connection,
     meta: Meta,
     _lock: Option<StoreLock>,
 }
@@ -53,7 +59,7 @@ impl std::fmt::Debug for SqliteRowStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SqliteRowStore")
-            .field("generation", &self.meta.generation)
+            .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
 }
@@ -179,11 +185,7 @@ impl SqliteRowStore {
         rows::trace::install(&mut connection, "runtime").map_err(sqlite)?;
         let meta = Meta::new(generation, limits, RuntimeDurability::Required);
         rows::resume(&mut connection, &meta)?;
-        Ok(Self {
-            connection: Mutex::new(connection),
-            meta,
-            _lock: Some(lock),
-        })
+        Ok(Self::new(connection, meta, Some(lock)))
     }
 
     /// A process-memory store. No lock: nothing else can open it.
@@ -196,30 +198,83 @@ impl SqliteRowStore {
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;")
             .map_err(sqlite)?;
         let (generation, _) = rows::bootstrap(&mut connection, None)?;
-        Ok(Self {
-            connection: Mutex::new(connection),
-            meta: Meta::new(generation, limits, RuntimeDurability::Disabled),
-            _lock: None,
-        })
+        let meta = Meta::new(generation, limits, RuntimeDurability::Disabled);
+        Ok(Self::new(connection, meta, None))
+    }
+
+    fn new(connection: Connection, meta: Meta, lock: Option<StoreLock>) -> Self {
+        Self {
+            generation: meta.generation,
+            database: Arc::new(Mutex::new(Database {
+                connection,
+                meta,
+                _lock: lock,
+            })),
+        }
     }
 
     /// The writer generation this handle holds.
     #[must_use]
-    #[cfg(feature = "test-support")]
     pub const fn generation(&self) -> u64 {
-        self.meta.generation
+        self.generation
     }
 
-    fn with<T>(
+    fn with<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError>,
-    ) -> Result<T, SessionStoreError> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| SessionStoreError::BackendUnavailable)?;
-        operation(&mut connection, &self.meta)
+        operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError> + Send + 'static,
+    ) -> StoreFuture<'_, T> {
+        Box::pin(async move {
+            // Queue in poll order before dispatch. Even if the waiter times out,
+            // the operation owns the connection and file lock until it finishes.
+            let mut database = Arc::clone(&self.database).lock_owned().await;
+            let run = move || {
+                let Database {
+                    connection, meta, ..
+                } = &mut *database;
+                operation(connection, meta)
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => runtime
+                    .spawn_blocking(run)
+                    .await
+                    .map_err(|_| SessionStoreError::BackendUnavailable)?,
+                Err(_) => run(),
+            }
+        })
     }
 }
 
 rows::impl_row_store!(SqliteRowStore);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocked_sqlite_yields_to_timeout_and_keeps_its_place()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = SqliteRowStore::in_memory(MemoryStoreLimits::default())?;
+        let (resume, wait) = std::sync::mpsc::channel();
+        let blocked = store.with(move |connection, _| {
+            wait.recv_timeout(Duration::from_secs(5))
+                .map_err(|_| SessionStoreError::BackendUnavailable)?;
+            connection
+                .execute_batch("PRAGMA user_version = 42")
+                .map_err(sqlite)
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), blocked)
+                .await
+                .is_err()
+        );
+        let mut next = store.with(|connection, _| {
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .map_err(sqlite)
+        });
+        assert!(futures::poll!(&mut next).is_pending());
+        resume.send(())?;
+        assert_eq!(next.await?, 42);
+        Ok(())
+    }
+}

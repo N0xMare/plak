@@ -50,13 +50,17 @@ pub(in crate::sessions) fn open_wasm_rows(
 }
 
 impl WasmRowStore {
-    fn with<T>(
-        &self,
-        operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError>,
-    ) -> Result<T, SessionStoreError> {
+    const fn generation(&self) -> u64 {
+        self.meta.generation
+    }
+
+    fn with<'a, T: 'a>(
+        &'a self,
+        operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError> + Send + 'a,
+    ) -> StoreFuture<'a, T> {
         // The connection is a handle to the isolate's host function; a clone
         // names the same storage.
-        operation(&mut self.connection.clone(), &self.meta)
+        Box::pin(async move { operation(&mut self.connection.clone(), &self.meta) })
     }
 }
 
