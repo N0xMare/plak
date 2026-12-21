@@ -808,20 +808,6 @@ impl LineObject {
         serde_json::to_string(&delivery).map_err(js_error)
     }
 
-    /// Prunes receipts at the sender's committed watermark.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "JavaScript numbers carry these integers exactly below 2^53"
-    )]
-    pub fn prune(&self, src: &str, ack: f64) -> Result<(), JsError> {
-        self.actor.prune(src, ack as i64).map_err(js_error)?;
-        let actor = self.actor.clone();
-        background(self.actor.clone(), self.runtime.clone(), async move {
-            actor.reclaim().await;
-        });
-        Ok(())
-    }
-
     /// Sends any requested cancellation and runs committed work. Returns
     /// once this round of work is idle or waiting.
     pub fn wake(&self) -> Result<(), JsError> {

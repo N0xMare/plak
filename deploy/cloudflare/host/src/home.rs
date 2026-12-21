@@ -408,18 +408,6 @@ impl HomeActivation {
         encode(&self.run(|home| home.usage_rollups(now))?)
     }
 
-    pub fn stage_command_images(
-        &self,
-        command_id: &str,
-        images_json: &str,
-        now: i64,
-    ) -> JsResult<bool> {
-        let Ok(staged) = decode_staged_images(images_json) else {
-            return Ok(false);
-        };
-        Ok(self.run(|home| home.stage_command_images(command_id, &staged, now))?)
-    }
-
     pub fn delete_command_images(&self, command_id: &str) -> JsResult<()> {
         Ok(self.run(|home| home.delete_command_images(command_id))?)
     }

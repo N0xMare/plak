@@ -507,16 +507,6 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
             .unwrap_or_default())
     }
 
-    /// Prune acknowledged receipts when no additional delivery will carry the
-    /// watermark. The sender must have committed the advertised watermark.
-    /// If this call is lost the bounded final delivery window remains until
-    /// the receiver sees a later watermark; elapsed time alone cannot prune it.
-    pub fn prune_receipts(&self, src: &str, ack: i64) -> Result<()> {
-        let (last, watermark) = self.inbound(src)?;
-        self.prune(src, last, watermark, ack)?;
-        Ok(())
-    }
-
     fn prune(&self, src: &str, last: i64, watermark: i64, ack: i64) -> Result<i64> {
         if !(0..=last).contains(&ack) {
             return Err(Error::Protocol(

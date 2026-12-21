@@ -377,14 +377,12 @@ fn pruned_sequence_returns_already_applied_even_with_an_old_watermark() {
     let committed = receipt(receiver.receive(&envelope, 0));
     assert!(
         receiver
-            .transaction(|p| p.prune_receipts("line", 2))
+            .transaction(|p| p.receive(&envelope, 2, |_, _| Ok(true), record_effect))
             .is_err()
     );
     assert_eq!(receipt(receiver.receive(&envelope, 0)), committed);
     sender.acknowledge(&committed);
-    receiver
-        .transaction(|p| p.prune_receipts("line", sender.watermark("tree")))
-        .unwrap();
+    receiver.receive(&envelope, sender.watermark("tree"));
     let retained = receiver
         .db
         .transaction::<_, sql::Error>(|tx| {

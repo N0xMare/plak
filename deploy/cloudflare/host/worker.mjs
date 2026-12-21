@@ -829,18 +829,6 @@ export class Line extends DurableObject {
         }, true);
     }
 
-    /** @param {Stream} stream @param {number} ack */
-    prune(stream, ack) {
-        return this.#call(({ object, admission }) => {
-            if (!object) return admission;
-            if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
-                throw new Error("misrouted line stream");
-            }
-            object.prune(stream.src, ack);
-            return { kind: "pruned" };
-        });
-    }
-
     async alarm() {
         // A refused line does nothing and re-arms nothing.
         this.#alarm.fired();

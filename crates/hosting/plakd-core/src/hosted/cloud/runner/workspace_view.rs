@@ -800,28 +800,20 @@ fn diff(wire: DiffWire) -> Result<Value, Failure> {
 #[derive(Deserialize)]
 struct StartedWire {
     seconds: u64,
-    #[allow(dead_code, reason = "a process view counts whole seconds")]
-    nanoseconds: u32,
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code, reason = "process identity is the line and job number")]
 struct JobWire {
     number: u32,
     command: String,
     started_at: StartedWire,
-    owner: String,
     elapsed_ms: u64,
     status: Value,
     output: String,
-    session_id: String,
-    owner_generation: u64,
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code, reason = "the runner instance is not shown")]
 struct SnapshotWire {
-    instance: String,
     jobs: Vec<JobWire>,
 }
 

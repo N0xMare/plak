@@ -717,14 +717,6 @@ impl<H: LineHost> LineActor<H> {
         self.topology.borrow_mut().extend(kept);
     }
 
-    /// Prunes receipts the tree acknowledged.
-    ///
-    /// # Errors
-    /// Returns an error if the watermark is ahead of applied state.
-    pub fn prune(&self, src: &str, ack: i64) -> Result<()> {
-        self.transaction(|protocol| protocol.prune_receipts(src, ack))
-    }
-
     /// Claims the timers due at an alarm.
     ///
     /// # Errors

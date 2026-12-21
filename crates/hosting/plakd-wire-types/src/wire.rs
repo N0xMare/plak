@@ -82,17 +82,6 @@ pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// The most raw bytes one blob chunk carries.
 pub const BLOB_CHUNK_BYTES: usize = 1024 * 1024;
 
-/// The most raw bytes one blob holds once assembled.
-pub const MAX_BLOB_BYTES: usize = 8 * 1024 * 1024;
-
-/// The most blobs a connection holds before the frame that names them: a
-/// draft's eight images and a little slack.
-pub const MAX_PENDING_BLOBS: usize = 10;
-
-/// The most raw blob bytes a connection holds before the frame that names
-/// them: eight images at the 3.75 MiB image bound, and a little slack.
-pub const MAX_PENDING_BLOB_BYTES: usize = 40 * 1024 * 1024;
-
 /// The most pages one snapshot takes.
 pub const MAX_SNAPSHOT_PAGES: u32 = 64;
 
@@ -889,9 +878,6 @@ pub enum HostFrame {
 pub enum WireError {
     /// The line is over [`MAX_LINE_BYTES`].
     TooLarge,
-    /// The blobs held would be over their bounds ([`MAX_PENDING_BLOBS`],
-    /// [`MAX_PENDING_BLOB_BYTES`], [`MAX_BLOB_BYTES`]).
-    BlobLimit,
     /// The line is not a frame.
     Malformed(String),
 }
@@ -900,11 +886,6 @@ impl std::fmt::Display for WireError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLarge => write!(formatter, "the frame is over {MAX_LINE_BYTES} bytes"),
-            Self::BlobLimit => write!(
-                formatter,
-                "the blobs held are over their bounds: {MAX_PENDING_BLOBS} blobs, \
-                 {MAX_PENDING_BLOB_BYTES} bytes in all, {MAX_BLOB_BYTES} bytes each"
-            ),
             Self::Malformed(detail) => write!(formatter, "malformed frame: {detail}"),
         }
     }
