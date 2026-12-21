@@ -73,6 +73,40 @@ class DumpTests(unittest.TestCase):
 
 
 class ParseTests(unittest.TestCase):
+    def test_destructive_census_requires_complete_inventory(self):
+        for payload in ({}, ["ok", {}], {"data": [" "]}, {"models": ["ok"], "has_more": True}):
+            with self.subTest(payload=payload), self.assertRaises(census.CensusError):
+                census.parse_model_ids(payload)
+        for data in ([], [{}], [{"id": "ok"}]):
+            with self.subTest(data=data), self.assertRaises(census.CensusError):
+                census.parse_anthropic_page({"data": data, "has_more": True})
+        with self.assertRaises(census.CensusError):
+            census.regenerate(
+                "openai",
+                _table("openai"),
+                {},
+                [],
+                drop_removed=True,
+                include_new=False,
+                promote=set(),
+                reviewed_on=None,
+            )
+
+    def test_page_must_match_and_only_explicit_evidence_replaces_reviewed_values(self):
+        model = "gpt-6-luna"
+        for page in ("missing", "Model ID: `other`"):
+            with self.assertRaises(census.CensusError):
+                census.observe_openai([model], {model: page}, None)
+        page = f"Model ID: `{model}`\n| Responses | api | Not supported |"
+        facts = census.observe_openai([model], {model: page}, {})[model]
+        self.assertEqual(facts, {"id": model, "page": True, "responses": False})
+
+    def test_sparse_anthropic_page_keeps_unknown_fields(self):
+        page = {"data": [{"id": "model"}], "has_more": True, "last_id": "model"}
+        rows, cursor = census.parse_anthropic_page(page)
+        self.assertEqual(cursor, "model")
+        self.assertEqual(census.observe_anthropic(rows, None), {"model": {"id": "model"}})
+
     def test_openai_page_efforts_threshold_and_tools(self):
         luna = census.parse_openai_model_page((FIXTURE / "openai/docs/gpt-6-luna.md").read_text())
         self.assertEqual(luna["id"], "gpt-6-luna")
@@ -95,7 +129,7 @@ class ParseTests(unittest.TestCase):
         gpt4o = census.parse_openai_model_page((FIXTURE / "openai/docs/gpt-4o.md").read_text())
         self.assertEqual(gpt4o["max_input_tokens"], 128_000)
         self.assertEqual(gpt4o["max_tokens"], 16_384)
-        self.assertEqual(gpt4o["efforts"], [])
+        self.assertIsNone(gpt4o["efforts"])
 
     def test_fast_mode_2x_is_not_a_price_threshold(self):
         text = "Fast mode is priced at 2x the applicable rates.\n"
@@ -108,7 +142,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(haiku["efforts"], ["low", "medium", "high", "xhigh", "max"])
         self.assertTrue(haiku["adaptive_thinking"])
         sonnet = bundle["anthropic"]["observed"]["claude-sonnet-5"]
-        self.assertIsNone(sonnet["price_threshold_input_tokens"])
+        self.assertNotIn("price_threshold_input_tokens", sonnet)
         fable = bundle["anthropic"]["observed"]["claude-fable-5-2"]
         self.assertEqual(fable["max_input_tokens"], 1_000_000)
         self.assertEqual(fable["max_tokens"], 128_000)
@@ -125,7 +159,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(grok["long_context_threshold"], 200_000)
         self.assertEqual(grok["efforts"], ["low", "medium", "high", "xhigh"])
         build = bundle["xai"]["observed"]["grok-build-0.1"]
-        self.assertEqual(build["efforts"], [])
+        self.assertNotIn("efforts", build)
         self.assertEqual(build["context_length"], 256_000)
         self.assertEqual(bundle["xai"]["notes"], [])
 

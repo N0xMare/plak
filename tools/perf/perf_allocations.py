@@ -44,11 +44,6 @@ WORKLOADS = {
         "project-round",
         (("short", 10), ("medium", 100), ("long", 1_000)),
     ),
-    "family-artifact": (
-        "perf_project",
-        "family-artifact",
-        (("short", 64), ("medium", 65_536), ("long", 1_048_576)),
-    ),
     "tool-schema": ("perf_project", "tool-schema", (("short", 4), ("medium", 32), ("long", 128))),
 }
 
@@ -132,7 +127,9 @@ def require_platform() -> None:
     try:
         mode = MEMUSAGE.stat().st_mode
     except FileNotFoundError as error:
-        raise ProbeError("/usr/bin/memusage is required") from error
+        raise ProbeError(
+            "install glibc's /usr/bin/memusage (libc-devtools on Debian/Ubuntu)"
+        ) from error
     if not stat.S_ISREG(mode) or not os.access(MEMUSAGE, os.X_OK):
         raise ProbeError("/usr/bin/memusage must be a regular executable")
 

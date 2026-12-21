@@ -63,9 +63,9 @@ jobs:
           python3 tools/gate/check_workspace.py
           tools/gate/dev-tools.sh deny
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
-      - name: Crates.io cohort packaging rehearsal
-        run: python3 tools/release/crates_registry.py
-      - name: Offline test suite
+      - name: Crates.io packaging and public compile contracts
+        run: tools/gate/dev-check.sh --steps contracts
+      - name: Parallel offline tests
         run: tools/gate/dev-check.sh --steps tests-parallel
 
   build:

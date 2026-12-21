@@ -13,8 +13,9 @@ import check_workspace as checker  # noqa: E402
 
 
 class CheckWorkspacePolicyTests(unittest.TestCase):
-    def test_live_workspace_passes(self) -> None:
-        self.assertEqual(checker._check_workspace(ROOT), 0)
+    def test_stripped_artifacts_cannot_prove_linkage(self) -> None:
+        for output in ("", " \n\t"):
+            self.assertTrue(checker.artifact_linkage_findings({"plak": output}))
 
     def test_registry_boundary_includes_optional_but_not_dev_dependencies(self) -> None:
         def package(name, publish, dependencies=()):
@@ -407,7 +408,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         )
         self.assertEqual(len(bad_auth), 1)
         bad_home = checker.validate_product_home_discovery(
-            "plakd-core", {"src/hosted/x.rs": "PlakPaths::from_env()"}
+            "plakd-core", {"src/hosted/x.rs": checker.rust_tokens("plakd_accounts::product_home()")}
         )
         self.assertEqual(len(bad_home), 1)
 

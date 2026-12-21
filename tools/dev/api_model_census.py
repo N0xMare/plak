@@ -233,7 +233,7 @@ def extract_efforts(text: str) -> list[str] | None:
         if name not in found:
             found.append(name)
     found = [name for name in found if name not in unsupported]
-    return [name for name in EFFORT_LADDER if name in found]
+    return [name for name in EFFORT_LADDER if name in found] or None
 
 
 def parse_openai_model_page(text: str) -> dict[str, Any]:
@@ -258,12 +258,12 @@ def parse_openai_model_page(text: str) -> dict[str, Any]:
         r"\|\s*Responses\s*\|\s*[^|\n]*\|\s*(Supported|Not supported)\s*\|",
         text,
     )
-    responses = bool(responses_match and responses_match.group(1) == "Supported")
+    responses = responses_match.group(1) == "Supported" if responses_match else None
     return {
         "id": model_id,
-        "max_input_tokens": max_input if max_input is not None else 0,
-        "max_tokens": max_output if max_output is not None else 0,
-        "efforts": [] if efforts is None else efforts,
+        "max_input_tokens": max_input,
+        "max_tokens": max_output,
+        "efforts": efforts,
         "price_threshold_input_tokens": price,
         "responses": responses,
         "page": True,
@@ -276,17 +276,19 @@ def parse_model_ids(payload: Any) -> list[str]:
     if isinstance(payload, list):
         rows = payload
     elif isinstance(payload, dict):
-        rows = payload.get("data") or payload.get("models") or []
+        if payload.get("has_more", False) is not False:
+            raise CensusError("incomplete model list (has_more)")
+        rows = payload.get("data", payload.get("models"))
     else:
         raise CensusError("model list is not JSON")
     if not isinstance(rows, list):
         raise CensusError("model list is not a list")
     ids = []
     for row in rows:
-        if isinstance(row, str):
-            ids.append(row)
-        elif isinstance(row, dict) and isinstance(row.get("id"), str):
-            ids.append(row["id"])
+        model_id = row.get("id") if isinstance(row, dict) else row
+        if not isinstance(model_id, str) or not model_id or re.search(r"\s", model_id):
+            raise CensusError("invalid model list id")
+        ids.append(model_id)
     return ids
 
 
@@ -331,33 +333,31 @@ def zero_openai_row(model_id: str) -> dict[str, Any]:
 def parse_anthropic_model(row: dict[str, Any]) -> dict[str, Any]:
     """One ``/v1/models`` row: limits, efforts, adaptive thinking, lifecycle."""
     capabilities = row.get("capabilities") or {}
+    if not isinstance(capabilities, dict):
+        raise CensusError("invalid Anthropic capabilities")
+    facts = {
+        key: row[key] for key in ("id", "lifecycle", "deprecated_at", "retires_at") if key in row
+    }
+    for key in ("max_input_tokens", "max_tokens"):
+        if isinstance(row.get(key), int):
+            facts[key] = row[key]
     effort = capabilities.get("effort") or {}
-    names = []
-    if isinstance(effort, dict):
-        for name, value in effort.items():
-            if name == "supported":
-                continue
-            if isinstance(value, dict) and value.get("supported") is True:
-                names.append(name)
+    if not isinstance(effort, dict):
+        raise CensusError("invalid Anthropic effort capabilities")
+    names = [
+        name
+        for name in EFFORT_LADDER
+        if isinstance(effort.get(name), dict) and effort[name].get("supported") is True
+    ]
     thinking = capabilities.get("thinking") or {}
     types = thinking.get("types") if isinstance(thinking, dict) else None
-    adaptive = False
+    if names or effort.get("supported") is False:
+        facts["efforts"] = names
     if isinstance(types, dict):
         adaptive_row = types.get("adaptive")
-        adaptive = isinstance(adaptive_row, dict) and adaptive_row.get("supported") is True
-    lifecycle = row.get("lifecycle") if isinstance(row.get("lifecycle"), str) else "active"
-    deprecated_at = row.get("deprecated_at") if isinstance(row.get("deprecated_at"), str) else None
-    retires_at = row.get("retires_at") if isinstance(row.get("retires_at"), str) else None
-    return {
-        "id": row.get("id") or "",
-        "max_input_tokens": int(row.get("max_input_tokens") or 0),
-        "max_tokens": int(row.get("max_tokens") or 0),
-        "efforts": [name for name in EFFORT_LADDER if name in names],
-        "adaptive_thinking": bool(adaptive),
-        "lifecycle": lifecycle,
-        "deprecated_at": deprecated_at,
-        "retires_at": retires_at,
-    }
+        if isinstance(adaptive_row, dict) and isinstance(adaptive_row.get("supported"), bool):
+            facts["adaptive_thinking"] = adaptive_row["supported"]
+    return facts
 
 
 def parse_anthropic_page(payload: Any) -> tuple[list[dict[str, Any]], str | None]:
@@ -367,12 +367,15 @@ def parse_anthropic_page(payload: Any) -> tuple[list[dict[str, Any]], str | None
     data = payload.get("data")
     if not isinstance(data, list):
         raise CensusError("Anthropic model list has no data")
-    rows = [parse_anthropic_model(row) for row in data if isinstance(row, dict)]
-    after = None
-    if payload.get("has_more") is True:
-        last = payload.get("last_id") or (rows[-1]["id"] if rows else None)
-        if isinstance(last, str) and last:
-            after = last
+    if not all(isinstance(row, dict) for row in data) or not isinstance(
+        payload.get("has_more"), bool
+    ):
+        raise CensusError("malformed Anthropic model list")
+    ids = parse_model_ids(data)
+    after = payload.get("last_id") if payload["has_more"] else None
+    if payload["has_more"] and (not ids or after != ids[-1]):
+        raise CensusError("incomplete Anthropic cursor (has_more)")
+    rows = [parse_anthropic_model(row) for row in data]
     return rows, after
 
 
@@ -413,6 +416,9 @@ def anthropic_family(model_id: str) -> str | None:
 
 def parse_xai_detail(row: dict[str, Any]) -> dict[str, Any]:
     """One ``/v1/models/<id>`` or language-models row. Prices are not kept."""
+    if not isinstance(row, dict):
+        raise CensusError("invalid xAI model row")
+    parse_model_ids([row])
     capabilities = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
     efforts = capabilities.get("reasoning_effort") if isinstance(capabilities, dict) else None
     if efforts is None:
@@ -420,7 +426,7 @@ def parse_xai_detail(row: dict[str, Any]) -> dict[str, Any]:
     elif isinstance(efforts, list):
         effort_list = [name for name in EFFORT_LADDER if name in efforts]
     else:
-        effort_list = []
+        raise CensusError("invalid xAI reasoning efforts")
     context = row.get("context_length")
     threshold = row.get("long_context_threshold")
     return {
@@ -644,17 +650,9 @@ def _apply_fields(
 ) -> dict[str, Any]:
     updated = dict(row)
     for field in fields:
-        if field in observed and observed[field] is not _MISSING:
+        if field in observed:
             updated[field] = observed[field]
     return updated
-
-
-class _Missing:
-    def __repr__(self) -> str:
-        return "MISSING"
-
-
-_MISSING = _Missing()
 
 
 def regenerate(
@@ -669,6 +667,8 @@ def regenerate(
     reviewed_on: str | None,
 ) -> tuple[dict[str, Any], list[Change]]:
     """Refresh factual fields. Never newly admits a model unless promoted."""
+    if drop_removed and not listed_ids:
+        raise CensusError(f"{provider}: refusing --drop-removed without a nonempty inventory")
     fields = {"openai": OPENAI_FIELDS, "anthropic": ANTHROPIC_FIELDS, "xai": XAI_FIELDS}[provider]
     changes: list[Change] = []
     models: list[dict[str, Any]] = []
@@ -781,19 +781,15 @@ def observe_openai(
     observed: dict[str, dict[str, Any]] = {}
     for model_id in listed:
         page = pages.get(model_id)
-        if page:
+        if page is not None:
             facts = parse_openai_model_page(page)
-            facts["id"] = model_id
-            if codex is not None:
-                facts["codex_context_window"] = codex.get(model_id)
+            if facts["id"] != model_id:
+                raise CensusError(f"OpenAI page ID does not match {model_id}")
+            if codex and model_id in codex:
+                facts["codex_context_window"] = codex[model_id]
             if probes and not facts["efforts"] and model_id in probes:
                 facts["efforts"] = probes[model_id]
-            observed[model_id] = facts
-        elif not_coding("openai", model_id):
-            row = zero_openai_row(model_id)
-            if codex is not None:
-                row["codex_context_window"] = codex.get(model_id)
-            observed[model_id] = row
+            observed[model_id] = {key: value for key, value in facts.items() if value is not None}
         else:
             observed[model_id] = {"id": model_id}
     return observed
@@ -807,17 +803,9 @@ def observe_anthropic(
     observed: dict[str, dict[str, Any]] = {}
     for row in rows:
         model_id = row["id"]
-        observed[model_id] = {
-            "id": model_id,
-            "max_input_tokens": row["max_input_tokens"],
-            "max_tokens": row["max_tokens"],
-            "efforts": row["efforts"],
-            "adaptive_thinking": row["adaptive_thinking"],
-            "price_threshold_input_tokens": thresholds.get(model_id),
-            "lifecycle": row["lifecycle"],
-            "deprecated_at": row["deprecated_at"],
-            "retires_at": row["retires_at"],
-        }
+        observed[model_id] = dict(row)
+        if model_id in thresholds:
+            observed[model_id]["price_threshold_input_tokens"] = thresholds[model_id]
     return observed
 
 
@@ -873,10 +861,6 @@ def observe_xai(
             )
         elif efforts is not None:
             facts["efforts"] = efforts
-        elif any("efforts" in row and row.get("efforts") is None for row in sources):
-            # A detail row that publishes no ladder is an empty ladder, not a hole.
-            if not effort_sources:
-                facts["efforts"] = []
         observed[model_id] = facts
     return observed, conflicts
 
@@ -950,7 +934,7 @@ def _plak_home() -> Path:
 
 
 class _SameHost(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         old = urllib.parse.urlparse(req.full_url).netloc
         new = urllib.parse.urlparse(newurl).netloc
         if old != new:
@@ -983,7 +967,7 @@ def fetch(
         raise CensusError(public_error(exc.code, payload)) from None
     except CensusError:
         raise
-    except Exception as exc:  # noqa: BLE001 - the message is sanitized before it leaves
+    except Exception as exc:
         raise CensusError(sanitize(str(exc))[:300]) from None
     if len(payload) > limit:
         raise CensusError(
@@ -1043,7 +1027,7 @@ def live_openai(
         for model_id in _probe_targets(pages, probe):
             outcome = _probe_openai(key, model_id)
             page_efforts = parse_openai_model_page(pages[model_id])["efforts"]
-            notes.append(_probe_note(model_id, page_efforts, outcome))
+            notes.append(_probe_note(model_id, page_efforts or [], outcome))
             # The doc page is primary. The probe fills a page that lists no
             # ladder, and only when a 400 named that model. A 200 is recorded
             # on the note and is not a ladder by itself.
@@ -1117,7 +1101,7 @@ def _post_probe(key: str, body: dict[str, Any]) -> tuple[int, bytes]:
         return exc.code, exc.read(8192)
     except CensusError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise CensusError(sanitize(str(exc))[:300]) from None
 
 
@@ -1187,8 +1171,9 @@ def live_xai(
             notes.append(Change("fetch", model_id, sanitize(str(exc))))
             continue
         row = _json_bytes(body)
-        if isinstance(row, dict):
-            details.append(parse_xai_detail(row))
+        if not isinstance(row, dict) or row.get("id") != model_id:
+            raise CensusError(f"xAI detail ID does not match {model_id}")
+        details.append(parse_xai_detail(row))
     docs = {}
     for model_id in _doc_ids("xai", listed, table, doc_limit):
         try:
@@ -1197,7 +1182,8 @@ def live_xai(
             notes.append(Change("doc", model_id, sanitize(str(exc))))
             continue
         parsed = parse_xai_docs(text)
-        parsed["id"] = model_id
+        if parsed["id"] != model_id:
+            raise CensusError(f"xAI page ID does not match {model_id}")
         docs[model_id] = parsed
     observed, conflicts = observe_xai(details, language_rows, docs)
     return listed, observed, notes + conflicts
@@ -1207,9 +1193,11 @@ def _xai_rows(payload: Any) -> list[dict[str, Any]]:
     rows = payload.get("models") if isinstance(payload, dict) else payload
     if isinstance(payload, dict) and isinstance(payload.get("data"), list):
         rows = payload["data"]
-    if not isinstance(rows, list):
-        return []
-    return [parse_xai_detail(row) for row in rows if isinstance(row, dict)]
+    if not isinstance(rows, list) or (
+        isinstance(payload, dict) and payload.get("has_more", False) is not False
+    ):
+        raise CensusError("incomplete xAI language model list")
+    return [parse_xai_detail(row) for row in rows]
 
 
 def load_fixture(path: Path) -> dict[str, Any]:
@@ -1222,11 +1210,7 @@ def load_fixture(path: Path) -> dict[str, Any]:
         docs = openai / "docs"
         if docs.is_dir():
             for page in sorted(docs.glob("*.md")):
-                text = page.read_text()
-                parsed = parse_openai_model_page(text)
-                model_id = parsed["id"] or page.stem
-                pages[model_id] = text
-                pages.setdefault(page.stem, text)
+                pages[page.stem] = page.read_text()
         codex = None
         catalog = openai / "codex.json"
         if catalog.is_file():
@@ -1269,9 +1253,9 @@ def load_fixture(path: Path) -> dict[str, Any]:
                 if page.stem.startswith("_"):
                     continue
                 parsed = parse_xai_docs(page.read_text())
-                model_id = parsed["id"] or page.stem
-                parsed["id"] = model_id
-                docs[model_id] = parsed
+                if parsed["id"] != page.stem:
+                    raise CensusError(f"xAI page ID does not match {page.stem}")
+                docs[page.stem] = parsed
         observed, conflicts = observe_xai(details, language, docs)
         listed = [row["id"] for row in details] or list(observed)
         bundle["xai"] = {"listed": listed, "observed": observed, "notes": conflicts}
@@ -1331,8 +1315,8 @@ def run_census(
                 extra = bundle.get("_codex")
                 if isinstance(extra, dict):
                     for model_id, facts in observed.items():
-                        if facts.get("page"):
-                            facts["codex_context_window"] = extra.get(model_id)
+                        if facts.get("page") and model_id in extra:
+                            facts["codex_context_window"] = extra[model_id]
                     notes = [note for note in notes if note.model_id != "codex"]
             elif provider == "anthropic":
                 listed, observed = live_anthropic(key)

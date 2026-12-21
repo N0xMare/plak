@@ -214,7 +214,11 @@ class TouchedPackagesTests(unittest.TestCase):
         self.assertEqual({module.stem for module in scoped}, TREE_READERS)
         full = selected_modules(None)
         self.assertGreater(len(full), len(scoped))
+        self.assertIn("test_release", {module.stem for module in full})
         for path in (
+            ".github/workflows/release.yml",
+            "install.sh",
+            "pyproject.toml",
             "tools/gate/changed_packages.py",
             "tests/tooling/test_changed_packages.py",
             "Justfile",

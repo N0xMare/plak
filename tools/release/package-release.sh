@@ -48,7 +48,7 @@ if [[ -n "$tag" ]]; then
 else
   tag="v$version"
 fi
-if [[ -n "$tagged" ]] && ! git tag --points-at HEAD | grep -qx -- "$tag"; then
+if [[ -n "$tagged" ]] && ! git tag --points-at HEAD | grep -Fqx -- "$tag"; then
   echo "package-release: HEAD is not tagged $tag (use --untagged to rehearse)" >&2
   exit 2
 fi

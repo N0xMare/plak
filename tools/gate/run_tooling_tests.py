@@ -40,6 +40,7 @@ TREE_READERS = {
     "test_uuid_features",
 }
 FULL_TOOLING_PREFIXES = (
+    ".github/workflows/",
     "tools/",
     "tests/tooling/",
     ".config/",
@@ -53,7 +54,9 @@ def selected_modules(paths: list[str] | None) -> list[Path]:
     if missing := TREE_READERS - found:
         raise SystemExit(f"missing mandatory tooling modules: {', '.join(sorted(missing))}")
     if paths is None or any(
-        path.lower() == "justfile" or path.startswith(FULL_TOOLING_PREFIXES) for path in paths
+        path.lower() in {"justfile", "install.sh", "pyproject.toml"}
+        or path.startswith(FULL_TOOLING_PREFIXES)
+        for path in paths
     ):
         return modules
     return [module for module in modules if module.stem in TREE_READERS]

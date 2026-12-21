@@ -27,6 +27,12 @@ realloc|          2           1000              0  (nomove:1, dec:0, free:0)
 
 
 class MemusageParserTests(unittest.TestCase):
+    def test_only_supported_benchmark_operations_are_sampled(self):
+        self.assertEqual(
+            {op for _, op, _ in perf.WORKLOADS.values()},
+            {"event-round", "project-round", "tool-schema"},
+        )
+
     def test_parses_real_summary_and_allocation_calls(self) -> None:
         sample = perf.parse_memusage(MEMUSAGE_STDERR)
         self.assertEqual(sample["allocation_calls"], 12)

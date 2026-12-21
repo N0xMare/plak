@@ -30,9 +30,9 @@ from tests.tooling.shipping_fixture import REVISION, copy_emitter, executable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/release"))
-import crates_registry  # noqa: E402
-import pin_installer  # noqa: E402
-import release_tarball  # noqa: E402
+import crates_registry
+import pin_installer
+import release_tarball
 
 VERSION = "0.0.2"
 LINUX = "x86_64-unknown-linux-musl"
@@ -161,7 +161,7 @@ class Server:
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, directory=str(root), **kwargs)
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 if self.path == "/releases/latest":
                     self.send_response(302)
                     self.send_header("Location", f"/releases/tag/v{VERSION}")
@@ -826,6 +826,7 @@ esac""",
             str(self.base / f"target/release-dist/plak-{VERSION}-rc.2-{LINUX}.tar.gz"),
         )
         for tag, head_tag, message in (
+            (f"v{VERSION}", "v" + VERSION.replace(".", "x"), "not tagged"),
             (f"v{VERSION}-rc.0", f"v{VERSION}-rc.0", "is neither"),
             (f"v{VERSION}-beta.1", f"v{VERSION}-beta.1", "is neither"),
             ("v9.9.9", "v9.9.9", "is neither"),
@@ -1086,7 +1087,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}$")
         self.assertIn("tools/release/package-release.sh", text)
         registry = "run: python3 tools/release/crates_registry.py"
-        self.assertIn(f"{registry}\n", check_and_build)
+        self.assertIn("run: tools/gate/dev-check.sh --steps contracts\n", check_and_build)
+        self.assertIn("run: tools/gate/dev-check.sh --steps tests-parallel\n", check_and_build)
         self.assertIn(f"{registry} --publish", crates_job)
         self.assertIn("CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}", crates_job)
         self.assertNotIn("--publish", check_and_build + release_job)

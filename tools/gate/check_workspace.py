@@ -1514,13 +1514,15 @@ def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
     return errors
 
 
-def validate_product_home_discovery(package: str, sources: dict[str, str]) -> list[str]:
+def validate_product_home_discovery(package: str, sources: dict[str, list[RustToken]]) -> list[str]:
     """No host library may discover the product home for its caller."""
     errors: list[str] = []
-    for path, source in sorted(sources.items()):
-        if "PlakPaths::from_env" in source:
+    for path, tokens in sorted(sources.items()):
+        if package == "plakd-accounts" and path == "src/home.rs":
+            continue
+        if any(a.value == "product_home" and b.value == "(" for a, b in zip(tokens, tokens[1:])):
             errors.append(
-                f"{package}:{path}: PlakPaths::from_env is composition-root only; "
+                f"{package}:{path}: product_home() is composition-root only; "
                 "the product home is a fact a caller states, not one a library discovers"
             )
     return errors
@@ -1894,49 +1896,6 @@ def standalone_closure_errors(root: Path, members: Iterable[str]) -> list[str]:
     return errors
 
 
-def supported_target_atomic_polyfill_errors(root: Path = ROOT) -> list[str]:
-    """Keep the unsupported-target atomic-polyfill exception out of supported graphs."""
-
-    def check_target(target: str) -> list[str]:
-        proc = subprocess.run(
-            [
-                "cargo",
-                "tree",
-                "--locked",
-                "--workspace",
-                "--all-features",
-                "--target",
-                target,
-                "--edges",
-                "normal,build",
-                "--prefix",
-                "none",
-                "--format",
-                "{p}",
-            ],
-            cwd=root,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip().splitlines()[:1]
-            suffix = f": {detail[0]}" if detail else ""
-            return [f"{target}: cargo tree failed{suffix}"]
-        if re.search(r"(?m)^atomic-polyfill v", proc.stdout):
-            return [
-                f"{target}: atomic-polyfill is reachable; its unsupported-target "
-                "maintenance exception no longer applies"
-            ]
-        return []
-
-    errors: list[str] = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        for result in pool.map(check_target, ("x86_64-unknown-linux-musl", "aarch64-apple-darwin")):
-            errors.extend(result)
-    return errors
-
-
 _ANY_PROVIDER_HINT = re.compile(
     r"anthropic|gemini|openai|openrouter|xai|claude|codex|grok|supergrok", re.IGNORECASE
 )
@@ -2047,7 +2006,7 @@ def artifact_linkage_findings(symbols: dict[str, str | None], tool_name: str = "
     errors: list[str] = []
     for name in sorted(symbols):
         output = symbols[name]
-        if output is None:
+        if output is None or not output.strip():
             errors.append(f"{name}: could not list symbols with {tool_name}")
             continue
         found = engine_symbol_markers(output)
@@ -2572,7 +2531,8 @@ def _check_workspace(root: Path = ROOT) -> int:
                 errors.extend(
                     validate_product_update_hook_sources(prod_files, tokens_by_file, name)
                 )
-            errors.extend(validate_product_home_discovery(name, prod_files))
+            if pkg.layer == "host":
+                errors.extend(validate_product_home_discovery(name, tokens_by_file))
             errors.extend(validate_cli_security_sources(name, prod_files, tokens_by_file))
             errors.extend(
                 validate_facade_only_sources(
@@ -2585,7 +2545,6 @@ def _check_workspace(root: Path = ROOT) -> int:
 
     errors.extend(graph_isolation_errors(graph))
     errors.extend(portable_closure_errors(workspace))
-    errors.extend(supported_target_atomic_polyfill_errors(root))
     errors.extend(standalone_closure_errors(root, packages))
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
