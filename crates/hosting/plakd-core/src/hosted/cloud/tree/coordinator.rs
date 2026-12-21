@@ -454,25 +454,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         Self::refuse_root_command(tx, tree, root, outcome, receipt)
                             .map_err(operation)?;
                     }
-                    // A child's Start, corrective round or follow-up is the
-                    // only command that runs its attempt; once refused,
-                    // nothing else would, so the attempt settles instead of
-                    // waiting forever.
-                    let command = &effect.command;
-                    let stranded =
-                        tree.node(&command.recipient)
-                            .is_ok_and(|node| match command.kind {
-                                AgentCommandKind::Start => {
-                                    node.status
-                                        == crate::orchestration::protocol::NodeStatus::Pending
-                                }
-                                AgentCommandKind::Corrective | AgentCommandKind::Followup => {
-                                    node.attempt_id == command.attempt_id
-                                        && !node.status.settles_a_wait()
-                                }
-                                _ => false,
-                            });
-                    if outcome == ControlReply::OutcomeUnknown || stranded {
+                    if outcome == ControlReply::OutcomeUnknown
+                        || tree.hosted_stranded(&effect.command)
+                    {
                         tree.hosted_line_refused(&effect.command.recipient);
                         self.settle_waits(tx, tree, now).map_err(operation)?;
                     }

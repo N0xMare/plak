@@ -1,13 +1,14 @@
+use plakous::model::TurnOrigin;
 use plakous::sessions::{
     AgentSessions, SessionLocator, SessionOperationId,
-    feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome},
+    feed::{FeedChange, FeedCommandKind, FeedFact, FeedRecord, FeedTurnOutcome},
 };
 
 use crate::hosted::sessions::projector::{
     self, ProductIntents, SessionViews, SubmissionKind, ViewWrites,
 };
-use crate::orchestration::tree::CommandFact;
 use crate::orchestration::tree::hosted::line_create_id;
+use crate::orchestration::tree::{AgentCommand, AgentCommandKind, CommandFact};
 
 use super::super::{
     LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS,
@@ -177,8 +178,36 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     FeedFact::CommandAccepted {
                         command_id,
                         turn_id,
+                        kind,
                         ..
                     } => {
+                        // A local job watch starts its instruction without a
+                        // Tree outbox effect. Bind its accepted turn exactly
+                        // like a staged wake, including terminal matching.
+                        if matches!(
+                            kind,
+                            FeedCommandKind::Root {
+                                origin: TurnOrigin::HostWake
+                            }
+                        ) && command_id.as_str().starts_with("jobs:")
+                            && turn_id.is_some()
+                            && tree.command(command_id.as_str()).is_none()
+                        {
+                            let attempt = tree
+                                .node(&node)
+                                .map_err(super::topology_error)?
+                                .attempt_id
+                                .clone();
+                            tree.record_command(AgentCommand::intent(
+                                command_id.as_str(),
+                                &node,
+                                attempt,
+                                AgentCommandKind::Wake,
+                                crate::hosted::cloud::line::jobs::WAKE_PROMPT,
+                                Vec::new(),
+                            ))
+                            .map_err(super::topology_error)?;
+                        }
                         tree.hosted_command_fact(
                             &node,
                             command_id.as_str(),

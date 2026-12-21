@@ -5154,3 +5154,60 @@ fn a_child_whose_line_stopped_mid_turn_says_why_and_is_not_reopened() {
         "{reopened:?}"
     );
 }
+
+#[test]
+fn local_job_wake_fences_stop_and_delete_until_its_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    drain(&tree, dir.path(), 10);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let command = "jobs:0123456789abcdef01234567";
+    let mut wake = accepted(command, turn(7));
+    if let FeedFact::CommandAccepted { kind, .. } = &mut wake {
+        *kind = FeedCommandKind::Root {
+            origin: TurnOrigin::HostWake,
+        };
+    }
+    send(&tree, &root, 1, facts(ID, 1, vec![wake]), 20);
+    assert_eq!(tree.root_turn().unwrap(), Some(turn(7).to_string()));
+    assert!(!tree.close_for_delete(21).unwrap());
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 2, vec![text_end(command, turn(7))]),
+        22,
+    );
+    assert_eq!(tree.root_turn().unwrap(), None);
+    assert!(tree.close_for_delete(23).unwrap());
+}
+
+#[test]
+fn a_runtime_refusal_after_line_acceptance_settles_the_child_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    drain(&tree, dir.path(), 10);
+    tool(&tree, 1, "spawn", spawn());
+    drain(&tree, dir.path(), 110);
+    let start = tree.alarm(110).unwrap().remove(0);
+    let effect: CommandEffect = decode(&start.envelope.body).unwrap();
+    tree.acknowledge(&fake_line(dir.path(), &start, true, false), 110)
+        .unwrap();
+    let rejected = FeedFact::CommandRejected {
+        command_id: CommandId::new(effect.command.command_id).unwrap(),
+        kind: FeedCommandKind::Root {
+            origin: TurnOrigin::UserPrompt,
+        },
+        error: plakous::agent::ControlErrorKind::StoragePressure,
+    };
+    send(
+        &tree,
+        &line_object(&effect.line_id),
+        1,
+        facts("c1", 1, vec![rejected]),
+        111,
+    );
+    assert!(status(&tree, "c1").settles_a_wait());
+}

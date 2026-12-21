@@ -1059,6 +1059,18 @@ impl ProductAgentTree {
         })
     }
 
+    /// A refused start leaves no other command to run this attempt. Late
+    /// refusals for a replaced attempt must not strand its successor.
+    pub(crate) fn hosted_stranded(&self, command: &super::AgentCommand) -> bool {
+        self.nodes.get(&command.recipient).is_some_and(|node| {
+            starts_attempt_turn(command.kind)
+                && node.attempt_id == command.attempt_id
+                && !node.status.settles_a_wait()
+                && (command.kind != super::AgentCommandKind::Start
+                    || node.status == NodeStatus::Pending)
+        })
+    }
+
     pub(crate) fn hosted_command_fact(
         &mut self,
         node: &str,
@@ -1075,6 +1087,16 @@ impl ProductAgentTree {
             return;
         };
         command.fact = Some(fact);
+        if fact == CommandFact::Rejected {
+            if self
+                .command(id)
+                .is_some_and(|command| self.hosted_stranded(command))
+            {
+                self.hosted_line_refused(node);
+            }
+            self.bump();
+            return;
+        }
         if fact == CommandFact::Accepted {
             command.turn_id.clone_from(&turn);
             command.accepted_seq = Some(seq);
