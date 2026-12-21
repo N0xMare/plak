@@ -1215,6 +1215,52 @@ async fn assert_unknown(
     );
 }
 
+#[tokio::test]
+async fn codex_retries_only_userinfo_after_rotation_and_never_replays_the_old_grant() {
+    const GET: &str = "GET /api/accounts/oauth/userinfo ";
+    for recover in [true, false] {
+        let dir = seed("codex");
+        let (core, slot, endpoint) = local(dir.path(), "codex").await;
+        let peer = async {
+            serve(&endpoint, token_path("codex"), ROTATED).await;
+            for attempt in 0..3 {
+                if recover && attempt == 2 {
+                    serve(&endpoint, GET, r#"{"sub":"subject"}"#).await;
+                    break;
+                }
+                let (socket, _) = endpoint.listener.accept().await.unwrap();
+                let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+                assert!(
+                    read_request(&mut tls)
+                        .await
+                        .unwrap()
+                        .starts_with(GET.as_bytes())
+                );
+                if attempt != 0 {
+                    tls.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    tls.shutdown().await.unwrap();
+                }
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(core.refresh(&slot, RefreshRequest::Operator), peer)
+        })
+        .await
+        .unwrap();
+        if recover {
+            assert_eq!(result.unwrap().status, CustodyStatus::Ready);
+            let lease = store(dir.path(), "codex").try_current_ready().unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_slice(lease.payload().expose_secret()).unwrap();
+            assert_eq!(payload["refresh_token"], "rotated");
+            assert_eq!(payload["access_token"], "second");
+        } else {
+            assert!(matches!(result, Err(CustodyError::Unavailable)));
+            assert_unknown(&core, &slot, dir.path(), &endpoint, "codex", "userinfo").await;
+        }
+    }
+}
+
 /// A refused grant, any other 4xx and an account change leave Claude and
 /// Codex durably Unknown: the next use needs a login and nothing is replayed.
 #[tokio::test]

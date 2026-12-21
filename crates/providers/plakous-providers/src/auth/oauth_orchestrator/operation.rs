@@ -96,8 +96,8 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     let value = match hooks.validate(prepared, &mut response).await {
         Ok(value) => value,
         Err(error) => {
-            // A 2xx that failed validation, or a retryable status whose
-            // whole body arrived, restores Ready; other 4xx stay Unknown.
+            // The dialect vetoes restoration if a 2xx already rotated the
+            // grant before a secondary identity check failed.
             let retryable = status.is_success()
                 || (matches!(status.as_u16(), 408 | 429 | 500..=599)
                     && pull_claimed_body(&mut response, MAX_STATUS_BODY)

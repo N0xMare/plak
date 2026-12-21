@@ -827,6 +827,7 @@ mod native {
                     core: self,
                     fence: Some(fence),
                     permit: None,
+                    rotation_received: false,
                 };
                 claimed::run_claimed_refresh(&self.store, &self.http.client, &mut hooks).await?;
                 self.facts(slot).await
@@ -917,6 +918,7 @@ mod native {
             body: &[u8],
             old: TokenSet,
             id: AccountIdentity,
+            rotation_received: &mut bool,
         ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
             let now = crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?;
             let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
@@ -933,7 +935,25 @@ mod native {
                 }
             }
             if check_subject {
-                self.http.check_subject(&tokens, &id).await?;
+                *rotation_received = tokens.refresh_token.is_some();
+                // Retry only the read. Replaying the grant could invalidate its successor.
+                let mut delays = [100, 250].into_iter();
+                loop {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        self.http.check_subject(&tokens, &id),
+                    )
+                    .await
+                    .unwrap_or(Err(OAuthError::Transport));
+                    if matches!(result, Err(OAuthError::Transport))
+                        && let Some(ms) = delays.next()
+                    {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        continue;
+                    }
+                    result?;
+                    break;
+                }
             }
             if let (Some(a), Some(b)) = (&tokens.account_uuid, &old.account_uuid)
                 && a != b
@@ -1097,6 +1117,7 @@ mod native {
         core: &'a OAuthCore,
         fence: Option<CredentialFence>,
         permit: Option<Box<dyn SubscriptionRequestPermit>>,
+        rotation_received: bool,
     }
     impl claimed::ClaimedRefreshHooks for Refresh<'_> {
         async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, CustodyError> {
@@ -1165,14 +1186,14 @@ mod native {
             let body = claimed::pull_claimed_body(response, 256 * 1024)
                 .await
                 .map_err(|_| CustodyError::Unavailable)?;
-            let (tokens, id) =
-                self.core
-                    .rotate(&body, tokens, id)
-                    .await
-                    .map_err(|error| match error {
-                        OAuthError::Identity => CustodyError::AccountChanged,
-                        _ => CustodyError::Unavailable,
-                    })?;
+            let (tokens, id) = self
+                .core
+                .rotate(&body, tokens, id, &mut self.rotation_received)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Identity => CustodyError::AccountChanged,
+                    _ => CustodyError::Unavailable,
+                })?;
             let next = response
                 .refresh_fence()
                 .generation()
@@ -1194,9 +1215,9 @@ mod native {
         fn map_store_error(&mut self, error: PrivateStoreError) -> CustodyError {
             error.into()
         }
-        // An account change stays Unknown for an explicit login.
+        // Never restore a superseded grant or publish an unverified replacement.
         fn restores_ready(&self, error: &CustodyError) -> bool {
-            !matches!(error, CustodyError::AccountChanged)
+            !self.rotation_received && !matches!(error, CustodyError::AccountChanged)
         }
     }
     fn claimed_error(error: &ClaimedHttpError) -> CustodyError {

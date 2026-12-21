@@ -218,6 +218,9 @@ impl Http {
             .userinfo
             .ok_or(OAuthError::Identity)?;
         let reply = self.get(url, Some(tokens)).await?;
+        if matches!(reply.status, 408 | 429 | 500..=599) {
+            return Err(OAuthError::Transport);
+        }
         let info: SubjectClaim =
             serde_json::from_slice(reply.json()?).map_err(|_| OAuthError::Identity)?;
         let subject = id.wire_identity.get("subject").unwrap_or(&id.account);
