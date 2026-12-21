@@ -176,6 +176,9 @@ impl Target {
     pub fn name(&self) -> Result<&str, Failure> {
         match (self.last, self.session.as_deref()) {
             (true, None) => Ok("@last"),
+            (false, Some(session)) if session.trim().is_empty() => {
+                Err(Failure::usage("SESSION cannot be blank"))
+            }
             (false, Some(session)) => Ok(session),
             (true, Some(_)) => Err(Failure::usage("give SESSION or --last, not both")),
             (false, None) => Err(Failure::usage("give a SESSION or --last")),
@@ -498,6 +501,23 @@ mod tests {
     use std::time::Duration;
 
     use super::duration;
+
+    #[test]
+    fn blank_session_is_a_usage_error() {
+        for name in ["", " \t"] {
+            let target = super::Target {
+                session: Some(name.into()),
+                last: false,
+            };
+            assert!(matches!(
+                target.name(),
+                Err(super::Failure {
+                    exit: super::Exit::Usage,
+                    ..
+                })
+            ));
+        }
+    }
 
     #[test]
     fn durations_take_their_unit_suffix() {

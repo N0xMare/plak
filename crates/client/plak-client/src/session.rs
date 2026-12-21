@@ -724,6 +724,9 @@ impl Connection {
     /// `@last` for the most recently active unarchived session. The
     /// directory has one-second resolution; a tie goes to the later created.
     pub async fn resolve(&mut self, arg: &str) -> Result<SessionRow> {
+        if arg.trim().is_empty() {
+            return Err(Error::Config("SESSION cannot be blank".into()));
+        }
         if arg == "@last" {
             return self
                 .sessions(false)
@@ -1396,6 +1399,12 @@ mod tests {
         };
         let client = async {
             let mut connection = Connection::open(&host, "test").await.unwrap();
+            for blank in ["", " \t"] {
+                assert!(matches!(
+                    connection.resolve(blank).await,
+                    Err(Error::Config(_))
+                ));
+            }
             for _ in 0..2 {
                 assert_eq!(connection.resolve(session).await.unwrap().session, session);
             }
