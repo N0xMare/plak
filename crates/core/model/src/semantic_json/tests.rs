@@ -61,6 +61,25 @@ fn root(properties: Map<String, Value>, required: Vec<Value>) -> Value {
 }
 
 #[test]
+fn zero_exponents_and_large_length_bounds_are_portable() -> Result<(), SemanticJsonError> {
+    for raw in ["0e1", "-0.0e-7", "0E+2"] {
+        assert_eq!(SemanticJsonV1::parse(raw)?, SemanticJsonV1::parse("0")?);
+    }
+    let schema = crate::PortableToolSchemaV2::new(root(
+        Map::from_iter([(
+            "x".into(),
+            json!({"type":"string", "minLength": 4_294_967_296_u64}),
+        )]),
+        vec![json!("x")],
+    ))?;
+    assert_eq!(
+        schema.parse_instance(r#"{"x":"hi"}"#),
+        Err(SemanticJsonError::SchemaMismatch)
+    );
+    Ok(())
+}
+
+#[test]
 fn strict_parser_rejects_duplicates_trailing_and_numeric_range() {
     assert!(matches!(
         SemanticJsonV1::parse(r#"{"a":1,"a":2}"#),

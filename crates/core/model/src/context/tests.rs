@@ -1850,6 +1850,17 @@ fn overflow_uses_only_the_internally_derived_closed_history_plan() {
         ContextPlannerDispositionKind::ProtectedOnly
     );
     assert_eq!(protected_plan.selected_group_count(), 0);
+    let fit = protected
+        .evaluate_wire_input(
+            &protected_request,
+            &wire_input(&serde_json::json!({"messages": []})),
+            None,
+            authority(b"binding"),
+            false,
+        )
+        .expect("wire reevaluation");
+    assert!(matches!(fit.kind(), ContextStatusKind::Fits { .. }));
+    assert!(fit.planner_disposition().is_none());
 
     let input = ConversationView::from_shared(
         CanonicalHistory::new(vec![

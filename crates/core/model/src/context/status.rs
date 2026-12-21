@@ -90,16 +90,21 @@ impl ContextStatus {
                 field: "context fact",
             })
         } else {
-            match ContextHistoryPlan::for_semantic_compaction(
-                request.input(),
-                capacity.rule().input_ceiling(),
-            ) {
-                Err(_) => {
+            match evaluate_rule(capacity.rule(), measurement.bound()) {
+                Ok(headroom) if ContextHistoryPlan::validate_source(request.input()).is_ok() => {
+                    ContextStatusKind::Fits { headroom }
+                }
+                Ok(_) => {
                     ContextStatusKind::Unavailable(ContextUnavailable::HistoryPlanningUnavailable)
                 }
-                Ok(history_plan) => match evaluate_rule(capacity.rule(), measurement.bound()) {
-                    Ok(headroom) => ContextStatusKind::Fits { headroom },
-                    Err(overflow) => {
+                Err(overflow) => match ContextHistoryPlan::for_semantic_compaction(
+                    request.input(),
+                    capacity.rule().input_ceiling(),
+                ) {
+                    Err(_) => ContextStatusKind::Unavailable(
+                        ContextUnavailable::HistoryPlanningUnavailable,
+                    ),
+                    Ok(history_plan) => {
                         let disposition = history_plan.disposition().clone();
                         let kind = match disposition.kind() {
                             ContextPlannerDispositionKind::EligibleWholeGroups
@@ -307,7 +312,10 @@ impl ContextStatus {
         }
         self.local_input_upper_bound = (!self.unanchored_estimate).then_some(bounded);
         self.kind = match evaluation {
-            Ok(headroom) => ContextStatusKind::Fits { headroom },
+            Ok(headroom) => {
+                self.planner = None;
+                ContextStatusKind::Fits { headroom }
+            }
             Err(overflow) => {
                 let plan = ContextHistoryPlan::for_semantic_compaction(
                     request.input(),

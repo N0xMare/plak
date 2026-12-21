@@ -470,8 +470,34 @@ fn configuration_roundtrip_is_reconstruction_complete_and_deterministic() -> Tes
 }
 
 fn configured_tool(description: &str) -> Result<ConfiguredTool, Box<dyn std::error::Error>> {
+    named_tool("lookup", description)
+}
+
+#[test]
+fn selected_tools_must_satisfy_request_limits() -> TestResult {
+    let mut selected = behavior()?;
+    selected.tool_choice = ToolChoice::Required;
+    assert!(matches!(
+        SelectedProviderConfiguration::new(route()?, selected.clone()),
+        Err(ProviderConfigurationError::InvalidTools)
+    ));
+    for i in 0..128 {
+        selected
+            .tools
+            .push(named_tool(&format!("lookup{i}"), "lookup")?);
+    }
+    SelectedProviderConfiguration::new(route()?, selected.clone())?;
+    selected.tools.push(configured_tool("lookup")?);
+    assert!(matches!(
+        SelectedProviderConfiguration::new(route()?, selected),
+        Err(ProviderConfigurationError::InvalidTools)
+    ));
+    Ok(())
+}
+
+fn named_tool(name: &str, description: &str) -> Result<ConfiguredTool, Box<dyn std::error::Error>> {
     Ok(ConfiguredTool::new(ToolDefinition::new(
-        ToolName::new("lookup")?,
+        ToolName::new(name)?,
         "1.0.0",
         description,
         ToolInputContract::structured(serde_json::json!({

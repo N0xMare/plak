@@ -700,6 +700,17 @@ fn compiled_v2_projection_binds_exact_configuration_and_round_trips()
         .tool_projection()
         .ok_or("projection missing")?
         .definitions();
+    let name = definitions[0].canonical_name().as_str();
+    for coverage in [
+        vec![],
+        vec!["unrelated"],
+        vec![name, name],
+        vec!["zzzz", name, "aaaa"],
+    ] {
+        let mut wire = serde_json::to_value(&definitions[0])?;
+        wire["covered_canonical_names"] = serde_json::json!(coverage);
+        assert!(serde_json::from_value::<ProjectedToolDefinitionV2>(wire).is_err());
+    }
     assert!(matches!(
         definitions[0].presentation(),
         ProjectedToolPresentationV2::StructuredFunction { .. }

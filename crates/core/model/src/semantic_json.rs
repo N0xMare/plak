@@ -102,7 +102,7 @@ impl SemanticJsonV1 {
     ///
     /// Returns a content-free error for malformed, non-I-JSON, or over-bound input.
     pub fn parse(raw: &str) -> Result<Self, SemanticJsonError> {
-        Self::from_value(strict_parse(raw, MAX_BYTES, SCHEMA_LIMITS)?)
+        Self::freeze(strict_parse(raw, MAX_BYTES, SCHEMA_LIMITS)?)
     }
 
     /// Strictly parses one JSON document within the caller's byte budget
@@ -127,7 +127,7 @@ impl SemanticJsonV1 {
         if !within_container_depth(&value, MAX_DOCUMENT_DEPTH) {
             return Err(SemanticJsonError::ResourceLimit);
         }
-        normalize_numbers(value)
+        Ok(value)
     }
 
     /// The canonical bytes [`Self::from_value`] would produce for a document
@@ -154,6 +154,11 @@ impl SemanticJsonV1 {
     pub fn from_value(value: Value) -> Result<Self, SemanticJsonError> {
         let value = normalize_numbers(value)?;
         validate_value_bounds(&value, 0, &mut 0)?;
+        Self::freeze(value)
+    }
+
+    // StrictSeed already enforces the schema limits and normalizes every number.
+    fn freeze(value: Value) -> Result<Self, SemanticJsonError> {
         let canonical = canonicalize(&value)?;
         let digest = Digest::sha256(
             DigestDomain::ToolDefinition,
@@ -240,7 +245,7 @@ validated_struct! {
     }
     |wire| {
         let schema =
-            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
+            Self::from_document(wire.document).map_err(serde::de::Error::custom)?;
         if schema.digest != wire.digest {
             return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
         }
@@ -255,7 +260,10 @@ impl PortableToolSchemaV1 {
     ///
     /// Returns a content-free error when the document is outside the exact V1 contract.
     pub fn new(document: Value) -> Result<Self, SemanticJsonError> {
-        let document = SemanticJsonV1::from_value(document)?;
+        Self::from_document(SemanticJsonV1::from_value(document)?)
+    }
+
+    fn from_document(document: SemanticJsonV1) -> Result<Self, SemanticJsonError> {
         validate_portable_schema(&document, PortableSchemaRevision::V1)?;
         let digest = Digest::sha256(
             DigestDomain::ToolDefinition,
@@ -481,7 +489,9 @@ fn validate_length_bounds(
         object
             .get(field)
             .map(|value| {
-                length_bound(value).ok_or(invalid_schema("length bounds must be unsigned integers"))
+                value
+                    .as_u64()
+                    .ok_or(invalid_schema("length bounds must be unsigned integers"))
             })
             .transpose()
     };
@@ -628,26 +638,19 @@ fn validate_instance_length(
     minimum: &str,
     maximum: &str,
 ) -> Result<(), SemanticJsonError> {
+    let length = u64::try_from(length).map_err(|_| SemanticJsonError::ResourceLimit)?;
     if schema
         .get(minimum)
-        .and_then(length_bound)
+        .and_then(Value::as_u64)
         .is_some_and(|minimum| length < minimum)
         || schema
             .get(maximum)
-            .and_then(length_bound)
+            .and_then(Value::as_u64)
             .is_some_and(|maximum| length > maximum)
     {
         return Err(SemanticJsonError::SchemaMismatch);
     }
     Ok(())
-}
-
-fn length_bound(value: &Value) -> Option<usize> {
-    value.as_f64().and_then(|value| {
-        (value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_SAFE_INTEGER_F64)
-            .then(|| value.to_string().parse().ok())
-            .flatten()
-    })
 }
 
 fn instance_type_matches(kind: &str, value: &Value) -> bool {
@@ -839,7 +842,12 @@ fn validate_number_lexeme(token: &str) -> Result<(), SemanticJsonError> {
     if !value.is_finite() {
         return Err(SemanticJsonError::Numeric);
     }
-    if token.bytes().any(|b| matches!(b, b'1'..=b'9')) && value == 0.0 {
+    if value == 0.0
+        && token
+            .bytes()
+            .take_while(|b| !matches!(b, b'e' | b'E'))
+            .any(|b| matches!(b, b'1'..=b'9'))
+    {
         return Err(SemanticJsonError::Numeric);
     }
     Ok(())
@@ -1036,22 +1044,21 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let mut out = Map::new();
-        let mut seen = HashSet::new();
         let limit = self.state.borrow().limits.string_bytes;
         while let Some(k) = a.next_key::<String>()? {
             if k.len() > limit {
                 self.state.borrow_mut().error = Some(SemanticJsonError::ResourceLimit);
                 return Err(A::Error::custom("limit"));
             }
-            if !seen.insert(k.clone()) {
+            let serde_json::map::Entry::Vacant(entry) = out.entry(k) else {
                 self.state.borrow_mut().error = Some(SemanticJsonError::DuplicateKey);
                 return Err(A::Error::custom("duplicate"));
-            }
+            };
             let v = a.next_value_seed(StrictSeed {
                 state: Rc::clone(&self.state),
                 depth: self.depth + 1,
             })?;
-            out.insert(k, v);
+            entry.insert(v);
         }
         Ok(Value::Object(out))
     }

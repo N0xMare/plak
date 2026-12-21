@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -475,8 +476,13 @@ impl InMemorySubscriptionRequestGate {
     }
 }
 
+struct Activation {
+    gate_id: u64,
+    scope: SubscriptionInferenceScope,
+}
+
 thread_local! {
-    static ACTIVE_INFERENCE_SCOPES: RefCell<Vec<(u64, InMemorySubscriptionRequestGate)>> =
+    static ACTIVE_INFERENCE_SCOPES: RefCell<Vec<Rc<Activation>>> =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -558,14 +564,14 @@ impl SubscriptionInferenceScopeHandle {
     /// prepared call is being constructed or polled.
     #[must_use]
     pub fn enter(&self) -> SubscriptionInferenceScopeGuard {
-        ACTIVE_INFERENCE_SCOPES.with(|active| {
-            active
-                .borrow_mut()
-                .push((self.gate_id, self.inference.clone()));
-        });
-        SubscriptionInferenceScopeGuard {
+        let activation = Rc::new(Activation {
             gate_id: self.gate_id,
-        }
+            scope: self.scope,
+        });
+        ACTIVE_INFERENCE_SCOPES.with(|active| {
+            active.borrow_mut().push(Rc::clone(&activation));
+        });
+        SubscriptionInferenceScopeGuard { activation }
     }
 
     /// Returns a snapshot whose inference facts and deadline belong to this
@@ -577,14 +583,15 @@ impl SubscriptionInferenceScopeHandle {
 
 /// Poll-local activation guard for a scope-bound inference capability.
 pub struct SubscriptionInferenceScopeGuard {
-    gate_id: u64,
+    activation: Rc<Activation>,
 }
 
 impl Drop for SubscriptionInferenceScopeGuard {
     fn drop(&mut self) {
         ACTIVE_INFERENCE_SCOPES.with(|active| {
-            let popped = active.borrow_mut().pop();
-            debug_assert!(popped.is_some_and(|(gate_id, _)| gate_id == self.gate_id));
+            active
+                .borrow_mut()
+                .retain(|entry| !Rc::ptr_eq(entry, &self.activation));
         });
     }
 }
@@ -683,24 +690,34 @@ impl TurnScopedSubscriptionRequestGate {
         })
     }
 
-    fn active_inference_gate(&self) -> Option<InMemorySubscriptionRequestGate> {
-        if let Some(gate) = ACTIVE_INFERENCE_SCOPES.with(|active| {
+    fn active_inference_gate(
+        &self,
+    ) -> Result<Option<InMemorySubscriptionRequestGate>, SubscriptionLimitError> {
+        let scopes = self
+            .scopes
+            .lock()
+            .map_err(|_| SubscriptionLimitError::Unavailable)?;
+        if let Some(scope) = ACTIVE_INFERENCE_SCOPES.with(|active| {
             active
                 .borrow()
                 .iter()
                 .rev()
-                .find(|(gate_id, _)| *gate_id == self.gate_id)
-                .map(|(_, gate)| gate.clone())
+                .find(|entry| entry.gate_id == self.gate_id)
+                .map(|entry| entry.scope)
         }) {
-            return Some(gate);
+            return scopes
+                .live
+                .get(&scope)
+                .cloned()
+                .map(Some)
+                .ok_or(SubscriptionLimitError::InferenceScopeUnavailable);
         }
         // A single claimed live root can acquire without TLS. Zero roots or
         // two live roots (turn + compact workflow) must not pick HashMap order.
-        let scopes = self.scopes.lock().ok()?;
         if scopes.live.len() != 1 {
-            return None;
+            return Ok(None);
         }
-        scopes.live.values().next().cloned()
+        Ok(scopes.live.values().next().cloned())
     }
 }
 
@@ -716,7 +733,7 @@ impl SubscriptionRequestGate for TurnScopedSubscriptionRequestGate {
         // root keeps an attached session's auth and catalog refreshes from
         // spending one lifetime allowance; with no determinable root (at
         // resolution, or two live roots) the shared gate pays.
-        self.active_inference_gate()
+        self.active_inference_gate()?
             .unwrap_or_else(|| self.global.clone())
             .acquire(class)
     }
@@ -725,7 +742,7 @@ impl SubscriptionRequestGate for TurnScopedSubscriptionRequestGate {
         &self,
         input_token_upper_bound: u64,
     ) -> Result<Box<dyn SubscriptionRequestPermit>, SubscriptionLimitError> {
-        self.active_inference_gate()
+        self.active_inference_gate()?
             .ok_or(SubscriptionLimitError::InferenceScopeUnavailable)?
             .acquire_inference(input_token_upper_bound)
     }
@@ -733,7 +750,7 @@ impl SubscriptionRequestGate for TurnScopedSubscriptionRequestGate {
     fn snapshot(&self) -> Result<SubscriptionLimitSnapshot, SubscriptionLimitError> {
         let global = self.global.snapshot()?;
         let inference = self
-            .active_inference_gate()
+            .active_inference_gate()?
             .map(|gate| gate.snapshot())
             .transpose()?
             .map_or_else(

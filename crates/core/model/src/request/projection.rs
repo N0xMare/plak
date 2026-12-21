@@ -236,17 +236,27 @@ impl ProjectedToolPresentationV2 {
     }
 }
 
-/// One already-validated V2 provider-visible definition over a canonical tool.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectedToolDefinitionV2 {
-    canonical_name: ToolName,
-    covered_canonical_names: Vec<ToolName>,
-    exposed_name: ToolName,
-    description: String,
-    presentation: ProjectedToolPresentationV2,
-    output_schema: PortableToolSchemaV2,
-    source_identity: Digest,
+validated_struct! {
+    /// One already-validated V2 provider-visible definition over a canonical tool.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ProjectedToolDefinitionV2 {
+        canonical_name: ToolName,
+        covered_canonical_names: Vec<ToolName>,
+        exposed_name: ToolName,
+        description: String,
+        presentation: ProjectedToolPresentationV2,
+        output_schema: PortableToolSchemaV2,
+        source_identity: Digest,
+    }
+    |wire| {
+        if !wire.covered_canonical_names.is_sorted_by(|a, b| a < b)
+            || !wire.covers_canonical_name(&wire.canonical_name)
+        {
+            return Err(serde::de::Error::custom("invalid canonical tool coverage"));
+        }
+        Ok(wire)
+    }
 }
 
 impl ProjectedToolDefinitionV2 {

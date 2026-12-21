@@ -21,6 +21,7 @@ fn million_history_parents_drop_on_a_small_stack() {
                         calls: None,
                         appended_segment: None,
                         identity: history.inner.identity,
+                        projection: history.inner.projection,
                         segment_count: 0,
                         item_count: 0,
                         retained_bytes: 0,
@@ -54,6 +55,29 @@ fn text(value: u128, actor: Actor, content: &str) -> ConversationItem {
         actor,
         ContentBlock::Text(TextBlock::new(content, None).expect("text")),
     )
+}
+
+#[test]
+fn mixed_conversation_ending_in_user_round_trips_as_an_intent() {
+    let view = ConversationView::from_items(vec![
+        text(1, Actor::Assistant, "a"),
+        text(2, Actor::User, "b"),
+    ])
+    .expect("view");
+    let history = view.history();
+    assert_eq!(
+        history.segments()[0].kind(),
+        HistorySegmentKind::Conversation
+    );
+    let decoded: CanonicalHistory =
+        serde_json::from_slice(&serde_json::to_vec(history).expect("encode")).expect("decode");
+    assert_eq!(&decoded, history);
+    assert_eq!(
+        ContextHistoryPlan::new(&view)
+            .expect("plan")
+            .latest_user_intent_position(),
+        Some(0)
+    );
 }
 
 #[test]
@@ -1230,6 +1254,14 @@ fn semantic_compaction_cut_rejects_working_protected_drift_and_invalid_summary()
     let working = WorkingProjection::new(vec![latest.clone()], WorkingProjectionLimits::default())
         .expect("working");
     let working_source = ConversationView::from_shared(committed, working);
+    assert_eq!(
+        working_source.identity(),
+        view::fold_projection_segments(
+            view::empty_projection_identity().expect("seed"),
+            working_source.segments()
+        )
+        .expect("full projection fold")
+    );
     let working_plan = ContextHistoryPlan::new(&working_source).expect("working plan");
     assert_eq!(
         SemanticCompactionCut::seal(&working_source, &working_plan),

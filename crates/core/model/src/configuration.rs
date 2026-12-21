@@ -1,6 +1,5 @@
 //! Explicit provider configuration and its deterministic selected-to-effective binding.
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -1327,21 +1326,8 @@ fn effective_identity(
 fn validate_behavior_shape(
     behavior: &ProviderBehaviorConfiguration,
 ) -> Result<(), ProviderConfigurationError> {
-    let mut names = BTreeSet::new();
-    if behavior
-        .tools
-        .iter()
-        .any(|tool| !names.insert(tool.definition.name()))
-    {
-        return Err(ProviderConfigurationError::InvalidTools);
-    }
-    match &behavior.tool_choice {
-        ToolChoice::None if !behavior.tools.is_empty() => {}
-        ToolChoice::Specific(name) if !names.contains(name) => {
-            return Err(ProviderConfigurationError::InvalidTools);
-        }
-        _ => {}
-    }
+    crate::request::validate_tools(&behavior.tools, &behavior.tool_choice)
+        .map_err(|_| ProviderConfigurationError::InvalidTools)?;
     if matches!(behavior.parallel_tools, ParallelToolDisposition::Enabled)
         && behavior.tools.is_empty()
     {

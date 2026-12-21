@@ -278,9 +278,8 @@ impl ConversationView {
         reason = "the fixed nonzero digest revision makes identity construction infallible"
     )]
     pub fn from_shared(history: CanonicalHistory, working: WorkingProjection) -> Self {
-        let identity =
-            fold_projection_segments(history.segments().iter().chain(working.segments()))
-                .expect("history projection uses a nonzero digest version");
+        let identity = fold_projection_segments(history.inner.projection, working.segments())
+            .expect("history projection uses a nonzero digest version");
         Self {
             history,
             working,
@@ -468,7 +467,7 @@ impl ConversationView {
     }
 }
 
-fn empty_projection_identity() -> Result<Digest, DigestError> {
+pub(super) fn empty_projection_identity() -> Result<Digest, DigestError> {
     Digest::sha256(
         DigestDomain::HistoryProjection,
         4,
@@ -534,10 +533,10 @@ fn fold_projection_segment_end(prefix: Digest) -> Result<Digest, DigestError> {
     )
 }
 
-fn fold_projection_segments<'a>(
+pub(super) fn fold_projection_segments<'a>(
+    mut identity: Digest,
     segments: impl IntoIterator<Item = &'a HistorySegment>,
 ) -> Result<Digest, DigestError> {
-    let mut identity = empty_projection_identity()?;
     for segment in segments {
         identity = fold_projection_segment_start(identity, segment.kind())?;
         for item in segment.item_identities() {

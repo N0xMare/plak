@@ -117,18 +117,8 @@ pub enum CanonicalProcessOperationV2 {
 
 /// Exact provider/profile/family/model/configuration candidate identity for one projection set.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderModelProjectionIdentityV2 {
-    integration_class: IntegrationClass,
-    protocol: String,
-    route: String,
-    integration_profile: String,
-    family: String,
-    requested_model: String,
-    effective_model: String,
-    effective_provider_configuration: EffectiveProviderConfigurationId,
-    projection_revision: u32,
-}
+#[serde(transparent)]
+pub struct ProviderModelProjectionIdentityV2(ToolProjectionTargetV2);
 
 impl ProviderModelProjectionIdentityV2 {
     /// Constructs one exact candidate tuple. Requested and effective models must agree.
@@ -147,85 +137,66 @@ impl ProviderModelProjectionIdentityV2 {
         effective_provider_configuration: EffectiveProviderConfigurationId,
         projection_revision: u32,
     ) -> Result<Self, ToolRuntimeError> {
-        let value = Self {
+        ToolProjectionTargetV2::new(
             integration_class,
-            protocol: protocol.into(),
-            route: route.into(),
-            integration_profile: integration_profile.into(),
-            family: family.into(),
-            requested_model: requested_model.into(),
-            effective_model: effective_model.into(),
+            protocol,
+            route,
+            integration_profile,
+            family,
+            requested_model,
+            effective_model,
             effective_provider_configuration,
             projection_revision,
-        };
-        let fields = [
-            value.protocol.as_str(),
-            value.route.as_str(),
-            value.integration_profile.as_str(),
-            value.family.as_str(),
-            value.requested_model.as_str(),
-            value.effective_model.as_str(),
-        ];
-        if value.projection_revision == 0
-            || value.requested_model != value.effective_model
-            || fields.iter().any(|field| {
-                field.is_empty()
-                    || field.len() > 256
-                    || !field.bytes().all(|byte| byte.is_ascii_graphic())
-            })
-        {
-            return Err(registration_error(
-                "provider/model projection identity is invalid",
-            ));
-        }
-        Ok(value)
+        )
+        .map(Self)
+        .map_err(|_| registration_error("provider/model projection identity is invalid"))
     }
 
     /// Closed standard/custom integration class.
     #[must_use]
     pub const fn integration_class(&self) -> IntegrationClass {
-        self.integration_class
+        self.0.integration_class()
     }
 
     /// Exact protocol identity.
     #[must_use]
     pub fn protocol(&self) -> &str {
-        &self.protocol
+        self.0.protocol()
     }
     /// Exact provider route identity.
     #[must_use]
     pub fn route(&self) -> &str {
-        &self.route
+        self.0.route()
     }
     /// Exact integration-profile identity.
     #[must_use]
     pub fn integration_profile(&self) -> &str {
-        &self.integration_profile
+        self.0.integration_profile()
     }
     /// Exact protocol-family identity.
     #[must_use]
     pub fn family(&self) -> &str {
-        &self.family
+        self.0.family()
     }
     /// Exact requested model.
     #[must_use]
     pub fn requested_model(&self) -> &str {
-        &self.requested_model
+        self.0.requested_model()
     }
     /// Exact effective model.
     #[must_use]
     pub fn effective_model(&self) -> &str {
-        &self.effective_model
+        self.0.effective_model()
     }
     /// Exact effective provider-configuration identity.
     #[must_use]
     pub const fn effective_provider_configuration(&self) -> EffectiveProviderConfigurationId {
-        self.effective_provider_configuration
+        self.0.effective_provider_configuration()
     }
     /// Closed catalog revision.
     #[must_use]
     pub const fn projection_revision(&self) -> u32 {
-        self.projection_revision
+        self.0.projection_revision()
     }
 }
 
@@ -324,7 +295,13 @@ impl ToolProjectionExposureV2 {
         raising: ToolProjectionRaisingV2,
         target: ProviderModelProjectionIdentityV2,
     ) -> Result<Self, ToolRuntimeError> {
-        let canonical_operations = canonical_operations.into_iter().collect::<BTreeMap<_, _>>();
+        let mut operations = BTreeMap::new();
+        for (operation, identity) in canonical_operations {
+            if operations.insert(operation, identity).is_some() {
+                return Err(registration_error("duplicate canonical process operation"));
+            }
+        }
+        let canonical_operations = operations;
         if canonical_operations.is_empty() {
             return Err(registration_error(
                 "projection must bind at least one canonical process operation",
@@ -770,18 +747,7 @@ impl ToolProjectionMap {
     /// Returns a registration error if the model-owned request view rejects a
     /// tools-owned invariant.
     pub fn compile_request_view_v2(&self) -> Result<CompiledToolProjectionV2, ToolRuntimeError> {
-        let target = ToolProjectionTargetV2::new(
-            self.target.integration_class,
-            self.target.protocol.clone(),
-            self.target.route.clone(),
-            self.target.integration_profile.clone(),
-            self.target.family.clone(),
-            self.target.requested_model.clone(),
-            self.target.effective_model.clone(),
-            self.target.effective_provider_configuration,
-            self.target.projection_revision,
-        )
-        .map_err(|error| compiled_projection_error(&error))?;
+        let target = self.target.0.clone();
         let definitions = self
             .entries
             .iter()

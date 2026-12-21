@@ -1182,9 +1182,7 @@ fn validate_stable_prefix(
     if instructions.len() > 256 {
         return Err(RequestError::TooManyInstructions);
     }
-    if tools.len() > 128 {
-        return Err(RequestError::TooManyTools);
-    }
+    validate_tools(tools, tool_choice)?;
     if native.entries().len() > 64 {
         return Err(RequestError::TooManyNativeOptions);
     }
@@ -1196,9 +1194,19 @@ fn validate_stable_prefix(
             });
         }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_tools(
+    tools: &[ConfiguredTool],
+    tool_choice: &ToolChoice,
+) -> Result<(), RequestError> {
+    if tools.len() > 128 {
+        return Err(RequestError::TooManyTools);
+    }
     let mut names = BTreeSet::new();
     for tool in tools {
-        if !names.insert(tool.definition().name().clone()) {
+        if !names.insert(tool.definition().name()) {
             return Err(RequestError::DuplicateTool(
                 tool.definition().name().clone(),
             ));

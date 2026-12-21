@@ -23,7 +23,7 @@ validated_struct! {
     }
     |wire| {
         let schema =
-            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
+            Self::from_document(wire.document).map_err(serde::de::Error::custom)?;
         if schema.digest != wire.digest {
             return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
         }
@@ -39,7 +39,10 @@ impl PortableToolSchemaV2 {
     /// Returns a content-free error for semantic JSON outside the fixed bounds
     /// or a schema outside the closed V2 keyword and shape contract.
     pub fn new(document: Value) -> Result<Self, SemanticJsonError> {
-        let document = SemanticJsonV1::from_value(document)?;
+        Self::from_document(SemanticJsonV1::from_value(document)?)
+    }
+
+    fn from_document(document: SemanticJsonV1) -> Result<Self, SemanticJsonError> {
         validate_portable_schema(&document, PortableSchemaRevision::V2)?;
         let digest = Digest::sha256(
             DigestDomain::ToolDefinition,

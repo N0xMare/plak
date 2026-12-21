@@ -1189,6 +1189,12 @@ fn projection_from_wire(
     identities: Vec<(crate::CanonicalProcessOperationV2, RegisteredToolIdentity)>,
     target: ProviderModelProjectionIdentityV2,
 ) -> Result<ToolProjectionExposureV2, ToolDescriptorError> {
+    if !wire
+        .canonical_operations
+        .is_sorted_by(|a, b| a.operation < b.operation)
+    {
+        return Err(ToolDescriptorError::InvalidSemantics);
+    }
     for ((operation, identity), expected) in identities.iter().zip(&wire.canonical_operations) {
         if operation != &expected.operation
             || identity.semantic_version() != expected.canonical_revision

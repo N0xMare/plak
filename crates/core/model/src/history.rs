@@ -275,7 +275,7 @@ impl HistorySegment {
             HistorySegmentKind::ReasoningReplay
         } else if shape.has_compaction {
             HistorySegmentKind::Compaction
-        } else if items.last().is_some_and(|item| item.actor() == Actor::User) {
+        } else if items.iter().all(|item| item.actor() == Actor::User) {
             HistorySegmentKind::RecentIntent
         } else {
             HistorySegmentKind::Conversation
@@ -614,6 +614,7 @@ struct CanonicalHistoryInner {
     parent: Option<Arc<CanonicalHistoryInner>>,
     appended_segment: Option<HistorySegment>,
     identity: Digest,
+    projection: Digest,
     segment_count: usize,
     item_count: usize,
     retained_bytes: usize,
@@ -793,6 +794,7 @@ impl CanonicalHistory {
                 parent: None,
                 appended_segment: None,
                 identity,
+                projection: view::empty_projection_identity()?,
                 segment_count: 0,
                 item_count: 0,
                 retained_bytes: 0,
@@ -882,6 +884,10 @@ impl CanonicalHistory {
                 entries,
                 calls,
                 parent: Some(self.inner.clone()),
+                projection: view::fold_projection_segments(
+                    self.inner.projection,
+                    [&appended_segment],
+                )?,
                 appended_segment: Some(appended_segment),
                 identity,
                 segment_count: self.inner.segment_count.saturating_add(1),

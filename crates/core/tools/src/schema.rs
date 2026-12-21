@@ -170,7 +170,9 @@ impl ValidatedToolSchema {
             ToolInputContract::Structured(schema) => {
                 let semantic = SemanticJsonV1::parse(raw)
                     .map_err(|_| arguments("tool input is not valid structured semantic JSON"))?;
-                validate_structured_limits(semantic.value(), self.limits)?;
+                if self.limits != ArgumentLimits::default() {
+                    validate_structured_limits(semantic.value(), self.limits)?;
+                }
                 let semantic = match schema.validate(&semantic) {
                     Ok(()) => semantic,
                     Err(_) => coerced(schema, &semantic, self.limits)?,

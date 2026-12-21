@@ -343,6 +343,10 @@ impl ContextHistoryPlan {
         Self::with_recency(source, Some(input_ceiling))
     }
 
+    pub(crate) fn validate_source(source: &ConversationView) -> Result<(), HistoryPlanningError> {
+        visit_context_history(source, |_, _| {}).map(drop)
+    }
+
     fn with_recency(
         source: &ConversationView,
         recency_input_ceiling: Option<u64>,
@@ -1119,9 +1123,10 @@ fn is_semantic_user_intent(segment: &HistorySegment) -> bool {
                 .any(|item| item.actor() == Actor::User))
 }
 
-fn analyze_context_history(
+fn visit_context_history(
     source: &ConversationView,
-) -> Result<ContextHistoryAnalysis, HistoryPlanningError> {
+    mut visit: impl FnMut(u32, &HistorySegment),
+) -> Result<(usize, u32), HistoryPlanningError> {
     let canonical_count = source.history().segments().len();
     let total = canonical_count
         .checked_add(source.working().segments().len())
@@ -1129,14 +1134,32 @@ fn analyze_context_history(
     if total > MAX_CONTEXT_PLANNER_SEGMENTS {
         return Err(HistoryPlanningError::LimitExceeded);
     }
-    let mut intent_positions = Vec::new();
-    let mut latest_steering = None;
-    let mut compaction_positions = Vec::new();
+    let mut compacted = false;
     for (position, segment) in source.segments().enumerate() {
         let position = u32::try_from(position).map_err(|_| HistoryPlanningError::LimitExceeded)?;
         if !segment.model_visible_complete() {
             return Err(HistoryPlanningError::IncompleteGroup { position });
         }
+        if segment.kind() == HistorySegmentKind::Compaction
+            && std::mem::replace(&mut compacted, true)
+        {
+            return Err(HistoryPlanningError::NoncanonicalCompaction);
+        }
+        visit(position, segment);
+    }
+    Ok((
+        total,
+        u32::try_from(canonical_count).map_err(|_| HistoryPlanningError::LimitExceeded)?,
+    ))
+}
+
+fn analyze_context_history(
+    source: &ConversationView,
+) -> Result<ContextHistoryAnalysis, HistoryPlanningError> {
+    let mut intent_positions = Vec::new();
+    let mut latest_steering = None;
+    let mut compaction_positions = Vec::new();
+    let (total, canonical_count) = visit_context_history(source, |position, segment| {
         if is_semantic_user_intent(segment) {
             intent_positions.push(position);
         }
@@ -1146,15 +1169,10 @@ fn analyze_context_history(
         if segment.kind() == HistorySegmentKind::Compaction {
             compaction_positions.push(position);
         }
-    }
-    match compaction_positions.as_slice() {
-        [] | [_] => {}
-        _ => return Err(HistoryPlanningError::NoncanonicalCompaction),
-    }
+    })?;
     Ok(ContextHistoryAnalysis {
         total,
-        canonical_count: u32::try_from(canonical_count)
-            .map_err(|_| HistoryPlanningError::LimitExceeded)?,
+        canonical_count,
         latest_user_intent: intent_positions.last().copied(),
         intent_positions,
         latest_steering,

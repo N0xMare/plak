@@ -436,18 +436,41 @@ fn two_live_roots_do_not_cross_charge_without_tls() {
     let first = gate
         .claim_scope(SubscriptionInferenceScope::turn([1; 16]).expect("first"))
         .expect("claim first");
-    let _second = gate
+    let second = gate
         .claim_scope(SubscriptionInferenceScope::turn([2; 16]).expect("second"))
         .expect("claim second");
     assert_eq!(
         gate.acquire_inference(1).err(),
         Some(SubscriptionLimitError::InferenceScopeUnavailable)
     );
-    let _active = first.handle().enter();
+    let outer = second.handle().enter();
+    let stale = first.handle();
+    let active = stale.enter();
+    drop(outer);
     gate.acquire_inference(1)
         .expect("TLS selects the entered root")
         .authorize_dispatch()
         .expect("dispatch");
+    assert_eq!(
+        first
+            .handle()
+            .snapshot()
+            .expect("first")
+            .class(SubscriptionRequestClass::Inference)
+            .dispatched(),
+        1
+    );
+    drop(first);
+    assert_eq!(
+        gate.acquire_inference(1).err(),
+        Some(SubscriptionLimitError::InferenceScopeUnavailable)
+    );
+    drop(active);
+    let _again = stale.enter();
+    assert_eq!(
+        gate.acquire_inference(1).err(),
+        Some(SubscriptionLimitError::InferenceScopeUnavailable)
+    );
 }
 
 #[test]

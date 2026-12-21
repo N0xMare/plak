@@ -1054,6 +1054,32 @@ fn v2_projection_refuses_collision_unknown_target_revision_and_tampering() -> Te
     );
     let mut tampered = descriptor.wire.clone();
     tampered.entries[0].canonical_operations[0].executor_id = "foreign-executor".into();
+    let mut repeated = descriptor.clone();
+    let operations = &mut repeated.wire.entries[0].canonical_operations;
+    operations.push(operations[0].clone());
+    assert_eq!(
+        FrozenToolProjectionDescriptorV2::decode_v2(&repeated.encode_v2()?, &registry_descriptor),
+        Err(ToolDescriptorError::InvalidSemantics)
+    );
+    let entry = &map.entries()[0];
+    let (&key, identity) = entry
+        .canonical_operations()
+        .first_key_value()
+        .ok_or("missing operation")?;
+    assert!(
+        ToolProjectionExposureV2::new(
+            [(key, identity.clone()), (key, identity.clone())],
+            entry.exposed_name().as_str(),
+            entry.description(),
+            projection_schema("command")?,
+            entry.defaults().clone(),
+            entry.lowering(),
+            entry.output_schema().clone(),
+            entry.raising(),
+            map.target().clone()
+        )
+        .is_err()
+    );
     assert_eq!(
         FrozenToolProjectionDescriptorV2::decode_v2(
             &encode_envelope(
