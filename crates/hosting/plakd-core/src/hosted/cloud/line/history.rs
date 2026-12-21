@@ -135,7 +135,9 @@ pub fn history_tools() -> [(&'static str, String, Value); 4] {
                  role, text) whose rowid is history_turns_v.id. Times are Unix milliseconds. \
                  At most {MAX_QUERY_BYTES} bytes, one statement, no parameters, no recursive \
                  CTEs; returns at most 200 rows. Each SELECT may scan or search a non-unique \
-                 key once; other joins must look up a complete unique key."
+                 key once; other joins must look up a complete unique key. IN lists hold at \
+                 most 32 values, at most 32 OR operators are allowed, and queries using IN \
+                 or OR may scan or search only one table."
             ),
             schema(
                 json!({ "sql": { "type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES } }),

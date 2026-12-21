@@ -486,6 +486,25 @@ fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
             .collect::<Vec<_>>()
             .join(",")
     );
+    let or_join_bomb = format!(
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b ON \
+         (b.tree=a.tree OR b.tree='0' OR b.tree='1') AND ({}) AND ({})",
+        (0..15)
+            .map(|i| format!("b.turn_id='p{i}'"))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+        (0..15)
+            .map(|i| format!("b.ord={i}"))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+    );
+    let over_cap_or = format!(
+        "SELECT count(*) FROM sessions_v WHERE {}",
+        (0..34)
+            .map(|i| format!("session_id='s{i}'"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    );
     for sql in [
         "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
         "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b",
@@ -501,8 +520,12 @@ fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
         "SELECT count(*) FROM sessions_v a JOIN sessions_v b ON b.tree IN (a.tree, 'other')",
         "SELECT count(*) FROM history_turns_v a LEFT JOIN history_turns_v o \
          ON o.tree IN (a.tree, 'other') AND o.turn_id = a.turn_id AND o.ord = a.ord",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b \
+         ON (b.tree = a.tree OR b.tree = 'other') AND b.turn_id = a.turn_id AND b.ord = a.ord",
         in_join_bomb.as_str(),
         over_cap_in.as_str(),
+        or_join_bomb.as_str(),
+        over_cap_or.as_str(),
     ] {
         assert_eq!(refused(query(&db, &home, sql)), "query_refused", "{sql}");
     }
@@ -512,6 +535,12 @@ fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
         "SELECT session_id FROM sessions_v WHERE session_id IN ('alpha', 'beta') ORDER BY session_id",
     );
     assert_eq!(ok(single_in)["rows"], json!([["alpha"], ["beta"]]));
+    let single_or = query(
+        &db,
+        &home,
+        "SELECT session_id FROM sessions_v WHERE session_id = 'alpha' OR session_id = 'beta' ORDER BY session_id",
+    );
+    assert_eq!(ok(single_or)["rows"], json!([["alpha"], ["beta"]]));
     let indexed = query(
         &db,
         &home,

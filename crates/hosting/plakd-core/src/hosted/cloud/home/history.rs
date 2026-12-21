@@ -652,12 +652,18 @@ impl<S: Sql> HomeTransaction<'_, S> {
             }
             QueryOutcome::Rows { rows, .. }
                 if rows.len() == PLAN_LIMIT
-                    || !guard::bounded_plan(&rows, !admitted.has_in, !admitted.has_outer_join) =>
+                    || !guard::bounded_plan(
+                        &rows,
+                        !admitted.has_multi_probe,
+                        !admitted.has_outer_join,
+                    ) =>
             {
-                return Ok(HistoryToolReply::refused(
-                    "query_refused",
-                    "allow at most one scan or non-unique search per SELECT; join on complete unique keys",
-                ));
+                let message = if admitted.has_multi_probe {
+                    "with IN or OR, only one table may be scanned or searched"
+                } else {
+                    "allow at most one scan or non-unique search per SELECT; join on complete unique keys"
+                };
+                return Ok(HistoryToolReply::refused("query_refused", message));
             }
             QueryOutcome::Rows { .. } => {}
         }

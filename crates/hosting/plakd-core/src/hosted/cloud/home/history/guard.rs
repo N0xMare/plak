@@ -22,25 +22,30 @@ const MAX_RELATIONS: usize = 6;
 /// Values allowed in a single `IN (...)` list.
 const MAX_IN_VALUES: usize = 32;
 
-/// An admitted query and plan-guard flags: `IN` turns unique index lookups
-/// into multi-probe loops invisible to `EXPLAIN QUERY PLAN`, and `has_outer_join`
-/// tells `bounded_plan` whether a `LEFT-JOIN` plan row could be user-authored
-/// rather than `sessions_v`'s built-in `home_session_override` lookup.
+/// `OR` operators allowed in one statement, capping SQLite's `OR`-to-`IN`
+/// rewrite fan-out on single-table index probes.
+const MAX_OR_OPERATORS: usize = 32;
+
+/// An admitted query and plan-guard flags: `IN` and `OR` equality chains turn
+/// unique index lookups into multi-probe loops invisible to `EXPLAIN QUERY PLAN`,
+/// and `has_outer_join` tells `bounded_plan` whether a `LEFT-JOIN` plan row
+/// could be user-authored rather than `sessions_v`'s built-in
+/// `home_session_override` lookup.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Admitted {
     /// Comment-free token stream joined by single spaces.
     pub sql: String,
-    /// Whether the statement contains any `IN` operator.
-    pub has_in: bool,
+    /// Whether the statement contains any `IN` or `OR` operator.
+    pub has_multi_probe: bool,
     /// Whether the statement contains `LEFT`, `RIGHT`, `FULL`, or `OUTER`.
     pub has_outer_join: bool,
 }
 
 /// Each compound arm may walk one relation. Sorting its output is safe
 /// when every other loop looks up at most one row. When `allow_unique` is
-/// false (the query contains `IN`), every `SEARCH` counts as a walk except
-/// `sessions_v`'s internal `home_session_override` primary-key `LEFT-JOIN`
-/// (when the user query itself contains no outer join).
+/// false (the query contains `IN` or `OR`), every `SEARCH` counts as a walk
+/// except `sessions_v`'s internal `home_session_override` primary-key
+/// `LEFT-JOIN` (when the user query itself contains no outer join).
 pub(super) fn bounded_plan(
     rows: &[Vec<serde_json::Value>],
     allow_unique: bool,
@@ -508,7 +513,7 @@ pub fn admit(sql: &str) -> Result<Admitted, String> {
     if tokens.iter().skip(1).any(|token| token.word("with")) {
         return Err("WITH is allowed only at the start of the query".into());
     }
-    let (cte_names, has_in) = relations(&tokens)?;
+    let (cte_names, has_multi_probe) = relations(&tokens)?;
     // Enforce a strict function allowlist on every `ident(...)` that is not
     // an actual CTE header (`WITH name(col, ...) AS (...)`) or SQL keyword.
     for (idx, token) in tokens.iter().enumerate() {
@@ -531,7 +536,7 @@ pub fn admit(sql: &str) -> Result<Admitted, String> {
             .map(|token| token.raw)
             .collect::<Vec<_>>()
             .join(" "),
-        has_in,
+        has_multi_probe,
         has_outer_join,
     })
 }
@@ -541,7 +546,7 @@ pub fn admit(sql: &str) -> Result<Admitted, String> {
 /// statement, so a CTE name never falls through to a stored table; a CTE
 /// that names itself or a later CTE (recursion) is refused. Returns the
 /// token indices of CTE header names so the function allowlist ignores
-/// `WITH cte(col, ...) AS (...)`, and whether the query contains `IN`.
+/// `WITH cte(col, ...) AS (...)`, and whether the query contains `IN` or `OR`.
 fn relations(tokens: &[Token<'_>]) -> Result<(BTreeSet<usize>, bool), &'static str> {
     let mut frames = vec![Frame::default()];
     let mut ctes = if tokens[0].word("with") {
@@ -552,7 +557,8 @@ fn relations(tokens: &[Token<'_>]) -> Result<(BTreeSet<usize>, bool), &'static s
     let mut pending = String::new();
     let mut defined = BTreeSet::new();
     let mut cte_name_indices = BTreeSet::new();
-    let mut has_in = false;
+    let mut has_multi_probe = false;
+    let mut or_count = 0_usize;
     let mut expect = false;
     let mut named = 0;
     let mut at = usize::from(ctes == Ctes::Name);
@@ -648,13 +654,19 @@ fn relations(tokens: &[Token<'_>]) -> Result<(BTreeSet<usize>, bool), &'static s
         } else if token.is(",") && top.from {
             expect = true;
         } else if token.word("in") {
-            has_in = true;
+            has_multi_probe = true;
             // `x IN name` reads a table; SQLite also takes a string there.
             if tokens.get(at).is_some_and(|next| next.is("(")) {
                 check_in_list(tokens, at)?;
             } else if tokens.get(at).is_some() {
                 relation(tokens, at, &defined, &mut named)?;
                 at += 1;
+            }
+        } else if token.word("or") {
+            has_multi_probe = true;
+            or_count += 1;
+            if or_count > MAX_OR_OPERATORS {
+                return Err("at most 32 OR operators are allowed");
             }
         } else if token.kind == Kind::Word && CLAUSE_END.contains(&token.name.as_str()) {
             // `ON` is not here: a comma join may follow a join constraint.
@@ -667,7 +679,7 @@ fn relations(tokens: &[Token<'_>]) -> Result<(BTreeSet<usize>, bool), &'static s
     if frames.len() != 1 || ctes != Ctes::Done {
         return Err("unbalanced parentheses");
     }
-    Ok((cte_name_indices, has_in))
+    Ok((cte_name_indices, has_multi_probe))
 }
 
 /// Caps `IN (...)` value lists (including `IN (VALUES ...)`), leaving
