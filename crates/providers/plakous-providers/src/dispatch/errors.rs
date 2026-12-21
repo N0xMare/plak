@@ -162,11 +162,7 @@ pub(crate) fn terminal_kind(value: &Value) -> Option<ModelErrorKind> {
     if value_reports_usage_limit(value) {
         return Some(ModelErrorKind::QuotaExceeded);
     }
-    let error = value.get("error").unwrap_or(value);
-    [error.get("code"), error.get("type"), value.get("type")]
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+    error_labels(value)
         .any(|label| {
             matches!(
                 label,
@@ -179,15 +175,18 @@ pub(crate) fn terminal_kind(value: &Value) -> Option<ModelErrorKind> {
         .then_some(ModelErrorKind::Policy)
 }
 
+fn error_labels(value: &Value) -> impl Iterator<Item = &str> {
+    [value, &value["error"]]
+        .into_iter()
+        .flat_map(|object| [object.get("code"), object.get("type")])
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 fn value_reports_usage_limit(value: &Value) -> bool {
-    let error = value.get("error").unwrap_or(value);
-    let labels = [error.get("code"), error.get("type"), value.get("type")];
-    error.get("code").and_then(Value::as_u64) == Some(402)
-        || labels
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(terminal_usage_error)
+    value["code"] == 402
+        || value["error"]["code"] == 402
+        || error_labels(value).any(terminal_usage_error)
 }
 
 pub(crate) fn terminal_usage_error(label: &str) -> bool {
