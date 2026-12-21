@@ -505,8 +505,8 @@ mod native {
     use super::jwt;
     use super::{
         AccountBinding, AccountIdentity, CredentialFields, Duration, Grant, IdTokenVerifier,
-        OAuthError, OAuthProvider, SecretString, Serialize, TokenRequest, TokenSet, codex, fmt,
-        pkce, provider, rotated_refresh_token, usage,
+        OAuthError, OAuthProvider, SecretBytes, SecretString, Serialize, TokenRequest, TokenSet,
+        codex, fmt, pkce, provider, rotated_refresh_token, usage,
     };
     use crate::auth::custody::{
         AccountFacts, CredentialCustodian, CredentialHold, CustodyError, CustodyFuture,
@@ -1296,31 +1296,16 @@ mod native {
             let body = claimed::pull_claimed_body(response, 256 * 1024)
                 .await
                 .map_err(|_| CustodyError::Unavailable)?;
-            // Detect rotation before typed deserialization and immediately seal
-            // reclaimable Unknown claims on disk before secondary validation can
-            // suspend or fail, so a superseded grant can never be replayed.
+            // Detect rotation before typed deserialization so a malformed
+            // sibling field or secondary validation failure never restores the
+            // superseded grant (reclaimable claims are already sealed on disk
+            // before dispatch).
             if rotated_refresh_token(
                 &body,
                 tokens.refresh(),
                 self.core.provider.max_token_bytes(),
             ) {
                 self.rotation_received = true;
-                if self.core.provider.unknown_is_reclaimable() {
-                    let empty = TokenSet {
-                        received_at: tokens.received_at,
-                        account_uuid: None,
-                        access_token: tokens.access_token.expose_secret().into(),
-                        refresh_token: None,
-                        id_token: None,
-                        access_expires_at_unix: tokens.access_expires_at_unix,
-                        scopes: tokens.scopes.clone(),
-                    };
-                    let scrubbed = self.core.provider.encode_payload(&empty, &id);
-                    response
-                        .seal_unknown_payload(&self.core.store, scrubbed)
-                        .await
-                        .map_err(CustodyError::from)?;
-                }
             }
             let (tokens, id) =
                 self.core
@@ -1354,6 +1339,20 @@ mod native {
         // Never restore a superseded grant or publish an unverified replacement.
         fn restores_ready(&self, error: &CustodyError) -> bool {
             !self.rotation_received && !matches!(error, CustodyError::AccountChanged)
+        }
+        fn quarantine_before_dispatch(&self, (tokens, id): &Self::Prepared) -> Option<SecretBytes> {
+            self.core.provider.unknown_is_reclaimable().then(|| {
+                let empty = TokenSet {
+                    received_at: tokens.received_at,
+                    account_uuid: None,
+                    access_token: tokens.access_token.expose_secret().into(),
+                    refresh_token: None,
+                    id_token: None,
+                    access_expires_at_unix: tokens.access_expires_at_unix,
+                    scopes: tokens.scopes.clone(),
+                };
+                self.core.provider.encode_payload(&empty, id)
+            })
         }
     }
     fn claimed_error(error: &ClaimedHttpError) -> CustodyError {

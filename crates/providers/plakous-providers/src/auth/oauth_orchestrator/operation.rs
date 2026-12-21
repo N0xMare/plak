@@ -10,7 +10,7 @@ use super::{
 };
 use crate::auth::{
     ClaimedHttpDisposition, ClaimedHttpResponse, CredentialFence, PrivateCredentialStore,
-    PrivateStoreError, RefreshClaim,
+    PrivateStoreError, RefreshClaim, SecretBytes,
 };
 use crate::transport::{Client, ErrorKind, Failure};
 
@@ -59,6 +59,35 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
         }
     };
 
+    let restore_payload = if let Some(scrubbed) = hooks.quarantine_before_dispatch(&prepared) {
+        let original = SecretBytes::new(claim.payload().expose_secret().to_vec());
+        let fence = claim.fence();
+        if let Err(error) = store
+            .on_disk(move |store| store.seal_active_claim_unknown(&fence, scrubbed))
+            .await
+        {
+            let phase = match store
+                .on_disk(move |store| store.restore_refresh_definitely_not_started(claim))
+                .await
+            {
+                Ok(_) => Phase::Restored,
+                Err(_) => Phase::OutcomeUnknown,
+            };
+            emit_refresh(
+                hooks.observer(),
+                &attempt,
+                phase,
+                Some(Class::Store),
+                None,
+                None,
+            );
+            return Err(hooks.map_store_error(error));
+        }
+        Some(original)
+    } else {
+        None
+    };
+
     let control = hooks.exchange_control();
     let claimed = claim.fence();
     let mut response = match store
@@ -74,7 +103,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 && cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
             let restorable = retryable && hooks.restores_ready(&error);
             let phase = if disposition == ClaimedHttpDisposition::RestoredNotStarted
-                || (restorable && restore_ready(store, claimed).await)
+                || (restorable && restore_ready(store, claimed, restore_payload).await)
             {
                 Phase::Restored
             } else {
@@ -108,7 +137,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 retryable || cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
             drop(response);
             let restorable = retryable && hooks.restores_ready(&error);
-            let phase = if restorable && restore_ready(store, claimed).await {
+            let phase = if restorable && restore_ready(store, claimed, restore_payload).await {
                 Phase::Restored
             } else {
                 Phase::Quarantined
@@ -162,9 +191,13 @@ const MAX_STATUS_BODY: usize = 64 * 1024;
 
 /// Restores Ready, at the generation after the claimed one, only while the
 /// stored record is still exactly the claimed one.
-async fn restore_ready(store: &PrivateCredentialStore, claimed: CredentialFence) -> bool {
+async fn restore_ready(
+    store: &PrivateCredentialStore,
+    claimed: CredentialFence,
+    payload: Option<SecretBytes>,
+) -> bool {
     store
-        .on_disk(move |store| store.restore_unknown_to_ready(&claimed))
+        .on_disk(move |store| store.restore_unknown_to_ready(&claimed, payload))
         .await
         .is_ok()
 }

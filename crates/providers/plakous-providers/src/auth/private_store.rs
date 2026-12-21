@@ -569,16 +569,30 @@ impl PrivateCredentialStore {
         })
     }
 
-    fn restore(
+    fn restore_with_payload(
         &self,
-        mut record: CredentialRecord,
+        current: CredentialRecord,
         status: CredentialStatus,
+        payload: Option<SecretBytes>,
     ) -> Result<CredentialFence, PrivateStoreError> {
-        if record.status() != CredentialStatus::RefreshOutcomeUnknown {
+        if current.status() != CredentialStatus::RefreshOutcomeUnknown {
             return Err(PrivateStoreError::CredentialNotReady);
         }
-        record.set_generation(next(record.generation())?);
-        record.set_status(status);
+        let record = if let Some(payload) = payload {
+            CredentialRecord::new(
+                self.profile_id.clone(),
+                current.account_binding().clone(),
+                next(current.generation())?,
+                status,
+                payload,
+            )
+            .map_err(|_| PrivateStoreError::InvalidRecord)?
+        } else {
+            let mut record = current;
+            record.set_generation(next(record.generation())?);
+            record.set_status(status);
+            record
+        };
         self.write(&record)?;
         Ok(record.into_fence())
     }
@@ -588,7 +602,10 @@ impl PrivateCredentialStore {
         claim: RefreshClaim,
     ) -> Result<CredentialFence, PrivateStoreError> {
         let previous = claim.previous;
-        self.finish(claim, |current| self.restore(current, previous))
+        let original = SecretBytes::new(claim.record.payload().expose_secret().to_vec());
+        self.finish(claim, |current| {
+            self.restore_with_payload(current, previous, Some(original))
+        })
     }
 
     /// Restores Ready after a started refresh whose failure was retryable,
@@ -597,9 +614,10 @@ impl PrivateCredentialStore {
     pub(in crate::auth) fn restore_unknown_to_ready(
         &self,
         claimed: &CredentialFence,
+        payload: Option<SecretBytes>,
     ) -> Result<CredentialFence, PrivateStoreError> {
         let _slot = self.writer()?;
-        self.restore(self.exact(claimed)?, CredentialStatus::Ready)
+        self.restore_with_payload(self.exact(claimed)?, CredentialStatus::Ready, payload)
     }
 
     /// Replaces the payload of an active claimed Unknown record in place while

@@ -811,6 +811,56 @@ async fn rotated_refresh_that_fails_validation_quarantines_without_replay() {
             .is_err(),
         "reopened grok store replayed superseded grant after interrupted JWKS"
     );
+
+    // Even if the credential directory becomes read-only after the Grok token
+    // POST arrives (so no post-POST disk write can succeed), reopening after
+    // restoring permissions must still never replay the superseded grant.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = seed("grok");
+        let (core, slot, endpoint) = local(dir.path(), "grok").await;
+        let cred_dir = dir.path().to_path_buf();
+        let peer = async {
+            let (socket, _) = endpoint.listener.accept().await.unwrap();
+            let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+            let req = read_request(&mut tls).await.unwrap();
+            assert!(req.starts_with(b"POST /oauth2/token "));
+            fs::set_permissions(&cred_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{grok_rotated}",
+                grok_rotated.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.shutdown().await.unwrap();
+            serve(&endpoint, "GET /.well-known/jwks.json ", r#"{"keys":[]}"#).await;
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(core.refresh(&slot, RefreshRequest::Operator), peer)
+        })
+        .await
+        .unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        drop(core);
+        let reopened = OAuthCore::new(
+            slot.clone(),
+            store(dir.path(), "grok"),
+            endpoint.client.clone(),
+        )
+        .unwrap();
+        let again = reopened
+            .refresh(&slot, RefreshRequest::Operator)
+            .await
+            .unwrap();
+        assert_eq!(again.status, CustodyStatus::Quarantined);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), endpoint.listener.accept())
+                .await
+                .is_err(),
+            "reopened grok store replayed superseded grant after post-POST disk failure"
+        );
+    }
 }
 
 fn token_path(kind: &str) -> &'static str {
