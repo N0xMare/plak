@@ -215,7 +215,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     #[tokio::test]
-    async fn lost_http_answer_is_not_a_dial_failure() {
+    async fn gateway_refresh_distinguishes_status_from_lost_answer_and_dial_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = Host::new(
             "test".into(),
@@ -230,7 +230,7 @@ mod tests {
         for response in [
             "",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{",
-            "HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\n{}",
+            "HTTP/1.1 503 Unavailable\r\nContent-Length: 26\r\n\r\n{\"gateway\":\"unconfigured\"}",
         ] {
             let serve = async {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -242,7 +242,7 @@ mod tests {
             };
             let ((), result) = tokio::join!(serve, write());
             if response.starts_with("HTTP/1.1 503") {
-                assert!(matches!(result, Err(Error::Http { status: 503, .. })));
+                assert_eq!(result.unwrap()["gateway"], "unconfigured");
             } else {
                 assert!(matches!(result, Err(Error::Closed(_))));
             }
