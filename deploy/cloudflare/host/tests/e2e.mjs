@@ -1372,6 +1372,15 @@ export const cellwait = {
                 && !row.cell_id.includes(" ")), "one cell owns the nested rows", live.children);
             check(!client.all.slice(from).some(frame => frame.observation?.kind === "set_busy"
                 && frame.observation.body === false), "the root turn is still running");
+            // Keep the child held until the cell has yielded its 500ms exec
+            // window and the model has issued wait, so a fast child cannot
+            // complete inside exec before the yield fires.
+            for (const end = Date.now() + 30_000; ; await sleep(50)) {
+                const { rounds } = await counts(env);
+                if (rounds.some(round => round.call === "wait")) break;
+                check(client.socket.readyState === WebSocket.OPEN && Date.now() < end,
+                    "the yielded cell issued wait while the child was held", rounds);
+            }
         } finally {
             await holdChildren(env, null);
         }
