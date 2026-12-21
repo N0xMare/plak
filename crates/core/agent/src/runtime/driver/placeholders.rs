@@ -12,8 +12,7 @@
 use crate::runtime::PromptCommand;
 use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::placeholder::{
-    PlaceholderCandidate, PlaceholderPass, PlaceholderSuccessor, collect_observation_candidates,
-    observation_mask_target,
+    PlaceholderCandidate, PlaceholderPass, PlaceholderSuccessor, observation_mask_target,
 };
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
@@ -65,33 +64,18 @@ impl Driver {
         let pass = PlaceholderPass::OverflowClip;
         let candidates = pass.candidates(&source_history);
         if candidates.is_empty() {
-            *no_eligible_detail = Some("no oversized consumed tool result");
+            *no_eligible_detail = Some("no eligible oversized consumed tool result");
             return Ok(AgentCompactSessionOutcome::NoEligibleRange);
         }
-        let (status, before, _) = match self
+        let (status, before, _) = self
             .measure_placeholder_successor_with_wire_digest(runtime, identity, 0, &source_history)
             .await
-        {
-            Ok(measured) => measured,
-            Err(error) if error.kind() == crate::AgentErrorKind::InvalidInput => {
-                *no_eligible_detail = Some("history cannot be lowered for overflow clipping");
-                return Ok(AgentCompactSessionOutcome::NoEligibleRange);
-            }
-            Err(error) => return Err(compact_runtime_endpoint_error(&error)),
-        };
+            .map_err(|error| compact_runtime_endpoint_error(&error))?;
         let occupancy_before = status.unanchored_occupancy_tokens();
-        let accepted = match self
+        let accepted = self
             .probe_placeholder_depth(runtime, identity, &source_history, &candidates, 1, pass)
             .await
-        {
-            Ok(accepted) => accepted,
-            Err(error) if error.kind() == crate::AgentErrorKind::InvalidInput => {
-                *no_eligible_detail =
-                    Some("overflow clip cannot merge into a native compaction item");
-                return Ok(AgentCompactSessionOutcome::NoEligibleRange);
-            }
-            Err(error) => return Err(compact_runtime_endpoint_error(&error)),
-        };
+            .map_err(|error| compact_runtime_endpoint_error(&error))?;
         let Some(accepted) = accepted.filter(|candidate| {
             u128::from(candidate.after.input_tokens()) * 100
                 < u128::from(before.input_tokens()) * 95
@@ -140,7 +124,7 @@ impl Driver {
         let checkpoint = self.authority.checkpoint();
         let canonical = checkpoint.canonical();
         let history = canonical.history().clone();
-        let candidates = collect_observation_candidates(&history);
+        let candidates = PlaceholderPass::Observation.candidates(&history);
         let Some(source_harness_plan) = canonical.stable_prefix().resolved_harness_plan_identity()
         else {
             return Ok(None);

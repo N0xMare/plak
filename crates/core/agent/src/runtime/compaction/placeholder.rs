@@ -42,6 +42,10 @@ impl PlaceholderPass {
         self,
         history: &CanonicalHistory,
     ) -> Vec<PlaceholderCandidate> {
+        // Neither pass can merge its notice into a byte-exact replay item.
+        if history.segments().iter().any(has_native_compaction_item) {
+            return Vec::new();
+        }
         match self {
             Self::Observation => collect_observation_candidates(history),
             Self::OverflowClip => collect_placeholder_candidates(history)
@@ -589,6 +593,15 @@ pub(super) fn placeholders_notice_segment(
         .map_err(|_| invalid("placeholders notice segment is invalid"))
 }
 
+fn has_native_compaction_item(segment: &HistorySegment) -> bool {
+    segment.kind() == HistorySegmentKind::Compaction
+        && segment
+            .items()
+            .iter()
+            .flat_map(ConversationItem::blocks)
+            .any(|block| matches!(block, ContentBlock::Compaction(c) if c.native_item().is_some()))
+}
+
 /// The position and text of the one compaction segment a history already has.
 ///
 /// Refuses a summary carrying provider-native replay material. Merging builds
@@ -610,14 +623,14 @@ fn existing_compaction_summary(
                 "tool-result placeholders found more than one compaction segment",
             ));
         }
+        if has_native_compaction_item(segment) {
+            return Err(invalid(
+                "tool-result placeholders cannot merge into a native compaction item",
+            ));
+        }
         let mut text = "";
         for block in segment.items().iter().flat_map(ConversationItem::blocks) {
             if let ContentBlock::Compaction(compaction) = block {
-                if compaction.native_item().is_some() {
-                    return Err(invalid(
-                        "tool-result placeholders cannot merge into a native compaction item",
-                    ));
-                }
                 text = compaction.summary();
             }
         }

@@ -1099,10 +1099,11 @@ mod placeholders {
     /// `native_item`, so a merge would silently drop ciphertext the Codex
     /// family contract requires to be replayed byte-exactly. Prepending a
     /// second compaction segment instead would make the history unplannable,
-    /// so failing closed is the only correct answer. Unreachable today: a
-    /// route with the facet takes the facet branch before this rung.
+    /// so the free rung has no eligible range even with an oversized result.
     #[test]
     fn a_placeholder_pass_refuses_to_merge_into_a_native_compaction_item() {
+        use super::super::placeholder::PlaceholderPass;
+
         let native = HistorySegment::new(
             HistorySegmentKind::Compaction,
             vec![
@@ -1131,6 +1132,9 @@ mod placeholders {
         .expect("history with a native summary");
         let candidates = collect_placeholder_candidates(&history);
         assert!(!candidates.is_empty(), "there is a body to replace");
+        let pass = PlaceholderPass::OverflowClip;
+        assert_eq!(pass.candidates(&fixture()).len(), 1);
+        assert_eq!(pass.candidates(&history).len(), 0);
         let Err(error) = placeholder_successor(&history, &candidates, 1, workflow()) else {
             panic!("merging into native replay material must fail closed");
         };
