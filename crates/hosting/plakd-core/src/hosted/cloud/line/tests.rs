@@ -2225,6 +2225,46 @@ fn a_manual_compaction_is_recorded_once_and_holds_turns_until_it_settles() {
 }
 
 #[test]
+fn recovery_releases_only_the_commands_it_discards_across_restart() {
+    for started in [false, true] {
+        let mut line = Line::new();
+        line.create();
+        line.send(
+            "a",
+            Expectations::default(),
+            root_effect("start", "one", None),
+        );
+        if started {
+            line.tx(|p| record_turn(p, "start", "turn-1"));
+        }
+        line.send(
+            "b",
+            Expectations::default(),
+            root_effect("follow", "two", Some("turn-1")),
+        );
+        line.tx(|p| queue_line_steer(p, "steer", "three", 5));
+        line.tx(|p| back_off(p, "retry", 6));
+        assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 7)));
+        assert_eq!(
+            line.tx(|p| take_due(p, 8)).release_images,
+            Vec::<String>::new()
+        );
+        assert!(line.tx(|p| refuse_line(p, "configure refused", 10)));
+        assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
+        line.restart(21);
+        let mut releases = line.tx(|p| take_due(p, 21)).release_images;
+        releases.sort();
+        if started {
+            assert_eq!(releases, ["follow", "steer"]);
+            assert_eq!(line.state().turn.unwrap().command, "start");
+        } else {
+            assert_eq!(releases, ["follow", "start", "steer"]);
+            assert!(line.state().turn.is_none());
+        }
+    }
+}
+
+#[test]
 fn recover_reopens_a_refused_line_in_place() {
     let mut line = Line::new();
     line.create();

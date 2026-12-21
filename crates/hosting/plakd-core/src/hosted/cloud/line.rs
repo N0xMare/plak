@@ -2403,6 +2403,19 @@ fn recover_line<S: Sql>(
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
             // it refused; only a started turn still runs to its terminal.
+            let mut discarded = Vec::new();
+            tx.visit(
+                "SELECT command FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
+                 UNION SELECT command FROM line_steer WHERE applied=0",
+                &[],
+                |row| {
+                    discarded.push(row.text(0)?.to_owned());
+                    Ok(())
+                },
+            )?;
+            for command in discarded {
+                protocol.set_timer(LocalTimerKind::ImageRelease, &command, now)?;
+            }
             tx.run(
                 "UPDATE line_turn SET settled=1
                  WHERE settled=0 AND turn IS NULL AND fact IS NULL",
