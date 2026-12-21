@@ -501,6 +501,31 @@ fn audit_records_metadata_and_not_the_secret() {
 }
 
 #[tokio::test]
+async fn custodied_facts_audit_includes_time_since_authentication() {
+    use plakous::gateway::server::GatewayService as _;
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let gateway = super::product::ProductGateway::new(&paths, state);
+    let principal = gateway
+        .authenticate(&ServerPeer::Unix { same_user: true }, None)
+        .unwrap();
+    let body = call::encode(&FactsRequest {
+        accounts: vec![GatewayAccount::new("openai").unwrap()],
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    gateway
+        .call(&principal, 2, Endpoint::Facts, &body)
+        .await
+        .unwrap();
+    drop(gateway);
+    let lines =
+        super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
+    let entry: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert!(entry["duration_ms"].as_u64().unwrap() >= 5);
+}
+
+#[tokio::test]
 async fn upstream_failure_audit_appends_only_closed_transport_fields() {
     use plakous::gateway::server::{GatewayService, RelayOutcome, RelayRecord};
     use plakous::gateway::{GatewayEndpoint, RelayCallError, RelayClient};
@@ -670,16 +695,42 @@ fn an_authenticated_relay_is_refused_internal_without_an_upstream() {
 }
 
 #[test]
-fn drain_stops_later_calls() {
-    let (_dir, paths) = home();
-    let state = state_for(&paths);
-    let drained = admin(&state, &local(), None, &AdminRequest::Drain {});
+fn saturation_and_drain_block_facts_but_keep_local_admin_available() {
+    use std::sync::atomic::Ordering;
+    let fixture = KillFixture::new();
+    let state = &fixture.state;
+    state
+        .inflight
+        .store(state.config.max_inflight, Ordering::Relaxed);
+    assert_eq!(fixture.remote_facts(), 503);
+    assert_eq!(fixture.facts(&local(), None).status, 503);
+    assert!(matches!(
+        fixture.local(&AdminRequest::Disable {
+            target: DisableTarget::All {},
+            cut: true
+        }),
+        AdminResponse::Disabled {}
+    ));
+    assert!(matches!(
+        fixture.local(&AdminRequest::Enable {
+            target: DisableTarget::All {}
+        }),
+        AdminResponse::Enabled {}
+    ));
+    let drained = fixture.local(&AdminRequest::Drain {});
     assert!(matches!(drained, AdminResponse::Draining {}));
-    let response = handle(
-        &state,
-        &local(),
-        &request("GET", "/versions", None, Vec::new()),
+    assert_eq!(
+        state.inflight.load(Ordering::Relaxed),
+        state.config.max_inflight
     );
+    state.inflight.store(0, Ordering::Relaxed);
+    assert!(matches!(
+        fixture.local(&AdminRequest::Status {
+            accounts: Vec::new()
+        }),
+        AdminResponse::Status { .. }
+    ));
+    let response = fixture.facts(&local(), None);
     assert_eq!(response.status, 503);
     assert!(matches!(refusal(&response), GatewayRefusal::Busy { .. }));
 }
@@ -1638,7 +1689,40 @@ fn gateway_accepts_owner_only_modes_but_not_group_access() {
 }
 
 #[test]
-fn flags_and_callers_rollback_in_memory_state_when_persist_fails() {
+fn failed_disable_write_still_cuts_and_blocks_relays() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let token = plakous::gateway::server::CancellationToken::new();
+    state.relays.lock().unwrap().insert(
+        1,
+        dispatch::RelayCut {
+            principal: super::auth::Principal::LocalAdmin,
+            account: GatewayAccount::new("openai").unwrap(),
+            token: token.clone(),
+        },
+    );
+    std::fs::create_dir_all(super::server_config::flags_path(&paths)).unwrap();
+    let response = admin(
+        &state,
+        &local(),
+        None,
+        &AdminRequest::Disable {
+            target: DisableTarget::All {},
+            cut: true,
+        },
+    );
+    assert!(matches!(
+        response,
+        AdminResponse::Refused {
+            refusal: plakous::gateway::protocol::admin::AdminRefusal::Unavailable {}
+        }
+    ));
+    assert!(token.is_cancelled());
+    assert!(state.flags.lock().unwrap().disabled_all());
+}
+
+#[test]
+fn failed_writes_keep_disables_but_roll_back_enables_and_caller_changes() {
     let dir = tempfile::tempdir().unwrap();
     let gw_dir = dir.path().join("gw");
     std::fs::create_dir_all(&gw_dir).unwrap();
@@ -1651,11 +1735,14 @@ fn flags_and_callers_rollback_in_memory_state_when_persist_fails() {
     let account = GatewayAccount::new("openai").unwrap();
     let caller = CallerId::new("worker").unwrap();
     assert!(flags.disable_all().is_err());
-    assert!(!flags.disabled_all());
+    assert!(flags.enable_all().is_err());
+    assert!(flags.disabled_all());
     assert!(flags.disable_account(account.clone()).is_err());
-    assert!(!flags.account_disabled(&account));
+    assert!(flags.enable_account(&account).is_err());
+    assert!(flags.account_disabled(&account));
     assert!(flags.disable_caller(caller.clone()).is_err());
-    assert!(!flags.caller_disabled(&caller));
+    assert!(flags.enable_caller(&caller).is_err());
+    assert!(flags.caller_disabled(&caller));
 
     // Callers persist failure rollback:
     let callers_path = gw_dir.join("callers.json");

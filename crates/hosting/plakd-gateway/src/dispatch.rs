@@ -70,6 +70,21 @@ pub(crate) struct CallHold {
 }
 
 impl CallHold {
+    /// Count local admin work for shutdown without locking out emergency calls.
+    pub(crate) fn admin(
+        state: &Arc<GatewayState>,
+        principal: &Principal,
+    ) -> Result<Self, GatewayRefusal> {
+        if !principal.is_local_admin() {
+            return Self::acquire(state, principal);
+        }
+        state.inflight.fetch_add(1, Ordering::AcqRel);
+        Ok(Self {
+            state: Arc::clone(state),
+            principal: Principal::LocalAdmin,
+        })
+    }
+
     /// Admits a call unless the gateway drains or a cap is reached.
     pub(crate) fn acquire(
         state: &Arc<GatewayState>,
@@ -117,7 +132,11 @@ pub(crate) fn serve_authed(
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
-    let _hold = CallHold::acquire(state, principal)?;
+    let _hold = if endpoint == Endpoint::Admin {
+        CallHold::admin(state, principal)?
+    } else {
+        CallHold::acquire(state, principal)?
+    };
     // The local administrator's admin calls decide the kill switch per verb
     // (`admin_exempt`), so a global disable cannot lock out `enable`.
     let local_admin_call = principal.is_local_admin() && endpoint == Endpoint::Admin;
@@ -551,7 +570,7 @@ fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
 }
 
 /// Sets the flag; with `cut`, also ends every matching relay in flight.
-/// The flag is saved first, so a relay that starts after the cut is
+/// The flag takes effect first, so a relay that starts after the cut is
 /// refused rather than missed.
 fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResponse {
     let saved = {
@@ -562,9 +581,6 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
             DisableTarget::Caller { caller } => flags.disable_caller(caller.clone()),
         }
     };
-    if matches!(saved, Err(WriteError::Refused(_))) {
-        return refused_admin(AdminRefusal::Unavailable {});
-    }
     if cut {
         for relay in lock(&state.relays)
             .values()
@@ -575,6 +591,7 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
     }
     match saved {
         Ok(()) => AdminResponse::Disabled {},
+        Err(WriteError::Refused(_)) => refused_admin(AdminRefusal::Unavailable {}),
         Err(_) => refused_admin(AdminRefusal::OutcomeUnknown {}),
     }
 }

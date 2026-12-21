@@ -72,23 +72,22 @@ impl Flags {
     }
 
     pub(crate) fn disable_all(&mut self) -> Result<(), WriteError> {
-        self.update(|next| next.disabled_all = true)
+        self.disabled_all = true;
+        self.store()
     }
 
     pub(crate) fn disable_account(&mut self, account: GatewayAccount) -> Result<(), WriteError> {
-        self.update(|next| {
-            if !next.accounts.contains(&account) {
-                next.accounts.push(account);
-            }
-        })
+        if !self.accounts.contains(&account) {
+            self.accounts.push(account);
+        }
+        self.store()
     }
 
     pub(crate) fn disable_caller(&mut self, caller: CallerId) -> Result<(), WriteError> {
-        self.update(|next| {
-            if !next.callers.contains(&caller) {
-                next.callers.push(caller);
-            }
-        })
+        if !self.callers.contains(&caller) {
+            self.callers.push(caller);
+        }
+        self.store()
     }
 
     pub(crate) fn enable_all(&mut self) -> Result<(), WriteError> {

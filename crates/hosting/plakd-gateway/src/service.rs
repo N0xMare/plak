@@ -249,9 +249,9 @@ async fn run(
             _ = unix_busy.join_next(), if !unix_busy.is_empty() => {}
             _ = tcp_busy.join_next(), if !tcp_busy.is_empty() => {}
             accepted = unix.accept(), if unix_busy.is_empty() => {
-                let Ok((stream, _)) = accepted else { continue; };
+                let Some((stream, _)) = accepted_or_pause(accepted, &mut unix_busy) else { continue; };
                 let Ok(permit) = Arc::clone(&unix_connections).try_acquire_owned() else {
-                    unix_busy.spawn(RelayServer::<ProductGateway>::serve_busy(stream));
+                    unix_busy.spawn(async move { let _ = RelayServer::<ProductGateway>::serve_busy(stream).await; });
                     continue;
                 };
                 let same_user = stream.peer_cred().map(|cred| cred.uid()).ok()
@@ -264,9 +264,9 @@ async fn run(
                 });
             }
             accepted = accept_tcp(tcp.as_ref()), if tcp.is_some() && tcp_busy.is_empty() => {
-                let Ok((stream, peer_addr)) = accepted else { continue; };
+                let Some((stream, peer_addr)) = accepted_or_pause(accepted, &mut tcp_busy) else { continue; };
                 let Ok(permit) = Arc::clone(&tcp_connections).try_acquire_owned() else {
-                    tcp_busy.spawn(RelayServer::<ProductGateway>::serve_busy(stream));
+                    tcp_busy.spawn(async move { let _ = RelayServer::<ProductGateway>::serve_busy(stream).await; });
                     continue;
                 };
                 let peer = Peer::Tcp(peer_addr);
@@ -296,6 +296,14 @@ pub(super) async fn finish_connections(mut connections: JoinSet<()>, state: &Gat
     while state.inflight.load(Ordering::Relaxed) > 0 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Pause only the failing listener, leaving shutdown and the other listener live.
+fn accepted_or_pause<T>(result: std::io::Result<T>, busy: &mut JoinSet<()>) -> Option<T> {
+    if result.is_err() {
+        busy.spawn(tokio::time::sleep(Duration::from_millis(75)));
+    }
+    result.ok()
 }
 
 async fn accept_tcp(
@@ -350,6 +358,23 @@ mod tests {
     use plakous::gateway::{GatewayEndpoint, RelayCallError, RelayClient};
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_accept_errors_pause_each_retry() {
+        let mut busy = JoinSet::new();
+        let start = tokio::time::Instant::now();
+        for _ in 0..2 {
+            assert_eq!(
+                accepted_or_pause::<()>(Err(std::io::Error::other("EMFILE")), &mut busy),
+                None
+            );
+            assert!(!busy.is_empty());
+            busy.join_next().await.unwrap().unwrap();
+        }
+        assert!(start.elapsed() >= Duration::from_millis(150));
+        assert_eq!(accepted_or_pause(Ok(1), &mut busy), Some(1));
+        assert!(busy.is_empty());
+    }
 
     /// Parks the worker until `release` sends, after saying so on `started`.
     fn hold(

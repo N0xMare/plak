@@ -33,6 +33,7 @@ pub(crate) struct ProductGateway {
 
 #[derive(Clone)]
 pub(crate) struct Authed {
+    started: std::time::Instant,
     principal: Principal,
     scopes: Option<plakous::gateway::protocol::scope::ScopeSet>,
 }
@@ -81,13 +82,14 @@ impl GatewayService for ProductGateway {
         peer: &ServerPeer,
         key: Option<&[u8]>,
     ) -> Result<Authed, GatewayRefusal> {
-        if self.state.draining.load(Ordering::Relaxed) {
+        let authed = self.authenticate_control(peer, key)?;
+        if !authed.principal.is_local_admin()
+            && (self.state.draining.load(Ordering::Relaxed)
+                || self.state.inflight.load(Ordering::Relaxed) >= self.state.config.max_inflight)
+        {
             return Err(busy(1000));
         }
-        if self.state.inflight.load(Ordering::Relaxed) >= self.state.config.max_inflight {
-            return Err(busy(1000));
-        }
-        self.authenticate_control(peer, key)
+        Ok(authed)
     }
 
     fn authenticate_control(
@@ -95,6 +97,7 @@ impl GatewayService for ProductGateway {
         peer: &ServerPeer,
         key: Option<&[u8]>,
     ) -> Result<Authed, GatewayRefusal> {
+        let started = std::time::Instant::now();
         let presented = match key {
             Some(bytes) => {
                 Some(std::str::from_utf8(bytes).map_err(|_| GatewayRefusal::Unauthenticated {})?)
@@ -113,7 +116,11 @@ impl GatewayService for ProductGateway {
         {
             return Err(refusal);
         }
-        Ok(Authed { principal, scopes })
+        Ok(Authed {
+            started,
+            principal,
+            scopes,
+        })
     }
 
     fn relay_caller(
@@ -388,7 +395,7 @@ impl ProductGateway {
         version: u16,
         account: GatewayAccount,
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let hold = CallHold::acquire(&self.state, &principal.principal)?;
+        let hold = CallHold::admin(&self.state, &principal.principal)?;
         let request = AdminRequest::Refresh {
             account: account.clone(),
         };
@@ -417,7 +424,7 @@ impl ProductGateway {
         principal: &Authed,
         account: &GatewayAccount,
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let _hold = CallHold::acquire(&self.state, &principal.principal)?;
+        let _hold = CallHold::admin(&self.state, &principal.principal)?;
         let request = AdminRequest::Allowance {
             account: account.clone(),
         };
@@ -441,18 +448,12 @@ impl ProductGateway {
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let state = Arc::clone(&self.state);
+        let started = principal.started;
         let inner = principal.principal.clone();
         let scopes = principal.scopes.clone();
         let body = body.to_vec();
         tokio::task::spawn_blocking(move || {
-            dispatch::serve_authed(
-                &state,
-                &inner,
-                scopes.as_ref(),
-                endpoint,
-                &body,
-                std::time::Instant::now(),
-            )
+            dispatch::serve_authed(&state, &inner, scopes.as_ref(), endpoint, &body, started)
         })
         .await
         .map_err(|_| GatewayRefusal::Internal {})?
@@ -471,7 +472,7 @@ impl ProductGateway {
             verb,
             account,
             gateway_error,
-            std::time::Instant::now(),
+            principal.started,
         );
     }
 }
