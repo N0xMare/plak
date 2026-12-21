@@ -167,6 +167,9 @@ pub enum CellSessionError {
     /// The calling tool call was cancelled; the cell stays open.
     #[error("{0}")]
     Cancelled(String),
+    /// A sent call's answer could not be kept; the cell stays open.
+    #[error("{0}")]
+    OutcomeUnknown(String),
     /// The cell failed on a bound, its engine or the store; it is forgotten.
     #[error("{0}")]
     Failed(String),
@@ -350,7 +353,11 @@ impl Flight {
 /// What became of one nested request this observation.
 enum Dispatch {
     /// The cell's answer, without a call: refused, denied or unknown.
-    Answer(Result<CellValue, String>, NestedCallEvent),
+    Answer {
+        answer: Result<CellValue, String>,
+        event: NestedCallEvent,
+        sent: bool,
+    },
     /// The call is on its way.
     Flight(Flight),
 }
@@ -598,7 +605,9 @@ impl CellSession {
     ///
     /// [`CellSessionError::UnknownCell`] for no open cell `cell`;
     /// [`CellSessionError::Cancelled`] when `context` is cancelled, which
-    /// leaves the cell open; [`CellSessionError::Failed`] when the cell
+    /// leaves the cell open; [`CellSessionError::OutcomeUnknown`] when a
+    /// sent call's answer could not be kept, also leaving the cell open;
+    /// [`CellSessionError::Failed`] when the cell
     /// passed a bound or its engine or store failed, which forgets it.
     pub async fn wait(
         &self,
@@ -830,8 +839,10 @@ impl CellSession {
                     output,
                 })
             }
-            Err(error @ CellSessionError::Cancelled(_)) => {
-                if self.hold(cell, drive, false).is_err() {
+            // A waiting snapshot was stored before dispatch. Rewriting it
+            // during a store outage risks forgetting the sent evidence.
+            Err(error @ (CellSessionError::Cancelled(_) | CellSessionError::OutcomeUnknown(_))) => {
+                if drive.snapshot.is_none() && self.hold(cell, drive, false).is_err() {
                     self.forget(cell);
                 }
                 Err(error)
@@ -940,9 +951,12 @@ impl CellSession {
                             .await?
                         {
                             Dispatch::Flight(flight) => flight,
-                            Dispatch::Answer(answer, event) => {
-                                self.report(&event, NestedCallPhase::Answered(answer.clone()));
-                                self.journal(cell, ordinal, &answer)?;
+                            Dispatch::Answer {
+                                answer,
+                                event,
+                                sent,
+                            } => {
+                                self.journal(&event, ordinal, &answer, sent)?;
                                 drive.progressed = true;
                                 answers.push((ordinal, answer));
                                 continue;
@@ -956,19 +970,20 @@ impl CellSession {
                         // cancelled has no answer to keep: it stays sent.
                         if let Err(error) = context.check_cancelled() {
                             self.report(&flight.event, NestedCallPhase::Dropped);
-                            self.mark_cancelled(cell, ordinal)?;
-                            return Err(cancelled(error));
+                            return Err(self.mark_cancelled(cell, ordinal, error));
                         }
-                        self.journal(cell, ordinal, &answer)?;
-                        self.report(&flight.event, NestedCallPhase::Answered(answer.clone()));
+                        self.journal(&flight.event, ordinal, &answer, true)?;
                         flight.target.stored(&flight.site);
                         drive.progressed = true;
                         answers.push((ordinal, answer));
                     }
                     Raced::Cancelled => {
                         self.drop_flight(flight);
-                        self.mark_cancelled(cell, ordinal)?;
-                        return Err(cancelled("the calling tool call was cancelled"));
+                        return Err(self.mark_cancelled(
+                            cell,
+                            ordinal,
+                            "the calling tool call was cancelled",
+                        ));
                     }
                     Raced::Window => {
                         self.flights().insert(cell.to_owned(), flight);
@@ -1057,14 +1072,19 @@ impl CellSession {
         context: &ToolContext,
         event: NestedCallEvent,
     ) -> Result<Dispatch, CellSessionError> {
-        let Some(nested) = self.nested.iter().find(|nested| nested.name() == tool) else {
-            return Ok(Dispatch::Answer(Err(format!("no tool {tool}")), event));
-        };
         let mark = self
             .store
             .load(&sent_key(cell, ordinal))
             .map_err(|error| failed(format!("the cell could not be read: {error}")))?;
         let sent = mark.is_some();
+        let refusal = |message, event| Dispatch::Answer {
+            answer: Err(message),
+            event,
+            sent,
+        };
+        let Some(nested) = self.nested.iter().find(|nested| nested.name() == tool) else {
+            return Ok(refusal(format!("no tool {tool}"), event));
+        };
         if sent && !nested.replay_safe {
             let why = if mark.as_deref() == Some(CANCELLED) {
                 "the call driving the cell was cancelled while it ran, so its answer was \
@@ -1074,11 +1094,11 @@ impl CellSession {
                 "the host running the cell stopped before it answered, so its answer was \
                  not kept"
             };
-            return Ok(Dispatch::Answer(
-                Err(format!(
+            return Ok(refusal(
+                format!(
                     "the outcome of this {tool} call is unknown: it was sent, and {why}; it was \
                      not sent again"
-                )),
+                ),
                 event,
             ));
         }
@@ -1087,7 +1107,7 @@ impl CellSession {
         let (mut nested_context, cancel) =
             match self.admit(record, nested, id, &input, context).await? {
                 Ok(admitted) => admitted,
-                Err(refusal) => return Ok(Dispatch::Answer(Err(refusal), event)),
+                Err(message) => return Ok(refusal(message, event)),
             };
         context.check_cancelled().map_err(cancelled)?;
         if sent {
@@ -1253,23 +1273,43 @@ impl CellSession {
 
     /// Records that request `ordinal` was sent and its answer dropped by a
     /// cancelled driving call.
-    fn mark_cancelled(&self, cell: &str, ordinal: u64) -> Result<(), CellSessionError> {
-        self.store
-            .save(&sent_key(cell, ordinal), CANCELLED)
-            .map_err(|error| failed(format!("the call could not be marked sent: {error}")))
-    }
-
-    /// Stores nested request `ordinal`'s answer.
-    fn journal(
+    fn mark_cancelled(
         &self,
         cell: &str,
         ordinal: u64,
+        reason: impl std::fmt::Display,
+    ) -> CellSessionError {
+        match self.store.save(&sent_key(cell, ordinal), CANCELLED) {
+            Ok(()) => cancelled(reason),
+            Err(error) => cancelled(format!(
+                "{reason}; the call could not be marked cancelled: {error}"
+            )),
+        }
+    }
+
+    /// Reports an answer only once the cell can recover it.
+    fn journal(
+        &self,
+        event: &NestedCallEvent,
+        ordinal: u64,
         answer: &Result<CellValue, String>,
+        sent: bool,
     ) -> Result<(), CellSessionError> {
-        let bytes = serde_json::to_vec(answer).map_err(failed)?;
+        let failure = |message| {
+            self.report(event, NestedCallPhase::Dropped);
+            if sent {
+                CellSessionError::OutcomeUnknown(message)
+            } else {
+                CellSessionError::Failed(message)
+            }
+        };
+        let bytes = serde_json::to_vec(answer)
+            .map_err(|error| failure(format!("the answer could not be encoded: {error}")))?;
         self.store
-            .save(&answer_key(cell, ordinal), &bytes)
-            .map_err(|error| failed(format!("the answer could not be stored: {error}")))
+            .save(&answer_key(&event.cell, ordinal), &bytes)
+            .map_err(|error| failure(format!("the answer could not be stored: {error}")))?;
+        self.report(event, NestedCallPhase::Answered(answer.clone()));
+        Ok(())
     }
 
     /// Removes the answer and sent rows of `ordinals`.

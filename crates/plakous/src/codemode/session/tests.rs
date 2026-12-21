@@ -60,6 +60,7 @@ struct Rows {
     frozen: AtomicBool,
     /// Fail this numbered save of a `cell:` key; 0 never.
     fail_cell_save: AtomicUsize,
+    fail_after_sent: AtomicBool,
     /// Slow down index reads, to widen a read-modify-write race.
     slow_index: AtomicBool,
     /// Every row ever saved, in order.
@@ -102,6 +103,11 @@ impl CellStore for Rows {
     fn save(&self, key: &str, bytes: &[u8]) -> Result<(), CellStoreError> {
         if self.frozen.load(Ordering::Acquire) {
             return Ok(());
+        }
+        if self.fail_after_sent.load(Ordering::Acquire)
+            && self.keys().iter().any(|key| key.starts_with("sent:"))
+        {
+            return Err("store unavailable after dispatch".into());
         }
         if key.starts_with("cell:") {
             let n = self.cell_saves.fetch_add(1, Ordering::AcqRel) + 1;
@@ -787,6 +793,7 @@ async fn a_cancelled_calls_answer_is_not_stored() -> TestResult {
 #[tokio::test]
 async fn cancelling_the_calling_call_cancels_its_nested_call() -> TestResult {
     let store = Arc::new(Rows::default());
+    store.fail_after_sent.store(true, Ordering::Release);
     let target = Arc::new(Target::default());
     target.hold.store(true, Ordering::Release);
     let outer = outer_call(ORIGIN)?;
@@ -804,7 +811,9 @@ async fn cancelling_the_calling_call_cancels_its_nested_call() -> TestResult {
         outer.context.cancellation().cancel();
     };
     let (started, ()) = tokio::join!(exec, cancel);
-    assert!(matches!(started, Err(CellSessionError::Cancelled(_))));
+    assert!(
+        matches!(started, Err(CellSessionError::Cancelled(message)) if message.contains("store unavailable after dispatch"))
+    );
     assert!(target.saw_cancel.load(Ordering::Acquire));
     assert_eq!(target.executions(), Vec::<CallId>::new());
     Ok(())
@@ -1622,12 +1631,19 @@ async fn call_raw(
 
 #[cfg(feature = "coding-tools")]
 #[tokio::test]
-async fn cancelled_nested_call_leaves_exec_and_wait_outcomes_unknown() -> TestResult {
+async fn nested_call_without_a_kept_answer_leaves_exec_and_wait_outcomes_unknown() -> TestResult {
     use super::super::{CodeMode, CodeModeCells, CodeModeTools, code_mode_registrations};
 
-    for mode in [CodeMode::Js, CodeMode::Py] {
+    for (mode, cancel, outage) in [
+        (CodeMode::Js, true, false),
+        (CodeMode::Py, true, false),
+        (CodeMode::Js, true, true),
+        (CodeMode::Py, false, true),
+    ] {
         let target = Arc::new(Target::default());
-        let session = session(&Arc::new(Rows::default()), &target, false)?;
+        let store = Arc::new(Rows::default());
+        store.fail_after_sent.store(outage, Ordering::Release);
+        let session = Arc::new(session(&store, &target, false)?);
         let (name, input, outer) = match mode {
             CodeMode::Js => (
                 "exec",
@@ -1646,9 +1662,11 @@ async fn cancelled_nested_call_leaves_exec_and_wait_outcomes_unknown() -> TestRe
                 ("wait", json!({"cell_id": started.cell}), outer_call(LATER)?)
             }
         };
-        *target.cancel_outer.lock().unwrap() = Some(outer.context.cancellation().clone());
+        if cancel {
+            *target.cancel_outer.lock().unwrap() = Some(outer.context.cancellation().clone());
+        }
         let cells = CodeModeCells::default();
-        cells.bind(Arc::new(session))?;
+        cells.bind(Arc::clone(&session))?;
         let mut registry = ToolRegistryBuilder::default();
         for registration in code_mode_registrations(
             CodeModeTools {
@@ -1668,6 +1686,20 @@ async fn cancelled_nested_call_leaves_exec_and_wait_outcomes_unknown() -> TestRe
             plakous_tools::ToolOutcomeKind::OutcomeUnknown,
             "{text}"
         );
+        if outage {
+            assert!(text.contains("store unavailable after dispatch"), "{text}");
+            assert!(target.stored.lock().unwrap().is_empty());
+            let cell = store.open_cells()?.pop().ok_or("no open cell")?;
+            let keys = store.keys();
+            assert!(keys.iter().any(|key| key.starts_with("sent:")));
+            assert!(!keys.iter().any(|key| key.starts_with("answer:")));
+            store.fail_after_sent.store(false, Ordering::Release);
+            let resumed = session
+                .wait(&cell, None, false, &outer_call(LATER)?.context)
+                .await?;
+            assert!(error(&resumed).contains("unknown"), "{resumed:?}");
+            assert_eq!(target.sent().len(), 1);
+        }
     }
     Ok(())
 }
