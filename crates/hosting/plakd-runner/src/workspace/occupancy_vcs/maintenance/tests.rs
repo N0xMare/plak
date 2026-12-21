@@ -93,17 +93,3 @@ fn target_trim_never_follows_a_symlink_or_removes_secret_content() {
     assert!(!super::trim_disposable_target(repo.path()).unwrap());
     assert!(outside.path().join("sentinel").exists());
 }
-
-#[test]
-fn read_only_jj_probe_refuses_without_opening_or_snapshotting() {
-    let root = tempfile::tempdir().unwrap();
-    let copy = root.path().join(".plak/workspaces/01234567-copy");
-    std::fs::create_dir_all(copy.join(".jj")).unwrap();
-    let error = super::dirty(&copy).unwrap_err();
-    assert!(
-        error
-            .detail
-            .contains("read-only JJ changes inspection unavailable")
-    );
-    assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 1);
-}

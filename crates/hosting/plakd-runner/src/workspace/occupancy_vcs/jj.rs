@@ -750,6 +750,7 @@ pub fn jj_diverged_from_base(
     let _ = base_change_id;
     let repo = Repo::open(path)?;
     let _lock = repo.lock()?;
+    validate_jj_copy_base(path, base_commit)?;
     let current = repo.snapshot()?;
     let base = repo.commit(&exact(base_commit)?)?;
     Ok(current.content != repo.describe(&base)?.content)
@@ -858,6 +859,9 @@ pub(super) fn seal(
     (|| {
         let repo = Repo::open(path)?;
         let _lock = repo.lock()?;
+        if crate::workspace::git_redirect_fence::is_minted_jj_copy(path) {
+            validate_jj_copy_base(path, base)?;
+        }
         let _namespace = super::reserve_candidate_namespace(&repo.git_dir, namespace)
             .map_err(|error| recovery(error.detail))?;
         if create_only {

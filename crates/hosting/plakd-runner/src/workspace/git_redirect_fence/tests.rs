@@ -45,38 +45,7 @@ fn shim_admits(copy: &Path, args: &[&str], env: &[(&str, &str)]) -> bool {
     false
 }
 
-fn git_repo() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    assert!(
-        Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(root.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::write(root.path().join("SEED.txt"), "seed\n").unwrap();
-    let _ = Command::new("git")
-        .args(["-c", "commit.gpgsign=false", "add", "SEED.txt"])
-        .current_dir(root.path())
-        .status();
-    let _ = Command::new("git")
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.email=plak@local",
-            "-c",
-            "user.name=plak",
-            "commit",
-            "--no-gpg-sign",
-            "-qm",
-            "seed",
-        ])
-        .current_dir(root.path())
-        .status();
-    root
-}
+use plakous_test_support::vcs::{git_repo, jj_available, jj_repo};
 
 fn mint_child(parent: &Path, id: &str) -> PathBuf {
     let names = crate::workspace::occupancy_vcs::copy_names("01234567", id);
@@ -181,6 +150,12 @@ fn jj_shim_refuses_nested_or_linked_workspace_discovery() {
     )
     .unwrap();
     let shim = install_jj(&child, base.trim()).unwrap();
+    assert!(super::process_options(&child).is_err());
+    install(&child).unwrap();
+    assert!(super::process_options(&child).unwrap().is_some());
+    std::fs::remove_file(&shim).unwrap();
+    assert!(super::process_options(&child).is_err());
+    install_jj(&child, base.trim()).unwrap();
     let sub = child.join("sub");
     let deep = sub.join("deep");
     std::fs::create_dir_all(&deep).unwrap();
@@ -411,7 +386,7 @@ fn jj_shim_immutability_and_secret_auto_track() {
     if !jj_available() {
         return;
     }
-    let launch = plakous_test_support::vcs::jj_repo();
+    let launch = jj_repo();
     let mint = |agent_id| {
         crate::workspace::occupancy_vcs::mint_worktree_from(
             &crate::workspace::occupancy_vcs::MintRequest {
@@ -923,16 +898,6 @@ fn installed_shim_admits_subcommand_flags_that_look_like_globals() {
     );
 }
 
-fn jj_available() -> bool {
-    Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
 fn jj(root: &Path, args: &[&str]) -> std::process::Output {
     Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
         .args(["--no-pager"])
@@ -947,14 +912,6 @@ fn jj(root: &Path, args: &[&str]) -> std::process::Output {
         .current_dir(root)
         .output()
         .unwrap()
-}
-
-fn jj_repo() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    assert!(jj(root.path(), &["git", "init"]).status.success());
-    std::fs::write(root.path().join("SEED.txt"), "seed\n").unwrap();
-    assert!(jj(root.path(), &["commit", "-m", "seed"]).status.success());
-    root
 }
 
 fn mint_jj_child(parent: &Path, id: &str) -> PathBuf {

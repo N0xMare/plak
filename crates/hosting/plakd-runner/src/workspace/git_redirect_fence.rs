@@ -250,7 +250,10 @@ pub fn process_options(
 ) -> Result<Option<plakous::tools::HostProcessOptions>, plakous::tools::ExecutionEnvironmentError> {
     let known_copy = is_minted_occupancy_copy(root);
     let shim = shim_present(root);
-    if known_copy && !shim {
+    if known_copy
+        && (!root.join(FENCE_BIN).join(GIT_SHIM_NAME).is_file()
+            || (is_minted_jj_copy(root) && !root.join(FENCE_BIN).join(JJ_SHIM_NAME).is_file()))
+    {
         return Err(plakous::tools::runner::copy_fence_refusal());
     }
     if !known_copy && !shim {

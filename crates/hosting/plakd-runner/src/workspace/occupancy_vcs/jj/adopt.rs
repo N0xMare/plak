@@ -40,6 +40,14 @@ pub(super) fn adopt(request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFai
         }
     }
     let _lock = target.lock().map_err(failure)?;
+    if request.source_agent_id.is_some()
+        && request
+            .child_path
+            .try_exists()
+            .map_err(|error| AdoptFailure::Unavailable(error.to_string()))?
+    {
+        super::validate_jj_copy_base(request.child_path, request.base_commit).map_err(failure)?;
+    }
     let _namespace = crate::workspace::occupancy_vcs::reserve_candidate_namespace(
         &target.git_dir,
         request.namespace,
@@ -130,7 +138,15 @@ fn land(
                     error.detail
                 ))
             })?;
-        target.describe(&target.commit("@")?)?
+        target
+            .commit("@")
+            .and_then(|commit| target.describe(&commit))
+            .map_err(|error| {
+                recovery(format!(
+                    "JJ adoption published but readback failed: {}",
+                    error.detail
+                ))
+            })?
     };
     let refs = crate::workspace::occupancy_vcs::pins::landing(request, &head.id, &after.commit);
     let refs = refs
@@ -143,6 +159,15 @@ fn land(
             error.detail
         ))
     })?;
+    if request.source_agent_id.is_some()
+        && request
+            .child_path
+            .try_exists()
+            .map_err(|error| recovery(error.to_string()))?
+    {
+        crate::workspace::git_redirect_fence::install_jj(request.child_path, incoming)
+            .map_err(recovery)?;
+    }
     Ok(Ok(AdoptLanding {
         target_before: before.token(),
         target_after: after.token(),

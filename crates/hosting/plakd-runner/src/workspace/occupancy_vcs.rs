@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 mod git;
@@ -43,7 +44,6 @@ use git::{
 pub(super) use git::{is_secret_git_path, secret_fileset};
 #[cfg(test)]
 use jj::jj_detached_copy;
-pub use jj::validate_jj_copy_base;
 use jj::{jj_adopt, jj_ahead_behind, jj_snapshot, jj_workspace_dirty};
 pub use jj::{jj_copy_is_over_candidate, jj_diverged_from_base};
 pub use mint::run_mint_hook;
@@ -52,15 +52,13 @@ use mint::run_mint_hook_bounded;
 use mint::{mint_git_worktree, mint_jj_workspace};
 pub use names::{branch_of_copy_dir, copy_names};
 pub(crate) use ops::{history_left_base, jj_copy_dirs, path_exists, restore_copy_base};
-pub use transfer::{BUNDLE_CHUNK_BYTES, transfer_ref};
 
 pub use plakd_wire_types::topology::ConflictPath;
 use plakd_wire_types::topology::WorkspaceMode;
 pub use plakd_wire_types::vcs::{
     ADOPT_RECEIPT_FILE_LIMIT, AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, ChangeKind,
-    ChangedPath, MintRequest, MintedCopy, OwnedAdopt, OwnedMint, ReclamationRefusal,
-    RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, VcsError, VcsErrorKind,
-    VcsSnapshot,
+    ChangedPath, MintRequest, MintedCopy, ReclamationRefusal, RefreshApplied, RefreshPlan,
+    RefreshPreparation, RefreshRequest, VcsError, VcsErrorKind, VcsSnapshot,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -415,9 +413,6 @@ pub fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(
     }
 }
 
-/// Parent observations shared only within one occupancy-probe run, by path and base.
-pub type ParentBehindCache = BTreeMap<(PathBuf, String), Option<u64>>;
-
 /// The VCS of the nearest checkout at or above `path`.
 fn detect_target_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
     for ancestor in path.ancestors() {
@@ -572,6 +567,7 @@ fn mint_error(what: &str) -> VcsError {
 }
 
 /// Lowercase hex SHA-256 of `value`; shared with the tree's request digests.
+#[cfg(test)]
 pub fn digest_text(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
     let mut hex = String::with_capacity(64);

@@ -167,37 +167,44 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
     args.push(dest_text.as_str());
     args.push(base.commit.as_str());
     let cleanup_branch = branch.clone().unwrap_or_default();
-    let output =
-        git_run(launch, &args).map_err(|_| VcsError::mint_failed("git worktree add failed"))?;
-    if !output.status.success() {
-        unmint_git_dest(launch, &dest, dest_text.as_str(), cleanup_branch.as_str());
-        return Err(VcsError::mint_failed("git worktree add refused the mint"));
-    }
-    // A prior uncommitted mint can leave only its base pin. Worktree add has
-    // now proved that no other checkout owns the branch; reclaim that pin
-    // before the new create-only publication.
-    let base_ref = super::pins::reference(request.namespace, "bases", request.agent_id);
-    let old_pin = super::git_query(launch, &["show-ref", "--verify", "--quiet", &base_ref])
-        .map_err(|error| VcsError::mint_failed(error.to_string()))?;
-    if old_pin.status.success() {
-        super::pins::update_reserved(launch, &[(base_ref.clone(), None)], false)?;
-    } else if old_pin.status.code() != Some(1) {
-        unmint_git_dest(launch, &dest, dest_text.as_str(), cleanup_branch.as_str());
-        return Err(VcsError::mint_failed("cannot inspect orphan base pin"));
-    }
-    if let Err(error) =
-        super::pins::update_reserved(&dest, &[(base_ref, Some(base.commit.as_str()))], true)
-    {
-        unmint_git_dest(launch, &dest, dest_text.as_str(), cleanup_branch.as_str());
+    let initialized = (|| {
+        let output =
+            git_run(launch, &args).map_err(|_| VcsError::mint_failed("git worktree add failed"))?;
+        if !output.status.success() {
+            return Err(VcsError::mint_failed("git worktree add refused the mint"));
+        }
+        // A prior uncommitted mint can leave only its base pin. Worktree add has
+        // now proved that no other checkout owns the branch; reclaim that pin
+        // before the new create-only publication.
+        let base_ref = super::pins::reference(request.namespace, "bases", request.agent_id);
+        let old_pin = super::git_query(launch, &["show-ref", "--verify", "--quiet", &base_ref])
+            .map_err(|error| VcsError::mint_failed(error.to_string()))?;
+        if old_pin.status.success() {
+            super::pins::update_reserved(launch, &[(base_ref.clone(), None)], false)?;
+        } else if old_pin.status.code() != Some(1) {
+            return Err(VcsError::mint_failed("cannot inspect orphan base pin"));
+        }
+        crate::workspace::git_redirect_fence::install(&dest).map_err(|error| {
+            mint_error(&format!(
+                "git-redirect fence could not be installed: {error}"
+            ))
+        })?;
+        // Publish the pin last, while rollback still owns the namespace.
+        if let Err(error) = super::pins::update_reserved(
+            &dest,
+            &[(base_ref.clone(), Some(base.commit.as_str()))],
+            true,
+        ) {
+            let _ = git_run(launch, &["update-ref", "-d", &base_ref, &base.commit]);
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if let Err(error) = initialized {
+        unmint_git_dest(launch, &dest, &dest_text, &cleanup_branch);
         return Err(error);
     }
     drop(namespace_guard);
-    if let Err(error) = crate::workspace::git_redirect_fence::install(&dest) {
-        unmint_git_dest(launch, &dest, dest_text.as_str(), cleanup_branch.as_str());
-        return Err(mint_error(&format!(
-            "git-redirect fence could not be installed: {error}"
-        )));
-    }
     Ok(MintedCopy {
         path: dest,
         branch,

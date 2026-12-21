@@ -22,7 +22,12 @@ pub(crate) fn restore_copy_base(
     let refs = [(super::copy_base_ref(namespace, agent), Some(base))];
     match SessionVcs::of_copy(path)? {
         SessionVcs::Git => super::pins::update(path, namespace, &refs, false),
-        SessionVcs::Jj => super::jj::pin_references(path, namespace, &refs, false),
+        SessionVcs::Jj => {
+            super::jj::pin_references(path, namespace, &refs, false)?;
+            crate::workspace::git_redirect_fence::install_jj(path, base)
+                .map(|_| ())
+                .map_err(|error| VcsError::new(super::VcsErrorKind::RecoveryRequired, error))
+        }
     }
 }
 

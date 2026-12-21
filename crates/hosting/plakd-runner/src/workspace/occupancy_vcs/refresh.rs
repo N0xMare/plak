@@ -242,7 +242,10 @@ pub(crate) fn apply(plan: &RefreshPlan, recover: bool) -> Result<RefreshApplied,
             return Err(VcsError::mint_unavailable("cannot construct refresh patch"));
         }
         if let Err(reason) = git::git_apply(&request.child, &patch.stdout) {
-            return Ok(RefreshApplied::Abandoned(reason));
+            if reason.kind == VcsErrorKind::RecoveryRequired {
+                return Err(recovery(plan, &reason.detail));
+            }
+            return Ok(RefreshApplied::Abandoned(reason.detail));
         }
     } else if content != plan.merged_content || (head != plan.head_old && head != plan.merge_commit)
     {

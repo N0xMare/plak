@@ -34,10 +34,20 @@ pub(super) fn output_within(
 /// Files instead of pipes keep a surviving descendant from pinning the caller
 /// on stdin or an output drain. Bound both the wait and the final reads.
 pub(super) fn capture_output(
+    command: Command,
+    timeout: std::time::Duration,
+    input: Option<&[u8]>,
+    limit: usize,
+) -> std::io::Result<Output> {
+    capture_tracked(command, timeout, input, limit, &mut false)
+}
+
+fn capture_tracked(
     mut command: Command,
     timeout: std::time::Duration,
     input: Option<&[u8]>,
     limit: usize,
+    started: &mut bool,
 ) -> std::io::Result<Output> {
     use std::fs::File;
     use std::io::{Error, ErrorKind, Write as _};
@@ -60,6 +70,7 @@ pub(super) fn capture_output(
         .stderr(create_private(&stderr)?)
         .process_group(0)
         .spawn()?;
+    *started = true;
     let within_limit = || {
         limit == usize::MAX
             || [&stdout, &stderr]
@@ -813,11 +824,29 @@ fn git_snapshot_indexed(
         return Err(mint_error("git write-tree produced no tree"));
     }
     let message = format!("plak snapshot {label}");
-    let head = git_run(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|head| !head.is_empty());
+    let probe = git_query(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .map_err(|_| mint_error("cannot inspect snapshot HEAD"))?;
+    let head = if probe.status.success() {
+        let id = String::from_utf8_lossy(&probe.stdout).trim().to_owned();
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(mint_error("invalid snapshot HEAD"));
+        }
+        Some(id)
+    } else {
+        let unknown = || mint_error("cannot confirm an unborn snapshot HEAD");
+        let branch = git_text(path, &["symbolic-ref", "--quiet", "HEAD"], "snapshot HEAD")?;
+        if probe.status.code() != Some(1)
+            || !branch.starts_with("refs/heads/")
+            || git_query(path, &["show-ref", "--verify", "--quiet", &branch])
+                .map_err(|_| unknown())?
+                .status
+                .code()
+                != Some(1)
+        {
+            return Err(unknown());
+        }
+        None
+    };
     let mut args = vec![
         "-c",
         "user.name=plak",
@@ -993,7 +1022,11 @@ fn apply_adoption_tree(
     }
     // `git apply` is atomic by default, worktree-only, binary-safe, and never
     // commits — the human checkout keeps its own HEAD and its own index.
-    if let Err(stderr) = git_apply(target_path, &patch.stdout) {
+    if let Err(error) = git_apply(target_path, &patch.stdout) {
+        if error.kind == VcsErrorKind::RecoveryRequired {
+            return Err(AdoptFailure::RecoveryRequired(error.detail));
+        }
+        let stderr = error.detail;
         // The patch was cut against the target snapshot taken above; a hunk
         // that no longer applies means the worktree moved in between. Any
         // other refusal (mode, CRLF, permissions) is the VCS, not a race.
@@ -1181,26 +1214,41 @@ fn utf8_path(bytes: &[u8]) -> String {
 /// Applies the merged-tree patch to the target's working copy. The patch goes
 /// through a scratch file rather than a pipe so this module keeps one process
 /// constructor per VCS. `Err` carries git's stderr excerpt.
-pub(super) fn git_apply(target_path: &Path, patch: &[u8]) -> Result<(), String> {
+pub(super) fn git_apply(target_path: &Path, patch: &[u8]) -> Result<(), VcsError> {
     use std::io::Write as _;
     let Ok(scratch) = private_scratch() else {
-        return Err("the patch scratch directory could not be created".to_owned());
+        return Err(mint_error(
+            "the patch scratch directory could not be created",
+        ));
     };
     let patch_path = scratch.path().join("adopt.patch");
     if create_private(&patch_path)
         .and_then(|mut file| file.write_all(patch))
         .is_err()
     {
-        return Err("the patch scratch file could not be written".to_owned());
+        return Err(mint_error("the patch scratch file could not be written"));
     }
     let patch_text = patch_path.display().to_string();
     // `git apply` is atomic by default, worktree-only, and binary-safe.
-    let applied = git_run(target_path, &["apply", patch_text.as_str()]);
+    let mut command = git_command(target_path);
+    command.args(["apply", patch_text.as_str()]);
+    let mut started = false;
+    let applied = capture_tracked(command, GIT_WRITE_TIMEOUT, None, usize::MAX, &mut started);
     drop(scratch);
     match applied {
         Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(stderr_excerpt(&output.stderr)),
-        Err(error) => Err(format!("git apply could not start: {error}")),
+        Ok(output) if output.status.code().is_some() => {
+            Err(mint_error(&stderr_excerpt(&output.stderr)))
+        }
+        Ok(_) => Err(VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "git apply ended by signal",
+        )),
+        Err(error) if started => Err(VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            format!("git apply outcome unknown: {error}"),
+        )),
+        Err(error) => Err(mint_error(&format!("git apply could not start: {error}"))),
     }
 }
 
@@ -1354,44 +1402,13 @@ pub(super) fn git_ahead_behind(
     parent: &Path,
     base: Option<&str>,
 ) -> Option<(u64, u64)> {
-    git_ahead_behind_cached(child, parent, base, &mut super::ParentBehindCache::new())
-}
-
-pub(super) fn git_ahead_behind_cached(
-    child: &Path,
-    parent: &Path,
-    base: Option<&str>,
-    cache: &mut super::ParentBehindCache,
-) -> Option<(u64, u64)> {
     let base = base.filter(|base| !base.is_empty())?;
-    let behind = *cache
-        .entry((parent.to_path_buf(), base.to_owned()))
-        .or_insert_with(|| parent_behind(parent, base));
-    Some((child_ahead(child, base)?, behind?))
+    let count = |root: &Path| {
+        let committed = commits_differing_from_base(root, base)?;
+        Some(committed.saturating_add(u64::from(worktree_differs_from_base(root, base)?)))
+    };
+    Some((count(child)?, count(parent)?))
 }
-
-fn child_ahead(child: &Path, base: &str) -> Option<u64> {
-    // A sealed/adopted base may descend from HEAD. The range still counts
-    // exactly the child's commits not carried by that base, including later
-    // commits on a diverging branch.
-    let mut ahead = commits_differing_from_base(child, base)?;
-    // Uncommitted work counts only when it differs from the base tree. After
-    // an adopt the child's files are that tree, still dirty against its own
-    // HEAD, and they are not a new step.
-    if worktree_differs_from_base(child, base)? {
-        ahead = ahead.saturating_add(1);
-    }
-    Some(ahead)
-}
-
-fn parent_behind(parent: &Path, base: &str) -> Option<u64> {
-    let mut behind = commits_differing_from_base(parent, base)?;
-    if worktree_differs_from_base(parent, base)? {
-        behind = behind.saturating_add(1);
-    }
-    Some(behind)
-}
-
 fn commits_differing_from_base(root: &Path, base: &str) -> Option<u64> {
     let spec = format!("{base}^{{tree}}");
     let base_tree = git_query(root, &["rev-parse", spec.as_str()]).ok()?;

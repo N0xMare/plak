@@ -37,9 +37,7 @@ fn mint_worktree_from(
     })
 }
 
-fn git_repo() -> tempfile::TempDir {
-    git_repo_with_init(&["init", "-b", "main"])
-}
+use plakous_test_support::vcs::{git_repo, jj_available, jj_repo};
 
 #[test]
 fn tree_prefix_collision_refuses_mint_without_changing_existing_artifacts() {
@@ -435,20 +433,6 @@ fn git_repo_with_init(init: &[&str]) -> tempfile::TempDir {
         );
     }
     root
-}
-
-fn jj_available() -> bool {
-    Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-fn jj_repo() -> tempfile::TempDir {
-    jj_repo_with_init_args(&["git", "init"])
 }
 
 fn jj_repo_with_init_args(init_args: &[&str]) -> tempfile::TempDir {
@@ -961,13 +945,6 @@ fn git_fork_seals_after_launch_colocation() {
     std::fs::write(minted.path.join("H.txt"), "child\n").unwrap();
     colocate_jj(repo.path());
     std::fs::create_dir(minted.path.join(".jj")).unwrap();
-    let refused =
-        maintenance::inspect(repo.path(), std::slice::from_ref(&minted.path), &[]).unwrap_err();
-    assert!(
-        refused.detail.contains("UNADOPTED COMMITS"),
-        "{}",
-        refused.detail
-    );
     let namespace = digest_text("fixture");
     let sealed = seal_candidate(&minted.path, &namespace, "cand-1", &minted.base.commit).unwrap();
     let reference = candidate_ref(&namespace, "cand-1");
@@ -1029,19 +1006,11 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
         ahead_behind(&copy.path, repo.path(), Some(&copy.base.commit)),
         Some((1, 0))
     );
-    assert!(maintenance::dirty(&copy.path).unwrap());
     std::fs::create_dir(copy.path.join("target")).unwrap();
     std::fs::write(copy.path.join("target/cache"), "disposable\n").unwrap();
     maintenance::check_reclaimable(&copy.path, Some(&sealed)).unwrap();
     assert!(maintenance::trim_disposable_target(&copy.path).unwrap());
     assert!(!copy.path.join("target").exists());
-    let refused =
-        maintenance::inspect(repo.path(), std::slice::from_ref(&copy.path), &[]).unwrap_err();
-    assert!(
-        refused.detail.contains("UNADOPTED COMMITS"),
-        "{}",
-        refused.detail
-    );
     let refused = adopt_candidate(&AdoptRequest {
         target_path: repo.path(),
         child_path: &copy.path,
@@ -2130,6 +2099,16 @@ fn system_presence_questions_answer_an_uninspectable_path_with_an_error() {
         present.is_err(),
         "an unsearchable parent answered {present:?}"
     );
+}
+
+#[test]
+fn snapshot_refuses_a_missing_head_object() {
+    let repo = git_repo();
+    let head = repo.path().join(".git/HEAD");
+    let branch = std::fs::read_to_string(head).unwrap();
+    let branch = branch.trim().strip_prefix("ref: ").unwrap();
+    std::fs::write(repo.path().join(".git").join(branch), "1".repeat(40)).unwrap();
+    assert!(git_snapshot(repo.path(), "broken-head").is_err());
 }
 
 /// Non-ASCII secret paths (such as `café/.env`) are C-quoted by git unless

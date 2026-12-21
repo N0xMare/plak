@@ -192,6 +192,12 @@ fn copy_requires_a_matching_base_pin() {
     )
     .unwrap();
     assert_eq!(
+        super::seal(&child.path, &namespace(), "after-loss", &child.base.commit)
+            .unwrap_err()
+            .kind,
+        VcsErrorKind::RecoveryRequired
+    );
+    assert_eq!(
         validate_jj_copy_base(&child.path, &child.base.commit)
             .unwrap_err()
             .kind,
@@ -317,7 +323,26 @@ fn adoption_preserves_the_child_and_supports_followup() {
     let child = mint(repo.path(), "followup", None).unwrap();
     std::fs::write(child.path.join("first.txt"), "first\n").unwrap();
     let first = jj_snapshot(&child.path).unwrap();
-    let landing = adopt_into(repo.path(), &child.path, &child.base.commit, &first, None).unwrap();
+    let landing = adopt::adopt(&AdoptRequest {
+        target_path: repo.path(),
+        child_path: &child.path,
+        base_commit: &child.base.commit,
+        base_change_id: None,
+        candidate: &first,
+        expected_target: None,
+        resolver_paths: &[],
+        namespace: &namespace(),
+        candidate_id: "first",
+        source_agent_id: Some("followup"),
+    })
+    .unwrap();
+    validate_jj_copy_base(&child.path, &first.commit).unwrap();
+    let fence = child.path.join(".plak/bin/jj");
+    assert!(
+        std::fs::read_to_string(&fence)
+            .unwrap()
+            .contains(&first.commit)
+    );
     assert!(landing.child_base.is_none());
     assert_eq!(landing.receipt_files(), (vec!["A first.txt".into()], false));
     assert_eq!(
