@@ -1,11 +1,31 @@
-#![allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert directly"
-)]
 use super::*;
 use crate::event::test_support::*;
 use crate::event::{EventContext, EventScope, EventVisibility, ViewRequest};
+
+#[test]
+fn turn_terminal_prunes_only_its_own_retired_calls() -> TestResult {
+    let fixture = fixture(8, 64 * 1024)?;
+    let mut state = ProjectionState::new(8);
+    let sibling = TurnId::try_from(uuid::Uuid::from_u128(99))?;
+    let call = CallId::try_from(uuid::Uuid::from_u128(50))?;
+    for turn in [fixture.turn_id, sibling] {
+        state.retired_calls.insert((turn, fixture.attempt_id, call));
+    }
+    let terminal = fixture.hub.publish(
+        EventContext::turn(fixture.turn_id),
+        AgentEventKind::TurnCompleted {
+            usage: crate::TurnUsage::default(),
+        },
+    )?;
+    let delta = preflight_projection(&state, &terminal)?;
+    apply_projection_delta(&mut state, delta);
+    assert_eq!(
+        state.retired_calls,
+        BTreeSet::from([(sibling, fixture.attempt_id, call)])
+    );
+    Ok(())
+}
+
 #[test]
 fn presentation_events_only_advance_the_attach_cursor() -> TestResult {
     let fixture = fixture(16, 256 * 1024)?;

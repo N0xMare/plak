@@ -200,7 +200,7 @@ impl Driver {
                 } => {
                     self.reject_tool(batch, &mut progress, index, source_index, &call, execution)
                         .await?;
-                    let _ = command.shared.events.publish(
+                    command.shared.events.observe(
                         EventContext::call(command.turn_id, attempt_id, call.call_id()),
                         AgentEventKind::ToolPreparationRejected {
                             attempt,
@@ -732,7 +732,7 @@ impl Driver {
                 progress.operations.push(operation_id);
             }
             AuthorizationOutcome::Authorized(authorized) => {
-                let _ = command.shared.events.publish(
+                command.shared.events.observe(
                     EventContext::call(command.turn_id, attempt_id, call.call_id()),
                     AgentEventKind::ToolAuthorized {
                         identity: audit_identity.clone(),
@@ -1022,7 +1022,7 @@ impl Driver {
                 execution: self.superseded_tool_execution(call)?,
             });
         }
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::call(command.turn_id, attempt_id, call.call_id()),
             AgentEventKind::ToolAuthorized {
                 identity: audit_identity.clone(),
@@ -1243,8 +1243,8 @@ impl Driver {
                     let Some(execution) = execution else {
                         continue;
                     };
-                    if !mutating && execution.result.is_ok() {
-                        let _ = command.shared.events.publish(
+                    if !mutating && execution.dispatched && execution.result.is_ok() {
+                        command.shared.events.observe(
                             EventContext::call(
                                 command.turn_id,
                                 attempt_id,
@@ -1321,9 +1321,12 @@ impl Driver {
                 continue;
             }
             match execution.result {
+                Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => {
+                    uncertainty.get_or_insert(error);
+                }
                 Err(error) => indexed_errors[index] = Some(error),
                 Ok(result) => {
-                    let observation = mutating.then(|| {
+                    let observation = (mutating && execution.dispatched).then(|| {
                         tool_result_observation_with_subject(
                             &result.result,
                             result.presentation_subject.as_deref(),
@@ -1344,7 +1347,7 @@ impl Driver {
                                 clip,
                             );
                             if let Some(observation) = observation {
-                                let _ = command.shared.events.publish(
+                                command.shared.events.observe(
                                     EventContext::call(
                                         command.turn_id,
                                         attempt_id,

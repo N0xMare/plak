@@ -23,10 +23,6 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
-#[allow(
-    clippy::struct_field_names,
-    reason = "the identity suffix distinguishes each causal scope explicitly"
-)]
 #[derive(Clone, Copy)]
 pub(crate) struct EventContext {
     turn_id: Option<TurnId>,
@@ -131,9 +127,14 @@ struct EventHubState {
     call_parents: BTreeMap<(TurnId, AttemptId, CallId), EventId>,
     completed_turn_parents: BTreeMap<TurnId, EventId>,
     turn_evicted_through: BTreeMap<TurnId, u64>,
-    turn_subscribers: BTreeMap<TurnId, usize>,
+    turn_subscribers: BTreeMap<TurnId, TurnSubscribers>,
     completed_turns: VecDeque<TurnId>,
     last_event: Option<EventId>,
+}
+
+struct TurnSubscribers {
+    count: usize,
+    failure: watch::Sender<Option<crate::AgentError>>,
 }
 
 /// An event whose identity, timestamp and size accounting were fixed outside the hub lock.
@@ -396,7 +397,10 @@ impl EventHub {
             Some(turn_id),
         );
         let events = self.subscribe_locked(&mut state, request, Some(turn_id), cursor, false)?;
-        Ok(TurnEvents::new(events))
+        Ok(TurnEvents::new(
+            events,
+            state.turn_subscribers[&turn_id].failure.subscribe(),
+        ))
     }
 
     pub(crate) fn subscribe_turn_tail(
@@ -413,7 +417,10 @@ impl EventHub {
             Some(turn_id),
         );
         let events = self.subscribe_locked(&mut state, request, Some(turn_id), cursor, true)?;
-        Ok(TurnEvents::new(events))
+        Ok(TurnEvents::new(
+            events,
+            state.turn_subscribers[&turn_id].failure.subscribe(),
+        ))
     }
 
     pub(crate) fn resume(
@@ -500,8 +507,11 @@ impl EventHub {
             state
                 .turn_subscribers
                 .entry(turn_id)
-                .and_modify(|count| *count = count.saturating_add(1))
-                .or_insert(1);
+                .and_modify(|subscribers| subscribers.count = subscribers.count.saturating_add(1))
+                .or_insert_with(|| TurnSubscribers {
+                    count: 1,
+                    failure: watch::channel(None).0,
+                });
         }
         Ok(EventSubscription {
             inner: Arc::clone(&self.inner),

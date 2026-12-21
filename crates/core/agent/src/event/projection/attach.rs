@@ -1,6 +1,6 @@
 //! The content-independent snapshot-and-tail attach contract.
 
-use super::super::types::{MAX_LIFETIME_IDENTITIES, ToolAuditIdentity};
+use super::super::types::{TERMINAL_FENCE_WINDOW, ToolAuditIdentity};
 use super::super::{
     AgentEvent, AgentEventKind, EventCursor, EventDelivery, EventLostRange, EventVisibility,
 };
@@ -134,10 +134,6 @@ impl AttachState {
                 {
                     return Err(ReducerError::InvalidLifecycle);
                 }
-                // Reserve the terminal fence before admitting another live identity.
-                if self.terminal.len().saturating_add(running) >= MAX_LIFETIME_IDENTITIES {
-                    return Err(ReducerError::FenceSaturated);
-                }
                 Ok(AttachDelta::Turn(TurnView {
                     turn_id,
                     state: TurnViewState::Running,
@@ -147,9 +143,6 @@ impl AttachState {
                 let turn_id = event.turn_id.ok_or(ReducerError::InvalidLifecycle)?;
                 if self.terminal.contains(&turn_id) {
                     return Err(ReducerError::InvalidLifecycle);
-                }
-                if self.terminal.len() >= MAX_LIFETIME_IDENTITIES {
-                    return Err(ReducerError::FenceSaturated);
                 }
                 let state = if matches!(event.kind(), AgentEventKind::TurnCompleted { .. }) {
                     TurnViewState::Completed
@@ -211,13 +204,17 @@ impl AttachState {
                     Ok(index) => self.turns[index] = turn,
                     Err(index) => self.turns.insert(index, turn),
                 }
-                while self.completed.len() > self.retained_turns {
-                    if let Some(evicted) = self.completed.pop_front()
-                        && let Ok(index) =
-                            self.turns.binary_search_by_key(&evicted, TurnView::turn_id)
-                    {
-                        self.turns.remove(index);
-                    }
+                // Keep recent duplicate fences beyond the visible snapshot, in
+                // completion order, without imposing a limit on session length.
+                if let Some(evicted) = self.completed.iter().rev().nth(self.retained_turns)
+                    && let Ok(index) = self.turns.binary_search_by_key(evicted, TurnView::turn_id)
+                {
+                    self.turns.remove(index);
+                }
+                if self.completed.len() > TERMINAL_FENCE_WINDOW.max(self.retained_turns)
+                    && let Some(evicted) = self.completed.pop_front()
+                {
+                    self.terminal.remove(&evicted);
                 }
             }
             AttachDelta::Required(decision) => self.pending.push(*decision),

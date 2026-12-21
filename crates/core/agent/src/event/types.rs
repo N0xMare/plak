@@ -1,6 +1,8 @@
 //! Versioned event vocabulary and redaction-safe envelopes.
 
 mod kind;
+#[cfg(test)]
+mod lifetime_tests;
 mod tools;
 pub use kind::AgentEventKind;
 #[cfg(test)]
@@ -30,7 +32,7 @@ pub(super) const EVENT_SCHEMA_VERSION: u32 = 3;
 pub(super) const PROJECTION_REVISION: u32 = 6;
 pub(super) const EVENT_KIND_VERSION: u32 = 12;
 const EVENT_ENVELOPE_BYTES: usize = 512;
-pub(super) const MAX_LIFETIME_IDENTITIES: usize = 1 << 13;
+pub(super) const TERMINAL_FENCE_WINDOW: usize = 1 << 13;
 pub(crate) const MAX_EVENT_DEBT_BYTES: usize = 256 * 1024;
 
 /// Minimum estimated byte debt that can admit one structural event envelope.

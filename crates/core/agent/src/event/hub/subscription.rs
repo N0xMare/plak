@@ -218,9 +218,9 @@ impl EventSubscription {
                 state.subscribers = state.subscribers.saturating_sub(1);
             }
             if let Some(turn_id) = self.turn_filter {
-                let remove = if let Some(count) = state.turn_subscribers.get_mut(&turn_id) {
-                    *count = count.saturating_sub(1);
-                    *count == 0
+                let remove = if let Some(subscribers) = state.turn_subscribers.get_mut(&turn_id) {
+                    subscribers.count = subscribers.count.saturating_sub(1);
+                    subscribers.count == 0
                 } else {
                     false
                 };
@@ -452,14 +452,19 @@ pub enum TurnEventError {
 #[derive(Debug)]
 pub struct TurnEvents {
     events: EventSubscription,
+    observation_failure: watch::Receiver<Option<AgentError>>,
     terminal_failure: Option<watch::Receiver<Option<AgentError>>>,
     terminal_seen: bool,
 }
 
 impl TurnEvents {
-    pub(crate) const fn new(events: EventSubscription) -> Self {
+    pub(super) const fn new(
+        events: EventSubscription,
+        observation_failure: watch::Receiver<Option<AgentError>>,
+    ) -> Self {
         Self {
             events,
+            observation_failure,
             terminal_failure: None,
             terminal_seen: false,
         }
@@ -510,16 +515,20 @@ impl TurnEvents {
             if self.terminal_seen {
                 return Err(TurnEventError::Closed);
             }
-            let next = if let Some(terminal_failure) = &mut self.terminal_failure {
-                tokio::select! {
-                    biased;
-                    event = self.events.receive(delivery_aware) => TurnEventDelivery::Event(event),
-                    error = wait_for_terminal_failure(terminal_failure) => {
-                        TurnEventDelivery::TerminalFailure(error)
-                    }
+            let next = tokio::select! {
+                biased;
+                Some(error) = wait_for_terminal_failure(&mut self.observation_failure) => {
+                    TurnEventDelivery::TerminalFailure(Some(error))
                 }
-            } else {
-                TurnEventDelivery::Event(self.events.receive(delivery_aware).await)
+                event = self.events.receive(delivery_aware) => TurnEventDelivery::Event(event),
+                error = async {
+                    match &mut self.terminal_failure {
+                        Some(failure) => wait_for_terminal_failure(failure).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    TurnEventDelivery::TerminalFailure(error)
+                }
             };
             match next {
                 TurnEventDelivery::Event(Ok(EventDelivery::Lost(lost))) => {

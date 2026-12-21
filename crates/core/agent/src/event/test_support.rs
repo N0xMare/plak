@@ -23,9 +23,18 @@ pub(super) fn fixture_with_run(
     retained_items: usize,
     retained_bytes: usize,
 ) -> TestResult<Fixture> {
+    fixture_with_ids(run, retained_items, retained_bytes, 200)
+}
+
+pub(super) fn fixture_with_ids(
+    run: u128,
+    retained_items: usize,
+    retained_bytes: usize,
+    ids: u128,
+) -> TestResult<Fixture> {
     let timestamp = Timestamp::new(42, 7)?;
     let event_ids = Arc::new(SequenceIdGenerator::new(
-        (100_u128..300).map(Uuid::from_u128),
+        (100_u128..100 + ids).map(Uuid::from_u128),
     )?);
     let close_event_id = EventId::generate(&FixedClock::new(timestamp), event_ids.as_ref())?;
     let hub = EventHub::new(

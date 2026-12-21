@@ -1,8 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert directly"
-)]
+#![allow(clippy::expect_used, reason = "unit tests may assert directly")]
 
 use uuid::Uuid;
 
@@ -53,7 +49,11 @@ fn rejected_event_preserves_projection_indexes_and_cursor_exactly() -> TestResul
                 state.call_parents.clone(),
                 state.completed_turn_parents.clone(),
                 state.turn_evicted_through.clone(),
-                state.turn_subscribers.clone(),
+                state
+                    .turn_subscribers
+                    .iter()
+                    .map(|(turn, entry)| (*turn, entry.count, entry.failure.borrow().clone()))
+                    .collect::<Vec<_>>(),
                 state.completed_turns.clone(),
                 state.last_event,
             ),
@@ -85,7 +85,11 @@ fn rejected_event_preserves_projection_indexes_and_cursor_exactly() -> TestResul
                 state.call_parents.clone(),
                 state.completed_turn_parents.clone(),
                 state.turn_evicted_through.clone(),
-                state.turn_subscribers.clone(),
+                state
+                    .turn_subscribers
+                    .iter()
+                    .map(|(turn, entry)| (*turn, entry.count, entry.failure.borrow().clone()))
+                    .collect::<Vec<_>>(),
                 state.completed_turns.clone(),
                 state.last_event,
             ),

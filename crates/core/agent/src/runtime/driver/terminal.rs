@@ -78,7 +78,7 @@ impl Driver {
     }
 
     pub(super) fn begin_turn(&mut self, command: &PromptCommand) {
-        let _ = command.shared.events.publish(
+        command.shared.events.observe(
             EventContext::turn(command.turn_id),
             AgentEventKind::TurnStarted,
         );
@@ -86,7 +86,7 @@ impl Driver {
         // moved. It rides a turn because that is the only subscription the
         // product has; agent-scoped, it would reach nothing.
         if let Some(rederived) = self.pending_output_bound_rederived.take() {
-            let _ = command.shared.events.publish(
+            command.shared.events.observe(
                 EventContext::turn(command.turn_id),
                 AgentEventKind::OutputBoundRederived {
                     previous: rederived.previous(),

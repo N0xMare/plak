@@ -36,6 +36,21 @@ impl EventPipeline {
         self.publish_prepared_locked(prepared, false)
     }
 
+    /// A missing structural event ends observation, not the authoritative turn.
+    pub(crate) fn observe(&self, context: EventContext, kind: AgentEventKind) {
+        if let Err(error) = self.publish(context, kind)
+            && let Some(turn) = context.turn_id
+        {
+            let failure = lock(&self.hub.inner.state)
+                .turn_subscribers
+                .get(&turn)
+                .map(|subscribers| subscribers.failure.clone());
+            if let Some(failure) = failure {
+                failure.send_replace(Some(error));
+            }
+        }
+    }
+
     pub(crate) fn publish_with(
         &self,
         context: EventContext,

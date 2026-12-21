@@ -426,7 +426,7 @@ impl TurnShared {
         lock_mutex(&self.usage)
             .record_local_tool_attempt()
             .map_err(usage_error)?;
-        let _ = self.events.publish(
+        self.events.observe(
             context,
             AgentEventKind::ToolStarted {
                 identity,
@@ -501,7 +501,7 @@ impl TurnShared {
         };
         self.emit_terminal_telemetry(outcome, usage);
         let context = EventContext::turn(self.turn_id).with_feed_seq(installed.feed_seq);
-        let _ = self.events.publish(context, terminal);
+        self.events.observe(context, terminal);
         Ok(outcome)
     }
 
@@ -1118,10 +1118,6 @@ pub(in crate::runtime) struct DurableTerminalResultRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the private canonical terminal codec retains the complete typed model response without a representation-changing indirection"
-)]
 pub(in crate::runtime) enum DurableTerminalOutcome {
     Completed(CompletedResponse),
     Cancelled(DurableAgentError),
@@ -1531,11 +1527,7 @@ pub fn checkpoint_closes_on_reopen(checkpoint: &DriverState) -> bool {
 
 #[cfg(test)]
 mod exact_terminal_tests {
-    #![allow(
-        clippy::expect_used,
-        clippy::unwrap_used,
-        reason = "unit test assertions"
-    )]
+    #![allow(clippy::unwrap_used, reason = "unit test assertions")]
     use super::*;
     use crate::runtime::LedgerOperation;
     use crate::runtime::operation_record::typed::{

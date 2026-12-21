@@ -9,9 +9,7 @@ pub use attach::{
 pub use conversation::ConversationItemView;
 
 use super::hub::subscription::ViewError;
-use super::types::{
-    AgentEvent, AgentEventKind, MAX_LIFETIME_IDENTITIES, ToolAuditIdentity, ToolProgressSummary,
-};
+use super::types::{AgentEvent, AgentEventKind, ToolAuditIdentity, ToolProgressSummary};
 use attach::{AttachDelta, AttachState};
 use plakous_model::{AttemptId, CallId, TurnId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,9 +205,6 @@ fn plan_validation(
             {
                 return Err(ViewError::InvalidEvent);
             }
-            if state.retired_calls.len() >= MAX_LIFETIME_IDENTITIES {
-                return Err(ViewError::FenceSaturated);
-            }
             Ok(ValidationDelta::Complete(binding))
         }
         AgentEventKind::ToolProgress {
@@ -275,6 +270,7 @@ pub(super) fn apply_projection_delta(state: &mut ProjectionState, delta: Transit
         ValidationDelta::Close => {
             state.recovery_promotable_turn = None;
             state.calls.clear();
+            state.retired_calls.clear();
             state.active_attempts.clear();
         }
         ValidationDelta::Attempt(binding) => {
@@ -298,6 +294,7 @@ pub(super) fn apply_projection_delta(state: &mut ProjectionState, delta: Transit
         }
         ValidationDelta::Terminal(turn) => {
             state.calls.retain(|(owner, _, _), _| *owner != turn);
+            state.retired_calls.retain(|(owner, _, _)| *owner != turn);
             state.active_attempts.retain(|(owner, _)| *owner != turn);
         }
         ValidationDelta::Noop => {}
