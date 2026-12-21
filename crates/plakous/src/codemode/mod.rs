@@ -58,6 +58,9 @@ pub use session::{
 pub use suspend::SuspendedCell;
 pub use value::{CellValue, MAX_CELL_VALUE_DEPTH, json_depth};
 
+const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
+const MAX_OUTSTANDING_CALLS: usize = 16;
+
 /// The engine a cell runs on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Language {

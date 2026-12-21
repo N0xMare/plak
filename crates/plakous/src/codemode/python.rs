@@ -29,8 +29,9 @@ use serde_json::Value;
 
 use super::suspend::{Header, OpenRequest};
 use super::{
-    CellValue, Completion, Error, ImageBudget, Language, Limits, MAX_CELL_VALUE_DEPTH, OutputItem,
-    Request, Settings, Status, StopReason, SuspendedCell, byte_size, json_depth,
+    CellValue, Completion, Error, ImageBudget, Language, Limits, MAX_ARGUMENT_BYTES,
+    MAX_CELL_VALUE_DEPTH, MAX_OUTSTANDING_CALLS, OutputItem, Request, Settings, Status, StopReason,
+    SuspendedCell, byte_size, json_depth,
 };
 
 /// Room the host keeps for its status line and separators, within both the
@@ -40,9 +41,7 @@ const HEADER_BYTES: usize = 64;
 const MAX_RESULT_BYTES: usize = 1_048_576 - HEADER_BYTES;
 const RESULT_NOTICE: &str = "\n[Python result truncated at 1 MiB]";
 const EXCEPTION_REPORT_BYTES: usize = 32 * 1024;
-const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
 const ARGUMENT_TOO_LARGE: &str = "Python tool argument exceeds 1 MiB";
-const MAX_OUTSTANDING_CALLS: usize = 16;
 const MAX_BINDINGS: usize = 64;
 const MAX_BOOTSTRAP_BYTES: usize = 65_536;
 const CALL_TOOL: &str = "call_tool";

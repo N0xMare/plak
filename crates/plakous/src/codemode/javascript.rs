@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::suspend::{Header, OpenRequest};
 use super::{
-    CellValue, Completion, Error, ImageBudget, Language, OutputItem, Request, Settings, Status,
-    StopReason, SuspendedCell,
+    CellValue, Completion, Error, ImageBudget, Language, MAX_ARGUMENT_BYTES, MAX_OUTSTANDING_CALLS,
+    OutputItem, Request, Settings, Status, StopReason, SuspendedCell,
 };
 
 const BOOTSTRAP: &str = include_str!("bootstrap.js");
@@ -422,17 +422,33 @@ impl JavaScriptCell {
             self.next_call += 1;
             let open = match info.fn_id {
                 TOOL => {
+                    if self
+                        .open
+                        .values()
+                        .filter(|open| open.tool.is_some())
+                        .count()
+                        >= MAX_OUTSTANDING_CALLS
+                    {
+                        return Err(Error::Engine(format!(
+                            "local composition exceeds its profile-bound limit of {MAX_OUTSTANDING_CALLS} outstanding nested calls"
+                        )));
+                    }
                     let tool = info
                         .args
                         .first()
                         .and_then(|value| read_string(&self.vm, *value))
                         .unwrap_or_default();
-                    let input = info
+                    let encoded = info
                         .args
                         .get(1)
                         .and_then(|value| read_string(&self.vm, *value))
-                        .and_then(|text| serde_json::from_str(&text).ok())
-                        .unwrap_or(Value::Null);
+                        .unwrap_or_default();
+                    if encoded.len() > MAX_ARGUMENT_BYTES {
+                        return Err(Error::Engine(
+                            "JavaScript tool argument exceeds 1 MiB".into(),
+                        ));
+                    }
+                    let input = serde_json::from_str(&encoded).unwrap_or(Value::Null);
                     Open {
                         engine,
                         tool: Some(tool),

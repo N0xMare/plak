@@ -121,6 +121,30 @@ fn javascript_runs_typescript_and_async_tool_calls() {
 }
 
 #[test]
+fn javascript_nested_calls_are_bounded_while_outstanding() {
+    let mut cell = js("for (let i = 0; i < 17; i++) tools.echo({});");
+    let (completion, _) = run(&mut cell);
+    assert!(
+        completion
+            .error
+            .unwrap()
+            .contains("16 outstanding nested calls")
+    );
+
+    let mut cell = js("for (let i = 0; i < 17; i++) await tools.echo({});");
+    assert_eq!(run(&mut cell).0.error, None);
+}
+
+#[test]
+fn javascript_nested_argument_is_bounded_before_dispatch() {
+    let mut cell = js("await tools.echo({v:'x'.repeat(1048576)});");
+    let completion = run_to_completion(&mut cell, &mut Vec::new(), |_, _| {
+        panic!("oversized input dispatched")
+    });
+    assert!(completion.error.unwrap().contains("argument exceeds 1 MiB"));
+}
+
+#[test]
 fn javascript_tool_failures_and_exceptions_reach_the_cell_and_host() {
     let mut cell = js(r#"
         try { await tools.missing({}); } catch (error) { text(`caught ${error}`); }
