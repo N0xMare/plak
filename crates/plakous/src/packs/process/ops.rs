@@ -10,7 +10,6 @@ pub(crate) use plakous_model::local_runtime::{Instant, sleep_until};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tokio::time::{Instant, sleep_until};
 
-#[cfg(target_arch = "wasm32")]
 use super::backend_runtime_error;
 #[cfg(not(target_arch = "wasm32"))]
 use super::process_backend;
@@ -32,14 +31,13 @@ pub(crate) async fn start(
     max_output_bytes: usize,
 ) -> Result<JoinedProcessSessionId, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let sessions = sessions.clone();
-        process_backend(move || {
+        return process_backend(move || {
             backend::start_process_with_output_limit(&sessions, request, control, max_output_bytes)
         })
-        .await
+        .await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::start_process_awaited(sessions, request, control, max_output_bytes)
         .await
         .map_err(backend_runtime_error)
@@ -52,11 +50,10 @@ pub(crate) async fn write_stdin(
     disposition: JoinedProcessInputDisposition,
 ) -> Result<(), ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let sessions = sessions.clone();
-        process_backend(move || sessions.write_stdin(id, &bytes, disposition)).await
+        return process_backend(move || sessions.write_stdin(id, &bytes, disposition)).await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::write_process_stdin_awaited(sessions, id, &bytes, disposition)
         .await
         .map_err(backend_runtime_error)
@@ -71,14 +68,13 @@ pub(crate) async fn observe_tail(
     control: &OperationContext,
 ) -> Result<plakous_tools::JoinedProcessCursorPollResult, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let (sessions, control) = (sessions.clone(), control.clone());
-        process_backend(move || {
+        return process_backend(move || {
             backend::observe_process_tail(&sessions, id, max_bytes, max_records, &control)
         })
-        .await
+        .await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::observe_process_tail_awaited(sessions, id, max_bytes, max_records, control)
         .await
         .map_err(backend_runtime_error)
@@ -94,14 +90,13 @@ pub(crate) async fn observe_from(
     control: &OperationContext,
 ) -> Result<plakous_tools::JoinedProcessCursorPollResult, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let (sessions, control) = (sessions.clone(), control.clone());
-        process_backend(move || {
+        return process_backend(move || {
             backend::observe_process_from(&sessions, id, cursor, max_bytes, max_records, &control)
         })
-        .await
+        .await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::observe_process_from_awaited(sessions, id, cursor, max_bytes, max_records, control)
         .await
         .map_err(backend_runtime_error)
@@ -114,11 +109,11 @@ pub(crate) async fn join(
     control: &OperationContext,
 ) -> Result<JoinedProcessStatus, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let (sessions, control) = (sessions.clone(), control.clone());
-        process_backend(move || backend::join_observed_process(&sessions, id, &control)).await
+        return process_backend(move || backend::join_observed_process(&sessions, id, &control))
+            .await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::join_observed_process_awaited(sessions, id, control)
         .await
         .map_err(backend_runtime_error)
@@ -130,12 +125,13 @@ pub(crate) async fn stop(
     id: JoinedProcessSessionId,
 ) -> Result<JoinedProcessStatus, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let sessions = sessions.clone();
-        process_backend(move || sessions.stop_with_grace(id, JobStopReason::Model, STOP_GRACE))
-            .await
+        return process_backend(move || {
+            sessions.stop_with_grace(id, JobStopReason::Model, STOP_GRACE)
+        })
+        .await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::stop_process_awaited(sessions, id, JobStopReason::Model, STOP_GRACE)
         .await
         .map_err(backend_runtime_error)
@@ -147,19 +143,17 @@ pub(crate) async fn terminate(
     id: JoinedProcessSessionId,
 ) -> Result<JoinedProcessStatus, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !backend::awaits_runner_in_place(sessions) {
         let sessions = sessions.clone();
-        process_backend(move || sessions.terminate(id)).await
+        return process_backend(move || sessions.terminate(id)).await;
     }
-    #[cfg(target_arch = "wasm32")]
     backend::terminate_process_awaited(sessions, id)
         .await
         .map_err(backend_runtime_error)
 }
 
-/// Promotes a foreground process to a job through the runner. Natively
-/// `promote_job` promotes inline with its output reservation.
-#[cfg(target_arch = "wasm32")]
+/// Promotes a foreground process to a job through the runner when awaiting in
+/// place. Local services promote inline with their output reservation.
 pub(crate) async fn promote(
     sessions: &JoinedProcessSessions,
     id: JoinedProcessSessionId,
@@ -171,7 +165,16 @@ pub(crate) async fn promote(
 /// call cannot await its cleanup.
 pub(crate) fn terminate_detached(sessions: JoinedProcessSessions, id: JoinedProcessSessionId) {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+    if backend::awaits_runner_in_place(&sessions) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn(async move {
+                let _ = backend::refresh_runner_jobs(&sessions).await;
+                if !sessions.is_promoted(id) {
+                    let _ = backend::terminate_process_awaited(&sessions, id).await;
+                }
+            }));
+        }
+    } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn_blocking(move || sessions.terminate(id));
     } else {
         let _ = sessions.terminate(id);

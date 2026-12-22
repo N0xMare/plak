@@ -854,7 +854,7 @@ impl ExecutionEnvironment {
     /// The service could not be allocated.
     pub(crate) fn runner_process_sessions(
         &self,
-        #[cfg(not(target_arch = "wasm32"))] runtime: &tokio::runtime::Handle,
+        #[cfg(not(target_arch = "wasm32"))] runtime: Option<&tokio::runtime::Handle>,
     ) -> Result<JoinedProcessSessions, ExecutionBackendError> {
         match (&self.runner_link, self.line_owner) {
             (Some(link), Some(owner)) => JoinedProcessSessions::runner(
@@ -892,9 +892,8 @@ impl ExecutionEnvironment {
         }
         // An environment whose operations run on another runner holds a
         // service whose processes run there, on the selected runner's
-        // runtime; without a line owner or a runtime it refuses every start.
-        // A wasm32 host's only process backend is a runner, whose effects it
-        // awaits on the agent's scoped runtime.
+        // runtime; a validated hosted environment awaits async runner calls
+        // in place without a blocking runtime, matching wasm32.
         #[cfg(target_arch = "wasm32")]
         let created = self.runner_process_sessions()?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -902,7 +901,8 @@ impl ExecutionEnvironment {
             && !self.backend().runner_id().is_some_and(RunnerId::is_local)
         {
             match &self.runner_runtime {
-                Some(runtime) => self.runner_process_sessions(runtime)?,
+                Some(runtime) => self.runner_process_sessions(Some(runtime))?,
+                None if self.pins_runner_root() => self.runner_process_sessions(None)?,
                 None => JoinedProcessSessions::refusing(self)?,
             }
         } else {

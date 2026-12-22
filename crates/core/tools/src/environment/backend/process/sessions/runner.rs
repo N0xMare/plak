@@ -38,15 +38,18 @@ impl JoinedProcessSessions {
     pub(crate) fn runner(
         environment: &crate::ExecutionEnvironment,
         sessions: RunnerSessions,
-        #[cfg(not(target_arch = "wasm32"))] runtime: &tokio::runtime::Handle,
+        #[cfg(not(target_arch = "wasm32"))] runtime: Option<&tokio::runtime::Handle>,
     ) -> Result<Self, ExecutionBackendError> {
         let service = Self::refusing(environment)?;
         #[cfg(not(target_arch = "wasm32"))]
-        let sessions = sessions.on_runtime(runtime);
+        let sessions = match runtime {
+            Some(runtime) => sessions.on_runtime(runtime),
+            None => sessions,
+        };
         let sessions = Arc::new(sessions);
         let _ = service.inner.runner.set(Arc::clone(&sessions));
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if runtime.is_some() {
             let mut lifetime = service.job_terminal_changes();
             let watch = watch_jobs(Arc::downgrade(&sessions), Arc::downgrade(&service.inner));
             sessions.spawn(async move {
@@ -62,6 +65,22 @@ impl JoinedProcessSessions {
 
     pub(super) fn runner_sessions(&self) -> Option<&Arc<RunnerSessions>> {
         self.inner.runner.get()
+    }
+
+    /// Whether this service runs on a runner whose effects must be awaited in
+    /// place rather than blocked on a worker thread (true for all runner
+    /// sessions on `wasm32`, and on native hosts for validated hosted runner
+    /// sessions without a blocking runtime).
+    pub(crate) fn awaits_runner_in_place(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.runner_sessions().is_some()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.runner_sessions()
+                .is_some_and(|runner| !runner.has_blocking_runtime())
+        }
     }
 
     /// Whether a job's end reaches [`Self::job_terminal_changes`] by itself:
@@ -99,7 +118,9 @@ impl JoinedProcessSessions {
     pub(crate) fn refresh_runner_jobs(&self) -> Result<(), ExecutionBackendError> {
         if let Some(runner) = self.runner_sessions() {
             #[cfg(not(target_arch = "wasm32"))]
-            runner.wait(runner.refresh())?;
+            if !self.awaits_runner_in_place() {
+                runner.wait(runner.refresh())?;
+            }
             self.on_runner_jobs(runner, &runner.cached_jobs());
         }
         Ok(())

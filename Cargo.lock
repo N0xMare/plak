@@ -1744,6 +1744,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "plak-client",
  "plakd-core",
  "plakd-runner",
  "plakd-wire-types",

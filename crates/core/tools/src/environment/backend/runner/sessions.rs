@@ -800,6 +800,8 @@ impl RunnerSessions {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runtime) = &self.runtime {
             drop(runtime.spawn(task));
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn(task));
         }
         #[cfg(target_arch = "wasm32")]
         spawn_scoped(task);
@@ -858,6 +860,14 @@ impl RunnerSessions {
                 }
             }
         }
+    }
+
+    /// Whether this handle holds a dedicated runtime for synchronous `wait`
+    /// calls. Validated hosted lines on native hosts hold none and await async
+    /// runner operations in place.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::environment) const fn has_blocking_runtime(&self) -> bool {
+        self.runtime.is_some()
     }
 
     /// Whether the line's job events are streaming.

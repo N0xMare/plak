@@ -561,7 +561,9 @@ pub async fn configure<H: SetupHost>(
             .tool_projection(projection);
     }
     if let Some(runner) = runner.runner {
-        let backend = RunnerBackend::new(runner.descriptor, runner.link).map_err(refused)?;
+        let backend = RunnerBackend::new(runner.descriptor, runner.link)
+            .map_err(refused)?
+            .validated();
         // A job host lets a released session hand its promoted jobs to the
         // runner instead of stopping them.
         builder = plakous::agent::select_runner_backend(builder, Arc::new(backend))

@@ -51,16 +51,22 @@ impl Drop for AgentInner {
             let owner = self.agent_id.to_string();
             // A self-exited driver can no longer perform terminal cleanup.
             #[cfg(not(target_arch = "wasm32"))]
-            let _ = std::thread::Builder::new()
-                .name("job-release".to_owned())
-                .spawn(move || {
-                    let _ = plakous_tools::internal::stop_jobs_for_owner(
-                        &sessions,
-                        &owner,
-                        plakous_tools::JobStopReason::SessionExit,
-                        std::time::Duration::from_millis(200),
-                    );
-                });
+            if plakous_tools::internal::awaits_runner_in_place(&sessions) {
+                drop(self.executor.spawn(async move {
+                    let _ = crate::runtime::cleanup::stop_session_exit_jobs(sessions, owner).await;
+                }));
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("job-release".to_owned())
+                    .spawn(move || {
+                        let _ = plakous_tools::internal::stop_jobs_for_owner(
+                            &sessions,
+                            &owner,
+                            plakous_tools::JobStopReason::SessionExit,
+                            std::time::Duration::from_millis(200),
+                        );
+                    });
+            }
             // A wasm32 host has no thread to block: the stop awaits the
             // runner as a task on the agent's runtime.
             #[cfg(target_arch = "wasm32")]

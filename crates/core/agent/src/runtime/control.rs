@@ -15,7 +15,6 @@ use plakous_model::{Digest, DigestDomain, ModelResponse, RunId};
 use plakous_tools::internal::runner::RunnerBackend;
 #[cfg(not(target_arch = "wasm32"))]
 use plakous_tools::internal::runner::runner_environment;
-#[cfg(target_arch = "wasm32")]
 use plakous_tools::internal::runner::runner_environment_validated;
 use plakous_tools::{
     EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
@@ -60,6 +59,13 @@ pub(super) fn run_environment(
     };
     #[cfg(not(target_arch = "wasm32"))]
     let result = match runner {
+        Some(backend) if backend.is_validated() => runner_environment_validated(
+            scope,
+            workspace.root(),
+            workspace.cwd(),
+            config,
+            Arc::clone(backend),
+        ),
         Some(backend) => runner_environment(
             scope,
             workspace.root(),

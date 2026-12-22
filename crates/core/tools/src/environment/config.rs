@@ -762,7 +762,7 @@ impl ExecutionEnvironment {
 
     /// A runner environment built from already-validated paths, with no
     /// executor to wait on the runner's probe: its root identity is the pin.
-    fn pins_runner_root(&self) -> bool {
+    pub(in crate::environment) fn pins_runner_root(&self) -> bool {
         self.is_remote()
             && self.runner_runtime.is_none()
             && self.descriptor.root_object == super::runner::PINNED_RUNNER_ROOT

@@ -290,21 +290,20 @@ async fn promote_job(
     id: JoinedProcessSessionId,
 ) -> Result<Result<(), plakous_tools::ExecutionBackendError>, ToolRuntimeError> {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !plakous_tools::internal::awaits_runner_in_place(sessions) {
         let reserving = sessions.clone();
         let reservation = process_backend(move || {
             Ok(plakous_tools::internal::reserve_job_output(&reserving, id))
         })
         .await?;
-        Ok(plakous_tools::internal::promote_reserved(
+        return Ok(plakous_tools::internal::promote_reserved(
             sessions,
             id,
             reservation,
-        ))
+        ));
     }
-    // A wasm32 host's only service is a runner's, which reserves no output
-    // file: the runner promotes, awaited in place.
-    #[cfg(target_arch = "wasm32")]
+    // A runner service awaiting in place (wasm32 or validated native hosted
+    // line) reserves no local output file: the runner promotes, awaited in place.
     Ok(super::ops::promote(sessions, id).await)
 }
 

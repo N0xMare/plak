@@ -467,3 +467,56 @@ async fn a_runner_environment_refuses_every_process_start() {
     assert!(!workspace.path().join("ran.txt").exists());
     assert_eq!(sessions.jobs(), Vec::new());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn validated_runner_backend_builds_without_blocking_probe_and_supports_async_sessions() {
+    use plakous_model::{BranchId, LineId};
+
+    struct NoCalls;
+    impl RunnerLink for NoCalls {
+        fn call(&self, _: RunnerCall) -> RunnerCallFuture {
+            panic!("validated construction must not call the runner")
+        }
+    }
+
+    let mut descriptor = serde_json::to_value(ExecutionBackendDescriptor::local_runner()).unwrap();
+    descriptor["runner_id"] = json!("remote-validated");
+    let backend = Arc::new(
+        RunnerBackend::new(descriptor.clone(), Arc::new(NoCalls))
+            .unwrap()
+            .validated(),
+    );
+    assert!(backend.is_validated());
+    assert!(backend.runtime.is_none());
+
+    // Calling `running_on` after `validated` must clear the validated flag so the two modes
+    // never conflict.
+    let reattached = RunnerBackend::new(descriptor, Arc::new(NoCalls))
+        .unwrap()
+        .validated()
+        .running_on(tokio::runtime::Handle::current());
+    assert!(!reattached.is_validated());
+    assert!(reattached.runtime.is_some());
+
+    let id = "00000000-0000-0000-0000-000000000041";
+    let env = runner_environment_validated(
+        scope(),
+        "/virtual/validated-workspace",
+        "/virtual/validated-workspace",
+        config(),
+        backend,
+    )
+    .unwrap()
+    .with_line_owner(LineOwner::new(
+        LineId::from_str(id).unwrap(),
+        1,
+        BranchId::from_str(id).unwrap(),
+        1,
+    ));
+    assert!(env.pins_runner_root());
+    // Must succeed without blocking on a separate runtime and without starting background watch_jobs.
+    let sessions = env.joined_process_sessions().unwrap();
+    assert!(!sessions.follows_job_events());
+    assert!(crate::internal::awaits_runner_in_place(&sessions));
+    assert!(sessions.join_all().is_ok());
+}

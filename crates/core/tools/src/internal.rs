@@ -530,6 +530,13 @@ pub fn join_observed_process(
     sessions.join_observed(id, Some(control))
 }
 
+/// Whether `sessions` runs on a runner whose effects must be awaited in place
+/// rather than blocked on a worker thread.
+#[must_use]
+pub fn awaits_runner_in_place(sessions: &crate::JoinedProcessSessions) -> bool {
+    sessions.awaits_runner_in_place()
+}
+
 /// [`start_process_with_output_limit`], awaiting a runner service's start
 /// in place, for a host that cannot block on the runner. A local service
 /// starts inline, as the synchronous call does.

@@ -423,7 +423,7 @@ impl LineHost for NativeLineHost {
     }
 
     fn live(&self, deltas: &LineDeltas) {
-        if let Ok(frame) = serde_json::to_value(deltas) {
+        if let Some(frame) = live_deltas_frame(&self.line_id, deltas) {
             self.ctx.bus.home_project_deltas(frame);
         }
     }
@@ -480,6 +480,23 @@ impl LineHost for NativeLineHost {
     fn index_history(&self, batch: &HistoryBatch) {
         self.ctx.bus.home_index_history(batch.clone());
     }
+}
+
+/// Wraps a Line's [`LineDeltas`] batch into the `HomeActor::project_deltas`
+/// wire frame (`proto`, `stream: { src, dst: "home" }`, `revision`,
+/// `body: { tree, deltas }`), returning `None` if the stream is misrouted.
+pub(crate) fn live_deltas_frame(line_id: &str, deltas: &LineDeltas) -> Option<serde_json::Value> {
+    let expected_src = format!("line:{line_id}");
+    let tree = &deltas.stream.dst;
+    if !tree.starts_with("tree:") || deltas.stream.src != expected_src {
+        return None;
+    }
+    Some(serde_json::json!({
+        "proto": deltas.proto,
+        "stream": { "src": expected_src, "dst": "home" },
+        "revision": deltas.revision,
+        "body": { "tree": tree, "deltas": deltas.body },
+    }))
 }
 
 /// Spawns the `plakd_core::line::history::serve_history` loop on the current
@@ -720,5 +737,34 @@ mod tests {
             sym_store.storage_error.borrow().as_ref(),
             Some(StorageError::Io(_))
         ));
+    }
+
+    #[test]
+    fn live_deltas_frame_wraps_for_home_and_rejects_misrouted_streams() {
+        let valid: LineDeltas = serde_json::from_value(serde_json::json!({
+            "proto": 1,
+            "stream": { "src": "line:abc", "dst": "tree:xyz" },
+            "revision": 7,
+            "body": [{ "turn": "t1", "text": "hello" }],
+        }))
+        .unwrap();
+        let frame = live_deltas_frame("abc", &valid).expect("valid stream must wrap");
+        assert_eq!(frame["proto"], 1);
+        assert_eq!(frame["stream"]["src"], "line:abc");
+        assert_eq!(frame["stream"]["dst"], "home");
+        assert_eq!(frame["revision"], 7);
+        assert_eq!(frame["body"]["tree"], "tree:xyz");
+        assert_eq!(frame["body"]["deltas"][0]["text"], "hello");
+
+        assert!(live_deltas_frame("wrong-line", &valid).is_none());
+
+        let bad_dst: LineDeltas = serde_json::from_value(serde_json::json!({
+            "proto": 1,
+            "stream": { "src": "line:abc", "dst": "home" },
+            "revision": 7,
+            "body": [],
+        }))
+        .unwrap();
+        assert!(live_deltas_frame("abc", &bad_dst).is_none());
     }
 }

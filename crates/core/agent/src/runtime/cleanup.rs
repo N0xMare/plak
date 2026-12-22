@@ -19,18 +19,19 @@ pub(super) async fn stop_session_exit_jobs(
     owner: String,
 ) -> Result<(), Option<plakous_tools::ExecutionBackendError>> {
     #[cfg(not(target_arch = "wasm32"))]
-    return crate::executor::spawn_blocking(move || {
-        plakous_tools::internal::stop_jobs_for_owner(
-            &sessions,
-            &owner,
-            plakous_tools::JobStopReason::SessionExit,
-            SESSION_EXIT_GRACE,
-        )
-    })
-    .await
-    .map_err(|_| None)?
-    .map_err(Some);
-    #[cfg(target_arch = "wasm32")]
+    if !plakous_tools::internal::awaits_runner_in_place(&sessions) {
+        return crate::executor::spawn_blocking(move || {
+            plakous_tools::internal::stop_jobs_for_owner(
+                &sessions,
+                &owner,
+                plakous_tools::JobStopReason::SessionExit,
+                SESSION_EXIT_GRACE,
+            )
+        })
+        .await
+        .map_err(|_| None)?
+        .map_err(Some);
+    }
     stop_session_exit_jobs_awaited(&sessions, &owner)
         .await
         .map_err(Some)
@@ -39,9 +40,8 @@ pub(super) async fn stop_session_exit_jobs(
 /// The grace a session exit gives each job's process group.
 const SESSION_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// [`stop_session_exit_jobs`] awaiting a runner in place, as a wasm32 host
-/// does.
-#[cfg(any(test, target_arch = "wasm32"))]
+/// [`stop_session_exit_jobs`] awaiting a runner in place, as a wasm32 or
+/// validated native host does.
 pub(super) async fn stop_session_exit_jobs_awaited(
     sessions: &plakous_tools::JoinedProcessSessions,
     owner: &str,

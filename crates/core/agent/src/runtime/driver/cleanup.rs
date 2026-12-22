@@ -73,9 +73,8 @@ async fn terminate_unpromoted(sessions: &plakous_tools::JoinedProcessSessions) -
     }
 }
 
-/// [`terminate_unpromoted`] where nothing may block: a wasm32 host's only
-/// sessions are a runner's, so each stop is awaited in place.
-#[cfg(any(test, target_arch = "wasm32"))]
+/// [`terminate_unpromoted`] where nothing may block: a wasm32 or validated
+/// native host awaits each runner stop in place.
 async fn terminate_unpromoted_awaited(
     sessions: &plakous_tools::JoinedProcessSessions,
 ) -> Option<String> {
@@ -527,7 +526,11 @@ impl Driver {
             self.process_session_cleanup_uncertainty = Some(turn_id);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let failure = terminate_unpromoted(&sessions).await;
+        let failure = if plakous_tools::internal::awaits_runner_in_place(&sessions) {
+            terminate_unpromoted_awaited(&sessions).await
+        } else {
+            terminate_unpromoted(&sessions).await
+        };
         #[cfg(target_arch = "wasm32")]
         let failure = terminate_unpromoted_awaited(&sessions).await;
         let live_after = plakous_tools::internal::active_process_session_identities(&sessions)

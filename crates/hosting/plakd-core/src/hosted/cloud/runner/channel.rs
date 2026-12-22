@@ -108,10 +108,51 @@ pub struct RunnerConfig {
     runners: HashMap<String, Paired>,
 }
 
+fn is_loopback_ws_authority(authority: &str) -> bool {
+    let port_ok = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    };
+    if authority == "127.0.0.1" || authority == "[::1]" {
+        return true;
+    }
+    if let Some(port) = authority.strip_prefix("127.0.0.1:") {
+        return port_ok(port);
+    }
+    if let Some(port) = authority.strip_prefix("[::1]:") {
+        return port_ok(port);
+    }
+    false
+}
+
 /// The deployment, machine fingerprint and route path of a relay URL.
+///
+/// Admits `wss://` relay routes and loopback `ws://127.0.0.1[:port]` /
+/// `ws://[::1][:port]` routes for local native hosts (matching
+/// `plakd-runner`'s edge uplink policy).
 pub(crate) fn route(url: &str, home: &str) -> Option<(String, String, String)> {
-    let rest = url.strip_prefix("wss://")?;
-    let (_, path) = rest.split_once('/')?;
+    let path = if let Some(rest) = url.strip_prefix("wss://") {
+        let (authority, path) = rest.split_once('/')?;
+        if authority.is_empty()
+            || authority
+                .bytes()
+                .any(|byte| byte.is_ascii_whitespace() || matches!(byte, b'@' | b'?' | b'#'))
+        {
+            return None;
+        }
+        path
+    } else {
+        let rest = url.strip_prefix("ws://")?;
+        let (authority, path) = rest.split_once('/')?;
+        if !is_loopback_ws_authority(authority) {
+            return None;
+        }
+        path
+    };
+    if path.contains(['?', '#']) {
+        return None;
+    }
     let parts: Vec<_> = path.split('/').collect();
     let ["v1", deployment, machine, routed_home] = parts.as_slice() else {
         return None;
@@ -122,6 +163,7 @@ pub(crate) fn route(url: &str, home: &str) -> Option<(String, String, String)> {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         || deployment.is_empty()
+        || deployment.len() > 63
         || !deployment
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -714,10 +756,40 @@ mod tests {
                 format!("/v1/prod-1/{MACHINE_HEX}/{HOME}"),
             ))
         );
+        // Loopback ws:// routes for local native hosts are admitted; non-loopback ws:// is refused.
+        assert_eq!(
+            route(
+                &format!("ws://127.0.0.1:8787/v1/local/{MACHINE_HEX}/{HOME}"),
+                HOME
+            ),
+            Some((
+                "local".to_owned(),
+                MACHINE_HEX.to_owned(),
+                format!("/v1/local/{MACHINE_HEX}/{HOME}"),
+            ))
+        );
+        assert_eq!(
+            route(
+                &format!("ws://[::1]:8787/v1/local/{MACHINE_HEX}/{HOME}"),
+                HOME
+            ),
+            Some((
+                "local".to_owned(),
+                MACHINE_HEX.to_owned(),
+                format!("/v1/local/{MACHINE_HEX}/{HOME}"),
+            ))
+        );
         // Wrong scheme, home, machine length, uppercase hex, or bad deployment.
         assert_eq!(
             route(
                 &format!("ws://relay.example/v1/prod-1/{MACHINE_HEX}/{HOME}"),
+                HOME
+            ),
+            None
+        );
+        assert_eq!(
+            route(
+                &format!("ws://127.0.0.1:0/v1/local/{MACHINE_HEX}/{HOME}"),
                 HOME
             ),
             None
@@ -730,6 +802,14 @@ mod tests {
         assert_eq!(
             route(
                 &format!("wss://relay.example/v1/Prod/{MACHINE_HEX}/{HOME}"),
+                HOME
+            ),
+            None
+        );
+        let too_long = "a".repeat(64);
+        assert_eq!(
+            route(
+                &format!("wss://relay.example/v1/{too_long}/{MACHINE_HEX}/{HOME}"),
                 HOME
             ),
             None

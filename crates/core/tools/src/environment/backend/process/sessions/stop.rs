@@ -355,6 +355,13 @@ impl JoinedProcessSessions {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
         if let Some(arm) = self.runner_sessions() {
+            if self.awaits_runner_in_place() {
+                return if self.is_drained() {
+                    Ok(())
+                } else {
+                    Err(cleanup_unresolved_error())
+                };
+            }
             let stopped = arm.wait(arm.stop_foreground());
             return self.report_runner_stop(arm, stopped);
         }

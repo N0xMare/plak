@@ -724,6 +724,7 @@ pub struct RunnerBackend {
     runner_id: RunnerId,
     link: Arc<dyn RunnerLink>,
     runtime: Option<tokio::runtime::Handle>,
+    validated: bool,
 }
 
 impl RunnerBackend {
@@ -759,12 +760,31 @@ impl RunnerBackend {
             runner_id,
             link,
             runtime: tokio::runtime::Handle::try_current().ok(),
+            validated: false,
         })
+    }
+
+    /// Marks this backend's workspace as already validated by the runner so
+    /// environment construction uses [`runner_environment_validated`] without
+    /// blocking the caller's thread on a synchronous workspace probe.
+    #[must_use]
+    pub fn validated(mut self) -> Self {
+        self.validated = true;
+        self.runtime = None;
+        self
+    }
+
+    /// Whether this backend expects an already-validated runner workspace
+    /// rather than a synchronous `ProbeWorkspace` exchange.
+    #[must_use]
+    pub const fn is_validated(&self) -> bool {
+        self.validated
     }
 
     /// Pins the executor used for synchronous construction reads on this link.
     #[must_use]
     pub fn running_on(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.validated = false;
         self.runtime = Some(runtime);
         self
     }
@@ -1238,7 +1258,7 @@ pub fn adopt_runner_process_sessions(
 ) -> Result<crate::JoinedProcessSessions, ExecutionBackendError> {
     let sessions = environment.runner_process_sessions(
         #[cfg(not(target_arch = "wasm32"))]
-        runtime,
+        Some(runtime),
     )?;
     sessions.settle_runner_jobs();
     environment.adopt_joined_process_sessions(&sessions);
