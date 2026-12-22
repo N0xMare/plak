@@ -32,6 +32,8 @@ EXPLICIT = {
     "crates/hosting/plakd-gateway/src/secret_line/": "TTY mode fixtures",
     "crates/hosting/plakd-gateway/src/holder.rs": "credential holder lock and socket advertisement",
     "crates/hosting/plakd-gateway/src/service.rs": "gateway Unix listener and peer credentials",
+    "crates/hosting/plakd-native/": "native actor storage, locking and Unix peer credentials",
+    "bin/plak-host/": "native host lifecycle and operator socket",
     "crates/hosting/plakd-runner/src/workspace/": "native workspace and process handling",
     "crates/hosting/plakd-runner/src/machine.rs": "detached runner launch and login shell probe",
 }

@@ -1,14 +1,7 @@
 # The Plak product
 
-Plak ships one actor host, two standalone executables and a command-line
-client. The host is the
-hosted actor host of section 4.8: the `Home`, `Tree` and `Line` Durable
-Objects, built to wasm32 over `plakd-core` and deployed from
-`deploy/cloudflare/host/`, and the `RunnerLink` relay, deployed from
-`deploy/cloudflare/runner-link/`. It runs on Cloudflare Workers or,
-self-hosted, under the pinned `workerd` (section 4.6). `plak-gateway` is the
-credential gateway (section 4.7) and `plak-runner` is the runner machine
-(section 2.1). External clients speak wire protocol 14 to the host (section
+Plak has one actor host with two deployment shells (sections 4.6 and 4.8).
+External clients speak wire protocol 14 to the host (section
 4.4); the `plak` command line is one of them (section 5). This chapter governs what
 the product stores, accepts, presents to models and operators, and refuses.
 
@@ -17,18 +10,18 @@ chapter 03 the agent tree, chapter 04 security, and chapter 07 the
 configuration files. The hosted settings document is described here only
 where behavior depends on it; its grammar is
 `crates/hosting/plakd-wire-types/src/hosted_settings.rs`. The
-[spec README](README.md) defines normative keywords. The
-[hosted host README](../../deploy/cloudflare/host/README.md) is the
-deployment guide.
+[spec README](README.md) defines normative keywords. See the [native guide](../user-guide/self-hosting.md) and
+[Cloudflare deployment guide](../../deploy/cloudflare/host/README.md).
 
 ## 1. Product shape
 
-The product is three deliverables:
+The product separates three services by authority:
 
-- **The host.** One Worker bundle built by `deploy/cloudflare/host/build.sh`
-  from the `plakd-cloudflare` crate and the Worker's JavaScript modules. It
-  is deployed with `deploy.py` or served locally by `local/run.sh`. It has
-  no installer, no native binary and no second runtime.
+- **The host.** `plakd-core` drives Home, Tree and Line. `plakd-cloudflare`
+  binds them to SQLite Durable Objects on Cloudflare or local `workerd`
+  (`deploy/cloudflare/host`). `plakd-native` binds the same actors to
+  native Linux and macOS under `bin/plak-host`. The shells supply platform
+  adapters, not a second actor runtime.
 - **`plak-gateway`**, over `crates/hosting/plakd-gateway`: the machine's
   provider logins and API keys, served to callers over the gateway protocol.
   It runs no model, runner or agent tree.
@@ -50,8 +43,8 @@ owns catalogs, settings, admission, stores and every authority decision
 ### 1.1 The crate-set rule, from the product side
 
 The dependency boundary is chapter 00's crate-set rule and chapter 06
-section 3. `plakd-core` and the Worker crate use the facade for runtime
-work; neither calls providers directly, runs a second inference loop, or
+section 3. `plakd-core` and both shells use the facade for runtime
+work; none calls providers directly, runs a second inference loop, or
 rebuilds canonical history from displayed text. Hosted runner and gateway
 integrations use `plakous::runner::protocol` and `plakous::gateway`.
 
@@ -59,7 +52,7 @@ integrations use `plakous::runner::protocol` and `plakous::gateway`.
 account vocabulary, the route capability registry, tool planning, product
 rows and the projector, and, under `hosted/cloud/`, the object protocol and
 the Home, Tree and Line actors. `crates/hosting/plakd-core/src/orchestration/`
-owns the tree store and tree transitions. `deploy/cloudflare/host/` binds
+owns the tree store and tree transitions. Each shell binds
 them to platform events: requests, RPC, sockets, alarms and SQLite storage.
 `plakd-wire-types` owns serialized vocabulary, not authority.
 `plakd-runner` owns the runner machine, `plakd-gateway` the gateway service,
@@ -90,10 +83,9 @@ authority.
 
 ## 2. Homes and files
 
-Hosted session state lives only in Durable Object SQLite storage (section
-2.2). The filesystem homes are the runner home on a runner machine (section
-2.1), the gateway's home and state root (section 2.3), and the local-mode
-state directory (section 4.6).
+Session state lives only in actor SQLite stores (section 2.2). The runner
+and gateway have separate homes (sections 2.1 and 2.3); native and local
+`workerd` deployments each own their state directory (section 4.6).
 
 ### 2.1 The runner home on a runner machine
 
@@ -126,8 +118,8 @@ jobs across an upgrade and the call journal follow chapter 01 section 8.4.
 
 ### 2.2 Hosted object storage
 
-Each object keeps its state in its own Durable Object SQLite storage. Each
-object admits through one admission row that records its schema revision and
+Each object owns its SQLite storage. Home and Tree each use one store.
+Each object admits through one row that records its schema revision and
 advances its durable generation (section 4.8). Admission creates or
 validates the schema at the store's revision inside the admission
 transaction. A store that raises its revision either migrates the previous
@@ -139,10 +131,13 @@ table layouts and revision numbers are owned by the stores in
 `crates/hosting/plakd-core/src/orchestration/store/`.
 
 - **Line.** One storage admission covers the line tables and the object
-  protocol kernel; the line then takes its runtime session store over. The
-  session store is the facade's epoch-44 row store (`sessions-wasm-sql`)
-  over the object's own SQLite (chapter 01 section 5.2): one session, with
-  history chunked below the platform's row limit. Each activation's open
+  protocol kernel. The line then takes ownership of one facade runtime
+  session (chapter 01 section 5.2). On Durable Objects, `sessions-wasm-sql`
+  shares the object's SQLite store and chunks history below the platform's
+  row limit. On native, `lines/<id>/line.sqlite3` holds line and protocol
+  state. `SessionBackend::open_hosted_sqlite` opens the separate
+  `lines/<id>/session.sqlite3` for the session. The two files do not share
+  a SQLite transaction. Each activation's open
   advances epoch 43 in place and takes the next writer generation.
   Every write checks that generation, so a write
   of an earlier activation fails. Storage that holds epoch-41 tables or a
@@ -247,10 +242,10 @@ rebind, child admission and workflow submission. Plak implements no harness
 planning mode. Vendor plan tools record model-owned intentions; they do not
 change session roles or tool authority.
 
-**MCP and deployment secrets.** A hosted MCP server is reached over a
-service binding or Fetch, and authenticates only with a bearer token: a
-named Worker secret, or one the credential gateway holds as account
-`mcp-<server>` and relays only to the exact URL its `gateway.toml` pins, by
+**MCP and deployment secrets.** Workers reach MCP servers over a service
+binding or Fetch. A bearer token, when required, comes from a
+named Worker secret or from the credential gateway as account
+`mcp-<server>`. The gateway relays only to the exact URL its `gateway.toml` pins, by
 POST or by the DELETE that closes an MCP session, audited and subject to
 its kill switch (section 4.7). Plak runs no
 MCP OAuth login and stores no MCP login state. A server's binding and secret may not name the
@@ -275,20 +270,16 @@ bounds its rows and bytes. The admitted relations and bounds are owned by
 
 ### 2.5 Versioned state
 
-The hosted host has no native state directory, state key or product
-database file. Its persisted state is the object storage of section 2.2,
-versioned three ways:
+The actor stores of section 2.2 are versioned three ways:
 
 - **Runtime sessions.** Line objects store runtime sessions under chapter
   00's runtime rules, which declare format epochs and their cuts. A line
   whose session store is older than the oldest epoch the build reads in
   place is refused before admission writes anything: it answers every
   delivery fenced, and its tree may still erase it.
-- **Object stores and the object protocol.** Each changes revision in two
-  phases (section 4.8): a build that introduces revision N+1 reads N and N+1
-  but writes N, and a later deploy raises the write revision. Admission
-  migrates older storage forward in place and never lowers a written
-  revision; a declared format cut may instead refuse it (section 4.8).
+- **Object stores and the object protocol.** Rollout depends on the
+  shell (section 4.6). Admission never lowers a written revision and
+  refuses stores outside the supported range (section 4.8).
   A store revision that a previous build cannot read is a
   rollback barrier: once an object activates on it, rolling code back
   requires a fresh hosted home. Before deploying such a revision the owner
@@ -583,9 +574,22 @@ A new root, steer or workflow requires the cursor at the last observed tail.
 
 ## 3. Operator surfaces
 
-The operator administers a hosted home through the owner admin routes and
-runs the gateway and runner machines through their own command lines. There
-is no host command line: the host is deployed and configured, not invoked.
+Both shells expose the owner admin routes for Home. The Cloudflare shell
+is deployed and configured, not invoked through a host command line. The
+native host, gateway and runner each have their own command line.
+
+**Native host.** `plak-host init` provisions the host and `serve` runs it
+in the foreground. `status` reports host state, `doctor` checks configuration
+and health, `drain` requests graceful shutdown and `backup` snapshots actor
+storage (section 4.6). `token add`, `token list` and `token revoke` manage
+named device tokens. `bin/plak-host/src/main.rs` owns the command grammar.
+
+The `0600` Unix admin socket verifies the peer UID and serves `/admin/*`
+plus the local-only `GET /_host/status`, `POST /_host/drain` and
+`POST /_host/backup`. Token edits are not HTTP routes. While the host runs,
+`token add` and `token revoke` use a sibling `0600` socket formed by appending
+`.t` to the admin socket path (`admin.sock.t` by default). Both ends verify
+the peer UID. Offline edits require exclusive ownership of `host.lock`.
 
 ### 3.1 The owner admin routes
 
@@ -594,7 +598,7 @@ is no host command line: the host is deployed and configured, not invoked.
 with an `Origin` header, a query string or an upgrade. Home rechecks the
 owner identity and its expiry before acting and again before committing a
 change that read a request body. The routes are owned by
-`deploy/cloudflare/host/src/ingress.mjs` and `deploy/cloudflare/host/src/home.mjs`:
+`plakd_core::ingress` and the Home actor:
 
 - `GET /admin/settings` returns the current settings document and its ETag,
   the quoted settings revision. Before the first push the document is
@@ -752,10 +756,10 @@ child all refuse line settings rather than being skipped
 optional tools qualify per route
 (`crates/hosting/plakd-core/src/hosted/tool_plan/route.rs`). The hosted
 wrappers and `image_gen` call the configured route's own ports, which
-subscription routes relay through the gateway; `fetch_url` runs over the
-isolate's Fetch. The settings document's `line_tools`, else the
-deployment's `LINE_TOOLS` document, adds MCP servers and external agent
-tools per template (section 4.8).
+subscription routes relay through the gateway. `fetch_url` uses the
+isolate's Fetch on Workers and an isolated public-only HTTP client on
+native (chapter 04 section 2.8). Settings or deployment line tools add MCP
+servers and external agent tools per template (section 4.8).
 
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
@@ -989,11 +993,22 @@ account choice is defined in `plakd-wire-types`.
 
 ### 4.5 Ingress
 
-The Worker authenticates every served asset and route before it reaches an
-object; objects are reachable only through the Worker's bindings. Chapter
-04 section 2.12 owns the security model. Ingress is
-`deploy/cloudflare/host/src/ingress.mjs`; an incomplete deployment
-configuration refuses every request with `503`.
+`plakd_core::ingress` classifies requests and enforces route and origin
+policy in both shells (chapter 04 section 2.12). Unknown `/api/*` paths
+return `404`, never the asset fallback.
+
+**Native ingress.** `TokenAuth` (Option 2b) checks named bearer tokens
+against SHA-256 hashes in `tokens.toml`. A `user` authenticates for the
+allowlisted principal; an `owner` authenticates only for admin routes.
+`POST /auth/login` exchanges only a user token for an HMAC-authenticated
+`HttpOnly; SameSite=Strict` cookie; owner tokens are refused.
+`POST /auth/logout` clears the cookie. Live revocation invalidates the token
+and derived cookies and closes the principal's `/wire` sockets with `1008`.
+Local administration uses a `0600` Unix socket with peer UID verification.
+
+**Cloudflare ingress.** The Worker authenticates every served asset and
+route before it reaches an object. Objects are reachable only through
+bindings; incomplete deployment configuration refuses requests with `503`.
 
 - **Browser traffic** requires HTTPS on the exact configured web origin.
   Only `GET` and `HEAD` are served, plus `PUT /api/settings`,
@@ -1018,6 +1033,9 @@ configuration refuses every request with `503`.
   refused, and a stray service worker path gets a self-removing worker.
   `check-config.py` refuses an assets block without `run_worker_first =
   true` or the single-page-application fallback.
+
+**Shared application routes.**
+
 - **Browser API reads.** `GET /api/gateway/status` is the gateway readiness
   read, with `GET /api/gateway/accounts` and
   `GET /api/gateway/account/<account>` as its account list and per-account
@@ -1068,7 +1086,7 @@ configuration refuses every request with `503`.
   for the root, and asks each Line, or only the one `id` names, which must
   be among them, to stop its jobs. The Line owns the stop.
 
-**Local mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
+**Local workerd mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The
 Cloudflare bundle's `worker.mjs` never imports either, and `check-config.py`
 refuses the local variables in every deployed environment. Local ingress
@@ -1085,7 +1103,18 @@ are unchanged.
 
 ### 4.6 Host lifecycle and upgrades
 
-**Deploys.** `deploy.py` renders the Wrangler configuration from an
+**Native host.** `plak-host` holds the exclusive `host.lock` for its state
+directory. SQLite files use WAL mode: one for Home, one per Tree and two
+per Line (line and protocol state, and the separate runtime session;
+section 2.2). The host signals readiness and stopping
+through `sd_notify` on Linux. Graceful drain stops admission,
+closes `/wire` with `1012`, quiesces actors and runs `wal_checkpoint(TRUNCATE)`
+before releasing storage. Only one build runs at a time: additive store
+migrations can proceed in one step. Startup takes a pre-migration snapshot
+under `<state>/backups/` before advancing the Home schema. A snapshot does
+not authorize migration across a format cut.
+
+**Cloudflare deploys.** `deploy.py` renders the Wrangler configuration from an
 owner-private file outside the checkout, provisions the Worker secrets from
 files, checks the rendered configuration with `check-config.py` and deploys
 the built bundle. Deploys keep the platform's default
@@ -1095,8 +1124,8 @@ objects keep running the old code while new instances start with the new
 code, so old and new objects talk to each other under the two-phase
 revision rule of section 4.8.
 
-**Revisions and rollback.** A store or protocol revision ships in two
-deploys (section 4.8). Rolling code back below a written revision is
+**Revisions and rollback.** Cloudflare stages store and protocol revisions
+across two deploys (section 4.8). Rolling code back below a written revision is
 refused by admission; a rollback barrier is crossed only by starting a fresh
 hosted home. Keep a copy of the settings document before deploying a
 revision that is a rollback barrier.
@@ -1106,7 +1135,7 @@ generation and rebuilds from storage. Clients reconnect to a new host
 generation without replaying unknown work; in-memory caches, sockets and
 streams are never authority.
 
-**Self-hosted local mode.** `local/run.sh` serves the same Worker bundle and
+**Local workerd mode.** `local/run.sh` serves the same Worker bundle and
 the same SQLite Durable Objects on one machine under the pinned `workerd`,
 with no Cloudflare account and no Access setup. Its state directory keeps
 each object's storage, so sessions, settings and history survive restarts
@@ -1115,8 +1144,7 @@ and rebuilds. One host serves a state directory at a time; a second
 state directory with `workerd` stopped. Model calls go through a local
 `plak-gateway` over loopback HTTP with a caller key issued to this host;
 without a gateway, lines refuse admission and the gateway read answers
-`unconfigured`. Local mode offers no runner pairing: the runner edge admits
-runners only through Access, so the host binds no home identity or edge key,
+`unconfigured`. The local Worker binds no home identity or edge key;
 runner presence reads unknown and pairing answers `501`.
 
 **Gateway first.** Upgrade the gateway before the host when the host needs
@@ -1248,19 +1276,19 @@ does not know and an account the key may not relay answer `404`.
 
 ### 4.8 The hosted host
 
-The hosted host runs the same `plakd-core` transitions and facade driver on
-Durable Objects (chapter 06 section 2). The credential gateway and runners
-stay on owner machines. `plakd-cloudflare` binds platform events to the
-actors and is not a second runtime.
+Both shells drive the same `plakd-core` transitions and facade driver.
+Home, Tree and Line persist exclusively in SQLite, never Durable Object KV.
+The stores in section 2.2 define the admission floors for the SQLite-only
+format cut. The credential gateway and runners stay on owner machines.
 
-- **Objects.** A Worker routes requests. One **Home** object holds the
+- **Objects.** One **Home** object holds the
   stable home identity and home-wide state. One **Tree** object per root
   tree owns that tree's tree store and product rows. One **Line** object per
   agent line, named `line:<line id>` where the line id is the genesis branch
   of the tree's create operation, owns that line's runtime session store and
-  drives its turns. The **RunnerLink** relay, in the separate runner-link
-  Worker, carries edge runner traffic only (chapter 04 section 2.9). No
-  object reads or writes another object's storage.
+  drives its turns. The **RunnerLink** relay, in a separate Worker on
+  Cloudflare and in process on native, carries edge runner traffic only
+  (chapter 04 section 2.9). No object reads or writes another object's storage.
 - **Cross-object protocol.** Objects talk only by RPC under a versioned
   object protocol (`crates/hosting/plakd-core/src/hosted/cloud/protocol.rs`).
   A sender records each outgoing message in an outbox in the same
@@ -1294,8 +1322,8 @@ actors and is not a second runtime.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
-- **Revisions.** The object protocol and each hosted store change revision
-  in two phases. Code that introduces revision N+1 reads N and N+1 but
+- **Revisions.** On Cloudflare the object protocol and each store change
+  revision in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver
   refuses a revision newer than it reads without writing, and the sender
   retries later. Per stream, new messages clamp the revision the receiver
@@ -1307,7 +1335,7 @@ actors and is not a second runtime.
   admission refuses revisions newer than the build reads and never lowers a
   written revision. A declared format cut with no live Home, Tree or Line
   below the new oldest revision may stop reading the earlier revisions of
-  those stores, and may raise the Tree and Line write revisions, in one
+  those stores and raise their write revisions in one
   deploy. Admission then refuses an object stored at an earlier revision
   before it writes, naming the stored revision and the oldest it reads. A
   refused Tree or Line answers every delivery fenced, lets its session be
@@ -1316,7 +1344,7 @@ actors and is not a second runtime.
   before the deploy erases itself in its alarm. A refused Tree does not read its lines: its delete does
   not wait for an active turn, and `forget` erases only the Tree, so its
   lines' storage and any runner copies and pins stay. A refused Home serves
-  nothing and writes its refusal to the Worker log.
+  nothing and logs its refusal.
 - **Generations and timers.** Each class uses the owning store's admission
   identity and storage revision, including for the protocol kernel's
   tables; the protocol codec revision is separate. The runner host instance
@@ -1336,10 +1364,10 @@ actors and is not a second runtime.
   waits on its durable alarm. A turn waiting on a tool call stays in memory
   until the call is answered. A settled root line holding its open session
   is released only after it stays idle for a warm window, the deployment's
-  `LINE_WARM_MS` (default and ceiling in `deploy/cloudflare/host/worker.mjs`,
-  `0` for none), held by one timer that
-  each call or wake restarts, so a follow-up turn in it skips configuring
-  and opening the session; closing frees it at once. Its runner channel is
+  `LINE_WARM_MS` on Workers (`plakd_core::line::ops`) or `line_warm_ms`
+  on native. Each call or wake restarts the timer. A follow-up turn in the
+  window skips configuring and opening the session; closing frees it at
+  once. Its runner channel is
   released on its own schedule; its next turn starts at once and binds
   again as the same host instance beside it, its runner calls waiting for
   that bind. While the runner has no free channel the turn still starts,
@@ -1376,13 +1404,14 @@ actors and is not a second runtime.
   --edge-key <host public key>`.
 - **Line tools.** The settings document's `line_tools` table gives settings
   templates Streamable HTTP MCP servers and external agent tools; a home
-  whose settings carry none uses the deployment's `LINE_TOOLS` document of
-  the same shape. A template neither names gets none of them. The document
-  names bearer secrets, never their values, which stay in the deployment;
+  whose settings carry none uses the shell's deployment configuration
+  (chapter 07 section 3.5). A template named in neither gets no line tools.
+  The document names bearer secrets, never their values;
   Home refuses a table that names an unknown template or server or carries
-  a literal `Authorization` header. A server is reached over its named
-  service binding, else over Fetch to its `https://` URL, with an optional
-  named bearer secret and tool allowlist; its tools register as
+  a literal `Authorization` header. Workers reach a server over its named
+  service binding or Fetch to its HTTPS URL. Native uses the operator MCP
+  transport (chapter 04 section 2.8). A server may restrict tools by
+  allowlist; its tools register as
   `mcp__<server>__<tool>`. Home keeps each server's `tools/list` listing,
   keyed by a digest of the server's definition, fresh for a bounded time
   and forgotten when settings are saved

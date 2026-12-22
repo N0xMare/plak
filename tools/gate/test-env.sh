@@ -87,6 +87,10 @@ if not target and (any("target" in config for _, config in configs) or
 for triple in target if isinstance(target, list) else [target]:
     key = "CARGO_TARGET_" + triple.upper().replace("-", "_") + "_LINKER"
     linker = os.environ.get(key, configured(["target", triple], "linker"))
+    # rustc also searches its own host tools for the musl gate's rust-lld.
+    if linker == "rust-lld" and not shutil.which(linker):
+        libdir = subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip()
+        linker = str(Path(libdir).parent / "bin" / linker)
     if linker and not shutil.which(linker):
         raise SystemExit(f"configured linker {linker} is unavailable; install it or set {key} explicitly")
 PY_CONFIG

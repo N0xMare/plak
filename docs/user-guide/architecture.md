@@ -27,7 +27,8 @@ providers directly or run a second inference loop.
 | Product | `plakd-core` | Hosted actors (`Home`, `Tree`, `Line`), the agent tree and its store |
 | Product | `plakd-gateway`, `plakd-runner`, `plakd-accounts` | Gateway service, runner machine, account identity and secret files |
 | Product | `plak-client` | Client side of the wire: host config, credentials, session API |
-| Binaries | `plak`, `plak-gateway`, `plak-runner` | Thin command lines over the crates above |
+| Binaries | `plak`, `plak-host`, `plak-gateway`, `plak-runner` | Thin command lines over the crates above |
+| Deploy | `plakd-native` | Native Linux and macOS shell for `plakd-core` under [`plak-host`](self-hosting.md) |
 | Deploy | `plakd-cloudflare` | Worker entry points binding `plakd-core` to platform events |
 
 Embedders depend only on `plakous`. The product crates are repository-only
@@ -41,7 +42,7 @@ credential and a shell. The host can use both through scoped keys, but it
 never holds the credentials or runs the commands itself.
 
 ```text
-  clients ──wire 14──▶ Host (Cloudflare or workerd)
+  clients ──wire 14──▶ plakd-core (Cloudflare Workers/DO, workerd or native plak-host)
                         │  Home · Tree · Line
                         │  no provider credential, no shell
              caller key │                   │ pinned edge key
@@ -53,8 +54,9 @@ never holds the credentials or runs the commands itself.
 
 - **The host** holds settings, session state and two keys: a gateway caller
   key scoped to the accounts it may relay, and the runner edge private key.
-  Ingress admits only principals the settings document lists, behind
-  Cloudflare Access or, locally, two random tokens in the state directory.
+  Home admits only user principals listed in settings. Cloudflare uses
+  Access, local `workerd` uses separate browser and owner tokens, and the
+  native host uses named device tokens and user-only web cookies.
 - **The gateway** keeps subscription logins and API keys as `0600` files,
   relays model calls, journals responses, audits callers and has a kill
   switch (`plak-gateway disable`). It has no TLS: keep it on loopback, a

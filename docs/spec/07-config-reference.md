@@ -13,6 +13,14 @@ client reads `$PLAK_CONFIG`, else `$XDG_CONFIG_HOME/plak/config.toml`, else
 `~/.config/plak/config.toml`. A hosted home's settings live only in its
 settings document.
 
+`plak-host` reads `<home>/host/host.toml` unless `--config` selects another
+file. The closed grammar, bounds and defaults belong to
+`crates/hosting/plakd-native/src/config.rs`. State and configuration
+paths are absolute, the listener binds a specific address, and `web_origin`
+names the canonical HTTPS origin or explicit loopback HTTP origin. Gateway,
+runner and authentication secrets are file references, never inline values.
+Deployment settings do not replace Home's settings or prove runner pins.
+
 A template names a provider kind, never a named account. The session's
 exact account of that kind (`vertical[/name]`) selects the credential and
 budget, never a sibling slot. See chapter 02 §§2, 4.6 for homes and host
@@ -25,7 +33,7 @@ never forwards API-key or proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
 
 ## 2. Grammar
 
-The settings document is JSON; `runner.toml`, `gateway.toml` and the client
+The settings document is JSON; `host.toml`, `runner.toml`, `gateway.toml` and the client
 `config.toml` are TOML. Each accepts only its closed keys, types and choices.
 Duplicate, unknown, mistyped or invalid input refuses, never a lenient
 fallback. A TOML file's refusal names the file and location; a refused
@@ -123,14 +131,17 @@ route.
 
 ### 3.5 Line tools
 
-MCP servers come from the settings document's `line_tools` table or the
-deployment's `LINE_TOOLS` (chapter 02 §4.8), and a template `tools` entry
-`mcp:<id>` refuses the hosted bind.
+The settings document's `line_tools` table takes precedence over deployment
+line tools: `LINE_TOOLS` on Workers or `line_tools` in native `host.toml`
+(chapter 02 §4.8). Native does not resolve named secrets. A required
+`bearer_secret` refuses startup for deployment tools or line activation
+for settings tools. A template `tools` entry `mcp:<id>` refuses the hosted
+bind.
 
 ### 3.6 Runners
 
 A hosted home reaches the runners it paired through the deployment's
-`RUNNERS` variable (chapter 02 §4.8).
+`RUNNERS` variable or native `host.toml` runner tables (chapter 02 §4.8).
 
 ### 3.7 `runner.toml`
 
@@ -139,8 +150,11 @@ bind. `hosts` accepts only lowercase hyphenated UUIDs; ordinary
 `plak-runner allow` changes only that key. An edge uplink requires an `edge`
 table with `url`, `key_file` and `token_file`, and admits only a host id
 with an explicitly pinned host public key in `edge.host_keys`. The `url` is
-WSS without userinfo, query or fragment; key and token files are absolute
-private paths, never inline. `plak-runner allow --edge-key` records that
+WSS, or WS only on literal `127.0.0.1` or `[::1]`, without userinfo,
+query or fragment. Key and token files are absolute private paths, never
+inline. One line in `token_file` is the raw bearer for native relay
+admission; two lines supply the Access client ID and secret. Neither
+replaces the pinned carrier (chapter 04 §2.9). `plak-runner allow --edge-key` records that
 consent; changing or removing it invalidates the old channel. Unknown keys
 refuse; absence supplies no roots, so serve refuses. Roots and optional
 carried-copy storage must be absolute and cannot overlap the product home or

@@ -362,9 +362,9 @@ run_group() {
       while IFS= read -r package; do
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
-        if [[ "$package" == plak || "$package" == plak-gateway || "$package" == plak-runner ]]; then
+        if [[ "$package" == plak || "$package" == plak-gateway || "$package" == plak-host || "$package" == plak-runner ]]; then
           targets=(--bins)
-        elif [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
+        elif [[ "$package" == plakd-core || "$package" == plakd-native || " ${supported_packages[*]} " == *" $package "* ]]; then
           targets=(--all-targets)
         fi
         nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${target_args[@]+"${target_args[@]}"} -- -D warnings \
@@ -379,6 +379,8 @@ run_group() {
     builds)
       echo "== release resolution (default plak, gateway and runner features) =="
       run_build_denying_warnings cargo build --locked -p plak -p plak-gateway -p plak-runner --bins ${target_args[@]+"${target_args[@]}"}
+      # Keep the host's Code Mode features out of the other binaries.
+      run_build_denying_warnings cargo build --locked -p plak-host --bins ${target_args[@]+"${target_args[@]}"}
       python3 tools/build/check-artifact-linkage.py "$target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug" ;;
     rustdoc)
       echo "== rustdoc =="

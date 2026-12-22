@@ -53,6 +53,16 @@ BUILDS = [
         'host-triple',
         '--message-format=json',
     ],
+    [
+        'build',
+        '--locked',
+        '-p',
+        'plak-host',
+        '--bins',
+        '--target',
+        'host-triple',
+        '--message-format=json',
+    ],
 ]
 
 
@@ -135,7 +145,7 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
         self.worker = self.root / "custom target" / "host-triple" / "debug" / "plak-gateway"
-        # The gate probes the wasm target in the sysroot; other rustc calls are real.
+        # The gate probes wasm and the toolchain linker in the sysroot; other rustc calls are real.
         self.sysroot = self.root / 'sysroot'
         (self.sysroot / 'lib/rustlib/wasm32-unknown-unknown/lib').mkdir(parents=True)
         real_rustc = shutil.which('rustc')
@@ -315,6 +325,9 @@ if sys.argv[1].endswith('check_workspace.py') and '--standalone-packages' in sys
 if sys.argv[1:] == ['--print', 'sysroot']:
     print(os.environ['GATE_SYSROOT'])
     raise SystemExit(0)
+if sys.argv[1:] == ['--print', 'target-libdir']:
+    print(os.path.join(os.environ['GATE_SYSROOT'], 'lib/rustlib/host/lib'))
+    raise SystemExit(0)
 real = os.environ['GATE_REAL_RUSTC']
 if not real:
     raise SystemExit(127)
@@ -362,7 +375,19 @@ os.execv(real, [real, *sys.argv[1:]])
         rustdoc = next(call for call in calls if call['args'][0] == 'doc')
         self.assertEqual(rustdoc['rustc_wrapper'], 'custom-compiler-cache')
 
+    def test_musl_linker_can_be_bundled_with_rustc(self):
+        linker = self.sysroot / 'lib/rustlib/host/bin/rust-lld'
+        linker.parent.mkdir(parents=True)
+        linker.touch(mode=0o700)
+        self.env['CARGO_TARGET_HOST_TRIPLE_LINKER'] = 'rust-lld'
+        result, _, _ = self.run_gate('--steps', 'builds')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_configured_tools_fail_before_compilation(self):
+        # Ambient overrides (including the outer gate's cache shim) win over TOML.
+        self.env.pop('RUSTC_WRAPPER', None)
+        self.env.pop('CARGO_BUILD_RUSTC_WRAPPER', None)
+        self.env.pop('CARGO_TARGET_HOST_TRIPLE_LINKER', None)
         (self.root / '.cargo').mkdir()
         for config in (
             '[build]\nrustc-wrapper="missing/sccache"',
@@ -766,7 +791,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             if package.get('metadata', {}).get('plakous', {}).get('class') == 'supported':
                 supported.add(package['name'])
         self.assertEqual(supported, set(SUPPORTED))
-        for binary in ('plak-gateway', 'plak-runner'):
+        for binary in ('plak-gateway', 'plak-host', 'plak-runner'):
             product = tomllib.loads((ROOT / 'bin' / binary / 'Cargo.toml').read_text())['package']
             self.assertEqual(product['metadata']['plakous']['class'], 'repository-only')
         self.assertIn(

@@ -208,10 +208,19 @@ The host closes a socket with code `1008` and one of these reasons:
 ## Upgrading the host
 
 **Home storage revision 6 and Tree storage revision 3 are a declared format
-cut** that moves all remaining Durable Object KV state into SQLite. Before
-deploying this cut, delete all existing hosted sessions (including archived
-ones) so no live revision-2 Trees remain, and start a fresh hosted Home with a
-saved settings export (`GET /admin/settings`).
+cut** to SQLite-only storage. A redeploy on the old state cannot fix it.
+
+1. Before upgrading, use the old owner's access to save the JSON body of
+   `GET /admin/settings` privately outside the state directory. If already
+   refused, use your pre-cut export. A `null` body needs no restore.
+2. Retire all sessions, including archived sessions. This reset discards
+   history. Provision a fresh Cloudflare Home and object namespaces, or
+   stop local `workerd`, move the whole state directory aside and restart
+   with an empty directory. Do not reuse old Trees or local tokens.
+3. With the new owner credentials, confirm `GET /admin/settings` returns
+   ETag `"0"`. Send the saved document as `PUT /admin/settings` with
+   `If-Match: "0"`. Expect `204`, then read it back. Re-establish runner
+   pins separately. A `412` means someone already changed settings.
 
 Home storage revision 6, Tree storage revision 3 and Line storage revision 10
 are forward-only: once an object runs on a Worker that writes them, an older

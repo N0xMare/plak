@@ -385,7 +385,8 @@ enum ChangesWire {
 
 /// Answers one session read from the runner `expected` names, pinned to
 /// `placement`, as the JSON body of a `200`. The read's window bounds
-/// connecting and answering together.
+/// connecting and answering together. Home supplies `placement` from its
+/// session record, never from the browser.
 ///
 /// # Errors
 /// Returns the refusal the read answers instead: the runner's own, a runner

@@ -8,11 +8,12 @@ selects its exact cohort. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-Four things ship. The `plak`, `plak-gateway` and `plak-runner` executables
+The `plak`, `plak-gateway` and `plak-runner` executables
 ship as release artifacts: each release tag carries one tarball per
-supported target and `SHA256SUMS` (§6.6). The host ships as source: the
-owner builds the `deploy/cloudflare/host` bundle and deploys it to
-Cloudflare or runs it under the pinned workerd (§6.2). There is no
+supported target and `SHA256SUMS` (§6.6). Both host shells ship as source.
+Build `plak-host` for a native deployment or build the
+`deploy/cloudflare/host` bundle and deploy it to
+Cloudflare or run it under the pinned workerd (§6.2). There is no
 self-update (§6.3).
 Provider feature selection grants neither retry nor credential authority;
 the header-free exchange observer is shared across those routes.
@@ -27,8 +28,8 @@ toolchain file, so offline toolchain entry does not try to download it.
 
 | Target | Status |
 | --- | --- |
-| `x86_64-unknown-linux-musl` | Supported for `plak`, `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
-| `aarch64-apple-darwin` | Supported for `plak`, `plak-gateway`, `plak-runner`, the local host and daily development builds |
+| `x86_64-unknown-linux-musl` | Supported for `plak`, `plak-host`, `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
+| `aarch64-apple-darwin` | Supported for `plak`, `plak-host`, `plak-gateway`, `plak-runner`, local workerd and daily development builds |
 | `x86_64-apple-darwin` | Not supported and untested |
 | `wasm32-unknown-unknown` on Cloudflare Workers or workerd | The host (`plakd-cloudflare`), in preview |
 
@@ -63,8 +64,9 @@ grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The facade's private coding menus
 may use packs; its prompt module depends on neither packs nor the coding
 menus. Product selection stays in the product. The facade re-exports no host
-authority. The host layer includes protocol contracts and `plakd-core`,
-which owns hosted execution, orchestration and the tree store.
+authority. The host layer includes protocol contracts, `plakd-core`
+(hosted execution, orchestration and the tree store) and `plakd-native`
+(the native platform shell).
 The core has no supported Rust API or dependency on an executable package.
 
 `plakd-wire-types` owns the host wire and the product DTOs it carries,
@@ -207,6 +209,9 @@ Build `plak`, `plak-gateway` and `plak-runner` each in its own locked
 Cargo resolution with the `release` profile. None links a Code Mode
 evaluator; `plak-runner` links no provider crate, `plak-gateway` no runner
 crate, and `plak` only the wire client.
+Build `plak-host` separately with the same locked release profile and
+explicit supported target. It links the actor engine and Code Mode, never
+the runner machine or gateway service.
 No build script invokes Cargo or downloads dependencies. Use separate target
 dirs for simultaneous worktrees and a stable compiler-cache scratch root.
 
@@ -266,8 +271,10 @@ chapter 02 [§4.5](02-plak-product.md#45-ingress) and
 There is no in-product updater. Install a new `plak`, `plak-gateway` and
 `plak-runner` with the matching tagged installer (§6.6): new launches
 follow the stable link and running processes keep their images.
-Installation is not migration or restart. Drain and restart the gateway
-to adopt a new one; restart the runner's uplink the same way.
+Stage the matching source-built `plak-host` separately. Installation is not
+migration or restart. Drain and restart the gateway, then drain and restart
+`plak-host` on its state directory (chapter 02 §4.6), then restart the
+runner uplink.
 
 Deploy a new host bundle with deferred Durable Object code updates under
 the two-phase revision and rollback rules of chapter 02
@@ -374,7 +381,7 @@ host crates (`plakd-core` and `plakd-cloudflare`) alone link rustls with
 the ring provider on wasm32 for the runner edge carrier; building them
 needs a Clang with the wasm32 target and an archiver that preserves wasm
 objects. The hosted smoke gate runs on both Linux and macOS under `--full`;
-`batch-mac` skips it. The portable L0 library closures stay free of both.
+`batch-mac` skips it. The portable library closures stay free of both.
 
 Linux `batch` also adds `cloudflare` when hosted packages change. Under
 `--full`, the musl qualification container drops `cloudflare`.

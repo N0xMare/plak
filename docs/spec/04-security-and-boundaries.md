@@ -40,7 +40,7 @@ Changed occupancy or native-exec identity requires carry, not exact reopen.
 MCP stdio starts host-authority services from frozen operator argv and
 curated environment; the advertised workspace is only a hint. Resolve
 named secrets at spawn; missing required local secrets refuse at bind.
-HTTP uses only the frozen HTTPS or literal-loopback URL with no proxy
+HTTP uses only the frozen operator endpoint (§2.8), without proxies
 or redirects; model destination policy does not cover operator URLs.
 Secret headers stay in the transport, not metadata or diagnostics.
 MCP routing headers cannot replace configured credentials or change the
@@ -206,11 +206,17 @@ never the resolved addresses. Bound redirects, bytes, parsing and duration;
 never follow links from the fetched page. Result text is labeled untrusted data. Public URLs can still disclose
 anything put in their path or query.
 
-A hosted line fetches over the isolate's own Fetch, which reports no connect
+The native shell isolates the SSRF-guarded, public-only `fetch_url` client
+from gateway and MCP transports. It checks every resolved address before
+connecting. Only operator-configured destinations may use the private
+HTTP policy of `Origin::private_http`; they grant no exception to model
+fetches. Other MCP clients require HTTPS or literal loopback.
+
+A Worker line fetches over the isolate's own Fetch, which reports no connect
 address. The pack refuses local and metadata names and every non-public
 literal address on each hop, redirects included, and the outbound refuses
 names that resolve to non-public addresses: Cloudflare's Fetch, and the
-self-hosted host's `internet` service, which allows `public` only
+local `workerd` deployment's `internet` service, which allows `public` only
 (`deploy/cloudflare/host/local/plak-local.capnp`). That outbound reaches no
 service binding and never carries the gateway key. The Cloudflare deployment
 sets `global_fetch_strictly_public`, so a URL on the deployment's own zone
@@ -219,14 +225,19 @@ settings; without it Fetch would reach that zone's origin behind them.
 
 ### 2.9 Runners
 
-The host reaches runners only through the edge carrier below; it does not
-listen for runners or dial them over SSH. Shell authority is the runner
+The host reaches runners only through the edge carrier below; it never
+dials them over SSH. Shell authority is the runner
 user's. Private same-UID daemon socket and lifetime lock prevent
 peer spoofing/replacing a live socket. Stdio is just a bridge.
 
-For edge transport the runner uplink opens outbound WSS to the machine's
-relay; hosted objects reach the relay through a cross-script Durable Object
-binding. Ingress authenticates and scopes each role
+`plak-runner connect --edge` opens an outbound WebSocket to the relay.
+Cloudflare uses WSS and Access; objects reach the relay by cross-script
+binding. Native hosts run the relay in process and accept a separate
+one-line bearer credential. Use WSS except for literal loopback
+`ws://127.0.0.1` or `ws://[::1]`. Even on loopback, runner frames travel
+inside the TLS 1.3 carrier with pinned RFC 7250 Ed25519 raw public keys
+([`carrier.rs`](../../crates/hosting/plakd-core/src/hosted/cloud/runner/carrier.rs)).
+Ingress authenticates and scopes each role
 and machine, but ingress credentials confer no runner or home authority.
 Use distinct ingress and endpoint keys per role and deployment. Keep
 private endpoint keys and ingress credentials in endpoint-private
@@ -277,11 +288,9 @@ Host ID names the home; instance names the current custodian. On the
 hosted host each object that binds a runner is its own instance of the
 same home: a line instance holds only its line, a tree instance issues
 only tree steps, and Home only pairs and reads (chapter 01 §8.4, chapter
-02 §4.5). Hosted objects reach runners
-only through the edge carrier via the machine's runner-link object, as
-endpoint peers with the hosted endpoint key; the runner-link Worker's
-bindings hold no endpoint key, job or lease. The hosted object runs the
-same pinned carrier itself; its private endpoint key is a Worker secret.
+02 §4.5). Each actor runs the pinned carrier at the endpoint. The endpoint
+key is a Worker secret on Cloudflare and a private file on native. The
+relay holds no endpoint key, job or lease.
 Each binding object opens its own channel: the relay asks the runner's
 primary leg to dial a channel leg and pairs only that leg with the
 object's leg, under the same per-leg bounds; a channel that overruns
@@ -309,7 +318,7 @@ Incomplete or mismatched proof cannot settle jobs.
 
 ### 2.10 The web endpoint
 
-The host's only web endpoint is the Worker ingress of §2.12 (chapter 02
+Both host shells enforce the web ingress policy of §2.12 (chapter 02
 §4.5). Every response but the WebSocket upgrade carries an enforced
 content security policy:
 same-origin script and connect sources, required Trusted Types, and no
@@ -373,13 +382,26 @@ private session data; do not write, log or export journal contents. Audit
 dispatch outcome, detach, reattach, cancel and expiry as bounded metadata
 only, not authority.
 
-### 2.12 The hosted host (preview)
+### 2.12 Host authority
 
-Cloudflare is in the trusted computing base of the hosted host (chapter 02
-§4.8): it runs the host code and can exercise the home's authority over
+**Native host.** The host OS and service account are trusted with actor
+state, runner authority and a scoped caller key, not provider credentials.
+A separate `plak-gateway` retains provider custody. Keep host files and
+backups private and outside runner roots. `tailscale serve` provides private
+HTTPS transport only: no forwarded identity, origin or other proxy header
+is trusted. Restrict direct access to the backend listener.
+
+Option 2b separates `user` and `owner` bearer authority (`TokenAuth`,
+chapter 02 §4.5). `tokens.toml` stores named SHA-256 hashes, not bearer
+values. HMAC cookies grant user access only and depend on a live token;
+owner authority never comes from a cookie. The `0600` Unix admin socket
+requires a verified same-UID peer, not just filesystem access.
+
+**Cloudflare host.** Cloudflare is trusted (chapter 02 §4.8): it runs the
+host code and can exercise the home's authority over
 its lines, runners and gateway caller key.
 
-**Browser ingress.** A Cloudflare Access application guards the hosted
+**Cloudflare browser ingress.** A Cloudflare Access application guards the hosted
 hostname. The Worker verifies the Access assertion on every request,
 including the WebSocket upgrade: signature against the team keys,
 audience, issuer and expiry. It requires the exact configured Origin on
@@ -401,7 +423,7 @@ must also appear in the home's allowlist. Only preview deployments may enable
 
 **Admin ingress.** The admin route is home-owner authority, equivalent to
 editing the home's settings document, including its principals, and its
-runner pins. It requires an Access service token issued only to the home
+runner pins. On Cloudflare it requires an Access service token issued only to the home
 owner, with its own audience, distinct from browser, runner and uplink
 credentials; browser sessions cannot reach it. It serves the owner admin
 routes of chapter 02 §3.1: the settings document under compare-and-set,
@@ -412,7 +434,7 @@ named state; it is as sensitive as the session, and `plak export` writes it
 would not: the runner, machine pin and workspace check of a new session
 apply, and the history is admitted only by the seed commitment.
 
-**Secrets.** The gateway caller key, hosted endpoint private keys and
+**Cloudflare secrets.** The gateway caller key, hosted endpoint private keys and
 Access credentials are per-deployment Worker secrets, distinct per role.
 They never enter object storage, logs, wire frames, model input or the
 repository, and never cross the runner channel. No provider credential or

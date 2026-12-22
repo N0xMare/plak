@@ -3,10 +3,9 @@
 Plak is a durable coding-agent system built on the Plakous library. It ships
 four parts:
 
-- **The Plak host**: the `Home`, `Tree` and `Line` Durable Objects in
-  [`deploy/cloudflare/host`](../../deploy/cloudflare/host/README.md). The same
-  bundle runs on Cloudflare Workers or self-hosted on one machine under the
-  pinned `workerd`.
+- **The Plak host**: run Home, Tree and Line natively with
+  [`plak-host`](self-hosting.md) or use the [Durable Object bundle](../../deploy/cloudflare/host/README.md)
+  on Cloudflare Workers or under the pinned `workerd`.
 - **`plak-gateway`**: the credential gateway. It holds provider logins and API
   keys and relays model calls for the host, which never sees a credential.
 - **`plak-runner`**: the runner machine. Hosted lines run their `bash` and
@@ -27,6 +26,8 @@ Start here:
 - **[Getting started](getting-started.md)**: install `plak`, the gateway and
   the runner, run the local host, wire the gateway, push settings and
   connect the CLI.
+- **[Native self-hosting](self-hosting.md)**: run `plak-host` on Linux or
+  macOS, authenticate devices, pair runners and upgrade safely.
 - **[Credential gateway](gateway.md)**: `plak-gateway` verbs, listeners,
   caller keys, the kill switch, `gateway.toml` and the private Workers VPC
   binding.

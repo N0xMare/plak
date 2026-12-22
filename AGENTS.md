@@ -10,14 +10,15 @@ reusable composition, and prompt/profile primitives. Product composition and
 prompt selection stay in `plakd-core`.
 The MCP client and file, process, and web packs live in the facade; portable
 tool contracts remain in `plakous-tools`.
-**The host** is one actor host: the `Home`, `Tree` and `Line` Durable
-Objects in `deploy/cloudflare/host`, with the runner-link object in
-`deploy/cloudflare/runner-link`. The host objects are built to wasm32 over the
-repository-only `plakd-core` crate (under `crates/hosting/`), which owns the
-hosted object protocol, the actors and the tree store with no supported Rust
-API and builds natively for its tests. It runs on Cloudflare or self-hosted
-under `workerd` (`deploy/cloudflare/host/local`); there is no second runtime
-and no native host binary. Wire DTOs belong in `plakd-wire-types`.
+**The host** has one actor engine, `crates/hosting/plakd-core`, and two
+thin deployment shells. The core owns Home, Tree and Line, their protocol,
+SQLite-only stores (no KV), ingress, gateway readiness and runner channels.
+`plakd-cloudflare` (`deploy/cloudflare/host`) binds Durable Objects on
+Cloudflare or local `workerd`, with the relay in `deploy/cloudflare/runner-link`.
+`crates/hosting/plakd-native` binds the same actors to native Linux/macOS
+under `bin/plak-host`, the standalone host alongside `plak`, `plak-gateway`
+and `plak-runner`. Neither shell adds a second actor runtime.
+Wire DTOs belong in `plakd-wire-types`.
 The repository-only `plak-client` crate (under `crates/client/`) owns the
 client side of the wire: host configuration, credentials, connections and the
 session API. `bin/plak` is the command line over it, argument parsing and
@@ -100,7 +101,7 @@ are not prerequisites or authority for current behavior.
   history and feed rows are insert-only, turn-boundary crash recovery that
   never replays a mutating tool, exact-URL auth without fallback across routes, single-dispatch paid
   compaction, wire protocol 14, and the three-way trust split: the gateway
-  holds provider credentials, which never reach the Cloudflare host, and
+  holds provider credentials, which never reach either host shell, and
   the runner holds the workspace. Keep Worker deployment secrets out of
   Durable Object storage. Amend the owning rule if it changes; do not
   re-litigate these invariants in another change.
@@ -118,7 +119,7 @@ are not prerequisites or authority for current behavior.
   [test placement](docs/spec/05-testing-and-evidence.md#21-placement) and
   [comment style](docs/spec/06-build-and-support-surface.md#code-style).
 - Do not deploy, install or interrupt a running session merely to review a
-  refactor. For an authorized host change, follow the deferred-update and
-  two-phase revision rules in [02 §4.6](docs/spec/02-plak-product.md#46-host-lifecycle-and-upgrades).
+  refactor. For an authorized host change, follow the shell-specific
+  drain and revision rules in [02 §4.6](docs/spec/02-plak-product.md#46-host-lifecycle-and-upgrades).
 - Never put credentials, auth headers, private session data or unsanitized
   provider fixtures in the tree, logs or tests. No `unsafe`.

@@ -38,7 +38,11 @@ re-exports it. It owns no product handlers, configuration, persistence or
 runtime authority.
 
 The repository-only host libraries own the product. `plakd-core` owns
-hosted execution, product composition, the agent tree and its store;
+Home, Tree and Line orchestration, product composition, the agent tree
+and its store, pure-Rust ingress, gateway readiness and the runner carrier,
+channel and pairing. Two deployment shells share that actor engine:
+`plakd-native` binds it to native services under the `plak-host` binary, and
+`plakd-cloudflare` binds it to Durable Objects. Neither owns actor semantics.
 `plakd-runner` owns the runner machine and the `git`/`jj` workspaces it
 serves; `plakd-gateway` owns the credential gateway service;
 `plakd-accounts` owns account identity and the home's secret files, shared
@@ -64,7 +68,7 @@ consume the same product-owned catalog facts.
 | --- | --- | --- |
 | Plakous L0 (`plakous-model`, `plakous-tools`, `plakous-agent`, `plakous`) | the loop, canonical history, checkpoints, tools and effects, profiles and resolved plans, providers and dialects, credentials, admission, revalidation, durable store and its change feed, recovery | UI, product configuration and defaults, queues, workflow, live-test procedure, topology |
 | Host wire (`plakd-wire-types`) | host wire vocabulary, typed views and serialized product DTOs | runtime, stores, product configuration and defaults |
-| Host (`plakd-core`, `plakd-cloudflare`) | host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home and product stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
+| Host (`plakd-core`, `plakd-cloudflare`, `plakd-native`) | host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home and product stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
 
 The host resolves its defaults, makes them visible, and passes a **complete**
 configuration into the facade. Product defaults are never resume or
@@ -98,7 +102,7 @@ or `plakous-tools` (Custom tool integration).
 
 The workspace is Rust edition 2024 and forbids unsafe Rust in production
 code. The supported targets are `x86_64-unknown-linux-musl` and
-`aarch64-apple-darwin`; the host runs as `wasm32-unknown-unknown` in preview.
+`aarch64-apple-darwin`; the Cloudflare shell targets `wasm32-unknown-unknown` in preview.
 Chapter 06 §2 owns the platform table. On the supported targets, process
 tools and the in-process Code Mode evaluators run with host authority,
 without an OS sandbox (chapter 04).
@@ -128,9 +132,11 @@ classes and directory policy.
 | `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store with its named-key shelves, and under `usage`, the Usage projection of one native subscription allowance read; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
 | `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native execution service, daemon and ssh bridge, edge uplink and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
 | `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |
-| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over the portable runner protocol's workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
+| `plakd-core` | `crates/hosting/plakd-core` | `host` | Shared Home, Tree and Line actors, tree store, session directory, settings admission, projections and wire handlers, ingress, gateway readiness and runner carrier, channel and pairing |
+| `plakd-native` | `crates/hosting/plakd-native` | `host` | Native shell over `plakd-core`: actor scheduling, SQLite files, listeners, token authentication, relay and lifecycle |
 | `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
 | `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
+| `plak-host` | `bin/plak-host` | `bin` | The standalone host binary over `plakd-native`: `init`, `serve`, `status`, `doctor`, `drain`, `backup`, `token add`, `token list` and `token revoke` |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`, `stop`; links no provider or Code Mode crate |
 | `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts an optional leading `gateway` group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
@@ -141,7 +147,7 @@ classes and directory policy.
 Code Mode evaluators are not workspace crates: the facade links the pinned
 djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
 in process under `codemode`. Releases ship `plak`, `plak-runner` and
-`plak-gateway` (chapter 06 §1); the host ships as source.
+`plak-gateway` (chapter 06 §1); both host shells ship as source.
 
 ## Facade features
 
@@ -174,7 +180,7 @@ and binding encodings changed (chapter 02 §2.5.1).
 | --- | --- | --- |
 | Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **30**, format epoch **44**, context codec **5** |
 | Session export document | hosted Home and `plak` | writes **16**; admits **16** and **15** by envelope; Home restores **16** only |
-| Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; two-phase revisions |
+| Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; shell-specific rollout (chapter 02 §4.6) |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Epoch 43 is the last declared runtime
@@ -212,8 +218,8 @@ runtime sessions under the runtime rules above. The hosted Home, Tree and
 Line object stores and the object protocol (chapter 02 §4.8) carry no
 compatibility claim across hosted homes. A non-additive revision starts a
 fresh hosted home, which refuses imports from the retired home.
-Their revisions change in two phases, reading the next revision before
-writing it (chapter 02 §2.5).
+Cloudflare stages revisions across deferred deployments; exclusive native
+ownership permits one-step additive upgrades (chapter 02 §4.6).
 
 ## How to read the rest of these docs
 

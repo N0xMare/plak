@@ -567,9 +567,19 @@ trial. The offline proof does not qualify any VPC deployment.
 `Home` revision `6` and `Tree` revision `3` are a **declared format cut** that
 eliminates all Durable Object KV storage in favor of SQLite tables:
 
-- Start a fresh hosted `Home` with no live revision-2 `Tree` objects (delete
-  all existing sessions before deploying, and export your settings first with
-  `GET /admin/settings`).
+1. While the old Home still admits you, stop new work and use the old
+   owner credentials to save the body of `GET /admin/settings` outside the
+   state directory (`0600`). Verify the JSON. `null` means no settings yet.
+2. Retire the old sessions, including archived ones. **Reset loses session
+   state.** Deploy a fresh Home with fresh object namespaces on Cloudflare;
+   do not point it at old Trees. For local `workerd`, stop `local/run.sh`,
+   move the entire `--state` directory aside and restart with an empty one.
+   Use the newly generated local tokens.
+3. Check `GET /admin/settings` on the new Home for ETag `"0"`. As owner,
+   `PUT /admin/settings` with `If-Match: "0"` and the saved non-null JSON
+   body. Expect `204`; on `412` read again rather than overwriting changes.
+   Verify settings and re-pair any runners. Settings do not restore pins.
+
 - `Home` storage is written at revision `6`, `Tree` storage at revision `3`,
   and `Line` storage at revision `10`. An object stored at an earlier revision
   is refused without migration.
