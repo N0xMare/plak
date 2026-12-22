@@ -1718,6 +1718,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "plakd-native"
+version = "0.0.8"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "plakd-core",
+ "plakd-runner",
+ "plakd-wire-types",
+ "plakous",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
 name = "plakd-runner"
 version = "0.0.8"
 dependencies = [

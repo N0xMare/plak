@@ -287,6 +287,7 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd-accounts", "src/secrets.rs"),
     ("plakd-gateway", "src/server_config.rs"),
     ("plakd-gateway", "src/test_hooks.rs"),
+    ("plakd-native", "src/notify.rs"),
     ("plakd-runner", "src/environment.rs"),
     ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),

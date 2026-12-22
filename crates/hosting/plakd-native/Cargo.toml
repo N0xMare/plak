@@ -1,0 +1,72 @@
+[package]
+name = "plakd-native"
+publish = false
+description = "Native actor host runtime foundation: config, locks, per-actor storage, backups, token/cookie auth, HTTP ports, and in-process runner-link relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["agent", "host", "native", "relay"]
+categories = ["development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "host"
+class = "repository-only"
+neutral = false
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+plakd-core.workspace = true
+plakd-wire-types.workspace = true
+plakous = { workspace = true, features = [
+    "auth",
+    "gateway-client",
+    "runner-protocol",
+    "sessions-sqlite",
+    "store",
+    "web-fetch",
+] }
+ring.workspace = true
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+rustls = { workspace = true, features = ["ring", "std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+toml.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+webpki-roots.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
+plakd-runner = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
