@@ -514,6 +514,13 @@ impl<H: LineHost> LineActor<H> {
         self.sessions.borrow().clone()
     }
 
+    /// Replaces the active session store handle (e.g. so a native host can
+    /// drop an exclusive SQLite lock before opening a seeded store on the same
+    /// path, and restore it if seeding fails transiently).
+    pub fn replace_sessions(&self, sessions: AgentSessions) {
+        *self.sessions.borrow_mut() = Rc::new(sessions);
+    }
+
     pub(in crate::hosted::cloud::line) fn inspect<T>(
         &self,
         operation: impl FnOnce(&ObjectTransaction<'_, <H::Database as Database>::Tx<'_>>) -> Result<T>,

@@ -86,15 +86,53 @@ pub fn create_backup(
     settings_json: Option<&str>,
     retain: usize,
 ) -> Result<BackupReceipt, BackupError> {
+    create_backup_in(
+        state_dir,
+        &state_dir.join("backups"),
+        label,
+        settings_json,
+        retain,
+    )
+}
+
+/// Creates an atomic snapshot inside `backups_dir/<timestamp>-<label>/` with
+/// `0700` directories and `0600` files, copying only actor SQLite state and an
+/// optional exported `settings.json`, then pruning older snapshots past `retain`.
+pub fn create_backup_in(
+    state_dir: &Path,
+    backups_dir: &Path,
+    label: &str,
+    settings_json: Option<&str>,
+    retain: usize,
+) -> Result<BackupReceipt, BackupError> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    create_backup_at(state_dir, label, settings_json, retain, now_ms)
+    create_backup_in_at(state_dir, backups_dir, label, settings_json, retain, now_ms)
 }
 
 /// Deterministic-clock variant of [`create_backup`] for tests and repeatable naming.
 pub fn create_backup_at(
     state_dir: &Path,
+    label: &str,
+    settings_json: Option<&str>,
+    retain: usize,
+    now_ms: u64,
+) -> Result<BackupReceipt, BackupError> {
+    create_backup_in_at(
+        state_dir,
+        &state_dir.join("backups"),
+        label,
+        settings_json,
+        retain,
+        now_ms,
+    )
+}
+
+/// Deterministic-clock variant of [`create_backup_in`].
+pub fn create_backup_in_at(
+    state_dir: &Path,
+    backups_dir: &Path,
     label: &str,
     settings_json: Option<&str>,
     retain: usize,
@@ -106,9 +144,8 @@ pub fn create_backup_at(
     }
     reject_unsafe_path(state_dir)?;
     ensure_private_dir(state_dir)?;
-
-    let backups_dir = state_dir.join("backups");
-    ensure_private_dir(&backups_dir)?;
+    reject_unsafe_path(backups_dir)?;
+    ensure_private_dir(backups_dir)?;
 
     let stamp = format_utc_millis(now_ms);
     let final_name = format!("{stamp}-{label}");
@@ -140,9 +177,9 @@ pub fn create_backup_at(
         let _ = fs::remove_dir_all(&staging_dir);
         return Err(BackupError::Io(error));
     }
-    sync_dir(&backups_dir)?;
+    sync_dir(backups_dir)?;
 
-    let pruned = prune_old_backups(&backups_dir, retain)?;
+    let pruned = prune_old_backups(backups_dir, retain)?;
     Ok(BackupReceipt {
         path: final_dir,
         databases_copied,
@@ -367,7 +404,7 @@ fn prune_old_backups(backups_dir: &Path, retain: usize) -> io::Result<usize> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name.starts_with('.') {
+        if name.starts_with('.') || !is_plak_snapshot_dir_name(&name) {
             continue;
         }
         completed.push((name, path));
@@ -383,6 +420,24 @@ fn prune_old_backups(backups_dir: &Path, retain: usize) -> io::Result<usize> {
         sync_dir(backups_dir)?;
     }
     Ok(pruned)
+}
+
+/// Returns `true` only for snapshot directory names created by Plak:
+/// `YYYYMMDDTHHMMSS.mmmZ-<valid-label>`.
+fn is_plak_snapshot_dir_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() < 22 {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    digits(0..8)
+        && bytes[8] == b'T'
+        && digits(9..15)
+        && bytes[15] == b'.'
+        && digits(16..19)
+        && bytes[19] == b'Z'
+        && bytes[20] == b'-'
+        && validate_label(&name[21..]).is_ok()
 }
 
 /// Formats milliseconds since Unix epoch as `YYYYMMDDTHHMMSS.mmmZ` (strictly
@@ -584,5 +639,55 @@ mod tests {
     fn formats_utc_timestamps_chronologically() {
         assert_eq!(format_utc_millis(0), "19700101T000000.000Z");
         assert_eq!(format_utc_millis(1_700_000_000_123), "20231114T221320.123Z");
+    }
+
+    #[test]
+    fn prune_leaves_unrelated_subdirectories_untouched() {
+        let (_dir, root) = private_tempdir();
+        let state_dir = root.join("state");
+        let custom_dest = root.join("custom-backups");
+        fs::create_dir_all(&custom_dest).unwrap();
+        fs::set_permissions(&custom_dest, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Plant unrelated directories that must never be deleted by retention pruning.
+        let keep_a = custom_dest.join("user-notes");
+        let keep_b = custom_dest.join("2026-not-a-snapshot");
+        let keep_c = custom_dest.join("20261222T120000.000Z-../bad");
+        fs::create_dir_all(&keep_a).unwrap();
+        fs::write(keep_a.join("important.txt"), "do not delete").unwrap();
+        fs::create_dir_all(&keep_b).unwrap();
+        assert!(!is_plak_snapshot_dir_name("user-notes"));
+        assert!(!is_plak_snapshot_dir_name("2026-not-a-snapshot"));
+        assert!(!is_plak_snapshot_dir_name("20261222T120000.000Z-"));
+        assert!(!is_plak_snapshot_dir_name("20261222T120000.000Z-bad/label"));
+        assert!(is_plak_snapshot_dir_name("20261222T120000.000Z-manual"));
+        let _ = keep_c;
+
+        let manager = ActorStoreManager::new(&state_dir).unwrap();
+        let _home = manager.open_home().unwrap();
+
+        let r1 = create_backup_in_at(
+            &state_dir,
+            &custom_dest,
+            "manual",
+            None,
+            1,
+            1_700_000_001_000,
+        )
+        .unwrap();
+        let r2 = create_backup_in_at(
+            &state_dir,
+            &custom_dest,
+            "manual",
+            None,
+            1,
+            1_700_000_002_000,
+        )
+        .unwrap();
+        assert_eq!(r2.pruned, 1);
+        assert!(!r1.path.exists());
+        assert!(r2.path.exists());
+        assert!(keep_a.join("important.txt").exists());
+        assert!(keep_b.exists());
     }
 }

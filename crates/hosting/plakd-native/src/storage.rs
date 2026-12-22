@@ -184,6 +184,7 @@ impl ActorStoreManager {
     /// [`SessionBackend::open_hosted_sqlite`].
     pub fn open_line_session(&self, line_id: &str) -> Result<SessionBackend, StorageError> {
         let dir = self.line_dir_path(line_id)?;
+        let _open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         ensure_private_dir(&dir)?;
         Ok(SessionBackend::open_hosted_sqlite(
             dir.join("session.sqlite3"),
@@ -198,6 +199,7 @@ impl ActorStoreManager {
         recorded_seed: &str,
     ) -> Result<SessionBackend, StorageError> {
         let dir = self.line_dir_path(line_id)?;
+        let _open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         ensure_private_dir(&dir)?;
         Ok(SessionBackend::open_seeded_hosted_sqlite(
             dir.join("session.sqlite3"),
@@ -239,6 +241,38 @@ impl ActorStoreManager {
             open.lines.remove(line_id);
         }
         Ok(())
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on every currently open actor
+    /// database without evicting cached handles (used before online backups).
+    pub fn checkpoint_all(&self) -> Result<(), StorageError> {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut first_error = None;
+        if let Some(home) = &open.home
+            && let Err(error) = home.checkpoint_truncate()
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+        for db in open.trees.values() {
+            if let Err(error) = db.checkpoint_truncate()
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        for db in open.lines.values() {
+            if let Err(error) = db.checkpoint_truncate()
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        drop(open);
+        match first_error {
+            Some(error) => Err(StorageError::Sql(error)),
+            None => Ok(()),
+        }
     }
 
     /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on every open actor database and

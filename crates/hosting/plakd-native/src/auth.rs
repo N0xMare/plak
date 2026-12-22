@@ -596,14 +596,18 @@ impl TokenAuth {
 
     /// Trust constructor returning an `Owner` identity for a peer connected
     /// over the `0600` local Unix admin socket after peer UID verification.
-    pub fn verify_unix_admin_peer(now_ms: i64) -> (AuthRole, IngressIdentity) {
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used by tests and internal helpers")
+    )]
+    pub(crate) fn verify_unix_admin_peer(now_ms: i64) -> (AuthRole, IngressIdentity) {
         Self::verify_unix_admin_peer_as(UNIX_ADMIN_PRINCIPAL, now_ms)
     }
 
     /// Trust constructor returning an `Owner` identity bound to `owner_principal`
     /// for a peer connected over the `0600` local Unix admin socket after peer
     /// UID verification.
-    pub fn verify_unix_admin_peer_as(
+    pub(crate) fn verify_unix_admin_peer_as(
         owner_principal: &str,
         now_ms: i64,
     ) -> (AuthRole, IngressIdentity) {

@@ -1,7 +1,8 @@
-//! Native host runtime foundation: configuration, state locks, per-actor
-//! SQLite storage, atomic snapshots, token/cookie authentication, outbound
-//! HTTP ports, in-process runner-link rendezvous relay, and systemd readiness
-//! notification.
+//! Native actor host runtime: configuration, locks, per-actor SQLite
+//! storage, atomic snapshots, token/cookie authentication, outbound HTTP
+//! ports, in-process runner-link rendezvous relay, durable alarm wheel,
+//! sharded `LocalSet` actor supervisor, HTTP/WS + `0600` Unix admin server,
+//! lifecycle drain, and operator CLI helpers.
 //!
 //! This repository-only host crate has no supported Rust API.
 
@@ -15,12 +16,18 @@
     )
 )]
 
+pub mod alarms;
 pub mod auth;
 pub mod backup;
 pub mod config;
 pub mod holder;
 pub mod http_client;
 mod io_file;
+pub mod lifecycle;
+pub mod line_host;
 pub mod notify;
+pub mod ops;
 pub mod runner_link;
+pub mod server;
 pub mod storage;
+pub mod supervisor;
