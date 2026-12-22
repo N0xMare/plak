@@ -1,5 +1,5 @@
 [workspace]
-default-members = ["bin/plak", "bin/plak-gateway", "bin/plak-runner", "crates/hosting/plakd-core"]
+default-members = ["bin/plak", "bin/plak-gateway", "bin/plak-host", "bin/plak-runner", "crates/hosting/plakd-core"]
 exclude = [
     ".plak",
     "tests/fixtures/agent-consumer",
@@ -8,6 +8,7 @@ exclude = [
 members = [
     "bin/plak",
     "bin/plak-gateway",
+    "bin/plak-host",
     "bin/plak-runner",
     "deploy/cloudflare/host",
     "crates/hosting/plakd-wire-types",
@@ -113,6 +114,7 @@ plakous-agent = { version = "0.0.8", path = "crates/core/agent", default-feature
 plakd-core = { version = "0.0.8", path = "crates/hosting/plakd-core", default-features = false }
 plakd-accounts = { version = "0.0.8", path = "crates/hosting/plakd-accounts", default-features = false }
 plakd-gateway = { version = "0.0.8", path = "crates/hosting/plakd-gateway", default-features = false }
+plakd-native = { version = "0.0.8", path = "crates/hosting/plakd-native", default-features = false }
 plakd-runner = { version = "0.0.8", path = "crates/hosting/plakd-runner", default-features = false }
 plakd-wire-types = { version = "0.0.8", path = "crates/hosting/plakd-wire-types", default-features = false }
 plak-client = { version = "0.0.8", path = "crates/client/plak-client", default-features = false }

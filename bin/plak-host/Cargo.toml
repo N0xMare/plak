@@ -1,0 +1,38 @@
+[package]
+name = "plak-host"
+publish = false
+description = "Standalone native Plak actor host and operator commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["agent", "host", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "bin"
+class = "repository-only"
+neutral = false
+
+[[bin]]
+name = "plak-host"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+plakd-native.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+
+[lints]
+workspace = true

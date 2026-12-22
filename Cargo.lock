@@ -1628,6 +1628,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "plak-host"
+version = "0.0.8"
+dependencies = [
+ "clap",
+ "plakd-native",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "plak-runner"
 version = "0.0.8"
 dependencies = [

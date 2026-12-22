@@ -275,6 +275,7 @@ FORBIDDEN_PRODUCT_SESSION_AUTHORITY_IDENTIFIERS = frozenset(
 )
 COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
     ("plak", "src/main.rs"),
+    ("plak-host", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
     ("plakd-cloudflare", "src/runner/channel.rs"),
 }
@@ -283,6 +284,7 @@ WORKING_DIRECTORY_SITES: set[SourceKey] = {
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plak-client", "src/config.rs"),
+    ("plak-host", "src/main.rs"),
     ("plakd-accounts", "src/home.rs"),
     ("plakd-accounts", "src/secrets.rs"),
     ("plakd-gateway", "src/server_config.rs"),
@@ -306,6 +308,7 @@ PROCESS_SITES: set[SourceKey] = {
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
     ("plak", "src/main.rs"),
     ("plak-gateway", "src/main.rs"),
+    ("plak-host", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
 }
 INCLUDED_FILE = re.compile(
@@ -320,6 +323,7 @@ PRODUCT_EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
 # agent tree or web host; the command line is a wire client and nothing else.
 CODE_MODE_ENGINE_CRATES = ("djs-core", "djs-prelude", "micro-monty")
 STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
+    "plak-host": ("plakd-runner", "plakd-gateway"),
     "plak-runner": (
         *CODE_MODE_ENGINE_CRATES,
         "plakous-providers",

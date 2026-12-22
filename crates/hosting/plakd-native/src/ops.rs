@@ -7,6 +7,7 @@
 //! - [`doctor_host`]: non-destructive diagnostic check of directories, private
 //!   key permissions, lock status, and SQLite store inventory (never echoes secrets).
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
@@ -149,6 +150,17 @@ pub struct InitHostReport {
 /// permissions, empty `tokens.toml`, random `cookie.key`, Ed25519 `runner-edge.key`,
 /// optional `runner-relay.token`, and a validated `host.toml`.
 pub fn init_host_dir(options: &InitHostOptions) -> Result<InitHostReport, OpsError> {
+    init_host_dir_with(options, None, None, None, None)
+}
+
+/// As [`init_host_dir`], with optional endpoints and a runner pairing hint.
+pub fn init_host_dir_with(
+    options: &InitHostOptions,
+    gateway_url: Option<&str>,
+    assets_dir: Option<&Path>,
+    deployment: Option<&str>,
+    seed: Option<(&HostLock, &str)>,
+) -> Result<InitHostReport, OpsError> {
     ensure_private_dir(&options.state_dir)?;
     ensure_private_dir(&options.config_dir)?;
 
@@ -214,7 +226,6 @@ pub fn init_host_dir(options: &InitHostOptions) -> Result<InitHostReport, OpsErr
         toml_quote(&options.web_origin),
     );
     if let Some(admin_socket) = &options.admin_socket {
-        use std::fmt::Write as _;
         let _ = writeln!(
             rendered,
             "admin_socket = {}",
@@ -222,8 +233,39 @@ pub fn init_host_dir(options: &InitHostOptions) -> Result<InitHostReport, OpsErr
         );
     }
 
+    if let Some(url) = gateway_url {
+        let _ = writeln!(rendered, "gateway_url = {}", toml_quote(url));
+    }
+    if let Some(path) = assets_dir {
+        let _ = writeln!(
+            rendered,
+            "assets_dir = {}",
+            toml_quote(&path.display().to_string())
+        );
+    }
+    if let Some(name) = deployment {
+        // Deployment is a route component, not a global listener restriction.
+        if !(1..=63).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(io::Error::other("invalid runner deployment name").into());
+        }
+        let _ = writeln!(
+            rendered,
+            "# Runner relay route: /v1/{name}/<machine>/<home>"
+        );
+    }
+
     // Validate before persisting so init never writes an invalid host.toml.
     let _ = HostConfig::parse(&rendered)?;
+    if let Some((lock, id)) = seed {
+        if lock.path() != HostLock::lock_path(&options.state_dir) {
+            return Err(io::Error::other("wrong state directory lock").into());
+        }
+        seed_home_id(&options.state_dir, id)?;
+    }
     write_private(&config_path, rendered.as_bytes())?;
 
     Ok(InitHostReport {
@@ -234,6 +276,41 @@ pub fn init_host_dir(options: &InitHostOptions) -> Result<InitHostReport, OpsErr
         runner_edge_public_key,
         runner_relay_token_path,
     })
+}
+
+/// Seed a fresh Home through normal admission. Never rewrite an existing ID.
+fn seed_home_id(state: &Path, id: &str) -> io::Result<()> {
+    let id = uuid::Uuid::parse_str(id)
+        .map_err(|_| io::Error::other("invalid Home UUID"))?
+        .to_string();
+    let path = state.join("home.sqlite3");
+    reject_unsafe_path(&path)?;
+    if path.try_exists()? {
+        return if inspect_home_id(&path).as_ref() == Some(&id) {
+            Ok(())
+        } else {
+            Err(io::Error::other("existing Home does not match --home-id"))
+        };
+    }
+    let stores = ActorStoreManager::new(state).map_err(io::Error::other)?;
+    let db = stores.open_home().map_err(io::Error::other)?;
+    plakd_core::home::Home::open(&*db, &id, crate::alarms::now_unix_ms())
+        .map_err(|_| io::Error::other("Home admission failed"))?;
+    Ok(())
+}
+
+/// Check key encoding as well as private file permissions.
+pub fn check_runner_key(path: &Path) -> io::Result<()> {
+    let raw = crate::io_file::read_private_bytes(path, 4_096)?;
+    let invalid = || io::Error::other("invalid runner edge key");
+    carrier::private_key(std::str::from_utf8(&raw).map_err(|_| invalid())?.trim())
+        .map_err(|_| invalid())?;
+    Ok(())
+}
+
+/// Bind a private operator socket using the same safeguards as the admin API.
+pub fn bind_operator_socket(path: &Path) -> io::Result<tokio::net::UnixListener> {
+    crate::server::bind_unix_admin_socket(path)
 }
 
 fn toml_quote(value: &str) -> String {
