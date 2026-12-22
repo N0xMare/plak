@@ -3,6 +3,7 @@
 
 use futures_util::stream;
 use js_sys::{Array, Promise, Uint8Array};
+use plakd_core::gateway;
 use plakous::runtime::{
     HttpRequest, HttpResponse, HttpResponseFuture, HttpTransport, HttpTransportError,
     HttpTransportErrorKind as Kind,
@@ -18,6 +19,7 @@ extern "C" {
         url: &str,
         headers: &Array,
         body: &[u8],
+        binding: &JsValue,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = gatewayHead)]
     fn gateway_head(exchange: &JsValue) -> Promise;
@@ -84,27 +86,94 @@ pub struct GatewayBindingTransport {
 
 impl HttpTransport for GatewayBindingTransport {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
-        let label = self.label.clone();
-        Box::pin(async move {
-            let headers = fields(&request, &GATEWAY)?;
-            if request.url().ends_with("/relay") {
-                headers.push(&Array::of2(
-                    &JsValue::from_str(plakous::gateway::protocol::LABEL_HEADER),
-                    &JsValue::from_str(&label),
-                ));
-            }
-            let exchange = prepare_gateway(
-                request.method(),
-                request.url(),
-                &headers,
-                request.body_bytes(),
-            )
-            .map_err(|_| error(&GATEWAY, Kind::InvalidRequest))?;
-            drop(headers);
-            drop(request);
-            respond(exchange, &GATEWAY).await
-        })
+        send_gateway(request, JsValue::UNDEFINED, Some(self.label.clone()))
     }
+}
+
+// Home reads through the binding supplied for this call, independently of
+// the isolate's installed relay binding.
+struct ReadTransport(JsValue);
+
+impl HttpTransport for ReadTransport {
+    fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        send_gateway(request, self.0.clone(), None)
+    }
+}
+
+fn send_gateway(
+    request: HttpRequest,
+    binding: JsValue,
+    label: Option<String>,
+) -> HttpResponseFuture {
+    Box::pin(async move {
+        let headers = fields(&request, &GATEWAY)?;
+        if let Some(label) = label
+            && request.url().ends_with("/relay")
+        {
+            headers.push(&Array::of2(
+                &JsValue::from_str(plakous::gateway::protocol::LABEL_HEADER),
+                &JsValue::from_str(&label),
+            ));
+        }
+        let exchange = prepare_gateway(
+            request.method(),
+            request.url(),
+            &headers,
+            request.body_bytes(),
+            &binding,
+        )
+        .map_err(|_| error(&GATEWAY, Kind::InvalidRequest))?;
+        drop(headers);
+        drop(request);
+        respond(exchange, &GATEWAY).await
+    })
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the JS clock reports integer milliseconds"
+)]
+fn clock(now: &js_sys::Function) -> i64 {
+    now.call0(&JsValue::UNDEFINED)
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or_default() as i64
+}
+
+#[wasm_bindgen]
+pub async fn read_gateway_accounts(
+    binding: JsValue,
+    key: String,
+    now: js_sys::Function,
+) -> Result<String, JsError> {
+    Ok(serde_json::to_string(
+        &gateway::read_gateway_accounts(&ReadTransport(binding), &key, || clock(&now)).await,
+    )?)
+}
+
+#[wasm_bindgen]
+pub async fn read_gateway_status(
+    binding: JsValue,
+    key: String,
+    now: js_sys::Function,
+    refresh_due: bool,
+) -> Result<String, JsError> {
+    Ok(serde_json::to_string(
+        &gateway::read_gateway_status(&ReadTransport(binding), &key, || clock(&now), refresh_due)
+            .await,
+    )?)
+}
+
+#[wasm_bindgen]
+pub async fn read_gateway_account(
+    binding: JsValue,
+    key: String,
+    account: String,
+    refresh_due: bool,
+) -> Result<String, JsError> {
+    Ok(serde_json::to_string(
+        &gateway::read_gateway_account(&ReadTransport(binding), &key, &account, refresh_due).await,
+    )?)
 }
 
 /// One MCP server over Fetch: the deployment's service binding `binding`

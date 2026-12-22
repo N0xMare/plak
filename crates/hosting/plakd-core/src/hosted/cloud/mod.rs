@@ -2,6 +2,7 @@
 //! publication run outside the local SQL transaction.
 
 pub mod call_detail;
+pub mod gateway;
 pub mod home;
 pub mod line;
 mod protocol;
