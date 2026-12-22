@@ -26,8 +26,10 @@ epoch-43 cut. The credential gateway protocol supports its previous version.
   shared `plakd-core` host crate (trimming ~880 KB of raw Wasm), persist
   publication, notification and command-image release debt across retries, add
   `sessions_query` SQL plan guards (bounding `IN` lists, `OR` chains, joins and
-  multi-probe scans), and let owners replace legacy Home settings while
-  revoking removed principals.
+  multi-probe scans), drain buffered `Line` turn events on turn exit, allow
+  `plak rm` to close sessions backed off on `line configure` or gateway outage,
+  and let owners replace legacy Home settings while revoking removed
+  principals.
 - Harden `plak-runner` workspaces and daemon lifecycle: add Git conflict mode
   for `apply_agent_changes`, require conflict-free JJ squash readback matching
   the merged tree, refuse sealing minted copies whose VCS resolves to the
