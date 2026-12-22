@@ -92,7 +92,7 @@ impl HttpTransport for GatewayBindingTransport {
 
 // Home reads through the binding supplied for this call, independently of
 // the isolate's installed relay binding.
-struct ReadTransport(JsValue);
+pub(crate) struct ReadTransport(pub(crate) JsValue);
 
 impl HttpTransport for ReadTransport {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {

@@ -32,7 +32,7 @@ fn operation<T>(
     db.transaction(|tx| run(home.bind(tx)?)).unwrap()
 }
 
-fn settings(principals: &[&str]) -> HostedSettings {
+pub(super) fn settings(principals: &[&str]) -> HostedSettings {
     serde_json::from_value(json!({
         "revision": 1, "default_profile": { "root": "coder", "working_set": [] },
         "profiles": {}, "templates": { "coder": {
@@ -49,7 +49,7 @@ fn settings(principals: &[&str]) -> HostedSettings {
     .unwrap()
 }
 
-fn pin() -> RunnerPin {
+pub(super) fn pin() -> RunnerPin {
     RunnerPin {
         machine: "machine".into(),
         runner_key: "runner-public".into(),

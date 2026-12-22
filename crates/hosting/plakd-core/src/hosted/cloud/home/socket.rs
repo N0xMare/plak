@@ -12,7 +12,6 @@ pub use refresh::{Changed, Noted};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::{Rc, Weak};
 
 use plakd_wire_types::v14::BlobRefusal;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
@@ -22,8 +21,8 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, Home, HomeTransaction, IngressIdentity, NewSession, SessionCreation, SessionStop,
-    StagedImageInput, StopSession, SubmitMode, SubmitSession,
+    CloseNode, IngressIdentity, NewSession, SessionCreation, SessionStop, StagedImageInput,
+    StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -129,7 +128,7 @@ pub trait HomeHost: 'static {
     /// The object's open sockets.
     fn sockets(&self) -> Result<Vec<Self::Socket>>;
 
-    /// Has the object's alarm run no later than `at_ms`, Unix milliseconds.
+    /// Arm for `at_ms` (Unix milliseconds) only if no alarm exists or this is sooner.
     fn arm(&self, at_ms: i64) -> LocalFuture<'_, Result<()>>;
 
     /// What `line`'s committed history holds for `call` (JSON), or none.
@@ -170,10 +169,8 @@ pub trait HomeHost: 'static {
     fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
 }
 
-/// Work the Home binding still does itself. Each operation goes once its
-/// logic moves into this crate; a host that is not Cloudflare supplies
-/// them only until then.
-pub trait HomeBinding: HomeHost {
+/// Control plane used by the socket dispatcher, implemented by the actor.
+pub trait HomeBinding {
     /// Each paired runner's presence and last reported roots, by name.
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, frames::RunnerPresence>>>;
 
@@ -244,7 +241,7 @@ pub enum NodeRequest {
 }
 
 /// A stop of the processes of a session, or of one of its nodes.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ProcessStop {
     /// The session's tree.
     pub tree_id: String,
@@ -253,11 +250,12 @@ pub struct ProcessStop {
     /// The one process, `<line>:p<number>`, or none for every one.
     pub id: Option<String>,
     /// Whether the running turn is interrupted too.
+    #[serde(default)]
     pub interrupt: bool,
 }
 
 /// A submission's receipt.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Submitted {
     /// Whether this request id was already reserved.
     #[serde(default)]
@@ -427,12 +425,10 @@ pub struct Watch {
 }
 
 /// The Home's connections over one host.
-pub struct HomeSockets<H> {
-    home: Rc<Home>,
-    host: H,
-    binary: String,
-    /// Itself, for the work it starts that outlives a call.
-    this: Weak<Self>,
+pub use super::actor::HomeActor as HomeSockets;
+
+#[derive(Default)]
+pub(super) struct SocketState {
     /// Identities the current settings admit, by principal and expiry.
     admitted: RefCell<HashSet<(String, i64)>>,
     closing: RefCell<HashSet<String>>,
@@ -443,29 +439,13 @@ pub struct HomeSockets<H> {
     work: RefCell<HashMap<String, intake::Work>>,
 }
 
-impl<H: HomeHost + HomeBinding> HomeSockets<H> {
-    /// Serves `home` over `host`; `binary` is the build's binary id.
-    pub fn new(home: Rc<Home>, host: H, binary: String) -> Rc<Self> {
-        Rc::new_cyclic(|this| Self {
-            home,
-            host,
-            binary,
-            this: this.clone(),
-            admitted: RefCell::new(HashSet::new()),
-            closing: RefCell::new(HashSet::new()),
-            live: RefCell::new(refresh::Live::default()),
-            work: RefCell::new(HashMap::new()),
-        })
-    }
-
-    /// The host.
-    pub const fn host(&self) -> &H {
-        &self.host
-    }
-
+impl<H: HomeHost> HomeSockets<H>
+where
+    Self: HomeBinding,
+{
     /// Forgets admissions after a committed settings write.
     pub fn settings_changed(&self) {
-        self.admitted.borrow_mut().clear();
+        self.wire.admitted.borrow_mut().clear();
     }
 
     /// Answers `inbound` on `connection`, then saves it on `socket`.
@@ -619,7 +599,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     // until its assertion expires, so only a miss reads SQLite.
     fn admits(&self, principal: &str, exp: i64, now: i64) -> Result<bool> {
         let key = (principal.to_owned(), exp);
-        if now < exp.saturating_mul(1000) && self.admitted.borrow().contains(&key) {
+        if now < exp.saturating_mul(1000) && self.wire.admitted.borrow().contains(&key) {
             return Ok(true);
         }
         let identity = IngressIdentity {
@@ -628,22 +608,13 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         };
         let allowed = self.run(|home| home.allows(&identity, now))?;
         if allowed {
-            let mut admitted = self.admitted.borrow_mut();
+            let mut admitted = self.wire.admitted.borrow_mut();
             if admitted.len() >= MAX_ADMITTED {
                 admitted.clear();
             }
             admitted.insert(key);
         }
         Ok(allowed)
-    }
-
-    fn run<T>(
-        &self,
-        operation: impl FnOnce(HomeTransaction<'_, <H::Database as Database>::Tx<'_>>) -> Result<T>,
-    ) -> Result<T> {
-        self.host
-            .database()
-            .transaction(|tx| operation(self.home.bind(tx)?))
     }
 }
 
@@ -661,7 +632,7 @@ enum Inbound {
 }
 
 /// One request being answered on one connection.
-struct Exchange<'a, 'c, H: HomeHost + HomeBinding> {
+struct Exchange<'a, 'c, H: HomeHost> {
     sockets: &'a HomeSockets<H>,
     socket: &'a H::Socket,
     connection: &'c mut Connection,
@@ -669,7 +640,10 @@ struct Exchange<'a, 'c, H: HomeHost + HomeBinding> {
     answered: bool,
 }
 
-impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
+impl<H: HomeHost> Exchange<'_, '_, H>
+where
+    HomeSockets<H>: HomeBinding,
+{
     async fn serve(&mut self, request: Request) -> Result<()> {
         match request {
             Request::EnableExtensions => {
@@ -772,7 +746,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             }
             Request::Create(request) => {
                 let identity = self.identity();
-                let result = self.sockets.host.new_session(&identity, &request).await?;
+                let result = self.sockets.new_session(&identity, &request).await?;
                 self.answer(frames::creation(
                     self.request_id()?,
                     result,
@@ -829,7 +803,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     interrupt,
                 };
                 let identity = self.identity();
-                let kind = self.sockets.host.stop_processes(&identity, &stop).await?;
+                let kind = self.sockets.stop_processes(&identity, &stop).await?;
                 match kind.as_str() {
                     "accepted" => {
                         self.ok(wire::Answer::Accepted { duplicate: false })?;
@@ -910,7 +884,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 self.send(&[frame])?;
             }
             Request::Options { workspace } => {
-                let binding = &self.sockets.host;
+                let binding = self.sockets;
                 // Both reads are bounded, and run together.
                 let (presence, accounts) = futures_util::future::join(
                     binding.runner_presence(),
@@ -1162,7 +1136,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             history_digest: export.history_digest,
         };
         let identity = self.identity();
-        match sockets.host.fork(&identity, &request).await? {
+        match sockets.fork(&identity, &request).await? {
             SessionCreation::Created { tree_id, .. } => {
                 let node_address = wire::NodeAddress {
                     tree_id: tree_id.clone(),
@@ -1194,14 +1168,14 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             self.refuse(RequestRefusal::UnknownSession)?;
             return Ok(());
         };
-        host.arm(host.now_ms() + DELETE_WAIT_MS).await?;
+        sockets.arm(host.now_ms() + DELETE_WAIT_MS).await?;
         if !sockets.run(|home| home.reserve_delete(&tree, host.now_ms()))? {
             self.refuse(busy(session))?;
             return Ok(());
         }
-        sockets.closing.borrow_mut().insert(tree.clone());
+        sockets.wire.closing.borrow_mut().insert(tree.clone());
         let result = self.close_reserved(session, tree.clone()).await;
-        sockets.closing.borrow_mut().remove(&tree);
+        sockets.wire.closing.borrow_mut().remove(&tree);
         result
     }
 
@@ -1412,7 +1386,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             turn,
         };
         let identity = self.identity();
-        let result = self.sockets.host.stop_session(&identity, &request).await?;
+        let result = self.sockets.stop_session(&identity, &request).await?;
         let runner_pending = stop && self.stop_every_process(tree).await;
         let accepted = result
             == SessionStop::Settled {
@@ -1457,7 +1431,6 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         // The turn's stop stands; a process left running stays listed.
         !matches!(self
             .sockets
-            .host
             .stop_processes(&self.identity(), &stop)
             .await, Ok(kind) if kind == "accepted")
     }
@@ -1475,11 +1448,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             target,
         };
         let identity = self.identity();
-        let result = self
-            .sockets
-            .host
-            .node_request(&identity, kind, &request)
-            .await?;
+        let result = self.sockets.node_request(&identity, kind, &request).await?;
         let frame = frames::control(self.request_id()?, result, false, None, false)?;
         self.answer(frame)?;
         Ok(())
@@ -1564,7 +1533,6 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         let identity = self.identity();
         let Submitted { duplicate, receipt } = self
             .sockets
-            .host
             .submit_session(&identity, &request, &staged)
             .await?;
         let accepted = receipt

@@ -212,18 +212,18 @@ pub fn watch(
 }
 
 /// The relay verdict and last reported roots for one runner pin.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct RunnerPresence {
-    runner_id: String,
-    online: Option<bool>,
-    roots: Option<Vec<String>>,
+    pub(in crate::hosted::cloud::home) runner_id: String,
+    pub(in crate::hosted::cloud::home) online: Option<bool>,
+    pub(in crate::hosted::cloud::home) roots: Option<Vec<String>>,
 }
 
 /// One account the credential gateway reported, with its readiness.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct GatewayAccount {
-    account: String,
-    ready: bool,
+    pub(in crate::hosted::cloud::home) account: String,
+    pub(in crate::hosted::cloud::home) ready: bool,
 }
 
 fn service_tier(template: &HostedTemplate) -> Option<ServiceTier> {

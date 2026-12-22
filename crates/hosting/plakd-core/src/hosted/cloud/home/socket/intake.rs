@@ -129,7 +129,10 @@ struct Queued {
     duplicate: bool,
 }
 
-impl<H: HomeHost + HomeBinding> HomeSockets<H> {
+impl<H: HomeHost> HomeSockets<H>
+where
+    Self: HomeBinding,
+{
     /// Issues an upgrade ticket to the verified `identity` (JSON).
     ///
     /// # Errors
@@ -186,8 +189,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             return Ok(Upgrade::Forbidden);
         }
         let hello_by = now + HELLO_MS;
-        self.host
-            .arm(hello_by.min(identity.exp.saturating_mul(1000)))
+        self.arm(hello_by.min(identity.exp.saturating_mul(1000)))
             .await?;
         if !self.admits(&identity.principal, identity.exp, self.host.now_ms())?
             || self.host.sockets()?.len() >= MAX_CONNECTIONS
@@ -238,9 +240,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         if self.tree_changed(tree).is_ok() {
             self.run(|home| home.published(tree))?;
         } else {
-            self.host
-                .arm(self.host.now_ms() + LIFECYCLE_RETRY_MS)
-                .await?;
+            self.arm(self.host.now_ms() + LIFECYCLE_RETRY_MS).await?;
         }
         Ok(())
     }
@@ -250,7 +250,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         if serde_json::from_str::<Value>(&reply).is_ok_and(|value| {
             matches!(value["kind"].as_str(), Some("forgetting" | "forgotten"))
         }));
-        let dropped = self.host.release_import(tree).await.is_ok();
+        let dropped = self.release_import(tree).await.is_ok();
         if self.tree_changed(tree).is_ok() && released && forgotten && dropped {
             self.run(|home| home.finish_cleanup(tree))?;
         }
@@ -270,7 +270,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
                 }
                 continue;
             }
-            if self.closing.borrow().contains(&tree) {
+            if self.wire.closing.borrow().contains(&tree) {
                 continue;
             }
             if let Some(session) = session {
@@ -347,7 +347,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     ///
     /// # Errors
     /// Fails when the sockets cannot be listed or the expiry scheduled.
-    pub fn alarm(&self) -> Result<Option<i64>> {
+    pub fn socket_alarm(&self) -> Result<Option<i64>> {
         let mut expiry: Option<i64> = None;
         let mut deadline = (!self.run(|home| home.lifecycle_work())?.is_empty())
             .then(|| self.host.now_ms() + LIFECYCLE_RETRY_MS);
@@ -436,6 +436,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         };
         let bytes = line.len();
         let full = self
+            .wire
             .work
             .borrow()
             .get(&connection.conn)
@@ -473,7 +474,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Changes the work of `conn` with `change`; answers whether its drain
     /// should start, marking it started.
     fn claim(&self, conn: &str, change: impl FnOnce(&mut Work)) -> bool {
-        let mut works = self.work.borrow_mut();
+        let mut works = self.wire.work.borrow_mut();
         let work = works.entry(conn.to_owned()).or_default();
         change(work);
         !std::mem::replace(&mut work.running, true)
@@ -502,7 +503,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     async fn drain(&self, socket: &H::Socket, connection: Connection) {
         let conn = connection.conn.clone();
         let drained = self.drain_work(socket, &conn, connection).await;
-        self.work.borrow_mut().remove(&conn);
+        self.wire.work.borrow_mut().remove(&conn);
         if drained.is_err() {
             self.failed(socket);
         }
@@ -562,7 +563,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 
     fn with_work<T>(&self, conn: &str, read: impl FnOnce(&mut Work) -> T) -> Option<T> {
-        self.work.borrow_mut().get_mut(conn).map(read)
+        self.wire.work.borrow_mut().get_mut(conn).map(read)
     }
 
     /// Answers one queued message on `connection`: its `hello`, or a request

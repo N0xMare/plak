@@ -121,7 +121,7 @@ pub enum SessionCreation {
 }
 
 impl SessionCreation {
-    const REFUSED: Self = Self::Refused {
+    pub(super) const REFUSED: Self = Self::Refused {
         code: None,
         message: None,
     };

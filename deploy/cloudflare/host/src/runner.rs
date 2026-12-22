@@ -3,8 +3,5 @@
 //! `plakd-core`'s portable runner carrier, leg, channel and RPC helpers.
 
 mod channel;
-mod directories;
-mod workspace;
-mod workspace_view;
 
 pub use channel::{opener, version};

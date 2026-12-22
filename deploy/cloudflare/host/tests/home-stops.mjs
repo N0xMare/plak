@@ -3,17 +3,10 @@
 import * as nodeModule from "node:module";
 import assert from "node:assert/strict";
 
-// Home's module loads without the Workers runtime or the wasm build: only
-// its stop aggregation runs here.
-const STUBS = {
-    "cloudflare:workers": "export class DurableObject {}",
-    "../plakd_cloudflare.js": "const absent = () => { throw new Error('no wasm in this test'); };" +
-        "export { absent as HomeActivation, absent as HomeTreeRequest, absent as SessionImport," +
-        " absent as initSync, absent as list_runner_directories, absent as prove_runner_pairing," +
-        " absent as read_session_workspace, absent as validate_runner_workspace };",
-    "../plakd_cloudflare_bg.wasm": "export default null;",
-    "../binary-id.mjs": "export const binaryId = () => null;",
-};
+// Use the staged wasm build. Only the Workers base class is unavailable in Node.
+if (nodeModule.registerHooks) nodeModule.registerHooks(await import("./ingress-loader.mjs"));
+else nodeModule.register("./ingress-loader.mjs", import.meta.url);
+const STUBS = { "cloudflare:workers": "export class DurableObject {}" };
 const hooks = stubs => ({
     resolve(specifier, context, next) {
         if (Object.hasOwn(stubs, specifier)) return { url: "stub:" + specifier, shortCircuit: true };

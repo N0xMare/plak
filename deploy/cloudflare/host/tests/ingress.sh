@@ -27,7 +27,7 @@ fi
 # Older Node releases do not infer ESM for wasm-bindgen's .js glue.
 printf '%s\n' '{"type":"module"}' > "$stage/package.json"
 mkdir "$stage/tests" "$stage/local"
-cp "$tests"/ingress*.mjs "$tests/ingress.capnp" "$stage/tests/"
+cp "$tests"/home-stops.mjs "$tests"/ingress*.mjs "$tests/ingress.capnp" "$stage/tests/"
 cp "$tests/../local/local-auth.mjs" "$stage/local/"
 cd "$stage/tests"
 if command -v "$node" >/dev/null &&
@@ -38,10 +38,10 @@ if command -v "$node" >/dev/null &&
     ' >/dev/null 2>&1; then
     "$node" ingress-node.mjs
     printf '%s\n' 'PASS cloudflare-host ingress (Node)'
+    "$node" home-stops.mjs
     cd "$tests"
     "$node" backoff.mjs
     "$node" adapters.mjs
-    "$node" home-stops.mjs
 else
     skip "Node with module hooks, Web Crypto, Response.json, AbortController and URL.canParse is required"
 fi

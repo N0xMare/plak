@@ -54,6 +54,8 @@ pub mod sql {
 }
 
 pub mod home {
+    pub use crate::hosted::cloud::home::ProjectionResult;
+    pub use crate::hosted::cloud::home::actor::*;
     pub use crate::hosted::cloud::home::{
         CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch,
         HistoryToolCall, HistoryToolReply, Home, HomeTransaction, IngressIdentity, McpListingEntry,
@@ -157,9 +159,7 @@ pub mod runner {
     }
 
     pub mod directories {
-        pub use crate::hosted::cloud::runner::directories::{
-            DirectoryQuery, list_directories, list_directories_json,
-        };
+        pub use crate::hosted::cloud::runner::directories::{DirectoryQuery, list_directories};
     }
 
     pub mod leg {
@@ -171,15 +171,11 @@ pub mod runner {
     }
 
     pub mod workspace {
-        pub use crate::hosted::cloud::runner::workspace::{
-            WorkspaceVerdict, validate, validate_workspace_json,
-        };
+        pub use crate::hosted::cloud::runner::workspace::{WorkspaceVerdict, validate};
     }
 
     pub mod workspace_view {
-        pub use crate::hosted::cloud::runner::workspace_view::{
-            Placement, SessionRead, read, read_session_workspace_json,
-        };
+        pub use crate::hosted::cloud::runner::workspace_view::{Placement, SessionRead, read};
     }
 }
 

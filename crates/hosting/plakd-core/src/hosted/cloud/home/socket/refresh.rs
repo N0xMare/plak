@@ -231,7 +231,10 @@ struct Chunk {
     slots: Option<Value>,
 }
 
-impl<H: HomeHost + HomeBinding> HomeSockets<H> {
+impl<H: HomeHost> HomeSockets<H>
+where
+    Self: HomeBinding,
+{
     /// Keeps a line's live batch (`deltas`, JSON) of `revision`, unless a
     /// later one is held, and refreshes the sockets on `tree`. Answers the
     /// Line: `applied`, `unchanged`, `refused`, or `snapshot_required` for
@@ -247,7 +250,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         revision: u64,
         deltas: &str,
     ) -> Result<&'static str> {
-        let kind = self.project_deltas(tree, line, revision, deltas)?;
+        let kind = self.keep_deltas(tree, line, revision, deltas)?;
         if matches!(kind, "applied" | "snapshot_required") {
             self.notice(tree.get("tree:".len()..).unwrap_or_default(), Change::Live)?;
         }
@@ -277,7 +280,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
 
     /// Keeps a line's live batch (`deltas`, JSON) of `revision` unless a
     /// later one is held; answers as [`Self::deltas_changed`].
-    pub(super) fn project_deltas(
+    pub(super) fn keep_deltas(
         &self,
         tree: &str,
         line: &str,
@@ -286,7 +289,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     ) -> Result<&'static str> {
         let chunks: Vec<Value> = serde_json::from_str(deltas)?;
         let key = (tree.to_owned(), line.to_owned());
-        let mut kept = self.live.borrow_mut();
+        let mut kept = self.wire.live.borrow_mut();
         let first = chunks
             .first()
             .and_then(|chunk| Chunk::deserialize(chunk).ok());
@@ -424,7 +427,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// (JSON), or `null`.
     #[must_use]
     pub fn live_wait(&self, tree: &str, line: &str) -> String {
-        let kept = self.live.borrow();
+        let kept = self.wire.live.borrow();
         let wait = kept.waits.get(&(tree.to_owned(), line.to_owned()));
         match wait.and_then(|wait| Some((&wait.turn, wait.slots.as_ref()?))) {
             Some((turn, slots)) => json!({"turn": turn, "slots": slots}).to_string(),
@@ -471,7 +474,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 
     fn remember_queue(&self, tree: &str, line: &str, mark: Mark, key: String) -> bool {
-        let mut kept = self.live.borrow_mut();
+        let mut kept = self.wire.live.borrow_mut();
         let line = line.to_owned();
         if !mark.later_than(kept.queues.get(&line).map(|held| &held.mark)) {
             return false;
@@ -488,7 +491,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Forgets what a closed `line` of `tree`, or the whole closed tree,
     /// sent.
     pub fn forget_live(&self, tree: &str, line: Option<&str>) {
-        let mut kept = self.live.borrow_mut();
+        let mut kept = self.wire.live.borrow_mut();
         let ours = |held_tree: &str, held_line: &str| {
             held_tree == tree && line.is_none_or(|line| line == held_line)
         };
@@ -551,7 +554,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         };
         self.save(socket, connection)?;
         if let Some(retry) = connection.retry {
-            self.host.arm(retry).await?;
+            self.arm(retry).await?;
         }
         Ok(worked)
     }
@@ -575,7 +578,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
 
     /// What `line` of `tree` streamed past revision `after`.
     fn observed(&self, tree: &str, line: Option<&str>, after: u64) -> Observed {
-        let kept = self.live.borrow();
+        let kept = self.wire.live.borrow();
         let latest = line.and_then(|line| kept.streams.get(&(tree.to_owned(), line.to_owned())));
         let Some(latest) = latest else {
             return Observed::Snapshot {
@@ -605,7 +608,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// The budget `node`'s line waits on for its current turn, if any.
     fn wait(&self, node: &Attached) -> Option<String> {
         let line = node.line()?;
-        let kept = self.live.borrow();
+        let kept = self.wire.live.borrow();
         let wait = kept
             .waits
             .get(&(format!("tree:{}", node.tree_id), line.to_owned()))?;
@@ -615,7 +618,10 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 }
 
-impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
+impl<H: HomeHost> Exchange<'_, '_, H>
+where
+    HomeSockets<H>: HomeBinding,
+{
     async fn refresh(&mut self, noted: Noted, woke: bool, retry: bool) -> Result<bool> {
         if noted.released
             && let Some(node) = self.connection.node.take()
@@ -861,7 +867,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             return Ok(false);
         };
         let held = |sockets: &HomeSockets<H>| {
-            let kept = sockets.live.borrow();
+            let kept = sockets.wire.live.borrow();
             kept.queues.get(&line).map(|held| held.key.clone())
         };
         let mut key = held(self.sockets);
@@ -1078,6 +1084,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         // without the read.
         let unheld = node.line().is_none_or(|line| {
             self.sockets
+                .wire
                 .live
                 .borrow()
                 .queues
@@ -1091,7 +1098,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         if published.is_err() {
             let retry = self.sockets.host.now_ms() + REFRESH_RETRY_MS;
             self.connection.retry = Some(retry);
-            self.sockets.host.arm(retry).await?;
+            self.sockets.arm(retry).await?;
         }
         Ok(())
     }

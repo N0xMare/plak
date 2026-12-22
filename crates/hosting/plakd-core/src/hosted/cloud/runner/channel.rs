@@ -109,7 +109,7 @@ pub struct RunnerConfig {
 }
 
 /// The deployment, machine fingerprint and route path of a relay URL.
-fn route(url: &str, home: &str) -> Option<(String, String, String)> {
+pub(crate) fn route(url: &str, home: &str) -> Option<(String, String, String)> {
     let rest = url.strip_prefix("wss://")?;
     let (_, path) = rest.split_once('/')?;
     let parts: Vec<_> = path.split('/').collect();
@@ -151,6 +151,13 @@ impl RunnerConfig {
             key,
             runners,
         }
+    }
+
+    /// Whether a deployment alias still names the machine Home paired.
+    pub(crate) fn paired(&self, name: &str, machine: &str) -> bool {
+        self.runners
+            .get(name)
+            .is_some_and(|row| row.machine_id == machine)
     }
 
     /// The OS the deployment records for runner `name`.

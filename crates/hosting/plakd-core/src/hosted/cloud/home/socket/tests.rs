@@ -314,11 +314,11 @@ impl HomeHost for Host {
     }
 }
 
-impl HomeBinding for Host {
+impl HomeBinding for HomeSockets<Host> {
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, wire::RunnerPresence>>> {
         Box::pin(async {
-            self.fail("runner_presence")?;
-            Ok(self.presence.clone())
+            self.host.fail("runner_presence")?;
+            Ok(self.host.presence.clone())
         })
     }
 
@@ -334,7 +334,7 @@ impl HomeBinding for Host {
     ) -> LocalFuture<'a, Result<Submitted>> {
         Box::pin(async move {
             assert_eq!(identity.principal, "ada");
-            self.fail("submit_session")?;
+            self.host.fail("submit_session")?;
             let copy = serde_json::from_value(serde_json::to_value(request)?)?;
             let images = images
                 .iter()
@@ -344,9 +344,9 @@ impl HomeBinding for Host {
                     bytes: image.bytes.clone(),
                 })
                 .collect();
-            self.submitted.borrow_mut().push((copy, images));
+            self.host.submitted.borrow_mut().push((copy, images));
             // The binding answers in the JSON its reservation returns.
-            Ok(serde_json::from_value(self.receipt.borrow().clone())?)
+            Ok(serde_json::from_value(self.host.receipt.borrow().clone())?)
         })
     }
 
@@ -355,7 +355,7 @@ impl HomeBinding for Host {
         _: &'a IngressIdentity,
         request: &'a NewSession,
     ) -> LocalFuture<'a, Result<SessionCreation>> {
-        Box::pin(async move { self.tree_request("new_session", request) })
+        Box::pin(async move { self.host.tree_request("new_session", request) })
     }
 
     fn stop_session<'a>(
@@ -363,7 +363,7 @@ impl HomeBinding for Host {
         _: &'a IngressIdentity,
         request: &'a StopSession,
     ) -> LocalFuture<'a, Result<SessionStop>> {
-        Box::pin(async move { self.tree_request("stop_session", request) })
+        Box::pin(async move { self.host.tree_request("stop_session", request) })
     }
 
     fn node_request<'a>(
@@ -372,7 +372,7 @@ impl HomeBinding for Host {
         kind: NodeRequest,
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>> {
-        Box::pin(async move { self.tree_request(&format!("{kind:?}"), request) })
+        Box::pin(async move { self.host.tree_request(&format!("{kind:?}"), request) })
     }
 
     fn stop_processes<'a>(
@@ -381,10 +381,11 @@ impl HomeBinding for Host {
         stop: &'a ProcessStop,
     ) -> LocalFuture<'a, Result<String>> {
         Box::pin(async move {
-            self.process_stops
+            self.host
+                .process_stops
                 .borrow_mut()
                 .push(serde_json::to_value(stop)?);
-            Ok(self.stop_reply.borrow().clone())
+            Ok(self.host.stop_reply.borrow().clone())
         })
     }
 
@@ -395,13 +396,19 @@ impl HomeBinding for Host {
     ) -> LocalFuture<'a, Result<SessionCreation>> {
         Box::pin(async move {
             assert_eq!(identity.principal, "ada");
-            let created = self.object_read("fork_session", serde_json::to_value(request)?)?;
+            let created = self
+                .host
+                .object_read("fork_session", serde_json::to_value(request)?)?;
             Ok(serde_json::from_str(&created.unwrap())?)
         })
     }
 
     fn release_import<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
-        Box::pin(async move { self.object_read("release_import", json!([tree])).map(drop) })
+        Box::pin(async move {
+            self.host
+                .object_read("release_import", json!([tree]))
+                .map(drop)
+        })
     }
 }
 
@@ -2940,7 +2947,7 @@ fn live_overflow_freezes_the_utf8_prefix_until_a_new_segment() {
 fn text(sockets: &HomeSockets<Host>, revision: u64, turn: &str, segment: u64, text: &str) {
     let chunk = json!([{"kind": "text", "turn": turn, "segment": segment, "text": text}]);
     let kind = sockets
-        .project_deltas(&format!("tree:{TREE}"), "l1", revision, &chunk.to_string())
+        .keep_deltas(&format!("tree:{TREE}"), "l1", revision, &chunk.to_string())
         .unwrap();
     assert_eq!(kind, "applied");
 }
@@ -3061,7 +3068,7 @@ async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
     let settled =
         json!([{"kind": "text", "turn": TURN, "segment": 3, "settled": true, "text": "x"}]);
     sockets
-        .project_deltas(&format!("tree:{TREE}"), "l1", 2, &settled.to_string())
+        .keep_deltas(&format!("tree:{TREE}"), "l1", 2, &settled.to_string())
         .unwrap();
     sockets
         .refreshed(
@@ -3084,7 +3091,7 @@ async fn a_model_request_wait_is_shown_once_per_change_of_its_turn() {
     );
     let wait = |revision, chunk: Value| {
         sockets
-            .project_deltas(
+            .keep_deltas(
                 &format!("tree:{TREE}"),
                 "l1",
                 revision,
@@ -3498,13 +3505,13 @@ async fn the_sweep_closes_lapsed_sockets_and_the_alarm_runs_at_the_next_deadline
     let exp = NOW / 1000 + 600;
     let welcomed = peer(&sockets, "w", json!({"generation": "1", "helloBy": null}));
     assert_eq!(
-        sockets.alarm().unwrap(),
+        sockets.socket_alarm().unwrap(),
         Some(NOW + 10_000),
         "the hello deadline"
     );
     resave(&sockets, "helloBy", Value::Null);
     assert_eq!(
-        sockets.alarm().unwrap(),
+        sockets.socket_alarm().unwrap(),
         Some(exp * 1000),
         "the assertion expiry"
     );
@@ -3514,7 +3521,11 @@ async fn the_sweep_closes_lapsed_sockets_and_the_alarm_runs_at_the_next_deadline
             "ids": [], "rate": 60, "rateAt": NOW})
         .to_string(),
     );
-    assert_eq!(sockets.alarm().unwrap(), Some(NOW + 500), "a refresh retry");
+    assert_eq!(
+        sockets.socket_alarm().unwrap(),
+        Some(NOW + 500),
+        "a refresh retry"
+    );
 
     resave(&sockets, "helloBy", json!(NOW + 10_000));
     let expiring = peer(
@@ -3659,7 +3670,7 @@ async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
     // attempting another close against the already tombstoned session.
     assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap().len(), 1);
     assert_eq!(
-        racing.alarm().unwrap(),
+        racing.socket_alarm().unwrap(),
         Some(NOW + 10_000),
         "hello comes first"
     );
@@ -3674,7 +3685,7 @@ async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
         racing.retry().await.unwrap();
         assert_eq!(racing.host().reads(), ["forget", "release_import"]);
         assert_eq!(racing.run(|home| home.lifecycle_work()).unwrap().len(), 1);
-        assert_eq!(racing.alarm().unwrap(), Some(NOW + 30_000));
+        assert_eq!(racing.socket_alarm().unwrap(), Some(NOW + 30_000));
     }
     racing
         .host()

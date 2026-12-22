@@ -203,6 +203,29 @@ pub struct GatewayStatus {
     body: StatusBody,
 }
 
+impl GatewayStatus {
+    pub(crate) fn unavailable(gateway: &'static str) -> Self {
+        Self {
+            ok: false,
+            body: StatusBody::Down { gateway },
+        }
+    }
+
+    pub(crate) fn body(&self) -> &impl Serialize {
+        &self.body
+    }
+
+    pub(crate) fn readiness(self) -> Option<impl Iterator<Item = (String, bool)>> {
+        match self.body {
+            StatusBody::Discovered {
+                accounts: Some(rows),
+                ..
+            } if self.ok => Some(rows.into_iter().map(|r| (r.account, r.ready))),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum StatusBody {
@@ -321,6 +344,12 @@ pub struct GatewayAccount {
     /// Browser HTTP status: 200, 404 or 503.
     pub status: u16,
     body: AccountBody,
+}
+
+impl GatewayAccount {
+    pub(crate) fn body(&self) -> &impl Serialize {
+        &self.body
+    }
 }
 
 #[derive(Serialize)]

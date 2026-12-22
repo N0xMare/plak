@@ -1,5 +1,6 @@
 //! Durable state and admission for the hosted home.
 
+pub mod actor;
 mod diagnostics;
 mod export;
 mod history;

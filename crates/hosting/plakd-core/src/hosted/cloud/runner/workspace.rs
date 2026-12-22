@@ -3,17 +3,13 @@
 //! unkeyed read sent only to a runner that advertises the workspace verbs.
 //! The runner owns the verdict.
 
-use std::rc::Rc;
-
 use plakd_wire_types::wire::WorkspaceRefusalKind;
 use plakous::runner::protocol::{
-    HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, VersionTriple, capabilities,
-    verbs,
+    HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, capabilities, verbs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::channel::{RelayLegOpener, RunnerConfig};
 use super::directories::PATH_BYTES;
 use super::{Expected, Link, LinkError, RunnerHost, digest};
 
@@ -141,26 +137,6 @@ async fn ask(
         } => Ok(WorkspaceVerdict::Unchecked),
         _ => Err(LinkError::Refused("runner did not validate the workspace")),
     }
-}
-
-/// Resolves the paired runner `name` in `config`, validates `path` and
-/// returns the [`WorkspaceVerdict`] as JSON (defaulting to `unchecked` when
-/// the runner has no route or did not answer).
-pub async fn validate_workspace_json(
-    opener: Rc<dyn RelayLegOpener>,
-    config: &RunnerConfig,
-    version: VersionTriple,
-    name: &str,
-    instance: String,
-    path: &str,
-) -> String {
-    let verdict = match config.route(opener, version, name) {
-        Some(route) => validate(route.host.as_ref(), route.expected(instance), path)
-            .await
-            .unwrap_or(WorkspaceVerdict::Unchecked),
-        None => WorkspaceVerdict::Unchecked,
-    };
-    serde_json::to_string(&verdict).unwrap_or_else(|_| r#"{"kind":"unchecked"}"#.to_owned())
 }
 
 #[cfg(test)]

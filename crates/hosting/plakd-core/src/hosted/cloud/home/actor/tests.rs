@@ -1,0 +1,718 @@
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use futures_util::FutureExt as _;
+use plakd_wire_types::workspace_view::WorkspaceReadError;
+
+use super::super::socket::{HomeBinding, ProcessStop};
+use super::super::tests::{pin, settings};
+use super::super::{
+    DirectoryProjection, NewSession, PairingChange, PairingProof, ProjectionResult,
+    SessionCreation, SessionExport,
+};
+use super::*;
+use crate::hosted::cloud::line::{ExportReply, LineExport, LineHistory, QueueEdit, seed_fixture};
+use crate::hosted::cloud::sql::{NativeDatabase, Sql as _};
+use crate::hosted::cloud::tree::{ForkSource, TreeRequest};
+use crate::hosted::cloud::{Error, Receipt, Settlement, Stream};
+use crate::orchestration::tree::hosted::line_for_node;
+
+struct Mock {
+    db: NativeDatabase,
+    now: Cell<i64>,
+    ids: Cell<u32>,
+    fail_arm: Cell<bool>,
+    alarm: Cell<Option<i64>>,
+    deliveries: RefCell<Vec<Envelope>>,
+    failures: Cell<u32>,
+    source: RefCell<Option<ForkSource>>,
+    export: RefCell<String>,
+    checks: Cell<u32>,
+    revoked: RefCell<Vec<String>>,
+    stops: RefCell<Vec<String>>,
+    peak: Cell<usize>,
+    active: Cell<usize>,
+    fail_sockets: Cell<bool>,
+}
+
+fn actor() -> Rc<HomeActor<Mock>> {
+    let actor = HomeActor::admit(Mock {
+        db: NativeDatabase::hosted(rusqlite::Connection::open_in_memory().unwrap()),
+        now: Cell::new(0),
+        ids: Cell::new(0),
+        fail_arm: Cell::new(false),
+        alarm: Cell::new(None),
+        deliveries: RefCell::new(vec![]),
+        failures: Cell::new(0),
+        source: RefCell::new(None),
+        export: RefCell::new(String::new()),
+        checks: Cell::new(0),
+        revoked: RefCell::new(vec![]),
+        stops: RefCell::new(vec![]),
+        peak: Cell::new(0),
+        active: Cell::new(0),
+        fail_sockets: Cell::new(false),
+    })
+    .unwrap();
+    actor
+        .run(|tx| {
+            tx.put_settings(0, &settings(&["browser", "removed"]))?;
+            tx.apply_pairing_proof(
+                PairingChange::Pair("remote"),
+                None,
+                &PairingProof::Bound(pin()),
+            )
+        })
+        .unwrap();
+    actor
+}
+
+impl HomeHost for Mock {
+    type Database = NativeDatabase;
+    type Socket = usize;
+    fn database(&self) -> &NativeDatabase {
+        &self.db
+    }
+    fn now_ms(&self) -> i64 {
+        self.now.get()
+    }
+    fn random_id(&self) -> String {
+        self.ids.set(self.ids.get() + 1);
+        format!("00000000-0000-4000-8000-{:012}", self.ids.get())
+    }
+    fn arm(&self, at: i64) -> LocalFuture<'_, Result<()>> {
+        Box::pin(async move {
+            if self.fail_arm.get() {
+                return Err(Error::Protocol("alarm unavailable"));
+            }
+            self.alarm.set(Some(at));
+            Ok(())
+        })
+    }
+    fn sockets(&self) -> Result<Vec<usize>> {
+        if self.fail_sockets.get() {
+            return Err(Error::Protocol("socket enumeration failed"));
+        }
+        Ok(vec![])
+    }
+    fn fork_source<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async {
+            Ok(self
+                .source
+                .borrow()
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?)
+        })
+    }
+    fn export_history<'a>(
+        &'a self,
+        line: &'a str,
+        head: &'a str,
+    ) -> LocalFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let source = self.source.borrow();
+            let source = source.as_ref().unwrap();
+            assert_eq!(line, format!("line:{}", source.source_line));
+            assert_eq!(head, source.source_head);
+            Ok(self.export.borrow().clone())
+        })
+    }
+    fn sleep(&self, _: u32) -> LocalFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn attachment(&self, _: &usize) -> Result<Option<String>> {
+        unreachable!()
+    }
+    fn save(&self, _: &usize, _: &str) -> Result<()> {
+        unreachable!()
+    }
+    fn buffered(&self, _: &usize) -> Result<Option<u64>> {
+        unreachable!()
+    }
+    fn send(&self, _: &usize, _: &[String]) -> Result<()> {
+        unreachable!()
+    }
+    fn close(&self, _: &usize, _: u16, _: &str) -> Result<()> {
+        unreachable!()
+    }
+    fn accept(&self, _: &str) -> Result<usize> {
+        unreachable!()
+    }
+    fn spawn(&self, _: LocalFuture<'static, ()>) {
+        unreachable!()
+    }
+    fn root_turn<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn edit_queue<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a QueueEdit,
+    ) -> LocalFuture<'a, Result<Option<bool>>> {
+        unreachable!()
+    }
+    fn topology<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn wire_attach<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn call_target<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+        _: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn wire_agent<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn queue<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn call_detail<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn compact<'a>(&'a self, _: &'a str, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn close_for_delete<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<bool>> {
+        unreachable!()
+    }
+    fn root_line<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+    fn deliver_now<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<bool>> {
+        unreachable!()
+    }
+    fn forget<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        unreachable!()
+    }
+}
+impl HomePlatform for Mock {
+    fn owner_principal(&self) -> &'static str {
+        "owner"
+    }
+    fn binary_id(&self) -> &'static str {
+        "fixture"
+    }
+    fn test_hooks_enabled(&self) -> bool {
+        false
+    }
+    fn jitter_ms(&self, _: u32) -> u32 {
+        17
+    }
+    fn write_alarm(&self, at: Option<i64>) -> LocalFuture<'_, Result<()>> {
+        Box::pin(async move {
+            self.alarm.set(at);
+            Ok(())
+        })
+    }
+    fn close_principal_sockets(&self, principal: &str) {
+        self.revoked.borrow_mut().push(principal.to_owned());
+    }
+    fn gateway_transport(&self) -> Option<(&dyn HttpTransport, &str)> {
+        None
+    }
+    fn runner_config(&self) -> Option<&RunnerConfig> {
+        None
+    }
+    fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {
+        None
+    }
+    fn runner_version(&self) -> VersionTriple {
+        VersionTriple::current("fixture", "offline")
+    }
+    fn pairing_endpoint(&self) -> Option<(&str, &str)> {
+        None
+    }
+    fn runner_presence_query<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> LocalFuture<'a, Option<RunnerRelayStatus>> {
+        Box::pin(async { None })
+    }
+    fn deliver_to_tree<'a>(
+        &'a self,
+        frame: &'a Envelope,
+        ack: i64,
+    ) -> LocalFuture<'a, Result<Delivery>> {
+        Box::pin(async move {
+            assert!(self.alarm.get().is_some());
+            assert_eq!(ack + 1, frame.seq);
+            self.deliveries.borrow_mut().push(frame.clone());
+            if self.failures.get() > 0 {
+                self.failures.set(self.failures.get() - 1);
+                return Err(Error::Protocol("lost receipt"));
+            }
+            Ok(Delivery::Receipt(Receipt {
+                proto: frame.proto,
+                admitted_revision: 1,
+                stream: frame.stream.clone(),
+                seq: frame.seq,
+                msg_id: frame.msg_id.clone(),
+                settlement: Settlement::Applied(json!({"kind":"created"})),
+            }))
+        })
+    }
+    fn tree_has_line(&self, _: &str, line: &str) -> LocalFuture<'static, bool> {
+        self.checks.set(self.checks.get() + 1);
+        Box::pin(std::future::ready(line == "line:a"))
+    }
+    fn tree_process_targets<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> LocalFuture<'a, Result<Vec<ProcessTarget>>> {
+        Box::pin(async { Ok(targets()) })
+    }
+    fn line_stop_processes<'a>(
+        &'a self,
+        line: &'a str,
+        _: Option<&'a str>,
+        _: bool,
+    ) -> LocalFuture<'a, StopAnswer> {
+        Box::pin(async move {
+            self.stops.borrow_mut().push(line.to_owned());
+            self.active.set(self.active.get() + 1);
+            self.peak.set(self.peak.get().max(self.active.get()));
+            tokio::task::yield_now().await;
+            self.active.set(self.active.get() - 1);
+            if line == "l1" {
+                StopAnswer::Refused
+            } else {
+                StopAnswer::Accepted
+            }
+        })
+    }
+}
+
+fn identity(name: &str) -> IngressIdentity {
+    IngressIdentity {
+        principal: name.into(),
+        exp: 1_000,
+    }
+}
+fn request() -> NewSession {
+    serde_json::from_value(json!({"request_id":"00000000-0000-4000-8000-000000000101","runner":{"name":"remote","runner_id":"machine"},"workspace":"/work"})).unwrap()
+}
+fn projection(tree: &str, body: Option<Value>) -> DirectoryProjection {
+    DirectoryProjection {
+        proto: 1,
+        stream: Stream {
+            src: format!("tree:{tree}"),
+            dst: "home".into(),
+        },
+        revision: 1,
+        body,
+    }
+}
+fn response(answer: HomeResponse, expected: u16) -> Option<String> {
+    let HomeResponse::Http { status, body, .. } = answer else {
+        panic!("not HTTP: {answer:?}")
+    };
+    assert_eq!(status, expected, "{body:?}");
+    body
+}
+
+#[test]
+fn catalogs_share_capacity_but_not_keys_and_expire_at_the_boundary() {
+    let mut cache = SharedCatalogs::default();
+    let live = r#"{"expires_at":2}"#;
+    for n in 0..32 {
+        cache.put("codex", &n.to_string(), live, 0);
+    }
+    assert_eq!(cache.get("codex", "0", 0).as_deref(), Some(live));
+    cache.put("grok", "0", r#"{"expires_at":3}"#, 0);
+    assert_eq!(cache.get("codex", "1", 0), None);
+    cache.put(
+        "codex",
+        "0",
+        &format!(r#"{{"expires_at":4,"text":"{}"}}"#, "a".repeat(1024 * 1024)),
+        0,
+    );
+    assert_eq!(cache.get("codex", "0", 1999).as_deref(), Some(live));
+    assert_eq!(cache.get("codex", "0", 2000), None);
+    assert!(cache.get("grok", "0", 2000).is_some());
+}
+
+#[tokio::test]
+async fn ownership_is_shared_and_a_closure_fences_a_pending_check() {
+    let actor = actor();
+    let frame = |n| json!({"proto":1,"stream":{"src":"line:a","dst":"home"},"revision":n,"body":{"tree":"tree:t","deltas":[{"text":"chunk"}]}});
+    for n in 1..=2 {
+        assert_eq!(actor.project_deltas(&frame(n)).await.unwrap(), "applied");
+    }
+    assert_eq!(actor.host().checks.get(), 1);
+    let close = projection("t", None);
+    actor.host().fail_sockets.set(true);
+    assert!(actor.project_directory(&close, &[]).is_err());
+    actor.host().fail_sockets.set(false);
+    actor.project_deltas(&frame(3)).await.unwrap();
+    assert_eq!(
+        actor.project_directory(&close, &[]).unwrap(),
+        ProjectionResult::Unchanged
+    );
+    actor.project_deltas(&frame(4)).await.unwrap();
+    assert_eq!(
+        actor.host().checks.get(),
+        2,
+        "a notification retry must not repeat closure"
+    );
+    let cache = LineOwnerCache::default();
+    let (tx, rx) = futures_channel::oneshot::channel();
+    let mut pending = Box::pin(cache.owns("t", "l", || Box::pin(async { rx.await.unwrap() })));
+    assert!(pending.as_mut().now_or_never().is_none());
+    cache.forget("t", Some("l"));
+    tx.send(true).unwrap();
+    assert!(!pending.await);
+    assert!(!cache.owns("t", "l", || Box::pin(async { false })).await);
+    assert!(cache.owns("t", "l", || Box::pin(async { true })).await);
+}
+
+#[tokio::test]
+async fn arm_precedes_commit_and_alarm_retries_the_same_head_and_sweeps() {
+    let actor = actor();
+    let host = actor.host();
+    let browser = identity("browser");
+    let request = request();
+    host.fail_arm.set(true);
+    assert!(matches!(
+        actor.new_session(&browser, &request).await.unwrap(),
+        SessionCreation::Refused { .. }
+    ));
+    assert!(host.deliveries.borrow().is_empty());
+    assert_eq!(actor.socket_alarm().unwrap(), None);
+    host.fail_arm.set(false);
+    host.failures.set(2);
+    let SessionCreation::Pending { tree_id } = actor.new_session(&browser, &request).await.unwrap()
+    else {
+        panic!("not pending")
+    };
+    assert_eq!(host.alarm.get(), Some(2017));
+    actor
+        .project_directory(&projection(&tree_id, Some(json!({"session":"s"}))), &[])
+        .unwrap();
+    let diagnostics = actor
+        .admin(&identity("owner"), &json!({"kind":"diagnostics"}), None)
+        .await
+        .unwrap();
+    let status: Value = serde_json::from_str(&response(diagnostics, 200).unwrap()).unwrap();
+    assert_eq!(status["sessions"][0]["redelivery_failures"], 1);
+    assert_eq!(status["sessions"][0]["undelivered"], true);
+    assert_eq!(status["gateway"]["reachable"], false);
+    assert_eq!(status["runners"][0]["runner_id"], "machine");
+    actor
+        .run(|tx| {
+            tx.object
+                .sql()
+                .run("INSERT INTO home_wire_ticket VALUES('expired','{}',1)", &[])?;
+            Ok(())
+        })
+        .unwrap();
+    host.now.set(2017);
+    actor.alarm().await.unwrap();
+    assert_eq!(host.alarm.get(), Some(6034));
+    assert_eq!(
+        actor
+            .run(|tx| Ok(tx.object.sql().run("DELETE FROM home_wire_ticket", &[])?))
+            .unwrap(),
+        0
+    );
+    host.now.set(6034);
+    actor.alarm().await.unwrap();
+    assert_eq!(host.alarm.get(), None);
+    assert!(
+        actor
+            .run(|tx| tx.redelivery_failure_counts())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        matches!(actor.new_session(&browser,&request).await.unwrap(),SessionCreation::Created{tree_id:t,..} if t==tree_id)
+    );
+    let deliveries = host.deliveries.borrow();
+    assert_eq!(deliveries.len(), 3);
+    assert!(deliveries.iter().all(|f| f == &deliveries[0]));
+}
+
+fn targets() -> Vec<ProcessTarget> {
+    (0..13)
+        .map(|i| ProcessTarget {
+            line_id: Some(format!("l{i}")),
+            agent_id: format!("a{i}"),
+            parent_agent_id: (i != 0).then(|| "root".into()),
+            runner_id: Some(format!("m{}", i % 2)),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn process_groups_require_every_machine_and_bound_the_combined_reply() {
+    let pins = BTreeMap::from([("m1".into(), "second".into())]);
+    assert!(process_groups(&targets(), "first", "m0", &BTreeMap::new()).is_none());
+    let groups = process_groups(&targets(), "first", "m0", &pins).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].lines["l0"], "root");
+    assert_eq!(groups[1].lines["l3"], "a3");
+    let answer = processes::collect_processes(&groups, |_| async {
+        Ok(json!({"processes":["é".repeat(65_536)]}))
+    })
+    .await;
+    assert_eq!(answer.unwrap_err(), WorkspaceReadError::TooLarge);
+    let actor = actor();
+    actor
+        .project_directory(&projection("t", Some(json!({"session":"s"}))), &[])
+        .unwrap();
+    let mut stop = ProcessStop {
+        tree_id: "t".into(),
+        agent: None,
+        id: None,
+        interrupt: false,
+    };
+    let browser = identity("browser");
+    assert_eq!(
+        actor.stop_processes(&browser, &stop).await.unwrap(),
+        "unknown"
+    );
+    assert_eq!(actor.host().peak.get(), 6);
+    assert_eq!(actor.host().stops.borrow().len(), 13);
+    stop.id = Some("l1:p1".into());
+    assert_eq!(
+        actor.stop_processes(&browser, &stop).await.unwrap(),
+        "refused"
+    );
+    stop.id = Some("l2:p0".into());
+    assert_eq!(
+        actor.stop_processes(&browser, &stop).await.unwrap(),
+        "unknown_node"
+    );
+    assert_eq!(actor.host().stops.borrow().len(), 14);
+}
+
+#[tokio::test]
+async fn settings_cas_revokes_only_after_owner_commit() {
+    let actor = actor();
+    let owner = identity("owner");
+    let browser = identity("browser");
+    let op = |rev: &str| json!({"kind":"putSettings","expectedRevision":rev});
+    let text = |names: &[&str]| serde_json::to_string(&settings(names)).unwrap();
+    let edited = text(&["browser"]);
+    response(
+        actor
+            .admin(&owner, &op("01"), Some(edited.clone()))
+            .await
+            .unwrap(),
+        428,
+    );
+    response(
+        actor
+            .admin(&owner, &op("0"), Some(edited.clone()))
+            .await
+            .unwrap(),
+        412,
+    );
+    response(
+        actor
+            .browser(&browser, &op("1"), Some(&edited))
+            .await
+            .unwrap(),
+        400,
+    );
+    response(
+        actor
+            .browser(&browser, &op("1"), Some(&text(&["removed", "browser"])))
+            .await
+            .unwrap(),
+        200,
+    );
+    assert!(actor.host().revoked.borrow().is_empty());
+    response(
+        actor
+            .admin(&owner, &op("2"), Some(edited.clone()))
+            .await
+            .unwrap(),
+        204,
+    );
+    assert_eq!(*actor.host().revoked.borrow(), ["removed"]);
+    assert!(!actor.allowed(&identity("removed")).unwrap());
+    assert!(matches!(
+        actor.admin(&browser, &op("3"), Some(edited)).await.unwrap(),
+        HomeResponse::Refused
+    ));
+}
+
+#[tokio::test]
+async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
+    let actor = actor();
+    let owner = identity("owner");
+    let host = actor.host();
+    let SessionCreation::Created {
+        tree_id,
+        session_id,
+    } = actor
+        .new_session(&identity("browser"), &request())
+        .await
+        .unwrap()
+    else {
+        panic!("not created")
+    };
+    actor
+        .project_directory(
+            &projection(
+                &tree_id,
+                Some(json!({"session":session_id,"title":"saved"})),
+            ),
+            &[],
+        )
+        .unwrap();
+    let op = json!({"kind":"exportSession","session":session_id});
+    response(actor.admin(&owner, &op, None).await.unwrap(), 409);
+    let TreeRequest::CreateTree(seed) =
+        serde_json::from_value(host.deliveries.borrow()[0].body.clone()).unwrap()
+    else {
+        panic!("not genesis")
+    };
+    let line = line_for_node(&tree_id, &tree_id).unwrap();
+    let head = "fixture-head";
+    host.source.replace(Some(ForkSource {
+        source_line: line.clone(),
+        source_head: head.into(),
+        settings_revision: seed.settings_revision,
+        profile: seed.profile,
+        runner: seed.runner,
+        imported_rows: vec![],
+    }));
+    let (history, _, _) = seed_fixture().unwrap();
+    let digest = "cd".repeat(32);
+    let export = LineExport {
+        line: line.clone(),
+        head: head.into(),
+        history: LineHistory::from_portable(&history).unwrap(),
+        history_digest: digest.clone(),
+    };
+    host.export
+        .replace(serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap());
+    let export = actor.admin(&owner, &op, None).await.unwrap();
+    assert!(json!(&export).get("body").is_none());
+    let text = response(export, 200).unwrap();
+    assert_eq!(
+        SessionExport::read(&text).unwrap().title.as_deref(),
+        Some("saved")
+    );
+    let import = json!({"kind":"importSession"});
+    response(
+        actor
+            .admin(&owner, &import, Some("{}".into()))
+            .await
+            .unwrap(),
+        422,
+    );
+    let created = response(actor.admin(&owner, &import, Some(text)).await.unwrap(), 200).unwrap();
+    let result: Value = serde_json::from_str(&created).unwrap();
+    assert_ne!(result["session"], session_id);
+    assert_eq!(
+        actor
+            .staged_export(line.as_str(), "wrong", &digest)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        actor
+            .staged_export(line.as_str(), head, &digest)
+            .unwrap()
+            .as_ref(),
+        Some(&*host.export.borrow())
+    );
+    actor
+        .release_import(result["tree_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        actor.staged_export(line.as_str(), head, &digest).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn concurrent_batches_share_one_lookup_and_the_oldest_pin_is_bounded() {
+    let cache = LineOwnerCache::default();
+    let count = Cell::new(0);
+    let lookup = || -> LocalFuture<'static, bool> {
+        count.set(count.get() + 1);
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            true
+        })
+    };
+    let (a, b) = futures_util::future::join(
+        cache.owns("t", "first", lookup),
+        cache.owns("t", "first", lookup),
+    )
+    .await;
+    assert!(a && b);
+    assert_eq!(count.get(), 1);
+    for i in 0..1024 {
+        assert!(cache.owns("t", &i.to_string(), lookup).await);
+    }
+    assert!(cache.owns("t", "first", lookup).await);
+    assert_eq!(count.get(), 1026);
+}
+
+#[tokio::test]
+async fn bounded_process_reads_stop_after_the_first_oversized_batch() {
+    let groups: Vec<_> = (0..17)
+        .map(|n| ProcessGroup {
+            name: n.to_string(),
+            runner_id: n.to_string(),
+            lines: BTreeMap::new(),
+        })
+        .collect();
+    let asked = Cell::new(0);
+    let read = |_: &ProcessGroup| {
+        asked.set(asked.get() + 1);
+        async { Ok(json!({"processes":["x".repeat(48*1024)]})) }
+    };
+    assert_eq!(
+        processes::collect_processes(&groups, read)
+            .await
+            .unwrap_err(),
+        WorkspaceReadError::TooLarge
+    );
+    assert_eq!(asked.get(), 6);
+}
+
+#[tokio::test]
+async fn a_repaired_alias_refuses_workspace_reads_before_decoding_the_verb() {
+    let actor = actor();
+    let row = json!({"session":"older","runner":{"name":"remote","runner_id":"earlier-machine","workspace_root":"/work","workspace_cwd":"/work"}});
+    actor
+        .project_directory(&projection("old", Some(row)), &[])
+        .unwrap();
+    let op = json!({"kind":"sessionRead","session":"older","route":"files/read"});
+    let answer = actor
+        .browser(&identity("browser"), &op, Some(r#"{"path":"README.md"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        response(answer, 503).as_deref(),
+        Some(r#"{"error":"runner_unavailable"}"#)
+    );
+}
