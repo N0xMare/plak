@@ -35,7 +35,9 @@ mod orchestration;
 // The host shell's API: the paths `deploy/cloudflare/host` imports, without
 // the internal `hosted::cloud` prefix. Everything else stays crate-private so
 // the dead-code lint covers it.
-pub use hosted::cloud::{Acknowledgement, Delivery, DueTimer, Envelope, Error, Result, gateway};
+pub use hosted::cloud::{
+    Acknowledgement, Delivery, DueTimer, Envelope, Error, Result, gateway, ingress,
+};
 pub use hosted::sessions::digest_parts;
 pub use orchestration::tree::TreeStoreErrorKind;
 

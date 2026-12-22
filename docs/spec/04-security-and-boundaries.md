@@ -318,7 +318,7 @@ strips `Access-Control-*` and `Set-Cookie` from what objects and assets
 return. Browser writes and the `/wire` upgrade require the exact configured
 Origin; admin requests carry none and are refused with one. Origin, not
 SameSite, blocks other pages. The exact headers live in
-`deploy/cloudflare/host/src/ingress.mjs`.
+`plakd_core::ingress::security_headers`.
 
 Bound connections, tickets, message bytes and outbound output, dropping
 slow peers. Auth refusals are bare and uniform except an unsupported

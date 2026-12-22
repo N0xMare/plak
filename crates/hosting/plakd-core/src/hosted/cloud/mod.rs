@@ -4,6 +4,7 @@
 pub mod call_detail;
 pub mod gateway;
 pub mod home;
+pub mod ingress;
 pub mod line;
 mod protocol;
 mod revision;

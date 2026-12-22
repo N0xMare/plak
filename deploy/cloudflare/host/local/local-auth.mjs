@@ -62,6 +62,7 @@ function sameHost(request, url) {
 }
 
 export const localAuth = {
+    loopback: true,
     configured: env => localConfigured(env),
     transport: (url, env) => url.protocol === "http:" && url.origin === env.WEB_ORIGIN,
     async identify(request, env, admin) {
@@ -70,12 +71,12 @@ export const localAuth = {
             if (!await sameSecret(bearer(request), env.LOCAL_ADMIN_TOKEN)) {
                 throw new Error("local owner token refused");
             }
-            return { principal: env.ACCESS_ADMIN_CLIENT_ID, exp: now + adminTtl };
+            return { owner: { principal: env.ACCESS_ADMIN_CLIENT_ID, exp: now + adminTtl } };
         }
         // An explicit Authorization header is the whole credential.
         const presented = request.headers.has("authorization") ? bearer(request) : sessionCookie(request);
         if (!await sameSecret(presented, env.LOCAL_BROWSER_TOKEN)) throw new Error("local browser token refused");
-        return { principal: env.LOCAL_PRINCIPAL, exp: now + browserTtl };
+        return { user: { principal: env.LOCAL_PRINCIPAL, exp: now + browserTtl } };
     },
 };
 
