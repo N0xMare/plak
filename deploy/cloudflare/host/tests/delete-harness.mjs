@@ -125,8 +125,8 @@ export class Tree extends counted(E2eTree) {
 let failAfterCommit = false;
 let failedAt = 0;
 const deliver = TreeBinding.prototype.deliver;
-TreeBinding.prototype.deliver = function (stream, batch, ack, now) {
-    const replies = deliver.call(this, stream, batch, ack, now);
+TreeBinding.prototype.deliver = async function (stream, batch, ack) {
+    const replies = await deliver.call(this, stream, batch, ack);
     if ((failAfterCommit || Date.now() < failedAt + FAIL_MS) && batch.includes("\"turn_terminal\"")) {
         if (failAfterCommit) failedAt = Date.now();
         failAfterCommit = false;

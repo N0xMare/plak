@@ -33,8 +33,22 @@ mod topology;
 mod vcs;
 mod waits;
 
-pub use genesis::ForkSource;
+pub use genesis::{DirectoryUpdate, ForkSource};
 pub use vcs::VcsHost;
+
+/// One committed node row returned by [`TreeCoordinator::process_targets`],
+/// including nodes that have no Line yet.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProcessTarget {
+    /// Agent identifier within the tree.
+    pub agent_id: String,
+    /// Parent agent identifier, or `None` for the root node.
+    pub parent_agent_id: Option<String>,
+    /// Runner machine identifier where the node is placed, if any.
+    pub runner_id: Option<String>,
+    /// Node line identifier if a session head has been recorded.
+    pub line_id: Option<String>,
+}
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
@@ -129,6 +143,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// The stable tree identifier.
+    #[must_use]
+    pub fn tree_id(&self) -> &str {
+        self.store.tree_id()
     }
 
     /// Object admission generation (a local custody fence, not an RPC fence).
@@ -958,6 +978,42 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let root = tree.node(&tree.root_agent_id).ok()?;
                 root.line_id.as_ref().map(line_object)
             }))
+        })
+    }
+
+    /// One committed snapshot of nodes for runner process/workspace queries,
+    /// including nodes that have no Line yet.
+    pub fn process_targets(&self, node: Option<&str>) -> Result<Vec<ProcessTarget>> {
+        self.store.read_with(|tx| {
+            let mut targets = Vec::new();
+            tx.visit(
+                "SELECT n.agent_id, n.parent_agent_id, n.runner_id, h.line_id
+                 FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id, agent_id)
+                 WHERE n.tree_id = (SELECT tree_id FROM coordinator_tree WHERE singleton = 1)
+                 AND (?1 IS NULL OR n.agent_id = ?1)
+                 ORDER BY n.depth, n.agent_id LIMIT 258",
+                &[match node {
+                    Some(node) => Bind::Text(node),
+                    None => Bind::Null,
+                }],
+                |row| {
+                    let optional_text = |index: usize| -> std::result::Result<Option<String>, _> {
+                        if row.is_null(index)? {
+                            Ok(None)
+                        } else {
+                            Ok(Some(row.text(index)?.to_owned()))
+                        }
+                    };
+                    targets.push(ProcessTarget {
+                        agent_id: row.text(0)?.to_owned(),
+                        parent_agent_id: optional_text(1)?,
+                        runner_id: optional_text(2)?,
+                        line_id: optional_text(3)?,
+                    });
+                    Ok(())
+                },
+            )?;
+            Ok(targets)
         })
     }
 

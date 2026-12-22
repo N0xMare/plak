@@ -25,17 +25,14 @@ use plakd_core::runner::RunnerRoute;
 use plakd_core::runner::channel::RunnerConfig;
 use plakd_core::sql::{Database as _, Error as SqlError};
 use plakd_core::tree::{HistorySeed, LineDeltas};
-use plakd_core::{Delivery, Envelope, Error as ObjectError};
+use plakd_core::{Delivery, Envelope, Error as ObjectError, Stream};
 use plakd_wire_types::HostedSettings;
 use plakous::agent::AgentBuilder;
 use plakous::codemode::CellStore;
 use plakous::gateway::SensitiveBytes;
-use plakous::model::{Clock, LineId};
+use plakous::model::Clock;
 use plakous::runtime::{Runtime, WasmRuntime, WasmUtcClock};
-use plakous::sessions::{
-    AgentSessions, AgentSessionsError, CreateSessionOutcome, CreateSessionRequest, OpenedSession,
-    SessionBackend, SessionLocator,
-};
+use plakous::sessions::{AgentSessions, AgentSessionsError, OpenedSession, SessionBackend};
 use plakous::subscriptions::{
     CatalogKey, CatalogShare, CodexCatalogSnapshot, ShareFuture, SubscriptionGateClock,
     XaiCatalogSnapshot,
@@ -542,16 +539,6 @@ impl SeededLineStore for WasmSeedStore {
         SessionBackend::open_seeded_wasm_sql(self.0.clone(), recorded_digest)
             .and_then(AgentSessions::new)
     }
-
-    fn create_seeded<'a>(
-        &'a self,
-        sessions: &'a AgentSessions,
-        request: CreateSessionRequest,
-        source_line: LineId,
-        source: SessionLocator,
-    ) -> LocalFuture<'a, Result<CreateSessionOutcome, AgentSessionsError>> {
-        Box::pin(sessions.create_seeded_wasm_line(request, source_line, source))
-    }
 }
 
 /// Answers the history tools' calls over Home RPC, delegating local
@@ -737,11 +724,45 @@ impl LineObject {
         self.actor.object().generation()
     }
 
-    /// The fenced receipt a line whose storage admission refused answers
-    /// `envelope` with.
-    pub fn refused_delivery(envelope: &str) -> Result<String, JsError> {
+    /// Validates a delivery stream and watermark against this line's identity.
+    pub fn validate_stream(&self, stream: &str, ack: f64) -> Result<(), JsError> {
+        let stream: Stream =
+            serde_json::from_str(stream).map_err(|_| JsError::new("misrouted line stream"))?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "JavaScript numbers carry these integers exactly below 2^53"
+        )]
+        ops::validate_delivery_stream(self.actor.object().id(), &stream, ack as i64)
+            .map_err(JsError::new)
+    }
+
+    /// Validates that `envelope` belongs to `stream`.
+    #[expect(clippy::unused_self, reason = "called on the line activation handle")]
+    pub fn validate_envelope(&self, stream: &str, envelope: &str) -> Result<(), JsError> {
+        let stream: Stream =
+            serde_json::from_str(stream).map_err(|_| JsError::new("misrouted line stream"))?;
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
-        serde_json::to_string(&line::refused_delivery(&envelope)).map_err(js_error)
+        ops::validate_delivery_envelope(&stream, &envelope).map_err(JsError::new)
+    }
+
+    /// The fenced receipts a line whose storage admission refused answers a
+    /// delivery batch with, after enforcing the same stream/ack validation.
+    pub fn refused_deliveries(
+        line_id: &str,
+        stream: &str,
+        batch: &str,
+        ack: f64,
+    ) -> Result<String, JsError> {
+        let stream: Stream =
+            serde_json::from_str(stream).map_err(|_| JsError::new("misrouted line stream"))?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "JavaScript numbers carry these integers exactly below 2^53"
+        )]
+        ops::validate_delivery_stream(line_id, &stream, ack as i64).map_err(JsError::new)?;
+        let batch: Vec<Envelope> = serde_json::from_str(batch).map_err(js_error)?;
+        let replies: Vec<Delivery> = batch.iter().map(line::refused_delivery).collect();
+        serde_json::to_string(&replies).map_err(js_error)
     }
 
     /// Applies one envelope and returns the delivery JSON. Committed work
@@ -900,17 +921,7 @@ impl LineObject {
     pub async fn export_history(&self, head: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
         plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
-            ops::export_history(&actor, &head, |sessions, head| async move {
-                let (line, history) = sessions.export_wasm_line(head).await?;
-                let history_digest = history.line_seed_digest(line, head)?;
-                Ok(ops::ExportedLine {
-                    line,
-                    history,
-                    history_digest,
-                })
-            })
-            .await
-            .map_err(js_error)
+            ops::export_history(&actor, &head).await.map_err(js_error)
         })
         .await
     }
@@ -982,6 +993,51 @@ impl LineObject {
             .to_string(),
         })
     }
+}
+
+/// Deduplicates and orders one line's queue-view pushes to Home across
+/// sends and activation generations.
+#[wasm_bindgen]
+pub struct LineQueueTracker(ops::QueueTracker);
+
+#[wasm_bindgen]
+impl LineQueueTracker {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self(ops::QueueTracker::new())
+    }
+
+    pub fn next_mark(&mut self, generation: u64) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.next_mark(generation)).map_err(js_error)
+    }
+
+    pub fn prepare_push(
+        &mut self,
+        generation: u64,
+        queue: &str,
+    ) -> Result<Option<String>, JsError> {
+        let queue: line::QueueView = serde_json::from_str(queue).map_err(js_error)?;
+        self.0
+            .prepare_push(generation, queue)
+            .map(|push| serde_json::to_string(&push).map_err(js_error))
+            .transpose()
+    }
+
+    pub fn send_failed(&mut self, serialized: &str) {
+        self.0.send_failed(serialized);
+    }
+}
+
+/// Resolves a line's warm-window duration in milliseconds under Cloudflare's
+/// 14-minute ceiling.
+#[wasm_bindgen]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::needless_pass_by_value,
+    reason = "wasm_bindgen passes exported arguments by value and warm window fits f64"
+)]
+pub fn line_warm_ms(value: Option<String>) -> f64 {
+    ops::warm_window_ms(value.as_deref(), Some(ops::CLOUDFLARE_WARM_CEILING_MS)) as f64
 }
 
 /// The seed commitment of the fixed cross-build fixture.

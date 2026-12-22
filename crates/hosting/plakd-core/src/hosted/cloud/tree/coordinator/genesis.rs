@@ -27,7 +27,7 @@ const FORK_IMPORT_BYTES: usize = 1024 * 1024;
 const FORK_IMPORT_ROWS: usize = 2_000;
 
 /// Directory projection and terminal Line streams from the same Tree revision.
-#[derive(Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DirectoryUpdate {
     /// Latest-wins directory row.
     pub projection: TreeProjection<Option<Value>>,

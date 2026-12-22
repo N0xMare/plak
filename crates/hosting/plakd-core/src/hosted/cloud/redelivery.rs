@@ -11,6 +11,19 @@ use super::sql::{Error, Sql, sql_i64};
 /// Largest length of a redelivery destination key.
 const MAX_DST_BYTES: usize = 256;
 
+/// Most milliseconds between redeliveries to one destination.
+pub const REDELIVERY_CAP_MS: u64 = 300_000;
+
+/// Computes the exponential redelivery backoff delay in milliseconds after
+/// `failures` consecutive failures: the first retry stays at `base_ms` plus
+/// `jitter_ms`, then each doubles up to [`REDELIVERY_CAP_MS`].
+#[must_use]
+pub fn delay_ms(base_ms: u64, failures: u32, jitter_ms: u64) -> u64 {
+    let shift = failures.saturating_sub(1).min(16);
+    let doubled = base_ms.saturating_mul(1_u64 << shift);
+    doubled.saturating_add(jitter_ms).min(REDELIVERY_CAP_MS)
+}
+
 /// Which object's redelivery-failure table an operation targets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RedeliveryTable {
@@ -104,4 +117,25 @@ pub(crate) fn failure_counts(
         Ok(())
     })?;
     Ok(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_ms_doubles_with_jitter_up_to_cap() {
+        let delays: Vec<u64> = (1..=11).map(|n| delay_ms(1_000, n, 0)).collect();
+        assert_eq!(
+            delays,
+            vec![
+                1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000,
+                300_000
+            ]
+        );
+        assert_eq!(delay_ms(1_000, 0, 0), 1_000);
+        assert_eq!(delay_ms(2_000, 1, 1_999), 3_999);
+        assert_eq!(delay_ms(1_000, 10, 999), REDELIVERY_CAP_MS);
+        assert_eq!(delay_ms(1_000, 1_000_000, 0), REDELIVERY_CAP_MS);
+    }
 }

@@ -1,6 +1,8 @@
 //! Portable Line orchestration helpers shared by Cloudflare Durable Objects
 //! and native host runtimes: history export assembly, seed validation and
-//! creation, alarm work driving, call-detail reads and activation liveness.
+//! creation, delivery stream/envelope validation, queue-push deduplication and
+//! ordering, warm-window policy, alarm work driving, call-detail reads and
+//! activation liveness.
 
 use std::future::Future;
 use std::rc::Rc;
@@ -12,14 +14,174 @@ use plakous::sessions::{
     CreateSessionRequest, OpenedSession, PortableSessionHistory, SessionLocator,
     SessionOperationId, SessionRuntimeBinding,
 };
+use serde::{Deserialize, Serialize};
 
-use super::actor::{HostError, LineActor, LineHost, LocalFuture, SeedFailure};
+use super::actor::{HostError, LineActor, LineHost, SeedFailure};
 use super::jobs::Watched;
 use super::setup::host_error;
-use super::{AlarmWork, ExportReply, HISTORY_RPC_BYTES, LineExport, LineHistory, Phase};
-use crate::hosted::cloud::Result as ObjectResult;
+use super::{AlarmWork, ExportReply, HISTORY_RPC_BYTES, LineExport, LineHistory, Phase, QueueView};
 use crate::hosted::cloud::call_detail::{self, CanonicalRead};
 use crate::hosted::cloud::tree::HistorySeed;
+use crate::hosted::cloud::{Envelope, Result as ObjectResult, Stream};
+
+/// Default warm window for a settled root line: 10 minutes.
+pub const DEFAULT_WARM_WINDOW_MS: u64 = 600_000;
+/// Maximum warm window on Cloudflare Durable Objects (14 minutes, staying under
+/// the 15-minute per-pending-operation limit).
+pub const CLOUDFLARE_WARM_CEILING_MS: u64 = 840_000;
+/// Largest integer JavaScript represents exactly (`2^53 - 1`).
+const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+
+/// Resolves a line's warm-window duration in milliseconds from an optional
+/// deployment value (such as `LINE_WARM_MS`) and an optional platform ceiling.
+///
+/// - `None` returns [`DEFAULT_WARM_WINDOW_MS`] (clamped to `ceiling_ms` if set).
+/// - A positive whole number of milliseconds within `MAX_SAFE_INTEGER` returns
+///   that value (clamped to `ceiling_ms` if set).
+/// - `"0"`, negative, empty, non-integer, or out-of-range values return `0`
+///   (release immediately).
+#[must_use]
+pub fn warm_window_ms(value: Option<&str>, ceiling_ms: Option<u64>) -> u64 {
+    let raw = match value {
+        None => DEFAULT_WARM_WINDOW_MS,
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return 0;
+            }
+            match trimmed.parse::<u64>() {
+                Ok(ms) if ms > 0 && ms <= MAX_SAFE_INTEGER => ms,
+                _ => return 0,
+            }
+        }
+    };
+    ceiling_ms.map_or(raw, |ceiling| raw.min(ceiling))
+}
+
+/// Monotone ordering mark for one line's queue views across sends and
+/// activations.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct QueueMark {
+    /// Activation generation encoded as decimal text (matching Home's contract).
+    pub generation: String,
+    /// Strictly increasing sequence within `generation`, starting at 1.
+    pub seq: u64,
+}
+
+/// A deduplicated queue view ready to push to Home.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct QueuePush {
+    /// Ordering mark assigned to this snapshot.
+    pub mark: QueueMark,
+    /// Queue view to project on Home.
+    pub queue: QueueView,
+    /// Canonical JSON representation of `queue` used to clear dedup state if
+    /// the push fails.
+    pub serialized: String,
+}
+
+/// Deduplicates and orders a line's queue-view pushes to Home across sends and
+/// activation generations.
+#[derive(Clone, Debug, Default)]
+pub struct QueueTracker {
+    last_sent: Option<String>,
+    generation: String,
+    seq: u64,
+}
+
+impl QueueTracker {
+    /// Creates an empty tracker with no prior sends.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advances and returns the next ordering mark for `generation`, resetting
+    /// `seq` to 1 whenever `generation` changes.
+    pub fn next_mark(&mut self, generation: u64) -> QueueMark {
+        let gen_text = generation.to_string();
+        if self.generation != gen_text {
+            self.generation = gen_text.clone();
+            self.seq = 0;
+        }
+        self.seq = self.seq.saturating_add(1);
+        QueueMark {
+            generation: gen_text,
+            seq: self.seq,
+        }
+    }
+
+    /// Returns a [`QueuePush`] if `queue` differs from the last sent snapshot,
+    /// recording the snapshot and advancing the ordering mark.
+    pub fn prepare_push(&mut self, generation: u64, queue: QueueView) -> Option<QueuePush> {
+        let serialized = serde_json::to_string(&queue).ok()?;
+        if self.last_sent.as_deref() == Some(serialized.as_str()) {
+            return None;
+        }
+        self.last_sent = Some(serialized.clone());
+        let mark = self.next_mark(generation);
+        Some(QueuePush {
+            mark,
+            queue,
+            serialized,
+        })
+    }
+
+    /// Clears the deduplication memory if `serialized` is still the latest
+    /// snapshot sent, so the next check retries the failed push.
+    pub fn send_failed(&mut self, serialized: &str) {
+        if self.last_sent.as_deref() == Some(serialized) {
+            self.last_sent = None;
+        }
+    }
+}
+
+/// Validates a line delivery's stream destination and acknowledgement watermark.
+///
+/// # Errors
+/// Returns an error if `stream.dst != line_id` or `ack < 0`.
+pub fn validate_delivery_stream(
+    line_id: &str,
+    stream: &Stream,
+    ack: i64,
+) -> Result<(), &'static str> {
+    if stream.dst != line_id || ack < 0 {
+        return Err("misrouted line stream");
+    }
+    Ok(())
+}
+
+/// Validates that `envelope` belongs to `stream`.
+///
+/// # Errors
+/// Returns an error if `envelope.stream != *stream`.
+pub fn validate_delivery_envelope(
+    stream: &Stream,
+    envelope: &Envelope,
+) -> Result<(), &'static str> {
+    if envelope.stream != *stream {
+        return Err("envelope does not match its stream");
+    }
+    Ok(())
+}
+
+/// Validates a full delivery batch (`stream.dst == line_id`, `ack >= 0`, and
+/// every `envelope.stream == stream`).
+///
+/// # Errors
+/// Returns an error describing the first validation violation.
+pub fn validate_delivery(
+    line_id: &str,
+    stream: &Stream,
+    batch: &[Envelope],
+    ack: i64,
+) -> Result<(), &'static str> {
+    validate_delivery_stream(line_id, stream, ack)?;
+    for envelope in batch {
+        validate_delivery_envelope(stream, envelope)?;
+    }
+    Ok(())
+}
 
 /// An export refusal that will not change by retrying the same head.
 #[must_use]
@@ -34,37 +196,24 @@ pub const fn definitive_export_refusal(kind: AgentSessionsErrorKind) -> bool {
     )
 }
 
-/// One backend-exported line snapshot with its facade seed commitment.
-pub struct ExportedLine {
-    /// Facade line identity exported from the session store.
-    pub line: LineId,
-    /// Portable session history at the exported head.
-    pub history: PortableSessionHistory,
-    /// Facade seed commitment (`line_seed_digest`) for `(line, head, history)`.
-    pub history_digest: String,
-}
-
 /// Exports this line's portable history at one exact quiescent head for a
-/// seeded fork or rebind, encoded as an [`ExportReply`] JSON string.
-///
-/// `export` supplies the backend-specific export and seed commitment (for
-/// example `AgentSessions::export_wasm_line` + `line_seed_digest` on
-/// Cloudflare, or `AgentSessions::export_hosted_line` on native).
+/// seeded fork or rebind, computing its `line_seed_digest` commitment and
+/// encoding the result as an [`ExportReply`] JSON string.
 ///
 /// # Errors
 /// Returns a transient or storage failure that should not be encoded as a
 /// definitive export refusal.
-pub async fn export_history<H, F, Fut>(
+pub async fn export_history<H: LineHost>(
     actor: &LineActor<H>,
     head: &str,
-    export: F,
-) -> Result<String, HostError>
-where
-    H: LineHost,
-    F: FnOnce(Rc<AgentSessions>, SessionLocator) -> Fut,
-    Fut: Future<Output = Result<ExportedLine, AgentSessionsError>>,
-{
-    export_history_bounded(actor, head, HISTORY_RPC_BYTES, export).await
+) -> Result<String, HostError> {
+    export_history_bounded(
+        actor,
+        head,
+        HISTORY_RPC_BYTES,
+        |sessions, locator| async move { sessions.export_hosted_line(locator).await },
+    )
+    .await
 }
 
 async fn export_history_bounded<H, F, Fut>(
@@ -76,7 +225,7 @@ async fn export_history_bounded<H, F, Fut>(
 where
     H: LineHost,
     F: FnOnce(Rc<AgentSessions>, SessionLocator) -> Fut,
-    Fut: Future<Output = Result<ExportedLine, AgentSessionsError>>,
+    Fut: Future<Output = Result<(LineId, PortableSessionHistory), AgentSessionsError>>,
 {
     let refused = |reason: String| -> Result<String, HostError> {
         Ok(serde_json::to_string(&ExportReply::Refused {
@@ -90,11 +239,7 @@ where
     let Ok(head) = head.parse::<SessionLocator>() else {
         return refused("invalid head".to_owned());
     };
-    let ExportedLine {
-        line,
-        history,
-        history_digest,
-    } = match export(actor.sessions(), head).await {
+    let (line, history) = match export(actor.sessions(), head).await {
         Ok(exported) => exported,
         // A job a steer or background start left running holds the head
         // until the job watch delivers its end.
@@ -113,6 +258,7 @@ where
     if line.to_string() != state.line.as_str() {
         return refused("exported line is not this line".to_owned());
     }
+    let history_digest = history.line_seed_digest(line, head)?;
     let export = LineExport {
         line: state.line,
         head: head.to_string(),
@@ -168,20 +314,13 @@ pub fn admit_export_reply(reply: &str, seed: &HistorySeed) -> Result<AdmittedSee
     })
 }
 
-/// Backend-specific seeded session store open and line creation seam.
+/// Backend-specific seeded session store open seam.
 pub trait SeededLineStore {
     /// Opens a session store seeded with `recorded_digest`.
+    ///
+    /// # Errors
+    /// Returns an error if the session backend cannot open the seeded store.
     fn open_seeded(&self, recorded_digest: &str) -> Result<AgentSessions, AgentSessionsError>;
-
-    /// Creates the seeded session on `sessions` with the admitted source line
-    /// and locator.
-    fn create_seeded<'a>(
-        &'a self,
-        sessions: &'a AgentSessions,
-        request: CreateSessionRequest,
-        source_line: LineId,
-        source: SessionLocator,
-    ) -> LocalFuture<'a, Result<CreateSessionOutcome, AgentSessionsError>>;
 }
 
 /// Validates `reply` against `seed`, opens a seeded session store through
@@ -208,8 +347,8 @@ pub async fn seed_line(
         .map_err(|error| transient(&error))?;
     let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
         .with_history(admitted.history);
-    match store
-        .create_seeded(&sessions, request, admitted.source_line, admitted.source)
+    match sessions
+        .create_seeded_hosted_line(request, admitted.source_line, admitted.source)
         .await
     {
         Ok(CreateSessionOutcome::Created { session, .. }) => Ok((sessions, session)),
@@ -316,7 +455,10 @@ pub(super) mod test_support {
             _: super::super::link::RunnerTools,
             _: bool,
             _: &'a super::super::actor::SetupTimes,
-        ) -> LocalFuture<'a, Result<AgentBuilder, super::super::actor::ConfigureFailure>> {
+        ) -> super::super::actor::LocalFuture<
+            'a,
+            Result<AgentBuilder, super::super::actor::ConfigureFailure>,
+        > {
             Box::pin(async {
                 Err(super::super::actor::ConfigureFailure::Refused(
                     "unused".into(),
@@ -333,7 +475,8 @@ pub(super) mod test_support {
             _: &'a HistorySeed,
             _: &'a str,
             _: AgentBuilder,
-        ) -> LocalFuture<'a, Result<(AgentSessions, OpenedSession), SeedFailure>> {
+        ) -> super::super::actor::LocalFuture<'a, Result<(AgentSessions, OpenedSession), SeedFailure>>
+        {
             Box::pin(async { Err(SeedFailure::Refused("unused".into())) })
         }
 
@@ -342,14 +485,14 @@ pub(super) mod test_support {
             _: &'a str,
             _: &'a [Envelope],
             _: i64,
-        ) -> LocalFuture<'a, Result<Vec<Delivery>, HostError>> {
+        ) -> super::super::actor::LocalFuture<'a, Result<Vec<Delivery>, HostError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
         fn live(&self, _: &LineDeltas) {}
         fn alarm(&self, _: Option<i64>) {}
         fn report(&self, _: &str) {}
-        fn cut(&self, _: super::super::actor::LineCut) -> LocalFuture<'_, ()> {
+        fn cut(&self, _: super::super::actor::LineCut) -> super::super::actor::LocalFuture<'_, ()> {
             Box::pin(async {})
         }
         fn wake_flush(&self) {}
@@ -377,7 +520,7 @@ pub(super) mod test_support {
         let control = line::tests::create(line::tests::OPERATION);
         let envelope = Envelope {
             proto: line::LINE_REVISION,
-            stream: crate::hosted::cloud::Stream {
+            stream: Stream {
                 src: line::tests::TREE.to_owned(),
                 dst: format!("line:{}", line.as_str()),
             },
@@ -434,7 +577,7 @@ mod tests {
         // Uncreated line -> refused.
         let uncreated = uncreated_actor();
         let reply: ExportReply = serde_json::from_str(
-            &export_history(&uncreated, &head_text, |_, _| async {
+            &export_history_bounded(&uncreated, &head_text, HISTORY_RPC_BYTES, |_, _| async {
                 unreachable!("must not export uncreated line")
             })
             .await
@@ -454,7 +597,7 @@ mod tests {
 
         // Invalid head -> refused.
         let reply: ExportReply = serde_json::from_str(
-            &export_history(&actor, "not-a-locator", |_, _| async {
+            &export_history_bounded(&actor, "not-a-locator", HISTORY_RPC_BYTES, |_, _| async {
                 unreachable!("must not export invalid head")
             })
             .await
@@ -471,7 +614,7 @@ mod tests {
 
         // Definitive refusal (InvalidInput) -> processes: false.
         let reply: ExportReply = serde_json::from_str(
-            &export_history(&actor, &head_text, |_, _| async {
+            &export_history_bounded(&actor, &head_text, HISTORY_RPC_BYTES, |_, _| async {
                 Err(SessionOperationId::new("").unwrap_err())
             })
             .await
@@ -490,14 +633,12 @@ mod tests {
         assert_ne!(fixture_line, actor_line);
         let h_clone = history.clone();
         let reply: ExportReply = serde_json::from_str(
-            &export_history(&actor, &head_text, move |_, _| async move {
-                let history_digest = h_clone.line_seed_digest(fixture_line, head)?;
-                Ok(ExportedLine {
-                    line: fixture_line,
-                    history: h_clone,
-                    history_digest,
-                })
-            })
+            &export_history_bounded(
+                &actor,
+                &head_text,
+                HISTORY_RPC_BYTES,
+                move |_, _| async move { Ok((fixture_line, h_clone)) },
+            )
             .await
             .unwrap(),
         )
@@ -514,12 +655,7 @@ mod tests {
         let h_clone = history.clone();
         let reply: ExportReply = serde_json::from_str(
             &export_history_bounded(&actor, &head_text, 16, move |_, _| async move {
-                let history_digest = h_clone.line_seed_digest(actor_line, head)?;
-                Ok(ExportedLine {
-                    line: actor_line,
-                    history: h_clone,
-                    history_digest,
-                })
+                Ok((actor_line, h_clone))
             })
             .await
             .unwrap(),
@@ -533,16 +669,14 @@ mod tests {
             }
         );
 
-        // Happy path -> Export with matching digest.
+        // Happy path -> Export with digest computed inside export_history.
         let expected_digest = history.line_seed_digest(actor_line, head).unwrap();
-        let reply_json = export_history(&actor, &head_text, move |_, _| async move {
-            let history_digest = history.line_seed_digest(actor_line, head)?;
-            Ok(ExportedLine {
-                line: actor_line,
-                history,
-                history_digest,
-            })
-        })
+        let reply_json = export_history_bounded(
+            &actor,
+            &head_text,
+            HISTORY_RPC_BYTES,
+            move |_, _| async move { Ok((actor_line, history)) },
+        )
         .await
         .unwrap();
         let ExportReply::Export(exported) = serde_json::from_str(&reply_json).unwrap() else {
@@ -583,5 +717,122 @@ mod tests {
             admit_export_reply(&refused_json, &wrong_seed),
             Err(SeedFailure::Refused(reason)) if reason == "gone"
         ));
+    }
+
+    #[test]
+    fn warm_window_ms_enforces_defaults_ceiling_and_zero_fallbacks() {
+        assert_eq!(
+            warm_window_ms(None, Some(CLOUDFLARE_WARM_CEILING_MS)),
+            DEFAULT_WARM_WINDOW_MS
+        );
+        assert_eq!(warm_window_ms(None, Some(30_000)), 30_000);
+        assert_eq!(warm_window_ms(None, None), DEFAULT_WARM_WINDOW_MS);
+        assert_eq!(
+            warm_window_ms(Some("45000"), Some(CLOUDFLARE_WARM_CEILING_MS)),
+            45_000
+        );
+        assert_eq!(
+            warm_window_ms(Some("999999"), Some(CLOUDFLARE_WARM_CEILING_MS)),
+            CLOUDFLARE_WARM_CEILING_MS
+        );
+        assert_eq!(warm_window_ms(Some("999999"), None), 999_999);
+        assert_eq!(warm_window_ms(Some(" 5000 "), Some(840_000)), 5_000);
+        assert_eq!(warm_window_ms(Some("0"), Some(840_000)), 0);
+        assert_eq!(warm_window_ms(Some("-10"), Some(840_000)), 0);
+        assert_eq!(warm_window_ms(Some("1.5"), Some(840_000)), 0);
+        assert_eq!(warm_window_ms(Some("abc"), Some(840_000)), 0);
+        assert_eq!(warm_window_ms(Some(""), Some(840_000)), 0);
+        assert_eq!(warm_window_ms(Some("9007199254740992"), None), 0);
+    }
+
+    #[test]
+    fn queue_tracker_deduplicates_orders_and_resets_on_failure() {
+        let mut tracker = QueueTracker::new();
+        let empty = QueueView {
+            items: Vec::new(),
+            paused: false,
+        };
+        let push1 = tracker.prepare_push(1, empty.clone()).unwrap();
+        assert_eq!(
+            push1.mark,
+            QueueMark {
+                generation: "1".to_owned(),
+                seq: 1
+            }
+        );
+        // Same snapshot deduplicates.
+        assert!(tracker.prepare_push(1, empty.clone()).is_none());
+
+        // Failed send of current snapshot clears dedup so retry sends with seq 2.
+        tracker.send_failed(&push1.serialized);
+        let push2 = tracker.prepare_push(1, empty.clone()).unwrap();
+        assert_eq!(
+            push2.mark,
+            QueueMark {
+                generation: "1".to_owned(),
+                seq: 2
+            }
+        );
+
+        // Changed snapshot sends with seq 3; stale failure does not clear newer snapshot.
+        let one = QueueView {
+            items: vec![crate::hosted::cloud::line::QueuedTurn {
+                id: "cmd-1".to_owned(),
+                revision: 1,
+                text: "next".to_owned(),
+            }],
+            paused: false,
+        };
+        let push3 = tracker.prepare_push(1, one.clone()).unwrap();
+        assert_eq!(
+            push3.mark,
+            QueueMark {
+                generation: "1".to_owned(),
+                seq: 3
+            }
+        );
+        tracker.send_failed(&push2.serialized);
+        assert!(tracker.prepare_push(1, one).is_none());
+
+        // New generation resets seq to 1.
+        let mark = tracker.next_mark(2);
+        assert_eq!(
+            mark,
+            QueueMark {
+                generation: "2".to_owned(),
+                seq: 1
+            }
+        );
+    }
+
+    #[test]
+    fn validate_delivery_checks_stream_ack_and_envelope() {
+        let stream = Stream {
+            src: "tree:t1".to_owned(),
+            dst: "line:l1".to_owned(),
+        };
+        let envelope = Envelope {
+            proto: 1,
+            stream: stream.clone(),
+            seq: 1,
+            msg_id: "m1".to_owned(),
+            expect: crate::hosted::cloud::Expectations::default(),
+            body: serde_json::json!({}),
+        };
+        assert!(validate_delivery("line:l1", &stream, std::slice::from_ref(&envelope), 0).is_ok());
+        assert_eq!(
+            validate_delivery("line:other", &stream, std::slice::from_ref(&envelope), 0),
+            Err("misrouted line stream")
+        );
+        assert_eq!(
+            validate_delivery("line:l1", &stream, std::slice::from_ref(&envelope), -1),
+            Err("misrouted line stream")
+        );
+        let mut bad_env = envelope;
+        bad_env.stream.src = "tree:wrong".to_owned();
+        assert_eq!(
+            validate_delivery("line:l1", &stream, &[bad_env], 0),
+            Err("envelope does not match its stream")
+        );
     }
 }

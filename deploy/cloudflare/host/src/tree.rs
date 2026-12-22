@@ -1,269 +1,257 @@
+//! The Tree Durable Object binding: thin wasm-bindgen shim over
+//! `plakd_core::tree::TreeActor<DoDatabase, CfTreePlatform>`.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use js_sys::Function;
-use plakd_core::TreeStoreErrorKind;
+use js_sys::{Function, Promise};
+use plakd_core::home::DirectoryProjection;
+use plakd_core::line::actor::{HostError, LocalFuture};
 use plakd_core::runner::RunnerRoute;
 use plakd_core::runner::channel::RunnerConfig;
-use plakd_core::tree::{TreeCoordinator, VcsHost, refused_delivery, refused_forgetting};
+use plakd_core::tree::{
+    AttachOutcome, DeliverOutcome, ForgetReply, TreeActor, TreeAdmission, TreeCoordinator,
+    TreePlatform, VcsHost,
+};
+use plakd_core::{Delivery, Envelope, Stream};
+use plakous::runtime::{WasmRuntime, WasmUtcClock};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::database::DoDatabase;
-use plakous::runtime::{WasmRuntime, WasmUtcClock};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = console, js_name = warn)]
-    fn console_warn(message: &str);
+    /// The Tree class's platform callbacks.
+    pub type TreePlatformJs;
+
+    #[wasm_bindgen(method, catch, js_name = pairedRunners)]
+    fn paired_runners(this: &TreePlatformJs) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = deliverToLine)]
+    fn deliver_to_line(
+        this: &TreePlatformJs,
+        line: &str,
+        stream: &str,
+        batch: &str,
+        ack: f64,
+    ) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = projectDirectory)]
+    fn project_directory(
+        this: &TreePlatformJs,
+        projection: &str,
+        closed_lines: &str,
+    ) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = closableForDelete)]
+    fn closable_for_delete(this: &TreePlatformJs, line: &str) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = forgetLine)]
+    fn forget_line(this: &TreePlatformJs, line: &str) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = getAlarm)]
+    fn get_alarm(this: &TreePlatformJs) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = setAlarm)]
+    fn set_alarm(this: &TreePlatformJs, at: Option<f64>) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = eraseStorage)]
+    fn erase_storage(this: &TreePlatformJs) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, js_name = waitUntil)]
+    fn wait_until(this: &TreePlatformJs, promise: Promise);
+
+    #[wasm_bindgen(method)]
+    fn report(this: &TreePlatformJs, message: &str);
 }
 
-#[wasm_bindgen]
-pub struct TreeBinding {
-    coordinator: Option<TreeCoordinator<DoDatabase>>,
-    revision: u64,
-    readable: Option<u64>,
-    refusal: Option<String>,
-    refused_forgetting: bool,
+struct CfTreePlatform {
+    js: TreePlatformJs,
+    runners: RunnerConfig,
 }
 
-#[wasm_bindgen]
-impl TreeBinding {
-    #[wasm_bindgen(constructor)]
-    pub fn open(host: Function, id: &str, now: i64) -> Result<Self, JsError> {
-        let database = DoDatabase::new(host.clone())?;
-        let coordinator = match TreeCoordinator::open(id.to_owned(), database, now) {
-            Ok(coordinator) => coordinator,
-            Err(error) => match error.kind {
-                TreeStoreErrorKind::NewerRevision { stored, readable } => {
-                    return Ok(Self {
-                        coordinator: None,
-                        revision: stored,
-                        readable: Some(readable),
-                        refusal: None,
-                        refused_forgetting: false,
-                    });
-                }
-                TreeStoreErrorKind::OlderRevision { stored, .. } => {
-                    let probe = DoDatabase::new(host)?;
-                    let refused_forgetting = match refused_forgetting(&probe) {
-                        Ok(forgetting) => forgetting,
-                        Err(_) => {
-                            console_warn("tree.refused_forgetting.probe_failed");
-                            false
-                        }
-                    };
-                    return Ok(Self {
-                        coordinator: None,
-                        revision: stored,
-                        readable: None,
-                        refusal: Some(error.detail),
-                        refused_forgetting,
-                    });
-                }
-                _ => return Err(error.into()),
-            },
-        };
-        Ok(Self {
-            revision: coordinator.schema_revision(),
-            coordinator: Some(coordinator),
-            readable: None,
-            refusal: None,
-            refused_forgetting: false,
+impl TreePlatform<DoDatabase> for CfTreePlatform {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond timestamp fits i64"
+    )]
+    fn now_ms(&self) -> i64 {
+        js_sys::Date::now() as i64
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "bounded millisecond backoff jitter fits u64 and f64"
+    )]
+    fn jitter_ms(&self, base_ms: u64) -> u64 {
+        (js_sys::Math::random() * (base_ms as f64)).floor() as u64
+    }
+
+    fn paired_runners(&self) -> LocalFuture<'_, Option<BTreeMap<String, String>>> {
+        Box::pin(async move {
+            let promise = self.js.paired_runners().ok()?;
+            let value = JsFuture::from(promise).await.ok()?;
+            let text = value.as_string()?;
+            serde_json::from_str(&text).ok().flatten()
         })
     }
 
-    /// Hands the coordinator the paired runners Home proved, as Home's
-    /// `pairedRunners` JSON (`{name: stable runner id}`), so a spawn naming
-    /// another machine is checked against them. `null` or a malformed
-    /// reply pairs none.
-    pub fn pair_machines(&self, paired: &str) {
-        if let Some(coordinator) = &self.coordinator {
-            coordinator.pair_machines(serde_json::from_str(paired).ok().flatten());
-        }
-    }
-
-    pub fn admission(&self) -> AdmissionReply {
-        AdmissionReply {
-            revision: self.revision,
-            generation: self.coordinator.as_ref().map(TreeCoordinator::generation),
-            supported_revision: self.readable,
-            refusal: self.refusal.clone(),
-        }
-    }
-
-    /// The fenced receipts a tree whose store this build refused answers
-    /// `batch` with, as JSON.
-    #[expect(clippy::unused_self, reason = "the worker holds only the binding")]
-    pub fn refused_deliveries(&self, batch: &str) -> Result<String, JsError> {
-        let batch: Vec<_> = decode(batch)?;
-        encode(batch.iter().map(refused_delivery).collect::<Vec<_>>())
-    }
-
-    pub fn deliver(
-        &self,
-        stream: &str,
-        batch: &str,
+    fn deliver_to_line<'a>(
+        &'a self,
+        line: &'a str,
+        stream: &'a Stream,
+        batch: &'a [Envelope],
         ack: i64,
-        now: i64,
-    ) -> Result<String, JsError> {
-        let stream = decode(stream)?;
-        let batch: Vec<_> = decode(batch)?;
-        encode(self.current()?.deliver(&stream, &batch, ack, now)?)
+    ) -> LocalFuture<'a, Result<Option<Delivery>, HostError>> {
+        Box::pin(async move {
+            let stream_json = serde_json::to_string(stream)?;
+            let batch_json = serde_json::to_string(batch)?;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "JavaScript numbers carry these integers exactly below 2^53"
+            )]
+            let promise = self
+                .js
+                .deliver_to_line(line, &stream_json, &batch_json, ack as f64)
+                .map_err(js_host_error)?;
+            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            let Some(text) = value.as_string() else {
+                return Ok(None);
+            };
+            Ok(Some(serde_json::from_str(&text)?))
+        })
     }
 
-    pub fn attach(&self, node: &str, cursor: Option<u64>) -> Result<String, JsError> {
-        encode(self.current()?.attach(node, cursor)?)
+    fn project_directory<'a>(
+        &'a self,
+        projection: &'a DirectoryProjection,
+        closed_lines: &'a [String],
+    ) -> LocalFuture<'a, Result<bool, HostError>> {
+        Box::pin(async move {
+            let projection_json = serde_json::to_string(projection)?;
+            let closed_json = serde_json::to_string(closed_lines)?;
+            let promise = self
+                .js
+                .project_directory(&projection_json, &closed_json)
+                .map_err(js_host_error)?;
+            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            Ok(value.as_bool() == Some(true))
+        })
     }
 
-    pub fn wire_attach(&self, node: &str, read: &str) -> Result<String, JsError> {
-        encode(self.current()?.wire_attach(node, &decode(read)?)?)
+    fn closable_for_delete<'a>(
+        &'a self,
+        line: &'a str,
+    ) -> LocalFuture<'a, Result<Option<Vec<String>>, HostError>> {
+        Box::pin(async move {
+            let promise = self.js.closable_for_delete(line).map_err(js_host_error)?;
+            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            let Some(text) = value.as_string() else {
+                return Ok(None);
+            };
+            Ok(Some(serde_json::from_str(&text)?))
+        })
     }
 
-    /// Where a call-detail request reads `call_id`, as JSON; `null` when the
-    /// tree is gone.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm_bindgen passes exported arguments by value"
-    )]
-    pub fn call_target(&self, agent: Option<String>, call_id: &str) -> Result<String, JsError> {
-        encode(self.current()?.call_target(agent.as_deref(), call_id)?)
+    fn forget_line<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool, HostError>> {
+        Box::pin(async move {
+            let promise = self.js.forget_line(line).map_err(js_host_error)?;
+            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            Ok(value.as_bool() == Some(true))
+        })
     }
 
-    pub fn wire_agent(&self, agent: &str, read: &str) -> Result<String, JsError> {
-        encode(self.current()?.wire_agent(agent, &decode(read)?)?)
+    fn get_alarm(&self) -> LocalFuture<'_, Result<Option<i64>, HostError>> {
+        Box::pin(async move {
+            let promise = self.js.get_alarm().map_err(js_host_error)?;
+            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            if value.is_null() || value.is_undefined() {
+                return Ok(None);
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a millisecond timestamp fits i64"
+            )]
+            Ok(value.as_f64().map(|ms| ms as i64))
+        })
     }
 
-    pub fn topology(&self) -> Result<String, JsError> {
-        encode(self.current()?.topology_view()?)
+    fn set_alarm(&self, at_ms: Option<i64>) -> LocalFuture<'_, Result<(), HostError>> {
+        Box::pin(async move {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "JavaScript numbers carry these integers exactly below 2^53"
+            )]
+            let promise = self
+                .js
+                .set_alarm(at_ms.map(|ms| ms as f64))
+                .map_err(js_host_error)?;
+            JsFuture::from(promise).await.map_err(js_host_error)?;
+            Ok(())
+        })
     }
 
-    pub fn root_turn(&self) -> Result<Option<String>, JsError> {
-        Ok(self.current()?.root_turn()?)
+    fn erase_storage(&self) -> LocalFuture<'_, Result<(), HostError>> {
+        Box::pin(async move {
+            let promise = self.js.erase_storage().map_err(js_host_error)?;
+            JsFuture::from(promise).await.map_err(js_host_error)?;
+            Ok(())
+        })
     }
 
-    /// The root's fork source as JSON, or `null` while the session is busy.
-    pub fn fork_source(&self) -> Result<String, JsError> {
-        encode(self.current()?.fork_source()?)
+    fn run_vcs<'a>(
+        &'a self,
+        coordinator: &'a TreeCoordinator<DoDatabase>,
+    ) -> LocalFuture<'a, Result<(), HostError>> {
+        Box::pin(async move {
+            let host = RelayVcs {
+                runners: &self.runners,
+                opener: &self.js,
+                instance: format!(
+                    "tree:{}:{}",
+                    coordinator.tree_id(),
+                    coordinator.generation()
+                ),
+            };
+            plakous::runtime::scope(
+                WasmRuntime::new(),
+                Arc::new(WasmUtcClock),
+                coordinator.run_vcs(&host),
+            )
+            .await
+            .map_err(|error| -> HostError { Box::new(error) })
+        })
     }
 
-    pub fn root_line(&self) -> Result<Option<String>, JsError> {
-        Ok(self.current()?.root_line()?)
+    fn spawn(&self, work: LocalFuture<'static, ()>) {
+        let promise = future_to_promise(async move {
+            work.await;
+            Ok(JsValue::UNDEFINED)
+        });
+        self.js.wait_until(promise);
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm_bindgen passes exported string arrays by value"
-    )]
-    pub fn close_for_delete(&self, now: i64, held: Vec<String>) -> Result<bool, JsError> {
-        Ok(self.current()?.close_for_delete(now, &held)?)
-    }
-
-    /// The line objects to erase after a delete, as JSON, or `null` while
-    /// a line control is undelivered or the runner still holds the tree's
-    /// copies and pins.
-    pub fn lines_after_close(&self, now: i64) -> Result<String, JsError> {
-        encode(self.current()?.lines_after_close(now)?)
-    }
-
-    pub fn has_line(&self, source: &str) -> Result<bool, JsError> {
-        Ok(self.current()?.has_line(source)?)
-    }
-
-    pub fn directory(&self) -> Result<String, JsError> {
-        encode(self.current()?.directory()?)
-    }
-
-    pub fn alarm(&self, now: i64) -> Result<String, JsError> {
-        encode(self.current()?.alarm(now)?)
-    }
-
-    pub fn next_alarm(&self) -> Result<Option<i64>, JsError> {
-        Ok(self.current()?.next_alarm()?)
-    }
-
-    pub fn acknowledge(&self, reply: &str, now: i64) -> Result<bool, JsError> {
-        use plakd_core::Acknowledgement;
-        Ok(self.current()?.acknowledge(&decode(reply)?, now)? == Acknowledgement::Settled)
-    }
-
-    pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool, JsError> {
-        Ok(self.current()?.retry_at(dst, seq, deadline)?)
-    }
-
-    pub fn delivery_failed(&self, dst: &str) -> Result<u32, JsError> {
-        Ok(self.current()?.delivery_failed(dst)?)
-    }
-
-    pub fn mark_forgetting(&self) -> Result<(), JsError> {
-        Ok(self.current()?.mark_forgetting()?)
-    }
-
-    /// Whether this tree was marked deleted. Works for both admitted trees and
-    /// refused older-revision trees without writing to a refused store.
-    pub fn forgetting(&self) -> Result<bool, JsError> {
-        if let Some(coordinator) = &self.coordinator {
-            Ok(coordinator.forgetting()?)
-        } else {
-            Ok(self.refusal.is_some() && self.refused_forgetting)
-        }
-    }
-
-    pub fn owe_publication(
-        &self,
-        revision: u64,
-        due_at: i64,
-        failed: bool,
-    ) -> Result<bool, JsError> {
-        Ok(self.current()?.owe_publication(revision, due_at, failed)?)
-    }
-
-    pub fn paid_publication(&self, revision: u64) -> Result<bool, JsError> {
-        Ok(self.current()?.paid_publication(revision)?)
-    }
-
-    pub fn owed_publication(&self) -> Result<String, JsError> {
-        encode(self.current()?.owed_publication()?)
-    }
-
-    /// Runs the tree's due VCS stages on its paired runner (spec 03
-    /// §14.4), as `key`'s host instance. `opener` opens relay legs
-    /// (`openRunner`); `home`, `edge_key` and `runners` are the deployment's
-    /// runner configuration, as a line takes it.
-    pub async fn run_vcs(
-        &self,
-        key: String,
-        opener: JsValue,
-        home: String,
-        edge_key: String,
-        runners: String,
-    ) -> Result<(), JsError> {
-        let coordinator = self.current()?;
-        let host = RelayVcs {
-            runners: RunnerConfig::parse(&home, &edge_key, &runners),
-            opener,
-            instance: format!("{key}:{}", coordinator.generation()),
-        };
-        plakous::runtime::scope(
-            WasmRuntime::new(),
-            Arc::new(WasmUtcClock),
-            coordinator.run_vcs(&host),
-        )
-        .await?;
-        Ok(())
+    fn report(&self, message: &str) {
+        self.js.report(message);
     }
 }
 
 /// The tree's runner routes over the deployment's relay.
-struct RelayVcs {
-    runners: RunnerConfig,
-    opener: JsValue,
+struct RelayVcs<'a> {
+    runners: &'a RunnerConfig,
+    opener: &'a JsValue,
     instance: String,
 }
 
-impl VcsHost for RelayVcs {
+impl VcsHost for RelayVcs<'_> {
     fn route(&self, name: &str) -> Option<RunnerRoute> {
         self.runners.route(
-            crate::runner::opener(&self.opener),
+            crate::runner::opener(self.opener),
             crate::runner::version(),
             name,
         )
@@ -283,12 +271,210 @@ impl VcsHost for RelayVcs {
     }
 }
 
+#[wasm_bindgen]
+pub struct TreeBinding(Rc<TreeActor<DoDatabase, CfTreePlatform>>);
+
+#[wasm_bindgen]
 impl TreeBinding {
-    fn current(&self) -> Result<&TreeCoordinator<DoDatabase>, JsError> {
-        self.coordinator
-            .as_ref()
-            .ok_or_else(|| JsError::new("tree object needs a newer revision"))
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        host: Function,
+        platform: TreePlatformJs,
+        id: &str,
+        home: &str,
+        edge_key: &str,
+        runners: &str,
+    ) -> Result<Self, JsError> {
+        let cf_platform = CfTreePlatform {
+            js: platform,
+            runners: RunnerConfig::parse(home, edge_key, runners),
+        };
+        let actor = TreeActor::open(
+            id.to_owned(),
+            || {
+                DoDatabase::new(host.clone()).map_err(|error| {
+                    plakd_core::tree::TreeStoreError::unavailable(error.to_string())
+                })
+            },
+            cf_platform,
+        )?;
+        Ok(Self(Rc::new(actor)))
     }
+
+    pub async fn init(&self) {
+        let actor = Rc::clone(&self.0);
+        actor.init().await;
+    }
+
+    pub fn admission(&self) -> AdmissionReply {
+        match self.0.admission() {
+            TreeAdmission::Admitted {
+                revision,
+                generation,
+            } => AdmissionReply {
+                kind: "admitted",
+                revision: Some(revision),
+                generation: Some(generation),
+                supported_revision: None,
+                refusal: None,
+            },
+            TreeAdmission::RetryLater {
+                revision,
+                supported_revision,
+            } => AdmissionReply {
+                kind: "retry_later",
+                revision: Some(revision),
+                generation: None,
+                supported_revision: Some(supported_revision),
+                refusal: None,
+            },
+            TreeAdmission::Refused { revision, reason } => AdmissionReply {
+                kind: "refused",
+                revision: Some(revision),
+                generation: None,
+                supported_revision: None,
+                refusal: Some(reason),
+            },
+            TreeAdmission::Forgotten => AdmissionReply {
+                kind: "forgotten",
+                revision: None,
+                generation: None,
+                supported_revision: None,
+                refusal: None,
+            },
+        }
+    }
+
+    #[expect(clippy::unused_self, reason = "the worker holds only the binding")]
+    pub fn refused_deliveries(&self, batch: &str) -> Result<String, JsError> {
+        let batch: Vec<Envelope> = decode(batch)?;
+        encode(TreeActor::<DoDatabase, CfTreePlatform>::refused_deliveries(
+            &batch,
+        ))
+    }
+
+    pub async fn prepare_deliver(&self) {
+        let actor = Rc::clone(&self.0);
+        actor.prepare_deliver().await;
+    }
+
+    /// Commits `batch` inside the DO concurrency barrier, owes/spawns
+    /// directory publication, and schedules the alarm. Returns `None` when
+    /// the caller should `retry_later`.
+    pub async fn deliver(
+        &self,
+        stream: String,
+        batch: String,
+        ack: i64,
+    ) -> Result<Option<String>, JsError> {
+        let actor = Rc::clone(&self.0);
+        let stream: Stream = decode(&stream)?;
+        let batch: Vec<Envelope> = decode(&batch)?;
+        match actor.deliver_serialized(&stream, &batch, ack).await? {
+            DeliverOutcome::Replies(replies) => Ok(Some(encode(replies)?)),
+            DeliverOutcome::RetryLater => Ok(None),
+        }
+    }
+
+    pub fn attach(&self, node: &str, cursor: Option<u64>) -> Result<Option<String>, JsError> {
+        match self.0.attach(node, cursor)? {
+            AttachOutcome::RetryLater => Ok(None),
+            AttachOutcome::Frame(frame) => Ok(Some(encode(frame)?)),
+        }
+    }
+
+    pub fn directory(&self) -> Result<String, JsError> {
+        encode(self.0.directory()?)
+    }
+
+    pub fn wire_attach(&self, node: &str, read: &str) -> Result<String, JsError> {
+        encode(self.0.wire_attach(node, &decode(read)?)?)
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
+    pub fn call_target(&self, agent: Option<String>, call_id: &str) -> Result<String, JsError> {
+        encode(self.0.call_target(agent.as_deref(), call_id)?)
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
+    pub fn process_targets(&self, node: Option<String>) -> Result<String, JsError> {
+        encode(self.0.process_targets(node.as_deref())?)
+    }
+
+    pub fn wire_agent(&self, agent: &str, read: &str) -> Result<String, JsError> {
+        encode(self.0.wire_agent(agent, &decode(read)?)?)
+    }
+
+    pub async fn topology(&self) -> Result<String, JsError> {
+        let actor = Rc::clone(&self.0);
+        encode(actor.topology().await?)
+    }
+
+    pub fn root_turn(&self) -> Result<Option<String>, JsError> {
+        Ok(self.0.root_turn()?)
+    }
+
+    pub fn fork_source(&self) -> Result<String, JsError> {
+        encode(self.0.fork_source()?)
+    }
+
+    pub fn root_line(&self) -> Result<Option<String>, JsError> {
+        Ok(self.0.root_line()?)
+    }
+
+    pub async fn close_for_delete(&self) -> Result<bool, JsError> {
+        let actor = Rc::clone(&self.0);
+        Ok(actor.close_for_delete().await?)
+    }
+
+    pub async fn forget(&self) -> Result<ForgetBindingReply, JsError> {
+        let actor = Rc::clone(&self.0);
+        Ok(match actor.forget().await? {
+            ForgetReply::Forgetting => ForgetBindingReply {
+                kind: "forgetting",
+                revision: None,
+                supported_revision: None,
+            },
+            ForgetReply::Forgotten => ForgetBindingReply {
+                kind: "forgotten",
+                revision: None,
+                supported_revision: None,
+            },
+            ForgetReply::RetryLater {
+                revision,
+                supported_revision,
+            } => ForgetBindingReply {
+                kind: "retry_later",
+                revision: Some(revision),
+                supported_revision: Some(supported_revision),
+            },
+        })
+    }
+
+    pub fn has_line(&self, source: &str) -> Result<bool, JsError> {
+        Ok(self.0.has_line(source)?)
+    }
+
+    pub async fn alarm(&self) -> Result<(), JsError> {
+        let actor = Rc::clone(&self.0);
+        actor.alarm().await?;
+        Ok(())
+    }
+}
+
+fn js_host_error(value: JsValue) -> HostError {
+    let message = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .or_else(|| value.as_string())
+        .unwrap_or_else(|| format!("{value:?}"));
+    Box::new(std::io::Error::other(message))
 }
 
 fn decode<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, JsError> {
@@ -302,8 +488,9 @@ fn encode<T: serde::Serialize>(value: T) -> Result<String, JsError> {
 /// Result of the core admission transaction. JavaScript maps it to an RPC reply.
 #[wasm_bindgen]
 pub struct AdmissionReply {
+    kind: &'static str,
     #[wasm_bindgen(readonly)]
-    pub revision: u64,
+    pub revision: Option<u64>,
     #[wasm_bindgen(readonly)]
     pub generation: Option<u64>,
     #[wasm_bindgen(readonly)]
@@ -313,10 +500,33 @@ pub struct AdmissionReply {
 
 #[wasm_bindgen]
 impl AdmissionReply {
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        self.kind.to_owned()
+    }
+
     /// Why this build refused the tree's store for good. The session must
     /// be deleted.
     #[wasm_bindgen(getter)]
     pub fn refusal(&self) -> Option<String> {
         self.refusal.clone()
+    }
+}
+
+/// Result of [`TreeBinding::forget`].
+#[wasm_bindgen]
+pub struct ForgetBindingReply {
+    kind: &'static str,
+    #[wasm_bindgen(readonly)]
+    pub revision: Option<u64>,
+    #[wasm_bindgen(readonly)]
+    pub supported_revision: Option<u64>,
+}
+
+#[wasm_bindgen]
+impl ForgetBindingReply {
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        self.kind.to_owned()
     }
 }

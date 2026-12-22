@@ -36,7 +36,7 @@ mod orchestration;
 // the internal `hosted::cloud` prefix. Everything else stays crate-private so
 // the dead-code lint covers it.
 pub use hosted::cloud::{
-    Acknowledgement, Delivery, DueTimer, Envelope, Error, Result, gateway, ingress,
+    Acknowledgement, Delivery, DueTimer, Envelope, Error, Result, Stream, gateway, ingress,
 };
 pub use hosted::sessions::digest_parts;
 pub use orchestration::tree::TreeStoreErrorKind;
@@ -79,8 +79,8 @@ pub mod home {
 pub mod line {
     pub use crate::hosted::cloud::line::{
         AlarmWork, CompactAdmission, DeliveryRetry, ExportReply, HISTORY_RPC_BYTES,
-        LINE_STORE_REVISION, LineBinding, LineExport, LineHistory, Phase, QueueEdit, admit,
-        host_instance, line_for_operation, refusal, refused_delivery, seed_fixture,
+        LINE_STORE_REVISION, LineBinding, LineExport, LineHistory, Phase, QueueEdit, QueueView,
+        admit, host_instance, line_for_operation, refusal, refused_delivery, seed_fixture,
     };
 
     pub mod actor {
@@ -115,9 +115,11 @@ pub mod line {
 
     pub mod ops {
         pub use crate::hosted::cloud::line::ops::{
-            AdmittedSeed, ExportedLine, SeededLineStore, admit_export_reply,
-            definitive_export_refusal, export_history, is_ended, is_idle, read_call_detail,
-            run_alarm_work, seed_line,
+            AdmittedSeed, CLOUDFLARE_WARM_CEILING_MS, DEFAULT_WARM_WINDOW_MS, QueueMark, QueuePush,
+            QueueTracker, SeededLineStore, admit_export_reply, definitive_export_refusal,
+            export_history, is_ended, is_idle, read_call_detail, run_alarm_work, seed_line,
+            validate_delivery, validate_delivery_envelope, validate_delivery_stream,
+            warm_window_ms,
         };
     }
 
@@ -181,7 +183,9 @@ pub mod runner {
 
 pub mod tree {
     pub use crate::hosted::cloud::tree::{
-        ForkSource, HistorySeed, LineDeltas, OwedPublication, TreeCoordinator, VcsHost,
-        refused_delivery, refused_forgetting,
+        AttachOutcome, DeliverOutcome, DirectoryUpdate, ForgetReply, ForkSource, HistorySeed,
+        LineDeltas, OwedPublication, ProcessTarget, TreeActor, TreeAdmission, TreeCoordinator,
+        TreePlatform, VcsHost, refused_delivery, refused_forgetting,
     };
+    pub use crate::orchestration::tree::TreeStoreError;
 }

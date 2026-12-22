@@ -539,7 +539,12 @@ pub struct TreeProjection<T> {
 /// it straight to Home, which can drop it on mismatch or reset.
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
+mod actor;
 mod coordinator;
+pub use actor::{
+    AttachOutcome, DeliverOutcome, ForgetReply, TreeActor, TreeAdmission, TreePlatform,
+};
 pub use coordinator::{
-    ForkSource, OwedPublication, TreeCoordinator, VcsHost, refused_delivery, refused_forgetting,
+    DirectoryUpdate, ForkSource, OwedPublication, ProcessTarget, TreeCoordinator, VcsHost,
+    refused_delivery, refused_forgetting,
 };
