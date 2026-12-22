@@ -24,8 +24,8 @@ pub struct SessionBackend {
     pub(super) durability: RuntimeDurability,
     pub(super) drivers: Arc<DriverRegistry>,
     pub(super) feed: Arc<super::feed::FeedNotifier>,
-    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-    pub(super) wasm_line_seed: Option<String>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+    pub(super) hosted_line_seed: Option<String>,
 }
 
 impl SessionBackend {
@@ -61,11 +61,52 @@ impl SessionBackend {
         host: js_sys::Function,
         seed: Option<&str>,
     ) -> Result<Self, AgentSessionsError> {
-        let (store, wasm_line_seed) =
+        let (store, hosted_line_seed) =
             super::store::open_wasm_rows(host, seed, MemoryStoreLimits::DURABLE_OBJECT)
                 .map_err(store_error)?;
         let mut backend = Self::from_store(Arc::new(store), RuntimeDurability::Required);
-        backend.wasm_line_seed = wasm_line_seed;
+        backend.hosted_line_seed = hosted_line_seed;
+        Ok(backend)
+    }
+
+    /// Opens a hosted-line SQLite session store at `path` with hosted line
+    /// bounds (one session, one branch, 256 MiB). Each open starts a new
+    /// durable generation and fences every handle of earlier ones.
+    ///
+    /// # Errors
+    /// Refuses a store that is already owned, incompatible or unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn open_hosted_sqlite(path: impl AsRef<Path>) -> Result<Self, AgentSessionsError> {
+        Self::open_hosted_sqlite_line(path.as_ref(), None)
+    }
+
+    /// [`Self::open_hosted_sqlite`] for a new line reserved for the commitment
+    /// already recorded by the owning tree, or a reopen of a line with that
+    /// exact reservation. Only the trusted host supplies this argument, never
+    /// the history sender.
+    ///
+    /// # Errors
+    /// Refuses an invalid/conflicting reservation or a store that cannot open.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn open_seeded_hosted_sqlite(
+        path: impl AsRef<Path>,
+        recorded_seed: &str,
+    ) -> Result<Self, AgentSessionsError> {
+        Self::open_hosted_sqlite_line(path.as_ref(), Some(recorded_seed))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_hosted_sqlite_line(
+        path: &Path,
+        seed: Option<&str>,
+    ) -> Result<Self, AgentSessionsError> {
+        let (store, hosted_line_seed) =
+            SqliteRowStore::open_hosted(path, seed, MemoryStoreLimits::DURABLE_OBJECT)
+                .map_err(|error| store_path_error(path, error))?;
+        let mut backend = Self::from_store(Arc::new(store), RuntimeDurability::Required);
+        backend.hosted_line_seed = hosted_line_seed;
         Ok(backend)
     }
 
@@ -113,8 +154,8 @@ impl SessionBackend {
             durability,
             drivers: Arc::new(DriverRegistry::default()),
             feed: Arc::new(super::feed::FeedNotifier::default()),
-            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-            wasm_line_seed: None,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+            hosted_line_seed: None,
         }
     }
 }

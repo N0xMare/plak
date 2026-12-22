@@ -117,6 +117,24 @@ impl SqliteRowStore {
     /// `StoreOwned` while another handle holds the lock, `UnsupportedSchema`
     /// for another format, or a backend failure.
     pub fn open(path: &Path, limits: MemoryStoreLimits) -> Result<Self, SessionStoreError> {
+        let (store, _) = Self::open_with_seed(path, false, None, limits)?;
+        Ok(store)
+    }
+
+    pub(in crate::sessions) fn open_hosted(
+        path: &Path,
+        seed: Option<&str>,
+        limits: MemoryStoreLimits,
+    ) -> Result<(Self, Option<String>), SessionStoreError> {
+        Self::open_with_seed(path, true, seed, limits)
+    }
+
+    fn open_with_seed(
+        path: &Path,
+        hosted: bool,
+        seed: Option<&str>,
+        limits: MemoryStoreLimits,
+    ) -> Result<(Self, Option<String>), SessionStoreError> {
         if path == Path::new(":memory:")
             || path.as_os_str().is_empty()
             || path.ancestors().any(Path::is_symlink)
@@ -155,6 +173,9 @@ impl SqliteRowStore {
         if !fresh {
             rows::reject_legacy_tables(&connection)?;
             rows::check_format(&connection)?;
+            if !hosted {
+                rows::reject_seeded(&connection)?;
+            }
         }
         drop(connection);
         if database.metadata().map_err(io_error)?.mode() & 0o077 != 0 {
@@ -180,12 +201,15 @@ impl SqliteRowStore {
                  PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
             )
             .map_err(sqlite)?;
-        let (generation, _) = rows::bootstrap(&mut connection, None)?;
+        let (generation, recorded_seed) = rows::bootstrap(&mut connection, seed)?;
+        if !hosted && recorded_seed.is_some() {
+            return Err(SessionStoreError::IdentityConflict);
+        }
         #[cfg(feature = "test-support")]
         rows::trace::install(&mut connection, "runtime").map_err(sqlite)?;
         let meta = Meta::new(generation, limits, RuntimeDurability::Required);
         rows::resume(&mut connection, &meta)?;
-        Ok(Self::new(connection, meta, Some(lock)))
+        Ok((Self::new(connection, meta, Some(lock)), recorded_seed))
     }
 
     /// A process-memory store. No lock: nothing else can open it.

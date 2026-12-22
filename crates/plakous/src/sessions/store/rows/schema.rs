@@ -270,6 +270,21 @@ pub(in crate::sessions::store) fn check_format<C: Sql>(c: &C) -> Result<()> {
     Ok(())
 }
 
+/// Refuses opening a hosted-seeded store through a non-hosted open path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::sessions::store) fn reject_seeded<C: Sql>(c: &C) -> Result<()> {
+    let seeded = one(
+        c,
+        "SELECT seed IS NOT NULL FROM store_meta WHERE id = 1",
+        bind![],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if seeded == Some(true) {
+        return Err(SessionStoreError::IdentityConflict);
+    }
+    Ok(())
+}
+
 /// Records the Tree's reservation commitment, or checks it against the one
 /// recorded. A seed for a store that already holds sessions is refused.
 fn admit_seed<C: Sql>(c: &C, seed: Option<&str>) -> Result<Option<String>> {

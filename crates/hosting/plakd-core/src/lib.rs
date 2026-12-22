@@ -47,6 +47,8 @@ pub mod sql {
     pub use crate::hosted::cloud::sql::{
         Bind, Cell, Database, Error, QueryOutcome, Row, STATEMENT_LIMIT, Sql, check_cell, prepare,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::hosted::cloud::sql::{NativeDatabase, NativeTransaction};
 }
 
 pub mod home {

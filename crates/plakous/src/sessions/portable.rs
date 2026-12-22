@@ -41,6 +41,7 @@ impl PortableSessionHistory {
     /// # Errors
     /// Returns invalid content if the commitment cannot be encoded.
     #[cfg(any(
+        not(target_arch = "wasm32"),
         test,
         feature = "test-support",
         all(target_arch = "wasm32", feature = "sessions-wasm-sql")

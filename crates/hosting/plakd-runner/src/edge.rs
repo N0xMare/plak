@@ -31,9 +31,19 @@ struct Relay {
     home: String,
 }
 
+fn is_loopback_ip(url: &Url) -> bool {
+    matches!(
+        url.host(),
+        Some(url::Host::Ipv4(ip)) if ip == std::net::Ipv4Addr::LOCALHOST
+    ) || matches!(
+        url.host(),
+        Some(url::Host::Ipv6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST
+    )
+}
+
 impl Relay {
     fn parse(value: &str) -> io::Result<Self> {
-        if value.len() > 512 || !value.starts_with("wss://") {
+        if value.len() > 512 || (!value.starts_with("wss://") && !value.starts_with("ws://")) {
             return Err(failed());
         }
         let url = Url::parse(value).map_err(|_| failed())?;
@@ -43,6 +53,7 @@ impl Relay {
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
+            || (url.scheme() == "ws" && !is_loopback_ip(&url))
         {
             return Err(failed());
         }
@@ -73,6 +84,10 @@ impl Relay {
             home: home.into(),
             url,
         })
+    }
+
+    fn is_plaintext_loopback(&self) -> bool {
+        self.url.scheme() == "ws" && is_loopback_ip(&self.url)
     }
 
     fn matches_machine(&self, machine: &str) -> bool {

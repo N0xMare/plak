@@ -66,6 +66,7 @@ use plakous_tools::{
 mod capacity;
 mod debt;
 mod feed;
+mod hosted_line;
 mod large_decision;
 mod long_turn_retention;
 mod operation_retention;

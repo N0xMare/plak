@@ -35,6 +35,36 @@ fn relay(machine: &str, home: &str) -> Relay {
     .unwrap()
 }
 
+#[test]
+fn relay_url_accepts_wss_and_strictly_loopback_ip_ws() {
+    let machine = hex_digest(&Sha256::digest("fixture-machine"));
+    for valid in [
+        format!("wss://edge.invalid/v1/test/{machine}/{HOME}"),
+        format!("wss://127.0.0.1:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://127.0.0.1:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://127.0.0.1/v1/test/{machine}/{HOME}"),
+        format!("ws://[::1]:8788/v1/test/{machine}/{HOME}"),
+    ] {
+        let parsed = Relay::parse(&valid).unwrap_or_else(|error| panic!("{valid}: {error}"));
+        assert_eq!(parsed.is_plaintext_loopback(), valid.starts_with("ws://"));
+    }
+    for invalid in [
+        format!("ws://example.com/v1/test/{machine}/{HOME}"),
+        format!("ws://10.0.0.1:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://localhost:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://127.0.0.2:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://0.0.0.0:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://[::]:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://user@127.0.0.1:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://127.0.0.1:80/v1/test/{machine}/{HOME}"),
+        format!("ws://[::ffff:127.0.0.1]:8788/v1/test/{machine}/{HOME}"),
+        format!("ws://127.1:8788/v1/test/{machine}/{HOME}"),
+        format!("http://127.0.0.1:8788/v1/test/{machine}/{HOME}"),
+    ] {
+        assert!(Relay::parse(&invalid).is_err(), "{invalid}");
+    }
+}
+
 type Key = Arc<rustls::sign::CertifiedKey>;
 
 fn two_keys() -> [Key; 2] {

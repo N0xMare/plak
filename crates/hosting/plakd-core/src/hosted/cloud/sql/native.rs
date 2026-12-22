@@ -1,27 +1,164 @@
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params_from_iter};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params_from_iter};
+use rustix::fs::OFlags;
 
 use super::{
     Bind, Cell, Database, Error, QueryOutcome, Row, STATEMENT_LIMIT, Sql, check_cell, prepare,
 };
 
-/// Native conformance adapter. The caller supplies the connection and owns
-/// its file, pragmas and admission policy. A hosted one also refuses a raw
-/// INTEGER cell, as the Durable Object adapter does.
-pub struct NativeDatabase(Mutex<Connection>, bool);
+/// Releases the advisory lock immediately on drop so a concurrently forked
+/// child waiting on `exec` cannot prolong lock ownership past database close.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn io_error(error: std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Error::StorageFull,
+        _ => Error::Unavailable,
+    }
+}
+
+fn lock_path(database: &Path) -> PathBuf {
+    let mut name = OsString::from(database.as_os_str());
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+fn regular_file(path: &Path) -> Result<File, Error> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed())
+        .open(path)
+        .map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 {
+        return Err(Error::Unavailable);
+    }
+    Ok(file)
+}
+
+fn take_lock(database: &Path) -> Result<StoreLock, Error> {
+    let file = regular_file(&lock_path(database))?;
+    match file.try_lock() {
+        Ok(()) => Ok(StoreLock(file)),
+        Err(TryLockError::WouldBlock | TryLockError::Error(_)) => Err(Error::Unavailable),
+    }
+}
+
+/// Native SQLite adapter. The caller supplies the connection or opens a private
+/// WAL file with single-writer locking. A hosted database also refuses raw
+/// INTEGER cells, as the Durable Object adapter does.
+pub struct NativeDatabase {
+    // Field order matters: close the SQLite connection before releasing the lock.
+    connection: Mutex<Connection>,
+    hosted: bool,
+    _lock: Option<StoreLock>,
+}
 
 impl NativeDatabase {
     /// Takes ownership of a SQLite connection.
     pub const fn new(connection: Connection) -> Self {
-        Self(Mutex::new(connection), false)
+        Self {
+            connection: Mutex::new(connection),
+            hosted: false,
+            _lock: None,
+        }
     }
 
     /// Takes ownership of a SQLite connection whose reads read integers only
     /// through [`sql_i64!`](crate::sql_i64), as in a Durable Object.
     pub const fn hosted(connection: Connection) -> Self {
-        Self(Mutex::new(connection), true)
+        Self {
+            connection: Mutex::new(connection),
+            hosted: true,
+            _lock: None,
+        }
+    }
+
+    /// Opens or creates a private (`0600`) WAL-mode SQLite file at an absolute,
+    /// symlink-free path under an exclusive `<path>.lock` advisory lock, with
+    /// hosted integer enforcement (reads require [`sql_i64!`](crate::sql_i64)),
+    /// foreign keys enabled, a 5-second busy timeout, full durability, and
+    /// trusted schema disabled.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] if the path is relative/unsafe, locked by
+    /// another owner, has unsafe permissions/links, or cannot be opened, or
+    /// [`Error::StorageFull`] if SQLite reports disk full.
+    pub fn open_hosted_file(path: &Path) -> Result<Self, Error> {
+        if !path.is_absolute()
+            || path.file_name().is_none()
+            || path
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+            || path.ancestors().any(Path::is_symlink)
+        {
+            return Err(Error::Unavailable);
+        }
+        let lock = take_lock(path)?;
+        let database = regular_file(path)?;
+        drop(database);
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(native_error)?;
+        connection
+            .busy_timeout(Duration::from_millis(5000))
+            .map_err(native_error)?;
+        let journal_mode: String = connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+            .map_err(native_error)?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            return Err(Error::Unavailable);
+        }
+        connection
+            .execute_batch(
+                "PRAGMA synchronous = FULL;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA trusted_schema = OFF;",
+            )
+            .map_err(native_error)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            hosted: true,
+            _lock: Some(lock),
+        })
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` for clean drain or backup.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] if a transaction is active, the database
+    /// is not in WAL mode, or another connection prevents full WAL truncation,
+    /// or [`Error::StorageFull`] if SQLite reports disk full.
+    pub fn checkpoint_truncate(&self) -> Result<(), Error> {
+        let connection = self.connection.try_lock().map_err(|_| Error::Unavailable)?;
+        let result: (i64, i64, i64) = connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(native_error)?;
+        if result != (0, 0, 0) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
     }
 }
 
@@ -35,12 +172,12 @@ impl Database for NativeDatabase {
         &self,
         operation: impl FnOnce(&Self::Tx<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut connection = self.0.try_lock().map_err(|_| Error::Unavailable)?;
+        let mut connection = self.connection.try_lock().map_err(|_| Error::Unavailable)?;
         let tx = NativeTransaction(
             connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(native_error)?,
-            self.1,
+            self.hosted,
         );
         let value = operation(&tx)?;
         tx.0.commit().map_err(native_error)?;

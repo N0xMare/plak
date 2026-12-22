@@ -1,10 +1,14 @@
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::io::{
+    AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream, ReadBuf,
+};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout};
@@ -14,6 +18,7 @@ use tokio_tungstenite::tungstenite::Error as WebSocketError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
+use zeroize::Zeroizing;
 
 use super::policy::{CHUNK, CREDIT, IDLE, READ, READY, RECEIPT, WINDOW};
 use super::{Relay, Role, failed};
@@ -28,7 +33,52 @@ const KEEPALIVE: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(45);
 const IO_WAIT: Duration = Duration::from_secs(10);
 
-type Socket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+enum RelayStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for RelayStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Tls(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for RelayStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Tls(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Tls(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Tls(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
+}
+
+type Socket = WebSocketStream<RelayStream>;
 
 #[derive(Debug)]
 struct Refusal(StatusCode);
@@ -176,6 +226,50 @@ pub(super) async fn revoked(
     }
 }
 
+fn auth_headers(token: &[u8]) -> io::Result<Vec<(&'static str, HeaderValue)>> {
+    let text = std::str::from_utf8(token).map_err(|_| failed())?;
+    let trimmed = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    if trimmed.is_empty() {
+        return Err(failed());
+    }
+    let lines: Vec<&str> = trimmed
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    let check_graphic = |value: &str| {
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(failed());
+        }
+        Ok(())
+    };
+    let sensitive = |value: &str| -> io::Result<HeaderValue> {
+        // HTTP header types cannot zeroize. Keep the sensitive copies in the
+        // request consumed by the handshake, and never retain its response.
+        let mut header = HeaderValue::from_str(value).map_err(|_| failed())?;
+        header.set_sensitive(true);
+        Ok(header)
+    };
+    match lines.as_slice() {
+        [bearer] => {
+            check_graphic(bearer)?;
+            let value = Zeroizing::new(format!("Bearer {bearer}"));
+            Ok(vec![("authorization", sensitive(&value)?)])
+        }
+        [id, secret] => {
+            check_graphic(id)?;
+            check_graphic(secret)?;
+            Ok(vec![
+                ("cf-access-client-id", sensitive(id)?),
+                ("cf-access-client-secret", sensitive(secret)?),
+            ])
+        }
+        _ => Err(failed()),
+    }
+}
+
 async fn dial(
     relay: &Relay,
     role: Role,
@@ -190,23 +284,30 @@ async fn dial(
         .ok_or_else(failed)?
         .trim_matches(['[', ']']);
     let port = relay.url.port_or_known_default().ok_or_else(failed)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| failed())?
-        .with_root_certificates(rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        })
-        .with_no_client_auth();
-    let name = ServerName::try_from(host.to_owned()).map_err(|_| failed())?;
     let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|_| failed())?;
     tcp.set_nodelay(true).map_err(|_| failed())?;
-    let tls = TlsConnector::from(Arc::new(tls))
-        .connect(name, tcp)
-        .await
-        .map_err(|_| failed())?;
+    let stream = if relay.is_plaintext_loopback() {
+        RelayStream::Plain(tcp)
+    } else if relay.url.scheme() == "wss" {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| failed())?
+            .with_root_certificates(rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            })
+            .with_no_client_auth();
+        let name = ServerName::try_from(host.to_owned()).map_err(|_| failed())?;
+        let tls = TlsConnector::from(Arc::new(tls))
+            .connect(name, tcp)
+            .await
+            .map_err(|_| failed())?;
+        RelayStream::Tls(Box::new(tls))
+    } else {
+        return Err(failed());
+    };
     let config = WebSocketConfig::default()
         .read_buffer_size(CHUNK)
         .write_buffer_size(0)
@@ -218,22 +319,7 @@ async fn dial(
         .as_str()
         .into_client_request()
         .map_err(|_| failed())?;
-    let text = std::str::from_utf8(token).map_err(|_| failed())?;
-    let (id, secret) = text
-        .trim_end_matches('\n')
-        .split_once('\n')
-        .ok_or_else(failed)?;
-    for (name, value) in [
-        ("cf-access-client-id", id),
-        ("cf-access-client-secret", secret),
-    ] {
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(failed());
-        }
-        // HTTP header types cannot zeroize. Keep the sensitive copies in the
-        // request consumed by the handshake, and never retain its response.
-        let mut value = HeaderValue::from_str(value).map_err(|_| failed())?;
-        value.set_sensitive(true);
+    for (name, value) in auth_headers(token)? {
         request.headers_mut().insert(name, value);
     }
     request
@@ -256,7 +342,7 @@ async fn dial(
             .insert("plak-runner-channels", HeaderValue::from(cap));
     }
     let (socket, response) =
-        tokio_tungstenite::client_async_with_config(request, tls, Some(config))
+        tokio_tungstenite::client_async_with_config(request, stream, Some(config))
             .await
             .map_err(upgrade_error)?;
     Ok((socket, response.headers().contains_key("plak-runner-load")))
@@ -268,7 +354,7 @@ enum RelayEvent {
 }
 
 async fn bridge(
-    socket: WebSocketStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
+    socket: WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
     wire: DuplexStream,
     mut probe: tokio::time::Interval,
     channels: Option<ChannelRequests>,

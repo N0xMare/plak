@@ -283,8 +283,8 @@ pub struct AgentSessions {
     runtime: DurableSessionRuntime,
     drivers: Arc<DriverRegistry>,
     feed: Arc<feed::FeedNotifier>,
-    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-    wasm_line_seed: Option<String>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+    hosted_line_seed: Option<String>,
 }
 
 mod compaction;
@@ -292,7 +292,7 @@ mod maintenance;
 mod open;
 mod reads;
 mod recovery;
-#[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
 mod wasm_line;
 
 impl AgentSessions {
@@ -307,8 +307,8 @@ impl AgentSessions {
             durability,
             drivers,
             feed,
-            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-            wasm_line_seed,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+            hosted_line_seed,
         } = backend;
         let store = feed::NotifyingStore::wrap(store, Arc::clone(&feed));
         let runtime = DurableSessionRuntime::current(Arc::clone(&store), durability)
@@ -318,8 +318,8 @@ impl AgentSessions {
             runtime,
             drivers,
             feed,
-            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-            wasm_line_seed,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+            hosted_line_seed,
         })
     }
 

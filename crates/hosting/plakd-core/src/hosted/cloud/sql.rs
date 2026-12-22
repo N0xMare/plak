@@ -1,13 +1,13 @@
 //! Synchronous SQLite transactions within one hosted object.
 
 mod admission;
-#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
 
 pub use admission::{
     Admission, SchemaStep, admit_in, has_schema, older_revision_refusal, refuse_older,
 };
-#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use native::{NativeDatabase, NativeTransaction};
 
 /// Longest statement any adapter sends to the engine.
@@ -539,5 +539,184 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn open_hosted_file_enables_wal_pragmas_and_hosted_integer_refusal() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("hosted.sqlite3");
+
+        // Relative paths, URIs, empty paths, and parent-dir segments are refused.
+        for bad in [
+            "",
+            ":memory:",
+            "relative.sqlite3",
+            "file:x?mode=memory",
+            "file:x?nolock=1",
+        ] {
+            assert_eq!(
+                NativeDatabase::open_hosted_file(std::path::Path::new(bad)).err(),
+                Some(Error::Unavailable),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&root.join("..").join("hosted.sqlite3")).err(),
+            Some(Error::Unavailable)
+        );
+
+        let db = NativeDatabase::open_hosted_file(&path).unwrap();
+
+        // File and lock are created 0600, and a second open is refused by the advisory lock.
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&path).err(),
+            Some(Error::Unavailable)
+        );
+
+        let (journal_mode, foreign_keys, busy_timeout, synchronous) = db
+            .transaction(|tx| {
+                let journal_mode = tx
+                    .optional("PRAGMA journal_mode", &[], |row| {
+                        Ok(row.text(0)?.to_owned())
+                    })?
+                    .unwrap();
+                // Hosted mode refuses raw INTEGER cells, so check numeric pragmas via query().
+                let pragma_i64 = |name: &str| -> Result<i64, Error> {
+                    match tx.query(&format!("PRAGMA {name}"), 1)? {
+                        super::QueryOutcome::Rows { rows, .. } => Ok(rows[0][0].as_i64().unwrap()),
+                        super::QueryOutcome::Failed { .. } => Err(Error::Shape),
+                    }
+                };
+                Ok::<_, Error>((
+                    journal_mode,
+                    pragma_i64("foreign_keys")?,
+                    pragma_i64("busy_timeout")?,
+                    pragma_i64("synchronous")?,
+                ))
+            })
+            .unwrap();
+        assert!(journal_mode.eq_ignore_ascii_case("wal"));
+        assert_eq!(foreign_keys, 1);
+        assert_eq!(busy_timeout, 5000);
+        assert_eq!(synchronous, 2);
+
+        let signed = -9_007_199_254_740_993;
+        db.transaction(|tx| {
+            tx.run("CREATE TABLE items(n INTEGER NOT NULL)", &[])?;
+            tx.run("INSERT INTO items VALUES(?1)", &[Bind::I64(signed)])?;
+            // Raw INTEGER reads are refused just like in Cloudflare Durable Objects.
+            assert_eq!(
+                tx.optional("SELECT n FROM items", &[], |row| row.i64(0)),
+                Err(Error::Shape)
+            );
+            assert_eq!(
+                tx.optional(
+                    concat!("SELECT ", sql_i64!("n"), " FROM items"),
+                    &[],
+                    |row| { row.i64(0) }
+                )?,
+                Some(signed)
+            );
+            Ok::<(), Error>(())
+        })
+        .unwrap();
+        drop(db);
+
+        // Symlink leaf, symlink ancestor, hardlink, and permissive file modes are refused.
+        let link = root.join("link.sqlite3");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&link).err(),
+            Some(Error::Unavailable)
+        );
+        let dir_link = root.join("dirlink");
+        std::os::unix::fs::symlink(&root, &dir_link).unwrap();
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&dir_link.join("hosted.sqlite3")).err(),
+            Some(Error::Unavailable)
+        );
+        let hard = root.join("hard.sqlite3");
+        std::fs::hard_link(&path, &hard).unwrap();
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&path).err(),
+            Some(Error::Unavailable)
+        );
+        std::fs::remove_file(&hard).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            NativeDatabase::open_hosted_file(&path).err(),
+            Some(Error::Unavailable)
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(NativeDatabase::open_hosted_file(&path).is_ok());
+    }
+
+    #[test]
+    fn checkpoint_truncate_flushes_wal_and_refuses_busy_reentrant_or_non_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("checkpoint.sqlite3");
+        let db = NativeDatabase::open_hosted_file(&path).unwrap();
+        db.transaction(|tx| {
+            tx.run("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)", &[])?;
+            tx.run(
+                "INSERT INTO kv VALUES(?1, ?2)",
+                &[Bind::Text("a"), Bind::Text("alpha")],
+            )?;
+            Ok::<(), Error>(())
+        })
+        .unwrap();
+
+        // Reentrant checkpoint inside an active transaction is refused without deadlocking.
+        assert_eq!(
+            db.transaction(|_| db.checkpoint_truncate()),
+            Err(Error::Unavailable)
+        );
+
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        assert!(wal.exists());
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+
+        // An open read transaction on a second connection prevents WAL truncation.
+        let reader = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        reader.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT COUNT(*) FROM kv", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(db.checkpoint_truncate(), Err(Error::Unavailable));
+        drop(reader);
+
+        db.checkpoint_truncate().unwrap();
+        assert_eq!(std::fs::metadata(&wal).map_or(0, |meta| meta.len()), 0);
+        drop(db);
+
+        let reopened = NativeDatabase::open_hosted_file(&path).unwrap();
+        let value = reopened
+            .transaction(|tx| {
+                tx.optional("SELECT v FROM kv WHERE k = ?1", &[Bind::Text("a")], |row| {
+                    Ok(row.text(0)?.to_owned())
+                })
+            })
+            .unwrap();
+        assert_eq!(value.as_deref(), Some("alpha"));
+
+        // Non-WAL databases return (0, -1, -1) from wal_checkpoint and must be refused.
+        let mem = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        assert_eq!(mem.checkpoint_truncate(), Err(Error::Unavailable));
+        let rollback_path = root.join("rollback.sqlite3");
+        let rollback_conn = rusqlite::Connection::open(&rollback_path).unwrap();
+        rollback_conn
+            .execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t(x INTEGER);")
+            .unwrap();
+        let rollback_db = NativeDatabase::new(rollback_conn);
+        assert_eq!(rollback_db.checkpoint_truncate(), Err(Error::Unavailable));
     }
 }
