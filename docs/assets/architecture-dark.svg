@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 562" width="960" height="562" role="img" aria-labelledby="title desc">
+  <title id="title">Plak architecture</title>
+  <desc id="desc">Clients connect over authenticated HTTPS /api and WebSocket /wire to the Cloudflare Workers or local workerd Host (Home, Tree, and recursive Line Durable Objects running Plakous). The Host holds no provider keys and runs no shell, separating model and MCP calls to self-hosted plak-gateway (credentials only, no shell) from outbound end-to-end encrypted tool calls to the plak-runner fleet via plak-runner-link (workspaces only, no model keys).</desc>
+  <defs>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 z" fill="#939bad"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 z" fill="#818cf8"/>
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 z" fill="#34d399"/>
+    </marker>
+    <linearGradient id="host-stroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b4459"/>
+      <stop offset="50%" stop-color="#6366f1" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#2c3344"/>
+    </linearGradient>
+    <linearGradient id="host-tint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0.75" y="0.75" width="958.5" height="560.5" rx="14" fill="#0d1117" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Band 1: Clients -->
+  <rect x="28" y="24" width="904" height="60" rx="10" fill="#12161f" stroke="#272e3e" stroke-width="1.25"/>
+  <text x="50" y="59" class="sans" font-size="15" font-weight="600" fill="#f3f4f6">Clients</text>
+  <rect x="128" y="39" width="100" height="30" rx="6" fill="#171c28" stroke="#2d3548" stroke-width="1"/>
+  <text x="178" y="58.5" text-anchor="middle" class="mono" font-size="12.5" fill="#e5e7eb">plak CLI</text>
+  <rect x="238" y="39" width="106" height="30" rx="6" fill="#171c28" stroke="#2d3548" stroke-width="1"/>
+  <text x="291" y="58.5" text-anchor="middle" class="mono" font-size="12.5" fill="#e5e7eb">plak mcp</text>
+  <rect x="354" y="39" width="136" height="30" rx="6" fill="#171c28" stroke="#2d3548" stroke-width="1"/>
+  <text x="422" y="58.5" text-anchor="middle" class="sans" font-size="12.5" fill="#e5e7eb">Web &amp; custom</text>
+  <text x="910" y="58.5" text-anchor="end" class="mono" font-size="12" fill="#939bad">HTTPS /api &#xB7; WebSocket /wire</text>
+
+  <!-- Connector 1: Clients <-> Host -->
+  <line x1="480" y1="88" x2="480" y2="128" stroke="#939bad" stroke-width="1.4" marker-start="url(#arr-muted)" marker-end="url(#arr-muted)"/>
+  <text x="496" y="112" class="mono" font-size="12" fill="#cbd5e1">authenticated wire protocol</text>
+
+  <!-- Band 2: Host Coordination Plane -->
+  <rect x="28" y="132" width="904" height="206" rx="12" fill="#10141e" stroke="url(#host-stroke)" stroke-width="1.25"/>
+  <rect x="29" y="133" width="902" height="58" rx="11" fill="url(#host-tint)"/>
+  <text x="50" y="164" class="sans" font-size="15.5" font-weight="600" fill="#f3f4f6">Host <tspan font-size="13" font-weight="400" fill="#939bad">Cloudflare Workers or local </tspan><tspan class="mono" font-size="13" font-weight="500" fill="#cbd5e1">workerd</tspan></text>
+  <rect x="698" y="146" width="212" height="26" rx="13" fill="#1a2138" stroke="#4f5d95" stroke-width="1"/>
+  <text x="804" y="163" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#c7d2fe">No provider keys &#xB7; No shell</text>
+
+  <!-- Host Left Column: Home + Tree -->
+  <rect x="50" y="184" width="376" height="64" rx="8" fill="#171c28" stroke="#2a3245" stroke-width="1"/>
+  <text x="68" y="208" class="mono" font-size="13.5" font-weight="600" fill="#f3f4f6">Home</text>
+  <text x="408" y="208" text-anchor="end" class="mono" font-size="11.5" fill="#939bad">singleton DO</text>
+  <text x="68" y="233" class="sans" font-size="12.5" fill="#cbd5e1">Settings, session index, live sockets, fleet</text>
+
+  <rect x="50" y="258" width="376" height="64" rx="8" fill="#171c28" stroke="#2a3245" stroke-width="1"/>
+  <text x="68" y="282" class="mono" font-size="13.5" font-weight="600" fill="#f3f4f6">Tree</text>
+  <text x="408" y="282" text-anchor="end" class="mono" font-size="11.5" fill="#939bad">1 per session</text>
+  <text x="68" y="307" class="sans" font-size="12.5" fill="#cbd5e1">Recursive agent tree, waits, workspace grants</text>
+
+  <!-- Host Right Panel: Recursive Line Tree -->
+  <rect x="444" y="184" width="466" height="138" rx="8" fill="#171c28" stroke="#353f5c" stroke-width="1"/>
+  <text x="462" y="208" class="mono" font-size="13.5" font-weight="600" fill="#f3f4f6">Line <tspan font-weight="400" fill="#a5b4fc">(Plakous)</tspan></text>
+  <text x="892" y="208" text-anchor="end" class="mono" font-size="11.5" fill="#939bad">1 DO per agent</text>
+  <line x1="462" y1="219" x2="892" y2="219" stroke="#252d3f" stroke-width="1"/>
+
+  <!-- Centered Recursive Tree: root -> (child 1, child 2 -> grandchild) -->
+  <!-- root centered vertically at y=260 (midway between child1 y=242 and child2 y=278) -->
+  <rect x="462" y="245" width="96" height="30" rx="6" fill="#1e253b" stroke="#6366f1" stroke-width="1.2"/>
+  <text x="510" y="264.5" text-anchor="middle" class="mono" font-size="12" font-weight="600" fill="#f3f4f6">root</text>
+
+  <!-- Orthogonal branch root -> child 1 & child 2 -->
+  <path d="M 558 260 L 580 260 M 580 242 L 580 278 M 580 242 L 600 242 M 580 278 L 600 278" fill="none" stroke="#64748b" stroke-width="1.35"/>
+
+  <rect x="602" y="229" width="114" height="26" rx="6" fill="#181e2e" stroke="#3b4664" stroke-width="1"/>
+  <text x="659" y="246" text-anchor="middle" class="mono" font-size="11.5" fill="#e0e7ff">child agent</text>
+
+  <rect x="602" y="265" width="114" height="26" rx="6" fill="#181e2e" stroke="#3b4664" stroke-width="1"/>
+  <text x="659" y="282" text-anchor="middle" class="mono" font-size="11.5" fill="#e0e7ff">child agent</text>
+
+  <!-- Real grandchild branch from child 2 -->
+  <path d="M 716 278 L 748 278" fill="none" stroke="#64748b" stroke-width="1.35"/>
+  <rect x="750" y="265" width="138" height="26" rx="6" fill="#141926" stroke="#35405c" stroke-width="1" stroke-dasharray="4 2.5"/>
+  <text x="819" y="282" text-anchor="middle" class="mono" font-size="11.5" fill="#c7d2fe">grandchild</text>
+
+  <text x="462" y="311" class="mono" font-size="11.5" fill="#939bad">Single-owner loop &#xB7; Code Mode (JS/Py) &#xB7; compaction</text>
+
+  <!-- Connector 2 Left: Host -> Gateway -->
+  <line x1="204" y1="338" x2="204" y2="416" stroke="#939bad" stroke-width="1.4" marker-end="url(#arr-muted)"/>
+  <text x="220" y="370" class="sans" font-size="13" font-weight="500" fill="#e5e7eb">Model &amp; MCP calls</text>
+  <text x="220" y="391" class="mono" font-size="11.5" fill="#939bad">caller key &#xB7; private link</text>
+
+  <!-- Connector 2 Right: Host <-> Runner (distinct outbound dial vs two-way E2E traffic) -->
+  <line x1="564" y1="342" x2="564" y2="416" stroke="#818cf8" stroke-width="1.45" marker-start="url(#arr-indigo)" marker-end="url(#arr-indigo)"/>
+  <line x1="582" y1="418" x2="582" y2="342" stroke="#34d399" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-emerald)"/>
+  <text x="600" y="361" class="sans" font-size="13" font-weight="500" fill="#e5e7eb">via <tspan class="mono">plak-runner-link</tspan></text>
+  <text x="600" y="381" class="mono" font-size="11.5" fill="#c7d2fe">&#x2195; E2E encrypted tool traffic</text>
+  <text x="600" y="401" class="mono" font-size="11.5" fill="#6ee7b7">&#x2191; runner dials out (no open port)</text>
+
+  <!-- Band 3 Left: Gateway -->
+  <rect x="28" y="422" width="438" height="116" rx="11" fill="#12161f" stroke="#272e3e" stroke-width="1.25"/>
+  <circle cx="50" cy="451" r="4" fill="#f59e0b"/>
+  <text x="64" y="456" class="mono" font-size="15" font-weight="600" fill="#f3f4f6">plak-gateway</text>
+  <rect x="254" y="438" width="194" height="26" rx="13" fill="#291e0e" stroke="#92600e" stroke-width="1"/>
+  <text x="351" y="455" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#fcd34d">Secrets only &#xB7; No shell</text>
+  <line x1="48" y1="474" x2="446" y2="474" stroke="#212735" stroke-width="1"/>
+  <text x="48" y="498" class="sans" font-size="13" fill="#cbd5e1">Self-hosted broker for API keys, OAuth, and MCP</text>
+  <text x="48" y="521" class="sans" font-size="13" fill="#939bad">Per-account auth, kill switch, and audit trail</text>
+
+  <!-- Band 3 Right: Runner -->
+  <rect x="494" y="422" width="438" height="116" rx="11" fill="#12161f" stroke="#272e3e" stroke-width="1.25"/>
+  <circle cx="516" cy="451" r="4" fill="#10b981"/>
+  <text x="530" y="456" class="mono" font-size="15" font-weight="600" fill="#f3f4f6">plak-runner</text>
+  <rect x="676" y="438" width="238" height="26" rx="13" fill="#0d261f" stroke="#0f766e" stroke-width="1"/>
+  <text x="795" y="455" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#6ee7b7">Workspaces &#xB7; No model keys</text>
+  <line x1="514" y1="474" x2="912" y2="474" stroke="#212735" stroke-width="1"/>
+  <text x="514" y="498" class="sans" font-size="13" fill="#cbd5e1">Linux &amp; macOS fleet: files, shell, <tspan class="mono">git</tspan>/<tspan class="mono">jj</tspan> checkouts</text>
+  <text x="514" y="521" class="sans" font-size="13" fill="#939bad">Pinned edge key; relay forwards only ciphertext</text>
+</svg>
