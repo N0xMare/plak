@@ -7,6 +7,7 @@ pub mod home;
 pub mod ingress;
 pub mod line;
 mod protocol;
+pub(crate) mod redelivery;
 mod revision;
 pub mod runner;
 pub mod sql;

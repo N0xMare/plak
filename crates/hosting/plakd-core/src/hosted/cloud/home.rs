@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::redelivery::{self, RedeliveryTable};
 use super::sql::Bind::{Text, U64};
 use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
@@ -32,16 +33,17 @@ pub use sessions::{
     CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
     SubmitSession,
 };
-pub use settings::{PairingChange, PairingProof, RunnerPin, SettingsUpdate};
+pub use settings::{PairingChange, PairingProof, RunnerPin, RunnerRoots, SettingsUpdate};
 
 const KEY: &str = "home";
-/// Revision 5 holds the session lifecycle overrides, usage events and
-/// staged image blobs, the session history with its full-text index and the
-/// read-only views of `sessions_query`, the settlement time of each control
-/// request, so settled replay fences age out, and the lines' MCP tool
-/// listings. A store at an earlier revision is refused.
-const WRITE_REVISION: u64 = 5;
-const READABLE_REVISION: u64 = 5;
+/// Revision 6 holds all Home durable state in SQLite with no Durable Object KV:
+/// session lifecycle overrides, usage events, staged image blobs, the session
+/// history with its full-text index and `sessions_query` views, control replay
+/// settlement times, wire upgrade tickets and uploads, MCP tool listings,
+/// runner roots, staged session imports, and redelivery failure counts.
+/// A store at an earlier revision is refused.
+const WRITE_REVISION: u64 = 6;
+const READABLE_REVISION: u64 = 6;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -137,6 +139,7 @@ impl Home {
                             .iter()
                             .chain(history::V3_INDEXES)
                             .chain(lifecycle::V4_INDEXES)
+                            .chain(export::V6_INDEXES)
                         {
                             tx.run(ddl, &[])?;
                         }
@@ -205,6 +208,9 @@ fn tables() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         .chain(history::V3_SCHEMA)
         .chain(lifecycle::V4_SCHEMA)
         .chain(mcp::V5_SCHEMA)
+        .chain(settings::V6_SCHEMA)
+        .chain(export::V6_SCHEMA)
+        .chain(std::iter::once(&redelivery::HOME_SCHEMA))
 }
 
 fn validate_schema(tx: &impl Sql) -> Result<()> {
@@ -259,6 +265,32 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// Protocol timers and delivery state for the platform alarm adapter.
     pub fn protocol(&self) -> &ObjectTransaction<'_, S> {
         &self.object
+    }
+
+    /// Counts one failed redelivery to `dst` and returns the consecutive failure count.
+    pub fn delivery_failed(&self, dst: &str) -> Result<u32> {
+        Ok(redelivery::record_failure(
+            self.object.sql(),
+            RedeliveryTable::Home,
+            dst,
+        )?)
+    }
+
+    /// Clears `dst`'s consecutive redelivery failure count after a settled delivery.
+    pub fn delivery_settled(&self, dst: &str) -> Result<()> {
+        Ok(redelivery::clear_failure(
+            self.object.sql(),
+            RedeliveryTable::Home,
+            dst,
+        )?)
+    }
+
+    /// Every destination's consecutive redelivery failure count.
+    pub fn redelivery_failure_counts(&self) -> Result<BTreeMap<String, u32>> {
+        Ok(redelivery::failure_counts(
+            self.object.sql(),
+            RedeliveryTable::Home,
+        )?)
     }
 
     /// Install an updated row or tombstone, without requiring contiguous revisions.

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use plakd_wire_types::HostedSettings;
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +8,25 @@ use super::super::sql::Sql;
 use super::super::{Error, Result};
 use super::{HomeTransaction, IngressIdentity};
 use crate::hosted::line_settings::admit_hosted_settings;
+
+/// Home runner-roots table added in schema revision 6.
+pub(super) const V6_SCHEMA: &[(&str, &str)] = &[(
+    "home_runner_roots",
+    "CREATE TABLE home_runner_roots(name TEXT PRIMARY KEY, machine TEXT NOT NULL, roots TEXT NOT NULL) WITHOUT ROWID",
+)];
+
+/// Maximum encoded bytes kept for one runner's cached roots list.
+const MAX_RUNNER_ROOTS_BYTES: usize = 64 * 1024;
+
+/// The workspace roots a paired runner last reported on its current machine.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerRoots {
+    /// Stable machine identity that reported `roots`.
+    pub machine: String,
+    /// Workspace root paths reported by the runner's directory listing.
+    pub roots: Vec<String>,
+}
 
 /// The mutable settings version is independent of the document codec revision.
 #[derive(Debug, Serialize)]
@@ -261,9 +282,58 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 self.object
                     .sql()
                     .run("DELETE FROM home_runner_pin WHERE name=?1", &[Text(name)])?;
+                self.object
+                    .sql()
+                    .run("DELETE FROM home_runner_roots WHERE name=?1", &[Text(name)])?;
             }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Reads the last reported workspace roots for each runner, keyed by runner alias.
+    pub fn runner_roots(&self) -> Result<BTreeMap<String, RunnerRoots>> {
+        let mut rows = Vec::new();
+        self.object.sql().visit(
+            "SELECT name,machine,roots FROM home_runner_roots ORDER BY name ASC",
+            &[],
+            |row| {
+                rows.push((
+                    row.text(0)?.to_owned(),
+                    row.text(1)?.to_owned(),
+                    row.text(2)?.to_owned(),
+                ));
+                Ok(())
+            },
+        )?;
+        let mut out = BTreeMap::new();
+        for (name, machine, encoded) in rows {
+            let roots: Vec<String> = serde_json::from_str(&encoded)?;
+            out.insert(name, RunnerRoots { machine, roots });
+        }
+        Ok(out)
+    }
+
+    /// Records `roots` last reported by runner `name` on `machine` when that
+    /// runner is still paired with `machine` and the stored roots differ.
+    /// Returns `true` if a row was inserted or updated.
+    pub fn set_runner_roots(&self, name: &str, machine: &str, roots: &[String]) -> Result<bool> {
+        if name.is_empty() || name.len() > 128 || machine.is_empty() || machine.len() > 128 {
+            return Err(Error::Protocol("malformed runner roots identity"));
+        }
+        let encoded = serde_json::to_string(roots)?;
+        if encoded.len() > MAX_RUNNER_ROOTS_BYTES {
+            return Err(Error::Protocol("runner roots exceed bound"));
+        }
+        let changed = self.object.sql().run(
+            "INSERT INTO home_runner_roots(name,machine,roots)
+             SELECT ?1,?2,?3
+             WHERE EXISTS (SELECT 1 FROM home_runner_pin WHERE name=?1 AND machine=?2)
+             ON CONFLICT(name) DO UPDATE SET machine=excluded.machine,roots=excluded.roots
+             WHERE home_runner_roots.machine<>excluded.machine
+                OR home_runner_roots.roots<>excluded.roots",
+            &[Text(name), Text(machine), Text(&encoded)],
+        )?;
+        Ok(changed != 0)
     }
 }

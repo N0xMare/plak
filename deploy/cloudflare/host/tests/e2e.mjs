@@ -41,8 +41,11 @@ export class Tree extends WorkerTree {
         await this.ctx.storage.setAlarm(Date.now() + ms);
     }
 
-    /** Stores the forget marker a deletion leaves. */
-    testForget() { return this.ctx.storage.put("plak:forget", true); }
+    /** Stores the durable forget marker a deletion leaves. */
+    async testForget() {
+        this.ctx.storage.sql.exec("UPDATE coordinator_tree SET deleted = 'yes' WHERE singleton = 1");
+        await this.ctx.storage.sync();
+    }
 
     /** Every table row and storage key, as one comparable string. */
     async testContents() {
@@ -1575,7 +1578,7 @@ export const olderline = {
 export const oldertree = {
     async test(_ctrl, env) {
         const { client, created, name, line, tree } = await openSession(env);
-        await tree().testRefuse(1, 300);
+        await tree().testRefuse(2, 300);
         await tree().testReset().catch(() => { /* The reset breaks this call. */ });
         const contents = await tree().testContents();
         const stream = { src: name, dst: "tree:" + created.node.tree_id };
@@ -1615,7 +1618,7 @@ export const forgottentree = {
     async test(_ctrl, env) {
         const { client, tree } = await openSession(env);
         await tree().testForget();
-        await tree().testRefuse(1, 300);
+        await tree().testRefuse(2, 300);
         await tree().testReset().catch(() => { /* The reset breaks this call. */ });
         const left = await untilErased({ tree }, 10_000);
         check(holdsNothing(left.tree), "a marked refused tree's alarm erased its storage", left);

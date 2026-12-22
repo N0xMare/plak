@@ -89,54 +89,6 @@ export function redeliveryDelay(base, failures, random = Math.random) {
     return Math.min(doubled + Math.floor(random() * base), REDELIVERY_CAP_MS);
 }
 
-const REDELIVERY_FAILURES = "plak.redelivery_failures";
-
-/**
- * Consecutive failed deliveries per destination, in the object's key-value
- * storage so the backoff survives eviction; a settled delivery clears its
- * destination. Read once per activation and written only on a change.
- */
-export class RedeliveryFailures {
-    #storage;
-    #counts;
-
-    constructor(storage) {
-        this.#storage = storage;
-    }
-
-    // Concurrent deliveries share one read.
-    #load() {
-        this.#counts ??= this.#storage.get(REDELIVERY_FAILURES)
-            .then(counts => new Map(Object.entries(counts ?? {})));
-        return this.#counts;
-    }
-
-    #save(counts) {
-        return counts.size ? this.#storage.put(REDELIVERY_FAILURES, Object.fromEntries(counts))
-            : this.#storage.delete(REDELIVERY_FAILURES);
-    }
-
-    /** Counts one failure for `dst`; the consecutive failures so far. */
-    async failed(dst) {
-        const counts = await this.#load();
-        const failures = (counts.get(dst) ?? 0) + 1;
-        counts.set(dst, failures);
-        await this.#save(counts);
-        return failures;
-    }
-
-    /** Each destination's consecutive failures so far. */
-    async counts() {
-        return new Map(await this.#load());
-    }
-
-    /** Clears `dst` after a settled delivery. */
-    async settled(dst) {
-        const counts = await this.#load();
-        if (counts.delete(dst)) await this.#save(counts);
-    }
-}
-
 // Duplicate deadlines share the in-flight write, including its failure.
 export function alarmWriter(storage) {
     let last, pending;

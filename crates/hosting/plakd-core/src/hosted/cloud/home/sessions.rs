@@ -887,11 +887,12 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .acknowledge(receipt, now, |operation, envelope, receipt| {
                 let (statement, result) = match serde_json::from_value(envelope.body.clone())? {
                     TreeRequest::CreateTree(seed) => {
+                        let tree_id = seed.tree_id;
                         let result = match &receipt.settlement {
                             Settlement::Applied(body) => match CreateReply::deserialize(body) {
                                 Ok(CreateReply::Created(CreateTreeReceipt::Created)) => {
                                     SessionCreation::Created {
-                                        tree_id: seed.tree_id,
+                                        tree_id: tree_id.clone(),
                                         session_id: seed.session_id,
                                     }
                                 }
@@ -908,6 +909,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             },
                             _ => SessionCreation::REFUSED,
                         };
+                        if matches!(result, SessionCreation::Refused { .. }) {
+                            self.release_import(&tree_id)?;
+                        }
                         (
                             "UPDATE home_new_session SET result=CASE WHEN json_extract(?1,'$.kind')='refused'
                              THEN json_set(?1,'$.settled_at',?3) ELSE ?1 END
@@ -975,6 +979,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 }
                 Ok(())
             })?;
+        if acknowledgement == Acknowledgement::Settled {
+            self.delivery_settled(&receipt.stream.dst)?;
+        }
         Ok((acknowledgement, invalid_applied))
     }
 }

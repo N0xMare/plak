@@ -11,6 +11,7 @@ pub(crate) mod conversations;
 mod durable_object;
 mod rows;
 pub use durable_object::DoTreeStore;
+pub(crate) use durable_object::is_deleted_refused;
 mod schema;
 
 fn write_error(error: Error, phase: impl Into<String>) -> TreeStoreError {

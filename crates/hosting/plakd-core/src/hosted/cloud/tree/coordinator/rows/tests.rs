@@ -460,7 +460,7 @@ fn an_older_tree_store_is_refused_unchanged() {
     connection
         .execute(
             "UPDATE cloud_admission SET schema_revision=?1",
-            [1_u64.to_be_bytes().to_vec()],
+            [2_u64.to_be_bytes().to_vec()],
         )
         .unwrap();
     let dump = |connection: &rusqlite::Connection| {
@@ -499,16 +499,39 @@ fn an_older_tree_store_is_refused_unchanged() {
     assert_eq!(
         error.kind,
         crate::orchestration::tree::TreeStoreErrorKind::OlderRevision {
-            stored: 1,
-            supported: 2
+            stored: 2,
+            supported: 3
         }
     );
     assert_eq!(
         error.detail,
-        "this tree's storage is at revision 1, older than revision 2, the oldest this build \
+        "this tree's storage is at revision 2, older than revision 3, the oldest this build \
          reads; the session must be deleted"
     );
+    // Read-only probe for refused trees returns false without writing.
+    assert!(
+        !crate::hosted::cloud::tree::refused_forgetting(&NativeDatabase::new(
+            rusqlite::Connection::open(&path).unwrap()
+        ))
+        .unwrap()
+    );
     assert_eq!(dump(&connection), before);
+
+    // A refused tree that had already been marked deleted reports forgetting without writing.
+    connection
+        .execute(
+            "UPDATE coordinator_tree SET deleted='yes' WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+    let before_deleted = dump(&connection);
+    assert!(
+        crate::hosted::cloud::tree::refused_forgetting(&NativeDatabase::new(
+            rusqlite::Connection::open(&path).unwrap()
+        ))
+        .unwrap()
+    );
+    assert_eq!(dump(&connection), before_deleted);
 }
 
 #[tokio::test]

@@ -17,8 +17,10 @@ use super::rows::{load_tree, write_tree};
 use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS};
 
 const APP: &str = "plakd.tree";
-const FORMAT: u64 = 2;
+const FORMAT: u64 = 3;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
+const PUBLICATION_OWED: &str = "CREATE TABLE tree_publication_owed(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision BLOB NOT NULL, due_at INTEGER NOT NULL)";
+const REDELIVERY_FAILURES: &str = "CREATE TABLE tree_redelivery_failures(dst TEXT PRIMARY KEY, failures INTEGER NOT NULL) WITHOUT ROWID";
 
 /// A tree store in its coordinator's Durable Object SQLite database.
 pub struct DoTreeStore<D> {
@@ -118,6 +120,25 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     /// Whether the store already holds this tree, without decoding it.
     pub(crate) fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
         self.transaction(tree_id, |tx, _| Ok(revision(tx, tree_id)?.is_some()))
+    }
+
+    /// Marks this tree deleted in `coordinator_tree` once Home commits deletion.
+    pub(crate) fn mark_deleted(&self) -> Result<(), TreeStoreError> {
+        self.read_with(|tx| {
+            if tx.run(
+                "UPDATE coordinator_tree SET deleted='yes' WHERE singleton=1",
+                &[],
+            )? != 1
+            {
+                return Err(bad_schema());
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether this tree was marked deleted in `coordinator_tree`.
+    pub(crate) fn is_deleted(&self) -> Result<bool, TreeStoreError> {
+        self.read_with(|tx| Ok(identity(tx)?.1))
     }
 
     #[cfg(test)]
@@ -272,6 +293,8 @@ fn admit_tree(
     let objects = [
         ("coordinator_tree", IDENTITY),
         ("tree_cell_chunks", CHUNK_SCHEMA),
+        ("tree_publication_owed", PUBLICATION_OWED),
+        ("tree_redelivery_failures", REDELIVERY_FAILURES),
     ]
     .iter()
     .chain(TREE_OBJECTS)
@@ -328,6 +351,31 @@ fn admit_tree(
         _ => return Err(bad_schema()),
     }
     Ok(())
+}
+
+/// Read-only check of whether a refused older-revision tree was already marked
+/// deleted before the format cut deploy, so its alarm can finish erasing it
+/// without writing anything to the refused store.
+pub(crate) fn is_deleted_refused<D: Database>(database: &D) -> Result<bool, TreeStoreError> {
+    database.transaction(|tx| {
+        let has_table = tx
+            .optional(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='coordinator_tree'",
+                &[],
+                |_| Ok(()),
+            )?
+            .is_some();
+        if !has_table {
+            return Ok(false);
+        }
+        Ok(tx
+            .optional(
+                "SELECT deleted FROM coordinator_tree WHERE singleton=1",
+                &[],
+                |row| Ok(row.text(0)? == "yes"),
+            )?
+            .unwrap_or(false))
+    })
 }
 
 fn identity(tx: &impl Sql) -> Result<(String, bool), TreeStoreError> {

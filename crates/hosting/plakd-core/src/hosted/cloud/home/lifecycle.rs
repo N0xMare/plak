@@ -7,6 +7,7 @@ use plakd_wire_types::wire::{InvalidTitleKind, validate_title};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::super::redelivery::{self, RedeliveryTable};
 use super::super::sql::Bind::{Blob, I64, Null, Text};
 use super::super::sql::{Sql, sql_i64};
 use super::super::{Error, Result};
@@ -219,6 +220,7 @@ fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
         "DELETE FROM home_new_session WHERE tree_id=?1",
         &[Text(tree_id)],
     )?;
+    redelivery::clear_failure(tx, RedeliveryTable::Home, tree_key)?;
     reconcile_images(tx)?;
     prune_settings(tx)
 }

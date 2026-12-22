@@ -57,9 +57,9 @@ pub mod home {
     pub use crate::hosted::cloud::home::{
         CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch,
         HistoryToolCall, HistoryToolReply, Home, HomeTransaction, IngressIdentity, McpListingEntry,
-        McpListingReport, NewSession, PairingChange, PairingProof, RunnerPin, SessionCreation,
-        SessionExport, SessionStop, SettingsUpdate, StagedImageInput, StopSession, StoredImage,
-        SubmitMode, SubmitSession, UsageEvent, stage_key,
+        McpListingReport, NewSession, PairingChange, PairingProof, RunnerPin, RunnerRoots,
+        SessionCreation, SessionExport, SessionStop, SettingsUpdate, StagedImageInput, StopSession,
+        StoredImage, SubmitMode, SubmitSession, UsageEvent, stage_key,
     };
 
     pub mod wire {
@@ -185,6 +185,7 @@ pub mod runner {
 
 pub mod tree {
     pub use crate::hosted::cloud::tree::{
-        ForkSource, HistorySeed, LineDeltas, TreeCoordinator, VcsHost, refused_delivery,
+        ForkSource, HistorySeed, LineDeltas, OwedPublication, TreeCoordinator, VcsHost,
+        refused_delivery, refused_forgetting,
     };
 }

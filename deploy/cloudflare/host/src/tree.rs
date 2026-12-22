@@ -4,7 +4,7 @@ use js_sys::Function;
 use plakd_core::TreeStoreErrorKind;
 use plakd_core::runner::RunnerRoute;
 use plakd_core::runner::channel::RunnerConfig;
-use plakd_core::tree::{TreeCoordinator, VcsHost, refused_delivery};
+use plakd_core::tree::{TreeCoordinator, VcsHost, refused_delivery, refused_forgetting};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
@@ -12,18 +12,25 @@ use crate::database::DoDatabase;
 use plakous::runtime::{WasmRuntime, WasmUtcClock};
 
 #[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn console_warn(message: &str);
+}
+
+#[wasm_bindgen]
 pub struct TreeBinding {
     coordinator: Option<TreeCoordinator<DoDatabase>>,
     revision: u64,
     readable: Option<u64>,
     refusal: Option<String>,
+    refused_forgetting: bool,
 }
 
 #[wasm_bindgen]
 impl TreeBinding {
     #[wasm_bindgen(constructor)]
     pub fn open(host: Function, id: &str, now: i64) -> Result<Self, JsError> {
-        let database = DoDatabase::new(host)?;
+        let database = DoDatabase::new(host.clone())?;
         let coordinator = match TreeCoordinator::open(id.to_owned(), database, now) {
             Ok(coordinator) => coordinator,
             Err(error) => match error.kind {
@@ -33,14 +40,24 @@ impl TreeBinding {
                         revision: stored,
                         readable: Some(readable),
                         refusal: None,
+                        refused_forgetting: false,
                     });
                 }
                 TreeStoreErrorKind::OlderRevision { stored, .. } => {
+                    let probe = DoDatabase::new(host)?;
+                    let refused_forgetting = match refused_forgetting(&probe) {
+                        Ok(forgetting) => forgetting,
+                        Err(_) => {
+                            console_warn("tree.refused_forgetting.probe_failed");
+                            false
+                        }
+                    };
                     return Ok(Self {
                         coordinator: None,
                         revision: stored,
                         readable: None,
                         refusal: Some(error.detail),
+                        refused_forgetting,
                     });
                 }
                 _ => return Err(error.into()),
@@ -51,6 +68,7 @@ impl TreeBinding {
             coordinator: Some(coordinator),
             readable: None,
             refusal: None,
+            refused_forgetting: false,
         })
     }
 
@@ -170,6 +188,41 @@ impl TreeBinding {
 
     pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool, JsError> {
         Ok(self.current()?.retry_at(dst, seq, deadline)?)
+    }
+
+    pub fn delivery_failed(&self, dst: &str) -> Result<u32, JsError> {
+        Ok(self.current()?.delivery_failed(dst)?)
+    }
+
+    pub fn mark_forgetting(&self) -> Result<(), JsError> {
+        Ok(self.current()?.mark_forgetting()?)
+    }
+
+    /// Whether this tree was marked deleted. Works for both admitted trees and
+    /// refused older-revision trees without writing to a refused store.
+    pub fn forgetting(&self) -> Result<bool, JsError> {
+        if let Some(coordinator) = &self.coordinator {
+            Ok(coordinator.forgetting()?)
+        } else {
+            Ok(self.refusal.is_some() && self.refused_forgetting)
+        }
+    }
+
+    pub fn owe_publication(
+        &self,
+        revision: u64,
+        due_at: i64,
+        failed: bool,
+    ) -> Result<bool, JsError> {
+        Ok(self.current()?.owe_publication(revision, due_at, failed)?)
+    }
+
+    pub fn paid_publication(&self, revision: u64) -> Result<bool, JsError> {
+        Ok(self.current()?.paid_publication(revision)?)
+    }
+
+    pub fn owed_publication(&self) -> Result<String, JsError> {
+        encode(self.current()?.owed_publication()?)
     }
 
     /// Runs the tree's due VCS stages on its paired runner (spec 03

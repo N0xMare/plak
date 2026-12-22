@@ -5383,3 +5383,72 @@ fn a_runtime_refusal_after_line_acceptance_settles_the_child_start() {
     );
     assert!(status(&tree, "c1").settles_a_wait());
 }
+
+#[test]
+fn tree_publication_debt_forget_and_redelivery_failures_persist_in_sqlite() {
+    use super::OwedPublication;
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    assert_eq!(tree.schema_revision(), 3);
+    assert!(!tree.forgetting().unwrap());
+    assert_eq!(tree.owed_publication().unwrap(), None);
+    assert_eq!(tree.next_alarm().unwrap(), None);
+
+    // Owed publication folds into next_alarm and survives reopen.
+    assert!(tree.owe_publication(5, 2_000, false).unwrap());
+    assert!(!tree.owe_publication(4, 1_500, false).unwrap());
+    assert!(tree.owe_publication(6, 2_500, false).unwrap());
+    assert_eq!(
+        tree.owed_publication().unwrap(),
+        Some(OwedPublication {
+            revision: 6,
+            due_at: 2_000,
+        })
+    );
+    assert_eq!(tree.next_alarm().unwrap(), Some(2_000));
+
+    // A failed publication updates backoff deadline and counts per destination.
+    assert_eq!(tree.delivery_failed("home").unwrap(), 1);
+    assert_eq!(tree.delivery_failed("home").unwrap(), 2);
+    assert_eq!(tree.delivery_failed("line:x").unwrap(), 1);
+    assert!(tree.owe_publication(6, 5_000, true).unwrap());
+    assert_eq!(
+        tree.owed_publication().unwrap(),
+        Some(OwedPublication {
+            revision: 6,
+            due_at: 5_000,
+        })
+    );
+    assert_eq!(tree.next_alarm().unwrap(), Some(5_000));
+
+    // Forget flag persists across reopen.
+    tree.mark_forgetting().unwrap();
+    assert!(tree.forgetting().unwrap());
+    drop(tree);
+
+    let reopened = reopen(dir.path(), 100);
+    assert!(reopened.forgetting().unwrap());
+    assert_eq!(
+        reopened.owed_publication().unwrap(),
+        Some(OwedPublication {
+            revision: 6,
+            due_at: 5_000,
+        })
+    );
+    assert_eq!(reopened.next_alarm().unwrap(), Some(5_000));
+    assert_eq!(reopened.delivery_failed("home").unwrap(), 3);
+
+    // Paying an older revision keeps the debt; paying >= owed clears debt and home failures.
+    assert!(!reopened.paid_publication(5).unwrap());
+    assert!(reopened.owed_publication().unwrap().is_some());
+    assert!(reopened.paid_publication(6).unwrap());
+    assert_eq!(reopened.owed_publication().unwrap(), None);
+    assert_eq!(reopened.next_alarm().unwrap(), None);
+    let counts = reopened.redelivery_failure_counts().unwrap();
+    assert_eq!(counts.get("home"), None);
+    assert_eq!(counts.get("line:x"), Some(&1));
+
+    reopened.delivery_settled("line:x").unwrap();
+    assert!(reopened.redelivery_failure_counts().unwrap().is_empty());
+}

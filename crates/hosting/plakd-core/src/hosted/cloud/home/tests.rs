@@ -746,16 +746,20 @@ fn an_allowlisted_browser_is_not_the_admin_owner() {
     assert!(identity("owner").is_owner("owner", 2_999));
 }
 
-/// Home stays at revision 5 with no migration arm: a revision-4 store,
-/// before the MCP listings, is refused without a write.
+/// Home stays at revision 6 with no migration arm: a revision-5 store,
+/// before the KV-to-SQLite cut, is refused without a write.
 #[test]
-fn a_home_below_revision_five_is_refused_unchanged() {
+fn a_home_below_revision_six_is_refused_unchanged() {
     let db = database();
     let home = Home::open(&db, "prod-home-id", 0).unwrap();
     operation(&db, &home, |tx| {
         let sql = tx.protocol().sql();
-        sql.run("DROP TABLE home_mcp_listing", &[])?;
-        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(4)])?;
+        sql.run("DROP TABLE home_runner_roots", &[])?;
+        sql.run("DROP TABLE home_redelivery_failures", &[])?;
+        sql.run("DROP TABLE home_import_hold", &[])?;
+        sql.run("DROP TABLE home_import_chunk", &[])?;
+        sql.run("DROP TABLE home_import_stage", &[])?;
+        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(5)])?;
         Ok(())
     });
     let catalog = || {
@@ -776,21 +780,21 @@ fn a_home_below_revision_five_is_refused_unchanged() {
     };
     let before = catalog();
     let Err(refused) = Home::open(&db, "ignored-id", 10) else {
-        panic!("a revision-4 home was admitted");
+        panic!("a revision-5 home was admitted");
     };
     assert!(
         matches!(
             refused,
             Error::Sql(crate::hosted::cloud::sql::Error::OlderRevision {
-                stored: 4,
-                supported: 5
+                stored: 5,
+                supported: 6
             })
         ),
         "{refused:?}"
     );
     assert_eq!(
         refused.to_string(),
-        "object SQL: hosted SQLite: storage at revision 4 is older than revision 5, the oldest \
+        "object SQL: hosted SQLite: storage at revision 5 is older than revision 6, the oldest \
          this build reads"
     );
     assert_eq!(catalog(), before);
@@ -2133,13 +2137,18 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
             tx.protocol().pending(&format!("tree:{IMPORT_TREE}"), 1)?,
             Vec::<Envelope>::new()
         );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
 
-        // An admitted import enqueues the fork's seeded create.
+        // An admitted import enqueues the fork's seeded create and stages its history atomically.
         assert_eq!(
             import(&document, &WorkspaceVerdict::Unchecked)?,
             SessionCreation::Pending {
                 tree_id: IMPORT_TREE.into()
             }
+        );
+        assert_eq!(
+            tx.read_import_stage(&document.stage_key())?,
+            Some(reply(&export))
         );
         let frame = tx
             .protocol()
@@ -2167,6 +2176,7 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
             )
         );
         assert_eq!(document.staged_reply()?, reply(&export));
+        assert_eq!(document.staged_reply_len()?, document.staged_reply()?.len());
         assert_eq!(
             document.stage_key(),
             stage_key(line.as_str(), "fixture-head", &"cd".repeat(32))
@@ -2319,7 +2329,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
         Ok(())
     });
     let reopened = Home::open(&db, "ignored", 6_000).unwrap();
-    assert_eq!(reopened.schema_revision(), 5);
+    assert_eq!(reopened.schema_revision(), 6);
     operation(&db, &reopened, |tx| {
         tx.record_mcp_listing("lebop:abc", &McpListingReport::Listed { listing }, 6_000)?;
         assert!(tx.mcp_listing("lebop:abc", 6_000)?.unwrap().fresh);
@@ -2327,7 +2337,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
     });
     assert_eq!(
         Home::open(&db, "ignored", 6_001).unwrap().schema_revision(),
-        5
+        6
     );
 }
 
@@ -2358,4 +2368,203 @@ fn a_version_15_export_is_admitted_by_its_envelope_and_refused_for_restore() {
              cannot restore them"
         );
     }
+}
+
+#[test]
+fn home_import_stages_chunk_refcount_release_and_detect_missing_chunks() {
+    let db = database();
+    let home = Home::open(&db, "home-import", 0).unwrap();
+    // Crosses the 128 KiB chunk boundary in the middle of a multi-byte scalar.
+    let payload = format!(
+        "{}💡{}",
+        "a".repeat(export::IMPORT_CHUNK_BYTES - 1),
+        "b".repeat(export::IMPORT_CHUNK_BYTES * 2 + 17)
+    );
+    let key = stage_key("line-1", "head-1", &"ab".repeat(32));
+    operation(&db, &home, |tx| {
+        assert_eq!(tx.read_import_stage(&key)?, None);
+        tx.stage_import("tree-a", &key, payload.as_bytes())?;
+        tx.stage_import("tree-b", &key, payload.as_bytes())?;
+        assert_eq!(
+            tx.read_import_stage(&key)?.as_deref(),
+            Some(payload.as_str())
+        );
+        // Releasing one tree keeps the stage for the remaining tree.
+        assert!(tx.release_import("tree-a")?);
+        assert!(!tx.release_import("tree-a")?);
+        assert_eq!(
+            tx.read_import_stage(&key)?.as_deref(),
+            Some(payload.as_str())
+        );
+        Ok(())
+    });
+
+    // Persists across Home reopen.
+    let reopened = Home::open(&db, "ignored", 10).unwrap();
+    operation(&db, &reopened, |tx| {
+        assert_eq!(
+            tx.read_import_stage(&key)?.as_deref(),
+            Some(payload.as_str())
+        );
+        // Releasing the last holding tree drops both chunks and stage metadata.
+        assert!(tx.release_import("tree-b")?);
+        assert_eq!(tx.read_import_stage(&key)?, None);
+        let chunks = tx.protocol().sql().optional(
+            "SELECT stage_key FROM home_import_chunk LIMIT 1",
+            &[],
+            |_| Ok(()),
+        )?;
+        assert!(chunks.is_none());
+
+        // Missing chunk corruption is refused explicitly.
+        tx.stage_import("tree-c", &key, payload.as_bytes())?;
+        tx.protocol().sql().run(
+            "DELETE FROM home_import_chunk WHERE stage_key=?1 AND chunk_idx=1",
+            &[Text(&key)],
+        )?;
+        let Err(Error::Protocol("missing import chunk")) = tx.read_import_stage(&key) else {
+            panic!("expected missing import chunk error");
+        };
+        assert!(tx.release_import("tree-c")?);
+        assert_eq!(tx.read_import_stage(&key)?, None);
+        Ok(())
+    });
+}
+
+#[test]
+fn home_runner_roots_persist_and_unpair_deletes_them_atomically() {
+    let db = database();
+    let home = Home::open(&db, "home-roots", 0).unwrap();
+    let pin = RunnerPin {
+        machine: "machine-1".into(),
+        runner_key: "rk-1".into(),
+        host_key: "hk-1".into(),
+    };
+    operation(&db, &home, |tx| {
+        // Unpaired runner cannot record cached roots.
+        assert!(!tx.set_runner_roots("mac", "machine-1", &["/work".into()])?);
+        assert!(tx.runner_roots()?.is_empty());
+
+        assert!(tx.apply_pairing_proof(
+            PairingChange::Pair("mac"),
+            None,
+            &PairingProof::Bound(pin.clone()),
+        )?);
+        assert!(tx.runner_roots()?.is_empty());
+        // Mismatched machine is ignored.
+        assert!(!tx.set_runner_roots("mac", "other-machine", &["/work".into()])?);
+        assert!(tx.runner_roots()?.is_empty());
+        assert!(tx.set_runner_roots("mac", "machine-1", &["/work".into(), "/repo".into()])?);
+        // Identical write is a no-op.
+        assert!(!tx.set_runner_roots("mac", "machine-1", &["/work".into(), "/repo".into()])?);
+        // Changed roots update in place.
+        assert!(tx.set_runner_roots("mac", "machine-1", &["/work".into()])?);
+        let roots = tx.runner_roots()?;
+        assert_eq!(
+            roots.get("mac"),
+            Some(&RunnerRoots {
+                machine: "machine-1".into(),
+                roots: vec!["/work".into()],
+            })
+        );
+        Ok(())
+    });
+
+    // Persists across reopen and is deleted atomically by unpair; a racing
+    // listing write after unpair cannot re-insert stale roots.
+    let reopened = Home::open(&db, "ignored", 10).unwrap();
+    operation(&db, &reopened, |tx| {
+        assert_eq!(
+            tx.runner_roots()?.get("mac").map(|r| r.roots.as_slice()),
+            Some(&["/work".to_owned()][..])
+        );
+        assert!(tx.apply_pairing_proof(
+            PairingChange::Unpair("mac"),
+            Some(&pin),
+            &PairingProof::TerminalJobs(pin.clone()),
+        )?);
+        assert!(tx.runner_roots()?.is_empty());
+        assert!(!tx.set_runner_roots("mac", "machine-1", &["/stale".into()])?);
+        assert!(tx.runner_roots()?.is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn home_redelivery_failures_persist_and_reset_on_settle_or_delete() {
+    let db = database();
+    let home = Home::open(&db, "home-backoff", 0).unwrap();
+    operation(&db, &home, |tx| {
+        assert!(tx.redelivery_failure_counts()?.is_empty());
+        assert_eq!(tx.delivery_failed("tree:a")?, 1);
+        assert_eq!(tx.delivery_failed("tree:a")?, 2);
+        assert_eq!(tx.delivery_failed("tree:b")?, 1);
+        Ok(())
+    });
+
+    let reopened = Home::open(&db, "ignored", 10).unwrap();
+    operation(&db, &reopened, |tx| {
+        assert_eq!(tx.delivery_failed("tree:a")?, 3);
+        let counts = tx.redelivery_failure_counts()?;
+        assert_eq!(counts.get("tree:a"), Some(&3));
+        assert_eq!(counts.get("tree:b"), Some(&1));
+        tx.delivery_settled("tree:a")?;
+        assert_eq!(tx.redelivery_failure_counts()?.get("tree:a"), None);
+        assert_eq!(tx.delivery_failed("tree:a")?, 1);
+        tx.delivery_settled("tree:a")?;
+        tx.delivery_settled("tree:b")?;
+        assert!(tx.redelivery_failure_counts()?.is_empty());
+
+        // Settling a refused CreateTree releases its staged import and clears redelivery failures.
+        tx.put_settings(0, &settings(&["browser"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        let create = NewSession {
+            request_id: REQUEST.into(),
+            runner: RunnerLabel {
+                name: "remote".into(),
+                runner_id: pin().machine,
+            },
+            workspace: "/work".into(),
+            profile: None,
+            template: None,
+            model: None,
+            accounts: Vec::new(),
+        };
+        assert_eq!(
+            tx.new_session(
+                &identity("browser"),
+                &create,
+                &WorkspaceVerdict::Unchecked,
+                TREE,
+                SESSION,
+                11,
+            )?,
+            SessionCreation::Pending {
+                tree_id: TREE.into()
+            }
+        );
+        let key = stage_key("line-refused", "head-refused", &"ef".repeat(32));
+        tx.stage_import(TREE, &key, b"{\"export\":{}}")?;
+        assert_eq!(tx.delivery_failed(&format!("tree:{TREE}"))?, 1);
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let receipt = Receipt {
+            proto: frame.proto,
+            admitted_revision: 1,
+            stream: frame.stream,
+            seq: frame.seq,
+            msg_id: frame.msg_id,
+            settlement: Settlement::Fenced,
+        };
+        assert_eq!(
+            tx.settle_delivery(&receipt, 12)?,
+            (Acknowledgement::Settled, false)
+        );
+        assert_eq!(tx.read_import_stage(&key)?, None);
+        assert!(tx.redelivery_failure_counts()?.is_empty());
+        Ok(())
+    });
 }

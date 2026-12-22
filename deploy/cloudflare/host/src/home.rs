@@ -283,6 +283,15 @@ impl HomeActivation {
         encode(&self.run(|home| home.runner_pin(name))?)
     }
 
+    pub fn runner_roots(&self) -> JsResult<String> {
+        encode(&self.run(|home| home.runner_roots())?)
+    }
+
+    pub fn set_runner_roots(&self, name: &str, machine: &str, roots: &str) -> JsResult<bool> {
+        let roots: Vec<String> = serde_json::from_str(roots)?;
+        Ok(self.run(|home| home.set_runner_roots(name, machine, &roots))?)
+    }
+
     pub fn apply_pair_proof(&self, name: &str, expected: &str, pin: &str) -> JsResult<bool> {
         let expected: Option<RunnerPin> = serde_json::from_str(expected)?;
         let pin: RunnerPin = serde_json::from_str(pin)?;
@@ -367,10 +376,32 @@ impl HomeActivation {
         )
     }
 
-    /// The storage key of the history staged for the seed
-    /// `(line, head, digest)`.
-    pub fn import_stage_key(line: &str, head: &str, digest: &str) -> String {
-        plakd_core::home::stage_key(line, head, digest)
+    /// Reassembles the staged root history for `(line, head, digest)`, or
+    /// `None` when nothing is staged for it.
+    pub fn read_import_stage(
+        &self,
+        line: &str,
+        head: &str,
+        digest: &str,
+    ) -> JsResult<Option<String>> {
+        let key = plakd_core::home::stage_key(line, head, digest);
+        Ok(self.run(|home| home.read_import_stage(&key))?)
+    }
+
+    /// Drops `tree`'s hold on its staged import history, removing the chunks
+    /// when the last hold is released.
+    pub fn release_import(&self, tree: &str) -> JsResult<bool> {
+        Ok(self.run(|home| home.release_import(tree))?)
+    }
+
+    /// Counts one failed redelivery to `dst` and returns the consecutive count.
+    pub fn delivery_failed(&self, dst: &str) -> JsResult<u32> {
+        Ok(self.run(|home| home.delivery_failed(dst))?)
+    }
+
+    /// Every destination's consecutive redelivery failure count, as JSON.
+    pub fn redelivery_failure_counts(&self) -> JsResult<String> {
+        encode(&self.run(|home| home.redelivery_failure_counts())?)
     }
 
     pub fn find_session_tree(&self, session: &str) -> JsResult<Option<String>> {
@@ -589,24 +620,15 @@ impl SessionImport {
             .into_owned()
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn stage_key(&self) -> String {
-        self.document.stage_key()
-    }
-
-    /// The root line's export reply its restored line seeds from.
-    pub fn staged_reply(&self) -> JsResult<Vec<u8>> {
-        #[derive(Serialize)]
-        struct Reply<'a> {
-            export: &'a plakd_core::line::LineExport,
-        }
-        let bytes = serde_json::to_vec(&Reply {
-            export: &self.document.export,
-        })?;
-        if bytes.len() > plakd_core::line::HISTORY_RPC_BYTES {
+    /// Verifies that the encoded root export reply fits within the object RPC
+    /// limit before Home reserves a session for it, without allocating a full
+    /// copy of the serialized export in Wasm linear memory.
+    pub fn check_rpc_limit(&self) -> JsResult<()> {
+        let len = self.document.staged_reply_len()?;
+        if len > plakd_core::line::HISTORY_RPC_BYTES {
             return Err(JsError::new("history exceeds the object RPC limit"));
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 

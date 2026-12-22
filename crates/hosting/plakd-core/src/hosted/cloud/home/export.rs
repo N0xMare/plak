@@ -9,14 +9,40 @@
 use plakd_wire_types::session_export::{FORMAT, PORTABLE_SESSION, PREVIOUS_VERSION, VERSION};
 use serde::{Deserialize, Serialize};
 
-use super::super::line::{ExportReply, LineExport};
+use super::super::line::{ExportReply, HISTORY_RPC_BYTES, LineExport};
 use super::super::runner::workspace::WorkspaceVerdict;
-use super::super::sql::Sql;
+use super::super::sql::Bind::{Blob, I64, Text};
+use super::super::sql::{Sql, sql_i64};
 use super::super::tree::ForkSource;
 use super::super::{Error, Result};
 use super::sessions::{SessionCreation, request_uuid, workspace_refusal};
 use super::{HomeTransaction, IngressIdentity};
 use crate::hosted::sessions::digest_parts;
+
+/// Maximum bytes stored in one `home_import_chunk` BLOB row (well under DO SQLite cell limits).
+pub const IMPORT_CHUNK_BYTES: usize = 128 * 1024;
+
+/// Home staged-import tables added in schema revision 6.
+pub(super) const V6_SCHEMA: &[(&str, &str)] = &[
+    (
+        "home_import_stage",
+        "CREATE TABLE home_import_stage(stage_key TEXT PRIMARY KEY, chunks INTEGER NOT NULL,
+         size INTEGER NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "home_import_chunk",
+        "CREATE TABLE home_import_chunk(stage_key TEXT NOT NULL, chunk_idx INTEGER NOT NULL,
+         data BLOB NOT NULL, PRIMARY KEY(stage_key,chunk_idx)) WITHOUT ROWID",
+    ),
+    (
+        "home_import_hold",
+        "CREATE TABLE home_import_hold(tree_id TEXT PRIMARY KEY, stage_key TEXT NOT NULL) WITHOUT ROWID",
+    ),
+];
+
+/// Home staged-import indexes added in schema revision 6.
+pub(super) const V6_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS home_import_hold_stage ON home_import_hold(stage_key)"];
 
 /// One exported session, version [`VERSION`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,9 +174,43 @@ impl SessionExport {
     /// # Errors
     /// Returns an error if it cannot be encoded.
     pub fn staged_reply(&self) -> Result<String> {
-        Ok(serde_json::to_string(&ExportReply::Export(Box::new(
-            self.export.clone(),
-        )))?)
+        Ok(serde_json::to_string(&StagedReply {
+            export: &self.export,
+        })?)
+    }
+
+    /// Exact serialized UTF-8 byte length of [`Self::staged_reply`] without
+    /// allocating a buffer for the encoded JSON.
+    ///
+    /// # Errors
+    /// Returns an error if the export cannot be encoded.
+    pub fn staged_reply_len(&self) -> Result<usize> {
+        let mut counter = CountingWriter(0);
+        serde_json::to_writer(
+            &mut counter,
+            &StagedReply {
+                export: &self.export,
+            },
+        )?;
+        Ok(counter.0)
+    }
+}
+
+#[derive(Serialize)]
+struct StagedReply<'a> {
+    export: &'a LineExport,
+}
+
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -161,11 +221,183 @@ pub fn stage_key(line: &str, head: &str, digest: &str) -> String {
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
+    /// Stages chunked root-history `bytes` under `stage_key` and records a
+    /// refcounted hold for `tree_id` inside the current SQLite transaction.
+    /// If `stage_key` is already staged, its chunks are reused and only the
+    /// hold for `tree_id` is added.
+    pub(crate) fn stage_import(&self, tree_id: &str, stage_key: &str, bytes: &[u8]) -> Result<()> {
+        if tree_id.is_empty()
+            || tree_id.len() > 128
+            || stage_key.is_empty()
+            || stage_key.len() > 128
+            || bytes.is_empty()
+        {
+            return Err(Error::Protocol("malformed import stage"));
+        }
+        if bytes.len() > HISTORY_RPC_BYTES {
+            return Err(Error::Protocol("history exceeds the object RPC limit"));
+        }
+        let tx = self.object.sql();
+        let existing = tx.optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("chunks"),
+                ",",
+                sql_i64!("size"),
+                " FROM home_import_stage WHERE stage_key=?1"
+            ),
+            &[Text(stage_key)],
+            |row| Ok((row.i64(0)?, row.i64(1)?)),
+        )?;
+        let size = i64::try_from(bytes.len()).map_err(|_| Error::CounterExhausted)?;
+        if let Some((_, existing_size)) = existing {
+            if existing_size != size {
+                return Err(Error::Protocol("conflicting staged import size"));
+            }
+        } else {
+            let chunks = bytes.chunks(IMPORT_CHUNK_BYTES);
+            let chunk_count = i64::try_from(chunks.len()).map_err(|_| Error::CounterExhausted)?;
+            tx.run(
+                "INSERT INTO home_import_stage(stage_key,chunks,size) VALUES(?1,?2,?3)",
+                &[Text(stage_key), I64(chunk_count), I64(size)],
+            )?;
+            for (index, chunk) in chunks.enumerate() {
+                let chunk_idx = i64::try_from(index).map_err(|_| Error::CounterExhausted)?;
+                tx.run(
+                    "INSERT INTO home_import_chunk(stage_key,chunk_idx,data) VALUES(?1,?2,?3)",
+                    &[Text(stage_key), I64(chunk_idx), Blob(chunk)],
+                )?;
+            }
+        }
+        tx.run(
+            "INSERT OR IGNORE INTO home_import_hold(tree_id,stage_key) VALUES(?1,?2)",
+            &[Text(tree_id), Text(stage_key)],
+        )?;
+        Ok(())
+    }
+
+    /// Reassembles the staged root-history export reply for `stage_key`, or
+    /// `None` when nothing is staged for it.
+    pub fn read_import_stage(&self, stage_key: &str) -> Result<Option<String>> {
+        if stage_key.is_empty() || stage_key.len() > 128 {
+            return Err(Error::Protocol("malformed import stage key"));
+        }
+        let tx = self.object.sql();
+        let Some((chunks, size)) = tx.optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("chunks"),
+                ",",
+                sql_i64!("size"),
+                " FROM home_import_stage WHERE stage_key=?1"
+            ),
+            &[Text(stage_key)],
+            |row| Ok((row.i64(0)?, row.i64(1)?)),
+        )?
+        else {
+            return Ok(None);
+        };
+        let has_hold = tx
+            .optional(
+                "SELECT tree_id FROM home_import_hold WHERE stage_key=?1 LIMIT 1",
+                &[Text(stage_key)],
+                |_| Ok(()),
+            )?
+            .is_some();
+        if chunks <= 0 || size <= 0 || !has_hold {
+            return Err(Error::Protocol("incomplete import"));
+        }
+        let expected_size =
+            usize::try_from(size).map_err(|_| Error::Protocol("incomplete import"))?;
+        if expected_size > HISTORY_RPC_BYTES {
+            return Err(Error::Protocol("history exceeds the object RPC limit"));
+        }
+        let mut assembled = Vec::with_capacity(expected_size);
+        let mut next_idx: i64 = 0;
+        let mut missing_chunk = false;
+        let mut overflow = false;
+        tx.visit(
+            concat!(
+                "SELECT ",
+                sql_i64!("chunk_idx"),
+                ",data FROM home_import_chunk WHERE stage_key=?1 ORDER BY chunk_idx ASC"
+            ),
+            &[Text(stage_key)],
+            |row| {
+                let idx = row.i64(0)?;
+                let chunk = row.blob(1)?;
+                if idx != next_idx || chunk.is_empty() {
+                    missing_chunk = true;
+                    return Ok(());
+                }
+                next_idx = next_idx.saturating_add(1);
+                if assembled.len().saturating_add(chunk.len()) > HISTORY_RPC_BYTES {
+                    overflow = true;
+                    return Ok(());
+                }
+                assembled.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        if missing_chunk || next_idx != chunks {
+            return Err(Error::Protocol("missing import chunk"));
+        }
+        if overflow {
+            return Err(Error::Protocol("history exceeds the object RPC limit"));
+        }
+        if assembled.len() != expected_size {
+            return Err(Error::Protocol("incomplete import"));
+        }
+        String::from_utf8(assembled)
+            .map(Some)
+            .map_err(|_| Error::Protocol("staged import is not valid UTF-8"))
+    }
+
+    /// Drops `tree_id`'s hold on its staged import history, deleting the
+    /// staged metadata and all chunks when the last hold is released.
+    /// Returns `true` when `tree_id` held a staged import.
+    pub fn release_import(&self, tree_id: &str) -> Result<bool> {
+        if tree_id.is_empty() || tree_id.len() > 128 {
+            return Ok(false);
+        }
+        let tx = self.object.sql();
+        let Some(stage_key) = tx.optional(
+            "SELECT stage_key FROM home_import_hold WHERE tree_id=?1",
+            &[Text(tree_id)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?
+        else {
+            return Ok(false);
+        };
+        tx.run(
+            "DELETE FROM home_import_hold WHERE tree_id=?1",
+            &[Text(tree_id)],
+        )?;
+        let still_held = tx
+            .optional(
+                "SELECT tree_id FROM home_import_hold WHERE stage_key=?1 LIMIT 1",
+                &[Text(&stage_key)],
+                |_| Ok(()),
+            )?
+            .is_some();
+        if !still_held {
+            tx.run(
+                "DELETE FROM home_import_chunk WHERE stage_key=?1",
+                &[Text(&stage_key)],
+            )?;
+            tx.run(
+                "DELETE FROM home_import_stage WHERE stage_key=?1",
+                &[Text(&stage_key)],
+            )?;
+        }
+        Ok(true)
+    }
+
     /// Reserve a new session restored from `document` under the owner's
     /// `request_id`, on the document's runner, workspace and frozen binding,
-    /// seeded with its root history. `workspace` is the runner's verdict on
-    /// the document's workspace, read before this transaction. The caller
-    /// checked the owner and staged the history.
+    /// atomically staging its root history in SQLite in the same transaction.
+    /// `workspace` is the runner's verdict on the document's workspace, read
+    /// before this transaction.
     pub fn import_session(
         &self,
         identity: &IngressIdentity,
@@ -222,6 +454,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if let Some(refused) = workspace_refusal(&runner.name, workspace)? {
             return Ok(refused);
         }
+        let staged = document.staged_reply()?;
+        if staged.len() > HISTORY_RPC_BYTES {
+            return refused("history exceeds the object RPC limit".to_owned());
+        }
+        self.stage_import(candidate_tree_id, &document.stage_key(), staged.as_bytes())?;
         self.reserve_seeded(
             request_id,
             &input,

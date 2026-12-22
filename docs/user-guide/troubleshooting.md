@@ -207,16 +207,18 @@ The host closes a socket with code `1008` and one of these reasons:
 
 ## Upgrading the host
 
-If your Home runs v0.0.6, run v0.0.7 once and open the Home to upgrade storage
-from revision 4 to 5. **Before deploying v0.0.8, delete all v0.0.7 hosted
-sessions**, including archived ones. Neither the sessions nor their exports
-can cross the epoch-43 cut.
+**Home storage revision 6 and Tree storage revision 3 are a declared format
+cut** that moves all remaining Durable Object KV state into SQLite. Before
+deploying this cut, delete all existing hosted sessions (including archived
+ones) so no live revision-2 Trees remain, and start a fresh hosted Home with a
+saved settings export (`GET /admin/settings`).
 
-Home storage revision 5, Tree storage revision 2 and Line storage revision 10
+Home storage revision 6, Tree storage revision 3 and Line storage revision 10
 are forward-only: once an object runs on a Worker that writes them, an older
 Worker answers `retry_later` and refuses to open it. Home, Tree and Line
-objects stored at an earlier revision are refused, not migrated. Roll forward. Keep a settings export (`GET /admin/settings`) before
-deploying a schema change.
+objects stored at an earlier revision are refused, not migrated. Roll forward.
+Keep a settings export (`GET /admin/settings`) before deploying a schema
+change.
 
 A refused Home answers every request `503`. The Worker log names the stored
 revision and the oldest this build reads in a line that starts with

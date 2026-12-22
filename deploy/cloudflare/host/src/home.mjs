@@ -5,7 +5,7 @@ import {
 } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { binaryId } from "../binary-id.mjs";
-import { RedeliveryFailures, alarmWriter, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
+import { alarmWriter, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
 
 const decoder = () => new TextDecoder("utf-8", { fatal: true });
@@ -56,19 +56,8 @@ const SESSION_READ_BYTES = 64 * 1024;
 // Nodes one process read or stop asks the Tree about: every node a tree can
 // hold, since each child takes one of its 256 attempts, and the root.
 const SESSION_LINE_LIMIT = 257;
-// Home's own key-value entry per runner: the roots its last listing named.
-const ROOTS_KEY = "plak:runner-roots:";
-// A restored session's staged root history: `{chunks, trees}` under the
-// stage key, its UTF-8 bytes in `<key>:<n>` chunks, and each restored tree's
-// stage key under IMPORT_TREE_KEY, so deleting the last such session drops it.
-const IMPORT_KEY = "plak:import:";
-const IMPORT_TREE_KEY = "plak:import-tree:";
-const IMPORT_WORK = "plak:import-work";
-const IMPORT_CHUNK = 128 * 1024;
 // The largest document an import reads: an object RPC carries the history.
 const IMPORT_BYTES = 32 * 1024 * 1024;
-// Keys one storage get, put or delete may name.
-const STORAGE_KEYS = 128;
 const LINE_OWNER_LIMIT = 256;
 const ENCODER = new TextEncoder();
 const RETRY_MS = 2_000;
@@ -230,90 +219,6 @@ async function readBody(body, limit) {
     }
 }
 
-// Home serializes these operations under blockConcurrencyWhile with a fallback
-// alarm already armed. One durable intent covers every idempotent chunk batch.
-export class ImportStages {
-    constructor(storage) { this.storage = storage; }
-
-    async stage({ tree, key, bytes }, reserve) {
-        const name = IMPORT_KEY + key;
-        const meta = await this.storage.get(name);
-        const chunks = meta?.chunks ?? Math.ceil(bytes.length / IMPORT_CHUNK);
-        await this.storage.put({ [IMPORT_WORK]: { tree, staging: true }, [IMPORT_TREE_KEY + tree]: key,
-            [name]: meta ?? { chunks, trees: [], size: bytes.length } });
-        if (!meta) {
-            for (let first = 0; first < chunks; first += 8) {
-                const batch = {};
-                for (let i = first; i < Math.min(chunks, first + 8); i++) {
-                    batch[name + ":" + i] = bytes.slice(i * IMPORT_CHUNK, (i + 1) * IMPORT_CHUNK);
-                }
-                await this.storage.put(batch);
-            }
-        }
-        await this.storage.put(name, { ...meta, chunks, size: meta?.size ?? bytes.length,
-            trees: [...(meta?.trees ?? []), tree] });
-        const result = reserve();
-        await this.resume();
-        return result;
-    }
-
-    async read(key) {
-        const name = IMPORT_KEY + key;
-        const meta = await this.storage.get(name);
-        if (meta === undefined) return null;
-        if (!meta?.chunks || !meta.trees.length) throw new Error("incomplete import");
-        const utf8 = decoder();
-        let text = "", size = 0;
-        for (let first = 0; first < meta.chunks; first += 8) {
-            const names = [];
-            for (let i = first; i < Math.min(meta.chunks, first + 8); i++) names.push(name + ":" + i);
-            const batch = await this.storage.get(names);
-            for (const chunkName of names) {
-                const chunk = batch.get(chunkName);
-                if (!(chunk instanceof Uint8Array) || !chunk.length) throw new Error("missing import chunk");
-                size += chunk.length;
-                if (size > IMPORT_BYTES - 1024) throw new Error("history exceeds the object RPC limit");
-                text += utf8.decode(chunk, { stream: true });
-            }
-        }
-        if (meta.size !== undefined && size !== meta.size) throw new Error("incomplete import");
-        return text + utf8.decode();
-    }
-
-    async release(tree) {
-        await this.storage.put(IMPORT_WORK, { tree, staging: false });
-        await this.resume();
-    }
-
-    async resume() {
-        const work = await this.storage.get(IMPORT_WORK);
-        if (!work) return;
-        const { tree, staging } = work;
-        // A reset after the SQL reservation must preserve its hold. Before
-        // that commit no Tree can have received the seed, so undo the stage.
-        const reserved = staging && this.storage.sql.exec(
-            "SELECT 1 FROM home_new_session WHERE tree_id = ?", tree).toArray().length;
-        const reverse = IMPORT_TREE_KEY + tree;
-        const key = await this.storage.get(reverse);
-        if (!reserved && key !== undefined) {
-            const name = IMPORT_KEY + key;
-            const meta = await this.storage.get(name);
-            const trees = meta?.trees.filter(held => held !== tree);
-            if (trees?.length) {
-                await this.storage.put(name, { ...meta, trees });
-            } else if (meta) {
-                const names = Array.from({ length: meta.chunks }, (_, i) => name + ":" + i);
-                for (let first = 0; first < names.length; first += STORAGE_KEYS) {
-                    await this.storage.delete(names.slice(first, first + STORAGE_KEYS));
-                }
-                await this.storage.delete(name);
-            }
-            await this.storage.delete(reverse);
-        }
-        await this.storage.delete(IMPORT_WORK);
-    }
-}
-
 /** How many shared catalog documents Home keeps, of every kind, and how large each may be. */
 const SHARED_CATALOGS = 32;
 const SHARED_CATALOG_BYTES = 1024 * 1024;
@@ -381,14 +286,10 @@ export class Home extends DurableObject {
     #upgraded;
     #lineOwners = new Map();
     #catalogs = new SharedCatalogs();
-    #failures;
-    #imports;
     #alarm;
 
     constructor(ctx, env) {
         super(ctx, env);
-        this.#failures = new RedeliveryFailures(ctx.storage);
-        this.#imports = new ImportStages(ctx.storage);
         this.#alarm = alarmWriter(ctx.storage);
         this.#ready = ctx.blockConcurrencyWhile(async () => {
             initSync({ module: wasm });
@@ -413,7 +314,6 @@ export class Home extends DurableObject {
                 // the object.
                 ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
                 this.#recheckSocketAllowlist();
-                await this.#imports.resume();
                 await this.#publishAlarm();
             }
             return result;
@@ -521,7 +421,6 @@ export class Home extends DurableObject {
                 return this.#pairRunner(operation.runner, body, admission, verified, owner);
             case "unpair": {
                 const { kind } = JSON.parse(this.#activation.unpair_runner(operation.runner));
-                if (kind === "unpaired") await this.ctx.storage.delete(ROOTS_KEY + operation.runner);
                 return response(kind === "unpaired" ? 204 : kind === "unknown" ? 404 : 409);
             }
             case "testRunnerPin":
@@ -616,11 +515,11 @@ export class Home extends DurableObject {
      */
     async #diagnostics() {
         const own = JSON.parse(this.#activation.diagnostics());
-        const [runners, gateway, failures] = await Promise.all([
+        const failures = JSON.parse(this.#activation.redelivery_failure_counts());
+        const [runners, gateway] = await Promise.all([
             this.#runnerRows(),
             readGatewayAccounts(this.env.GATEWAY, this.env.GATEWAY_KEY)
                 .catch(() => ({ ok: false, body: { gateway: "unreachable" } })),
-            this.#failures.counts(),
         ]);
         const { sessions, ...home } = own;
         return Response.json({
@@ -629,7 +528,11 @@ export class Home extends DurableObject {
             home,
             gateway: { reachable: gateway.ok, ...gateway.body },
             runners,
-            sessions: sessions.map(row => ({ ...row, redelivery_failures: failures.get("tree:" + row.tree_id) ?? 0 })),
+            sessions: sessions.map(row => ({
+                ...row,
+                redelivery_failures: Object.hasOwn(failures, "tree:" + row.tree_id)
+                    ? failures["tree:" + row.tree_id] : 0,
+            })),
         });
     }
 
@@ -686,9 +589,8 @@ export class Home extends DurableObject {
             const workspace = await this.#placementVerdict(document.runner, document.machine, document.workspace);
             const tree = crypto.randomUUID();
             const request = crypto.randomUUID();
-            let stage;
             try {
-                stage = { tree, key: document.stage_key, bytes: document.staged_reply() };
+                document.check_rpc_limit();
             } catch {
                 return refuse("invalid_document", 413, "history exceeds the object RPC limit");
             }
@@ -696,7 +598,7 @@ export class Home extends DurableObject {
                 const moved = document;
                 document = undefined;
                 return HomeTreeRequest.import(verified, request, moved, workspace, tree, crypto.randomUUID());
-            }, false, () => HomeActivation.is_owner(JSON.stringify(identity), owner, now()), stage);
+            }, false, () => HomeActivation.is_owner(JSON.stringify(identity), owner, now()));
             if (result.kind === "created") {
                 return Response.json({ kind: "created", session: result.session_id, tree_id: result.tree_id });
             }
@@ -719,18 +621,14 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Home not admitted");
         if (![line, head, digest].every(part => typeof part === "string")) throw new Error("invalid seed");
-        const key = HomeActivation.import_stage_key(line, head, digest);
-        return this.#imports.read(key);
+        return this.#activation.read_import_stage(line, head, digest) ?? null;
     }
 
     /** Drops `tree`'s hold on its staged history, and the history with its last hold. */
     async releaseImport(tree) {
-        await this.ctx.blockConcurrencyWhile(async () => {
-            if (await this.ctx.storage.get(IMPORT_TREE_KEY + tree) === undefined) return;
-            await this.#arm(now() + BigInt(RETRY_MS));
-            await this.#imports.release(tree);
-            await this.#publishAlarm();
-        });
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return;
+        this.#activation.release_import(tree);
     }
 
     async projectDirectory(frame, closedLines = []) {
@@ -1049,14 +947,10 @@ export class Home extends DurableObject {
 
     async #runnerRows() {
         const pins = this.#runnerPins();
-        const reads = [];
-        for (let i = 0; i < pins.length; i += STORAGE_KEYS) {
-            const keys = pins.slice(i, i + STORAGE_KEYS).map(({ name }) => ROOTS_KEY + name);
-            reads.push(this.ctx.storage.get(keys));
-        }
-        const [runners, known] = await Promise.all([runnerPresence(this.env, pins), Promise.all(reads)]);
-        return runners.map((row, i) => {
-            const seen = known[Math.floor(i / STORAGE_KEYS)].get(ROOTS_KEY + row.name);
+        const known = JSON.parse(this.#activation.runner_roots());
+        const runners = await runnerPresence(this.env, pins);
+        return runners.map(row => {
+            const seen = Object.hasOwn(known, row.name) ? known[row.name] : null;
             return { ...row, roots: seen?.machine === row.runner_id ? seen.roots : null };
         });
     }
@@ -1095,9 +989,10 @@ export class Home extends DurableObject {
                 return response(400);
             case "listed": {
                 const { roots, entries, truncated } = listed;
-                const seen = { machine: pin.machine, roots };
-                if (JSON.stringify(await this.ctx.storage.get(ROOTS_KEY + name)) !== JSON.stringify(seen)) {
-                    await this.ctx.storage.put(ROOTS_KEY + name, seen);
+                try {
+                    this.#activation.set_runner_roots(name, pin.machine, JSON.stringify(roots));
+                } catch {
+                    console.warn("home.runner_roots.save_failed");
                 }
                 return reply({ roots, entries, truncated });
             }
@@ -1398,7 +1293,7 @@ export class Home extends DurableObject {
             HomeTreeRequest.stop_all(verified, input));
     }
 
-    async #sendTreeRequest(identity, request, parse, draft = false, admits = () => this.#allows(identity), stage) {
+    async #sendTreeRequest(identity, request, parse, draft = false, admits = () => this.#allows(identity)) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         let input;
@@ -1425,7 +1320,7 @@ export class Home extends DurableObject {
                     console.warn("home.tree_request.arm_failed");
                     return { kind: "refused" };
                 }
-                return stage ? this.#imports.stage(stage, () => admits() ? reserve() : { kind: "refused" }) : reserve();
+                return admits() ? reserve() : { kind: "refused" };
             });
             const sending = result.kind === "pending" || result.kind === "reserved";
             if (sending) await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
@@ -1466,10 +1361,7 @@ export class Home extends DurableObject {
                 }
                 const result = JSON.parse(this.#activation.settle_delivery(JSON.stringify(receipt), now()));
                 if (result.invalid_applied) console.warn("home.tree_delivery.invalid_applied_body");
-                if (result.settled) {
-                    await this.#failures.settled(dst);
-                    return;
-                }
+                if (result.settled) return;
             } catch {
                 // An invalid receipt envelope cannot acknowledge the outbox head.
                 console.warn("home.tree_delivery.receipt_settlement_failed");
@@ -1477,7 +1369,7 @@ export class Home extends DurableObject {
         } else if (reply?.kind !== "gap" && reply?.kind !== "retry_later") {
             console.warn("home.tree_delivery.unexpected_reply");
         }
-        const delay = redeliveryDelay(RETRY_MS, await this.#failures.failed(dst));
+        const delay = redeliveryDelay(RETRY_MS, this.#activation.delivery_failed(dst));
         this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
     }
 
@@ -1497,7 +1389,6 @@ export class Home extends DurableObject {
         this.#alarm.fired();
         const admitted = await this.#ready;
         if (admitted.kind !== "admitted") return;
-        await this.ctx.blockConcurrencyWhile(() => this.#imports.resume());
         this.#recheckSocketAllowlist();
         this.#wire.sweep();
         try {

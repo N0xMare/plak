@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use plakous::sessions::feed::FeedFact;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hosted::product::line_object;
 use crate::hosted::sessions::projector::{SessionViews, SubmissionKind};
 use crate::orchestration::protocol::TopologyErrorCode;
-use crate::orchestration::store::DoTreeStore;
+use crate::orchestration::store::{DoTreeStore, is_deleted_refused};
 use crate::orchestration::tree::hosted::HostedRunners;
 use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStoreError,
@@ -16,7 +16,8 @@ use crate::orchestration::tree::{
 use super::{
     ControlReply, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame, TreeRequest,
 };
-use crate::hosted::cloud::sql::{Database, Sql as _};
+use crate::hosted::cloud::redelivery::{self, RedeliveryTable};
+use crate::hosted::cloud::sql::{Bind, Database, Sql as _, sql_i64};
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
     Receipt, RevisionCodec, Settlement, Stream,
@@ -42,6 +43,25 @@ const TREE_REVISION: u32 = 1;
 /// The identity prefix of a line's session notices; the rest is the SHA-256
 /// of the message ID and the text, so one message posts each text once.
 const LINE_NOTICE: &str = "plak:line-notice:";
+/// The redelivery-failure destination key for directory publications to Home.
+const PUBLICATION_DST: &str = "home";
+
+/// A directory snapshot revision Home has not acknowledged yet and when the
+/// alarm should next publish it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OwedPublication {
+    /// Directory revision owed to Home.
+    pub revision: u64,
+    /// Unix timestamp in milliseconds when the alarm should next publish it.
+    pub due_at: i64,
+}
+
+/// Read-only check of whether a refused older-revision tree was already marked
+/// for deletion before the deploy, so its alarm can finish erasing it without
+/// writing to the refused store.
+pub fn refused_forgetting<D: Database>(database: &D) -> Result<bool> {
+    is_deleted_refused(database)
+}
 
 /// What a tree whose store [`TreeCoordinator::open`] refused as
 /// [`TreeStoreErrorKind::OlderRevision`] answers each delivery, having
@@ -442,8 +462,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let baseline = baseline
                 .ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?;
             let protocol = self.object.bind(tx)?;
-            // The protocol supplies the exact committed head only after matching the receipt.
-            Ok(protocol.acknowledge(receipt, now, |_, frame, receipt| {
+            let ack = protocol.acknowledge(receipt, now, |_, frame, receipt| {
                 let tree = draft.get_or_insert_with(|| baseline.rows().clone());
                 if frame.body.get("op").is_some() {
                     return self
@@ -478,7 +497,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     }
                 }
                 Ok(())
-            })?)
+            })?;
+            if ack == Acknowledgement::Settled {
+                redelivery::clear_failure(tx, RedeliveryTable::Tree, &receipt.stream.dst)?;
+            }
+            Ok(ack)
         })
     }
 
@@ -528,10 +551,99 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .read_with(|tx| Ok(self.object.bind(tx)?.retry_at(dst, seq, deadline)?))
     }
 
-    /// Time to program the platform alarm after the transaction commits.
-    pub fn next_alarm(&self) -> Result<Option<i64>> {
+    /// Counts one failed redelivery to `dst` and returns the consecutive failure count.
+    pub fn delivery_failed(&self, dst: &str) -> Result<u32> {
         self.store
-            .read_with(|tx| Ok(self.object.bind(tx)?.next_alarm()?))
+            .read_with(|tx| Ok(redelivery::record_failure(tx, RedeliveryTable::Tree, dst)?))
+    }
+
+    /// Clears `dst`'s consecutive redelivery failure count after a settled delivery.
+    pub fn delivery_settled(&self, dst: &str) -> Result<()> {
+        self.store
+            .read_with(|tx| Ok(redelivery::clear_failure(tx, RedeliveryTable::Tree, dst)?))
+    }
+
+    /// Every destination's consecutive redelivery failure count.
+    pub fn redelivery_failure_counts(&self) -> Result<BTreeMap<String, u32>> {
+        self.store
+            .read_with(|tx| Ok(redelivery::failure_counts(tx, RedeliveryTable::Tree)?))
+    }
+
+    /// Marks this tree as deleted once Home commits deletion, so its alarm
+    /// finishes erasing its lines and then itself.
+    pub fn mark_forgetting(&self) -> Result<()> {
+        self.store.mark_deleted()
+    }
+
+    /// Whether this tree was marked deleted and is waiting to erase itself.
+    pub fn forgetting(&self) -> Result<bool> {
+        self.store.is_deleted()
+    }
+
+    /// Records that directory `revision` is owed to Home by `due_at`.
+    /// When `failed` is true, sets the backoff deadline to `due_at`; otherwise
+    /// a newer revision is owed no later than `due_at`. Returns `true` if stored
+    /// state changed.
+    pub fn owe_publication(&self, revision: u64, due_at: i64, failed: bool) -> Result<bool> {
+        self.store.read_with(|tx| {
+            let current = owed_publication_in(tx)?;
+            if !failed && current.is_some_and(|owed| owed.revision >= revision) {
+                return Ok(false);
+            }
+            let next = OwedPublication {
+                revision: current.map_or(revision, |owed| owed.revision.max(revision)),
+                due_at: if failed {
+                    due_at
+                } else {
+                    current.map_or(due_at, |owed| owed.due_at.min(due_at))
+                },
+            };
+            if current == Some(next) {
+                return Ok(false);
+            }
+            tx.run(
+                "INSERT INTO tree_publication_owed(singleton,revision,due_at) VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,due_at=excluded.due_at",
+                &[Bind::U64(next.revision), Bind::I64(next.due_at)],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Marks any owed directory publication at or below `revision` as paid and
+    /// clears Home publication redelivery failures atomically. Returns `true`
+    /// when a stored debt was cleared.
+    pub fn paid_publication(&self, revision: u64) -> Result<bool> {
+        self.store.read_with(|tx| {
+            let Some(owed) = owed_publication_in(tx)? else {
+                return Ok(false);
+            };
+            if owed.revision > revision {
+                return Ok(false);
+            }
+            tx.run("DELETE FROM tree_publication_owed WHERE singleton=1", &[])?;
+            redelivery::clear_failure(tx, RedeliveryTable::Tree, PUBLICATION_DST)?;
+            Ok(true)
+        })
+    }
+
+    /// The currently owed directory publication, if any.
+    pub fn owed_publication(&self) -> Result<Option<OwedPublication>> {
+        self.store.read_with(|tx| owed_publication_in(tx))
+    }
+
+    /// Time to program the platform alarm after the transaction commits,
+    /// folding in any owed directory publication deadline.
+    pub fn next_alarm(&self) -> Result<Option<i64>> {
+        self.store.read_with(|tx| {
+            let protocol = self.object.bind(tx)?.next_alarm()?;
+            let owed = owed_publication_in(tx)?.map(|owed| owed.due_at);
+            Ok(match (protocol, owed) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            })
+        })
     }
 
     /// Verify that an ephemeral observation came from a bound Line.
@@ -966,6 +1078,25 @@ fn binding(
         protocol: plakd_wire_types::ProtocolSelection::Auto,
         effective_presentation: presentation.to_owned(),
     })
+}
+
+fn owed_publication_in(
+    tx: &impl crate::hosted::cloud::sql::Sql,
+) -> Result<Option<OwedPublication>> {
+    Ok(tx.optional(
+        concat!(
+            "SELECT revision,",
+            sql_i64!("due_at"),
+            " FROM tree_publication_owed WHERE singleton=1"
+        ),
+        &[],
+        |row| {
+            Ok(OwedPublication {
+                revision: row.u64(0)?,
+                due_at: row.i64(1)?,
+            })
+        },
+    )?)
 }
 
 fn encode(value: impl Serialize) -> Result<Value> {

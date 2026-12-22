@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import {
-    RedeliveryFailures, alarmHost, alarmWriter, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
+    alarmHost, alarmWriter, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
 } from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
@@ -15,14 +15,10 @@ export { Home } from "./src/home.mjs";
 /** @typedef {{src: string, dst: string}} Stream */
 /** @typedef {{proto: number, stream: Stream, seq: number, msg_id: string, expect: unknown, body: unknown}} Envelope */
 
-// The KV marker of a deleted session's Tree, set once Home commits the
-// deletion; the Tree's alarm then erases its lines and itself.
-const FORGET = "plak:forget";
+// The redelivery-failure key of a deleted tree waiting for its lines to forget.
+const FORGET = "forget";
 const FORGET_RETRY_MS = 2_000;
 const FORGOTTEN = Object.freeze({ kind: "forgotten" });
-// The KV record of a directory revision Home has not acknowledged and when
-// the alarm publishes it again.
-const OWED = "plak:publication_owed";
 // The redelivery-failure key of the Tree's publications to Home.
 const PUBLICATION = "home";
 // While a VCS run is in flight, a step it has not yet re-armed stays due;
@@ -47,15 +43,11 @@ function admissionReply(result) {
 export class Tree extends DurableObject {
     #ready;
     #alarm;
-    #failures;
+    #forgotten = false;
     // The tree's one VCS run in flight, or null.
     #vcs = null;
     // The last alarm write; writes run one at a time.
     #scheduled = Promise.resolve();
-    // The owed publication `{ revision, at }`, null when none, undefined
-    // until read; changes run one at a time.
-    #owed;
-    #owing = Promise.resolve();
     // When Home's runner pairings were last read, and the read in flight.
     #pairedAt = -Infinity;
     #pairing = null;
@@ -63,7 +55,6 @@ export class Tree extends DurableObject {
     constructor(ctx, env) {
         super(ctx, env);
         this.#alarm = alarmHost(ctx.storage);
-        this.#failures = new RedeliveryFailures(ctx.storage);
         this.#ready = ctx.blockConcurrencyWhile(async () => {
             const key = ctx.id.name;
             let id;
@@ -237,7 +228,7 @@ export class Tree extends DurableObject {
         const { tree, admission } = await this.#ready;
         if (admission.kind === "refused") return this.#eraseRefused(tree);
         if (admission.kind !== "admitted") return admission;
-        await this.ctx.storage.put(FORGET, true);
+        tree.mark_forgetting();
         await this.#armFallback();
         return { kind: "forgetting" };
     }
@@ -264,7 +255,7 @@ export class Tree extends DurableObject {
         // A refused tree whose session was deleted before the deploy holds the
         // forget marker; a second delete finds no session, so no `forget`
         // comes again and the alarm finishes the erase.
-        if (admission.kind === "refused" && await this.ctx.storage.get(FORGET)) {
+        if (admission.kind === "refused" && tree.forgetting()) {
             await this.#eraseRefused(tree);
             return;
         }
@@ -292,7 +283,7 @@ export class Tree extends DurableObject {
             await this.#publishLater(tree);
             await this.#schedule(tree);
         }
-        if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
+        if (tree.forgetting() && await this.#erase(tree)) return;
         this.ctx.waitUntil(this.#pairMachines(tree));
     }
 
@@ -321,13 +312,12 @@ export class Tree extends DurableObject {
             const replies = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
             const delivery = Array.isArray(replies) ? replies[0] : undefined;
             if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
-                await this.#failures.settled(stream.dst);
                 return;
             }
         } catch {
             // Transport and refused local publication both keep the exact envelope.
         }
-        const failures = await this.#failures.failed(stream.dst);
+        const failures = tree.delivery_failed(stream.dst);
         tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
     }
 
@@ -356,6 +346,7 @@ export class Tree extends DurableObject {
     // Erases a refused store. It does not read its lines, so it erases only
     // itself: their storage and any runner copies and pins stay.
     async #eraseRefused(tree) {
+        this.#forgotten = true;
         this.#ready = Promise.resolve({ admission: FORGOTTEN });
         tree.free();
         await this.ctx.storage.deleteAlarm();
@@ -387,11 +378,12 @@ export class Tree extends DurableObject {
             if (reply?.kind !== "forgotten") {
                 // A line that never reports ended is retried with the
                 // shared redelivery backoff, up to five minutes apart.
-                const failures = await this.#failures.failed(FORGET);
+                const failures = tree.delivery_failed(FORGET);
                 await this.#alarm.set(Date.now() + redeliveryDelay(FORGET_RETRY_MS, failures));
                 return false;
             }
         }
+        this.#forgotten = true;
         this.#ready = Promise.resolve({ admission: FORGOTTEN });
         tree.free();
         await this.ctx.storage.deleteAlarm();
@@ -413,12 +405,15 @@ export class Tree extends DurableObject {
             failure = String(error?.message ?? error);
         }
         try {
+            if (this.#forgotten) return revision;
             if (failure === undefined) {
-                if (await this.#paid(revision)) await this.#schedule(tree);
+                if (this.#paid(tree, revision)) await this.#schedule(tree);
             } else {
                 console.error(`tree publication failed: ${update.projection.stream.src} revision ${revision}: ${failure}`);
-                const failures = await this.#failures.failed(PUBLICATION);
-                await this.#owe(tree, revision, Date.now() + redeliveryDelay(1000, failures), true);
+                if (revision > this.#acknowledged) {
+                    const failures = tree.delivery_failed(PUBLICATION);
+                    await this.#owe(tree, revision, Date.now() + redeliveryDelay(1000, failures), true);
+                }
             }
         } catch (error) {
             console.error("tree publication: record:", String(error?.message ?? error));
@@ -436,43 +431,19 @@ export class Tree extends DurableObject {
     // The highest revision Home acknowledged in this activation.
     #acknowledged = -1;
 
-    #loadOwed() {
-        return this.#owed !== undefined ? this.#owed
-            : this.ctx.storage.get(OWED).then(owed => (this.#owed ??= owed ?? null));
-    }
-
     // Records that `revision` is owed at `at`. A failed publication sets
     // its backoff; a newer revision is owed no later than `at`.
-    #owe(tree, revision, at, failed = false) {
-        const change = this.#owing.then(async () => {
-            const { admission } = await this.#ready;
-            if (admission.kind !== "admitted" || revision <= this.#acknowledged) return;
-            const owed = await this.#loadOwed();
-            if (!failed && owed && owed.revision >= revision) return;
-            const next = { revision: Math.max(revision, owed?.revision ?? revision),
-                at: failed ? at : Math.min(at, owed?.at ?? at) };
-            if (owed?.revision === next.revision && owed.at === next.at) return;
-            await this.ctx.storage.put(OWED, next);
-            this.#owed = next;
+    async #owe(tree, revision, at, failed = false) {
+        if (this.#forgotten || revision <= this.#acknowledged) return;
+        if (tree.owe_publication(BigInt(revision), BigInt(at), failed)) {
             await this.#schedule(tree);
-        });
-        this.#owing = change.catch(() => {});
-        return change;
+        }
     }
 
     // Home acknowledged `revision`; a publication owed at or below it is paid.
-    #paid(revision) {
+    #paid(tree, revision) {
         this.#acknowledged = Math.max(this.#acknowledged, revision);
-        const change = this.#owing.then(async () => {
-            const owed = await this.#loadOwed();
-            if (!owed || owed.revision > revision) return;
-            await this.ctx.storage.delete(OWED);
-            this.#owed = null;
-            await this.#failures.settled(PUBLICATION);
-            return true;
-        });
-        this.#owing = change.catch(() => {});
-        return change;
+        return tree.paid_publication(BigInt(revision));
     }
 
     async #armFallback() {
@@ -494,13 +465,16 @@ export class Tree extends DurableObject {
 
     // The alarm read is cached by the object; only a changed alarm is written.
     async #writeAlarm(tree, busy) {
+        if (this.#forgotten) return;
         const deadline = tree.next_alarm();
         const earliest = Date.now() + (busy ? VCS_BUSY_MS : 0);
         let at = deadline === undefined ? null : Math.max(earliest, Number(deadline));
-        const owed = await this.#loadOwed();
-        if (owed) at = Math.min(at ?? Infinity, owed.at);
+        if (busy) {
+            const owed = JSON.parse(tree.owed_publication());
+            if (owed) at = Math.min(at ?? Infinity, owed.due_at);
+        }
         // A deleted tree keeps an alarm until it has erased itself.
-        if (at === null && await this.ctx.storage.get(FORGET)) at = Date.now() + FORGET_RETRY_MS;
+        if (at === null && tree.forgetting()) at = Date.now() + FORGET_RETRY_MS;
         if (await this.#alarm.get() === at) return;
         if (at === null) await this.#alarm.clear();
         else await this.#alarm.set(at);
