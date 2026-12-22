@@ -3,11 +3,15 @@
 //! a runner that advertises the capability. The runner owns the roots and the
 //! traversal bounds; this end bounds what it sends and passes on.
 
+use std::rc::Rc;
+
 use plakous::runner::protocol::{
-    HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, capabilities, verbs,
+    HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, VersionTriple, capabilities,
+    verbs,
 };
 use serde::{Deserialize, Serialize};
 
+use super::channel::{RelayLegOpener, RunnerConfig};
 use super::{Expected, Link, LinkError, RunnerHost, digest};
 
 /// Longest query a picker may send, in bytes.
@@ -199,6 +203,32 @@ async fn ask(
             ..
         } => Ok(Directories::Unsupported),
         _ => Err(LinkError::Refused("runner did not list directories")),
+    }
+}
+
+/// Parses `request` and `config`, resolves the paired runner `name`, runs
+/// one bounded directory listing and returns the tagged JSON reply.
+pub async fn list_directories_json(
+    opener: Rc<dyn RelayLegOpener>,
+    config: &RunnerConfig,
+    version: VersionTriple,
+    name: &str,
+    instance: String,
+    request: &str,
+) -> String {
+    let kind = |kind: &str| serde_json::json!({ "kind": kind }).to_string();
+    let Some(query) = DirectoryQuery::parse(request) else {
+        return kind("invalid");
+    };
+    let Some(route) = config.route(opener, version, name) else {
+        return kind("unavailable");
+    };
+    let expected = route.expected(instance);
+    match list_directories(route.host.as_ref(), expected, &query).await {
+        Ok(directories) => {
+            serde_json::to_string(&directories).unwrap_or_else(|_| kind("unavailable"))
+        }
+        Err(_) => kind("unavailable"),
     }
 }
 

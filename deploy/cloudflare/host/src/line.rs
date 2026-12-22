@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use js_sys::{Function, Promise};
 
-use plakd_core::call_detail::{self, CanonicalRead};
 use plakd_core::home::{HistoryBatch, HistoryToolReply};
 use plakd_core::home::{McpListingEntry, McpListingReport};
 use plakd_core::line::actor::{ConfigureFailure, SeedFailure, SetupTimes};
@@ -15,13 +14,15 @@ use plakd_core::line::actor::{HostError, LineActor, LineCut, LineHost, LocalFutu
 use plakd_core::line::cell_heap::{self, CellHeap};
 use plakd_core::line::codemode::{self, CellJournal};
 use plakd_core::line::history::{self, HistoryPort, HistoryRequest};
-use plakd_core::line::jobs::{self, Watched};
+use plakd_core::line::jobs;
 use plakd_core::line::link::RunnerTools;
+use plakd_core::line::ops::{self, SeededLineStore};
 use plakd_core::line::setup::{self, SetupHost, host_error, refused, transient};
 use plakd_core::line::tools::{ListingHome, Transport};
 use plakd_core::line::topology::{self, TopologyPort};
-use plakd_core::line::{self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory};
+use plakd_core::line::{self, DeliveryRetry, LineBinding};
 use plakd_core::runner::RunnerRoute;
+use plakd_core::runner::channel::RunnerConfig;
 use plakd_core::sql::{Database as _, Error as SqlError};
 use plakd_core::tree::{HistorySeed, LineDeltas};
 use plakd_core::{Delivery, Envelope, Error as ObjectError};
@@ -32,8 +33,8 @@ use plakous::gateway::SensitiveBytes;
 use plakous::model::{Clock, LineId};
 use plakous::runtime::{Runtime, WasmRuntime, WasmUtcClock};
 use plakous::sessions::{
-    AgentSessions, AgentSessionsErrorKind, CreateSessionOutcome, CreateSessionRequest,
-    OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, AgentSessionsError, CreateSessionOutcome, CreateSessionRequest, OpenedSession,
+    SessionBackend, SessionLocator,
 };
 use plakous::subscriptions::{
     CatalogKey, CatalogShare, CodexCatalogSnapshot, ShareFuture, SubscriptionGateClock,
@@ -44,7 +45,6 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::database::DoDatabase;
 use crate::gateway::{GatewayBindingTransport, McpFetchTransport, PublicFetchTransport};
-use crate::runner::RunnerConfig;
 
 #[wasm_bindgen]
 extern "C" {
@@ -369,7 +369,11 @@ impl LineHost for Host {
     }
 
     fn runner(&self, runner: &str) -> Option<RunnerRoute> {
-        self.runners.route(&self.platform, runner)
+        self.runners.route(
+            crate::runner::opener(&self.platform),
+            crate::runner::version(),
+            runner,
+        )
     }
 
     fn seed<'a>(
@@ -378,8 +382,6 @@ impl LineHost for Host {
         operation: &'a str,
         builder: AgentBuilder,
     ) -> LocalFuture<'a, Result<(AgentSessions, OpenedSession), SeedFailure>> {
-        let transient =
-            |error: &dyn std::fmt::Display| SeedFailure::Transient(host_error(error.to_string()));
         Box::pin(async move {
             let promise = self
                 .platform
@@ -396,53 +398,14 @@ impl LineHost for Host {
                 .ok_or_else(|| {
                     SeedFailure::Transient(host_error("source export returned no document"))
                 })?;
-            let export = match serde_json::from_str::<ExportReply>(&reply)
-                .map_err(|error| SeedFailure::Refused(format!("invalid export: {error}")))?
-            {
-                ExportReply::Export(export) => export,
-                ExportReply::Refused { reason, .. } => return Err(SeedFailure::Refused(reason)),
-            };
-            let source = export
-                .admit(seed)
-                .map_err(|error| SeedFailure::Refused(error.to_string()))?;
-            let source_line: LineId = export
-                .line
-                .as_str()
-                .parse()
-                .map_err(|error| SeedFailure::Refused(format!("{error}")))?;
-            let history = export
-                .history
-                .into_portable()
-                .map_err(|error| SeedFailure::Refused(error.to_string()))?;
-            let operation =
-                SessionOperationId::new(operation).map_err(|error| transient(&error))?;
-            // The store admits the tree's recorded commitment; the facade then
-            // checks the delivered history against it.
-            let sessions =
-                SessionBackend::open_seeded_wasm_sql(self.sql.clone(), &seed.history_digest)
-                    .and_then(AgentSessions::new)
-                    .map_err(|error| transient(&error))?;
-            let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
-                .with_history(history);
-            match sessions
-                .create_seeded_wasm_line(request, source_line, source)
-                .await
-            {
-                Ok(CreateSessionOutcome::Created { session, .. }) => Ok((sessions, session)),
-                Ok(_) => Err(SeedFailure::Transient(host_error(
-                    "seeded create did not attach",
-                ))),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        AgentSessionsErrorKind::IdentityConflict
-                            | AgentSessionsErrorKind::InvalidInput
-                    ) =>
-                {
-                    Err(SeedFailure::Refused(error.to_string()))
-                }
-                Err(error) => Err(transient(&error)),
-            }
+            ops::seed_line(
+                &reply,
+                seed,
+                operation,
+                builder,
+                &WasmSeedStore(self.sql.clone()),
+            )
+            .await
         })
     }
 
@@ -571,49 +534,40 @@ impl LineHost for Host {
     }
 }
 
-/// Answers the history tools' calls over Home RPC, one at a time, until
-/// every port is dropped with the activation. A `sessions_read` by call id
-/// reads this line's own session feed instead.
+/// Durable Object SQLite backend seam for portable seeded line creation.
+struct WasmSeedStore(Function);
+
+impl SeededLineStore for WasmSeedStore {
+    fn open_seeded(&self, recorded_digest: &str) -> Result<AgentSessions, AgentSessionsError> {
+        SessionBackend::open_seeded_wasm_sql(self.0.clone(), recorded_digest)
+            .and_then(AgentSessions::new)
+    }
+
+    fn create_seeded<'a>(
+        &'a self,
+        sessions: &'a AgentSessions,
+        request: CreateSessionRequest,
+        source_line: LineId,
+        source: SessionLocator,
+    ) -> LocalFuture<'a, Result<CreateSessionOutcome, AgentSessionsError>> {
+        Box::pin(sessions.create_seeded_wasm_line(request, source_line, source))
+    }
+}
+
+/// Answers the history tools' calls over Home RPC, delegating local
+/// `sessions_read` by call id to `plakd-core`.
 fn serve_history(
     platform: LinePlatform,
     runtime: Arc<WasmRuntime>,
     actor: std::rc::Weak<LineActor<Host>>,
-    mut requests: impl futures_util::Stream<Item = HistoryRequest> + Unpin + 'static,
+    requests: impl futures_util::Stream<Item = HistoryRequest> + Unpin + 'static,
 ) {
-    use futures_util::StreamExt as _;
-    wasm_bindgen_futures::spawn_local(async move {
-        while let Some(HistoryRequest { call, reply }) = requests.next().await {
-            if let Some(read) = history::CallOutputRead::of(&call) {
-                let answer = match actor.upgrade() {
-                    None => Err("the line is shutting down".to_owned()),
-                    Some(actor) => {
-                        plakous::runtime::scope(
-                            runtime.clone(),
-                            Arc::new(WasmUtcClock),
-                            async move {
-                                Ok(match actor.state().map_err(|error| error.to_string())? {
-                                    None => HistoryToolReply::refused(
-                                        "unknown_call",
-                                        "this line has no session yet",
-                                    ),
-                                    Some(state) => {
-                                        history::read_call_output(
-                                            &actor.sessions(),
-                                            state.head,
-                                            &read,
-                                        )
-                                        .await
-                                    }
-                                })
-                            },
-                        )
-                        .await
-                    }
-                };
-                let _ = reply.send(answer);
-                continue;
-            }
-            let answer = async {
+    wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+        runtime,
+        Arc::new(WasmUtcClock),
+        history::serve_history(actor, requests, move |call| {
+            let platform: LinePlatform = JsCast::unchecked_into(JsValue::clone(&platform));
+            async move {
                 let call = serde_json::to_string(&call).map_err(|error| error.to_string())?;
                 let promise = platform
                     .history_tool(&call)
@@ -626,10 +580,8 @@ fn serve_history(
                     .ok_or_else(|| "history reply was not text".to_owned())?;
                 serde_json::from_str::<HistoryToolReply>(&text).map_err(|error| error.to_string())
             }
-            .await;
-            let _ = reply.send(answer);
-        }
-    });
+        }),
+    ));
 }
 
 /// One admitted Line object activation.
@@ -829,34 +781,17 @@ impl LineObject {
 
     /// Claims due timers, then drives and delivers in the background.
     pub fn alarm(&self) -> Result<(), JsError> {
-        let work = self.actor.take_alarm().map_err(js_error)?;
-        if !work.release_images.is_empty() {
+        let mut work = self.actor.take_alarm().map_err(js_error)?;
+        let release = std::mem::take(&mut work.release_images);
+        if !release.is_empty() {
             let actor = self.actor.clone();
             background(self.actor.clone(), self.runtime.clone(), async move {
-                actor.release_images(work.release_images).await;
+                actor.release_images(release).await;
             });
         }
         let actor = self.actor.clone();
         background(self.actor.clone(), self.runtime.clone(), async move {
-            if work.renew {
-                actor.renew().await;
-            }
-            // A job that ended while the line was idle admits its wake turn.
-            let woke = if work.job_watch {
-                match actor.job_watch().await {
-                    Ok(watched) => watched == Watched::Woke,
-                    Err(error) => {
-                        actor.host().report(&format!("line job watch: {error}"));
-                        false
-                    }
-                }
-            } else {
-                false
-            };
-            if work.drive || woke {
-                actor.drive().await;
-            }
-            actor.flush().await;
+            ops::run_alarm_work(&actor, work).await;
         });
         Ok(())
     }
@@ -936,9 +871,7 @@ impl LineObject {
     /// is bound. Releasing drops the session, so none of its tasks outlives
     /// the activation; pending work is on the durable alarm.
     pub fn idle(&self) -> bool {
-        Rc::strong_count(&self.actor) == 1
-            && self.actor.runner_owner().is_none()
-            && self.actor.holds_session()
+        ops::is_idle(&self.actor)
     }
 
     /// Whether an idle activation is worth holding for the warm window: a
@@ -952,12 +885,7 @@ impl LineObject {
     /// task or call holds the actor. A closing line still releases its
     /// session and runner owner.
     pub fn ended(&self) -> Result<bool, JsError> {
-        let ended = self
-            .actor
-            .state()
-            .map_err(js_error)?
-            .is_none_or(|state| state.phase != line::Phase::Open && !state.unsettled());
-        Ok(ended && Rc::strong_count(&self.actor) == 1)
+        ops::is_ended(&self.actor).map_err(js_error)
     }
 
     /// The runtime timers this activation holds, for the test driver.
@@ -972,52 +900,17 @@ impl LineObject {
     pub async fn export_history(&self, head: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
         plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
-            let refused = |reason: String| {
-                serde_json::to_string(&ExportReply::Refused {
-                    reason,
-                    processes: false,
+            ops::export_history(&actor, &head, |sessions, head| async move {
+                let (line, history) = sessions.export_wasm_line(head).await?;
+                let history_digest = history.line_seed_digest(line, head)?;
+                Ok(ops::ExportedLine {
+                    line,
+                    history,
+                    history_digest,
                 })
-                .map_err(js_error)
-            };
-            let Some(state) = actor.state().map_err(js_error)? else {
-                return refused("line is not created".to_owned());
-            };
-            let Ok(head) = head.parse::<SessionLocator>() else {
-                return refused("invalid head".to_owned());
-            };
-            let (line, history) = match actor.sessions().export_wasm_line(head).await {
-                Ok(exported) => exported,
-                // A job a steer or background start left running holds the
-                // head until the job watch delivers its end.
-                Err(error) if error.kind() == AgentSessionsErrorKind::UnsettledProcesses => {
-                    return serde_json::to_string(&ExportReply::Refused {
-                        reason: error.to_string(),
-                        processes: true,
-                    })
-                    .map_err(js_error);
-                }
-                Err(error) if definitive_export_refusal(error.kind()) => {
-                    return refused(error.to_string());
-                }
-                Err(error) => return Err(js_error(error)),
-            };
-            // The commitment names the facade line; it must be this object's.
-            if line.to_string() != state.line.as_str() {
-                return refused("exported line is not this line".to_owned());
-            }
-            let history_digest = history.line_seed_digest(line, head).map_err(js_error)?;
-            let export = LineExport {
-                line: state.line,
-                head: head.to_string(),
-                history: LineHistory::from_portable(&history).map_err(js_error)?,
-                history_digest,
-            };
-            let reply =
-                serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)?;
-            if reply.len() > crate::HISTORY_RPC_BYTES {
-                return refused("history exceeds the object RPC limit".to_owned());
-            }
-            Ok(reply)
+            })
+            .await
+            .map_err(js_error)
         })
         .await
     }
@@ -1027,10 +920,9 @@ impl LineObject {
     pub async fn call_detail(&self, call_id: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
         plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
-            let read = match actor.state().map_err(js_error)? {
-                None => CanonicalRead::no_session(),
-                Some(state) => call_detail::read(&actor.sessions(), state.head, &call_id).await,
-            };
+            let read = ops::read_call_detail(&actor, &call_id)
+                .await
+                .map_err(js_error)?;
             serde_json::to_string(&read).map_err(js_error)
         })
         .await
@@ -1092,18 +984,6 @@ impl LineObject {
     }
 }
 
-/// An export refusal that will not change by retrying the same head.
-const fn definitive_export_refusal(kind: AgentSessionsErrorKind) -> bool {
-    matches!(
-        kind,
-        AgentSessionsErrorKind::StaleLocator
-            | AgentSessionsErrorKind::NotFound
-            | AgentSessionsErrorKind::Pruned
-            | AgentSessionsErrorKind::InvalidInput
-            | AgentSessionsErrorKind::Integrity
-    )
-}
-
 /// The seed commitment of the fixed cross-build fixture.
 #[wasm_bindgen]
 pub fn line_seed_fixture_digest() -> Result<String, JsError> {
@@ -1115,9 +995,7 @@ pub fn line_seed_fixture_digest() -> Result<String, JsError> {
 /// genesis branch of `genesis_locator_for(operation)`.
 #[wasm_bindgen]
 pub fn line_for_operation(operation: &str) -> Result<String, JsError> {
-    let operation = SessionOperationId::new(operation).map_err(js_error)?;
-    let genesis = AgentSessions::genesis_locator_for(&operation).map_err(js_error)?;
-    Ok(genesis.branch_id().to_string())
+    line::line_for_operation(operation).map_err(js_error)
 }
 
 /// One activation's line tools (`plakd_core`'s), read once from the
@@ -1135,16 +1013,10 @@ impl LineTools {
     /// An empty document enables nothing.
     #[wasm_bindgen(constructor)]
     pub fn new(document: &str, env: &JsValue) -> Result<LineTools, JsError> {
-        let invalid = |reason: String| JsError::new(&format!("LINE_TOOLS: {reason}"));
-        let document = if document.trim().is_empty() {
-            plakd_wire_types::hosted_settings::HostedLineTools::default()
-        } else {
-            serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
-        };
         let heap = deployment_heap(env).map_err(|reason| JsError::new(&reason))?;
         let secret = |name: &str| secret(env, name);
-        let tools = line::tools::LineTools::resolve(document, &secret, heap)
-            .map_err(|reason| invalid(reason.to_string()))?;
+        let tools = line::tools::LineTools::parse_deployment(document, &secret, heap)
+            .map_err(|reason| JsError::new(&reason))?;
         Ok(Self {
             tools,
             env: env.clone(),
@@ -1173,7 +1045,7 @@ fn deployment_heap(env: &JsValue) -> Result<CellHeap, String> {
     let value = js_sys::Reflect::get(env, &JsValue::from_str(cell_heap::VARIABLE))
         .unwrap_or(JsValue::UNDEFINED);
     if value.is_undefined() || value.is_null() {
-        return Ok(CellHeap::default());
+        return CellHeap::parse_optional(None);
     }
     let document = value.as_string().ok_or_else(|| {
         format!(
@@ -1181,7 +1053,7 @@ fn deployment_heap(env: &JsValue) -> Result<CellHeap, String> {
             cell_heap::VARIABLE
         )
     })?;
-    CellHeap::parse(&document)
+    CellHeap::parse_optional(Some(&document))
 }
 
 /// The home's runner configuration, from deployment variables and secrets.

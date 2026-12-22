@@ -14,6 +14,7 @@ pub mod construct;
 pub mod history;
 pub mod jobs;
 pub mod link;
+pub mod ops;
 pub mod policy;
 mod routes;
 pub mod runner;
@@ -64,6 +65,8 @@ pub const LINE_REVISION: u32 = 1;
 /// Revision of the line's storage, written directly at the format cut: a
 /// line stored at an earlier revision is refused.
 pub const LINE_STORE_REVISION: u64 = 10;
+/// Reserve space for the serialization envelope below the 32 MiB RPC cap.
+pub const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -574,6 +577,19 @@ pub fn host_instance(object: &Object) -> String {
 fn locator(text: &str) -> Result<SessionLocator> {
     text.parse()
         .map_err(|_| Error::Protocol("invalid stored locator"))
+}
+
+/// The line identity a tree derives for a facade create identity: the
+/// genesis branch of `genesis_locator_for(operation)`.
+///
+/// # Errors
+/// Refuses an invalid operation identifier.
+pub fn line_for_operation(
+    operation: &str,
+) -> std::result::Result<String, plakous::sessions::AgentSessionsError> {
+    let operation = SessionOperationId::new(operation)?;
+    let genesis = AgentSessions::genesis_locator_for(&operation)?;
+    Ok(genesis.branch_id().to_string())
 }
 
 fn genesis_of(operation: &str) -> Option<SessionLocator> {

@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use plakous::model::Clock;
 use rustls::client::UnbufferedClientConnection;
 use rustls::pki_types::{ServerName, UnixTime};
 use rustls::server::UnbufferedServerConnection;
@@ -17,6 +18,7 @@ use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedStatus};
 
 use super::policy::{SERVER_NAME, alpn, certified_key, client_config, server_config};
+
 /// Ciphertext held before the next record completes.
 const MAX_BUFFERED: usize = 256 * 1024;
 
@@ -55,36 +57,41 @@ pub fn private_key(text: &str) -> Result<Arc<CertifiedKey>, CarrierError> {
         .ok_or(CarrierError("invalid private key"))
 }
 
+/// Generates a fresh Ed25519 endpoint private key in its printed base64url
+/// PKCS#8 form.
+///
+/// # Errors
+/// Returns an error if the platform CSPRNG fails.
+pub fn generate_key() -> Result<String, CarrierError> {
+    use base64::Engine as _;
+    let document =
+        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map_err(|_| CarrierError("key generation failed"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(document.as_ref()))
+}
+
 /// The printed public key of an endpoint key.
 #[must_use]
 pub fn printed_public_key(key: &CertifiedKey) -> String {
     super::policy::printed_public_key(key).unwrap_or_default()
 }
 
-#[derive(Debug)]
-struct Clock;
+struct ClockTime(Arc<dyn Clock>);
 
-impl TimeProvider for Clock {
-    fn current_time(&self) -> Option<UnixTime> {
-        Some(UnixTime::since_unix_epoch(wall()))
+impl fmt::Debug for ClockTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClockTime")
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the wall clock is a nonnegative millisecond count"
-)]
-fn wall() -> Duration {
-    Duration::from_millis(js_sys::Date::now() as u64)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn wall() -> Duration {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
+impl TimeProvider for ClockTime {
+    fn current_time(&self) -> Option<UnixTime> {
+        let now = self.0.now();
+        Some(UnixTime::since_unix_epoch(Duration::new(
+            now.seconds(),
+            now.nanoseconds(),
+        )))
+    }
 }
 
 /// Processes buffered records until the connection needs more input,
@@ -181,9 +188,10 @@ impl Carrier {
         key: Arc<CertifiedKey>,
         runner: Vec<u8>,
         relay_url: &str,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, CarrierError> {
-        let config =
-            server_config(key, runner, relay_url, Arc::new(Clock)).map_err(CarrierError)?;
+        let config = server_config(key, runner, relay_url, Arc::new(ClockTime(clock)))
+            .map_err(CarrierError)?;
         let alpn = alpn(relay_url);
         let conn = UnbufferedServerConnection::new(Arc::new(config))
             .map_err(|_| CarrierError("server configuration refused"))?;
@@ -198,8 +206,10 @@ impl Carrier {
         key: Arc<CertifiedKey>,
         host: Vec<u8>,
         relay_url: &str,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, CarrierError> {
-        let config = client_config(key, host, relay_url, Arc::new(Clock)).map_err(CarrierError)?;
+        let config = client_config(key, host, relay_url, Arc::new(ClockTime(clock)))
+            .map_err(CarrierError)?;
         let alpn = alpn(relay_url);
         let name = ServerName::try_from(SERVER_NAME).map_err(|_| CarrierError("server name"))?;
         let conn = UnbufferedClientConnection::new(Arc::new(config), name)
@@ -339,5 +349,4 @@ const fn encrypt_size(error: &EncryptError) -> Option<usize> {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[allow(clippy::unwrap_used, reason = "carrier fixtures")]
 mod tests;

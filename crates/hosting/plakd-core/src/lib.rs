@@ -72,9 +72,9 @@ pub mod home {
 
 pub mod line {
     pub use crate::hosted::cloud::line::{
-        CompactAdmission, DeliveryRetry, ExportReply, LINE_STORE_REVISION, LineBinding, LineExport,
-        LineHistory, Phase, QueueEdit, admit, host_instance, refusal, refused_delivery,
-        seed_fixture,
+        AlarmWork, CompactAdmission, DeliveryRetry, ExportReply, HISTORY_RPC_BYTES,
+        LINE_STORE_REVISION, LineBinding, LineExport, LineHistory, Phase, QueueEdit, admit,
+        host_instance, line_for_operation, refusal, refused_delivery, seed_fixture,
     };
 
     pub mod actor {
@@ -95,6 +95,7 @@ pub mod line {
     pub mod history {
         pub use crate::hosted::cloud::line::history::{
             CallOutputRead, HistoryPort, HistoryRequest, history_port, read_call_output,
+            serve_history,
         };
     }
 
@@ -104,6 +105,14 @@ pub mod line {
 
     pub mod link {
         pub use crate::hosted::cloud::line::link::RunnerTools;
+    }
+
+    pub mod ops {
+        pub use crate::hosted::cloud::line::ops::{
+            AdmittedSeed, ExportedLine, SeededLineStore, admit_export_reply,
+            definitive_export_refusal, export_history, is_ended, is_idle, read_call_detail,
+            run_alarm_work, seed_line,
+        };
     }
 
     pub mod runner {
@@ -131,16 +140,42 @@ pub mod runner {
         RunnerPin, RunnerRoute,
     };
 
+    pub mod carrier {
+        pub use crate::hosted::cloud::runner::carrier::{
+            Carrier, CarrierError, generate_key, printed_public_key, private_key, public_key,
+        };
+    }
+
+    pub mod channel {
+        pub use crate::hosted::cloud::runner::channel::{
+            RelayGuard, RelayHost, RelayLegOpener, RelayMessage, RelaySocket, RunnerConfig,
+        };
+    }
+
     pub mod directories {
-        pub use crate::hosted::cloud::runner::directories::{DirectoryQuery, list_directories};
+        pub use crate::hosted::cloud::runner::directories::{
+            DirectoryQuery, list_directories, list_directories_json,
+        };
+    }
+
+    pub mod leg {
+        pub use crate::hosted::cloud::runner::leg::{Leg, LegError, Message, QUEUE_BYTES};
+    }
+
+    pub mod pairing {
+        pub use crate::hosted::cloud::runner::pairing::{PairingPin, ProvenPairing, prove_pairing};
     }
 
     pub mod workspace {
-        pub use crate::hosted::cloud::runner::workspace::{WorkspaceVerdict, validate};
+        pub use crate::hosted::cloud::runner::workspace::{
+            WorkspaceVerdict, validate, validate_workspace_json,
+        };
     }
 
     pub mod workspace_view {
-        pub use crate::hosted::cloud::runner::workspace_view::{Placement, SessionRead, read};
+        pub use crate::hosted::cloud::runner::workspace_view::{
+            Placement, SessionRead, read, read_session_workspace_json,
+        };
     }
 }
 

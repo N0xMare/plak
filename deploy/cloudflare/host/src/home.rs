@@ -603,7 +603,7 @@ impl SessionImport {
         let bytes = serde_json::to_vec(&Reply {
             export: &self.document.export,
         })?;
-        if bytes.len() > crate::HISTORY_RPC_BYTES {
+        if bytes.len() > plakd_core::line::HISTORY_RPC_BYTES {
             return Err(JsError::new("history exceeds the object RPC limit"));
         }
         Ok(bytes)

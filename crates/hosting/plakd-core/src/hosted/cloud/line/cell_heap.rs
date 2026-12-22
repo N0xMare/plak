@@ -31,6 +31,17 @@ impl Default for CellHeap {
 }
 
 impl CellHeap {
+    /// Parses an optional `CODE_MODE_HEAP_MIB` value (`None` uses the defaults).
+    ///
+    /// # Errors
+    /// Same as [`Self::parse`].
+    pub fn parse_optional(document: Option<&str>) -> Result<Self, String> {
+        match document {
+            None => Ok(Self::default()),
+            Some(document) => Self::parse(document),
+        }
+    }
+
     /// The bounds `document` sets: a JSON object such as `{"javascript": 64,
     /// "python": 128}` in MiB. A bound the object omits or sets to `null`
     /// keeps its default; an empty document sets none.
@@ -79,6 +90,7 @@ mod tests {
 
     #[test]
     fn a_document_sets_each_bound_it_names_and_keeps_the_others() {
+        assert_eq!(CellHeap::parse_optional(None), Ok(CellHeap::default()));
         assert_eq!(CellHeap::parse(""), Ok(CellHeap::default()));
         assert_eq!(CellHeap::parse("  "), Ok(CellHeap::default()));
         assert_eq!(CellHeap::parse("{}"), Ok(CellHeap::default()));

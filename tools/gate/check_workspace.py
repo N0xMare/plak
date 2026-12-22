@@ -220,9 +220,12 @@ BANNED_NATIVE_CRATES = frozenset(
         "tokio-rustls",
     }
 )
-# The hosted composition root alone runs the pinned runner edge carrier on
+# The hosted host crates alone run the pinned runner edge carrier on
 # wasm32 with rustls and ring (spec 06 §7.1); the library closures stay fenced.
-PORTABLE_CARRIER_CRATES = {"plakd-cloudflare": frozenset({"ring", "rustls"})}
+PORTABLE_CARRIER_CRATES = {
+    "plakd-cloudflare": frozenset({"ring", "rustls"}),
+    "plakd-core": frozenset({"ring", "rustls"}),
+}
 _TREE_LINE = re.compile(
     r"^(?P<depth>\d+)(?P<body>.+?) feats=\[(?P<features>[^\]]*)\](?P<duplicate> \(\*\))?$"
 )

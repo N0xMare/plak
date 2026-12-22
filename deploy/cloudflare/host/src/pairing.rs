@@ -1,58 +1,36 @@
-//! The Home pairing proof (chapter 04 §2.9): a pin is saved only after an
-//! authenticated edge bind as this home proves the runner's endpoint key,
-//! machine and protocol version, and the runner admits the bound host.
+//! The Home pairing proof (chapter 04 §2.9): thin `wasm-bindgen` entry
+//! point over `plakd-core`.
 
-use plakd_core::runner::{CONTROL_WINDOW_MS, Expected, Link, LinkError};
-use plakous::runner::protocol::{HostFrame, RunnerFrame};
+use plakd_core::runner::pairing::prove_pairing;
 use wasm_bindgen::prelude::*;
 
-use crate::runner::{RelayHost, version};
+use crate::runner::{opener, version};
 
 fn js_error(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
 }
 
 /// Proves a candidate pairing over the relay and returns the pin to save:
-/// `{pin: {machine, runner_key, host_key}, runner_id, relay}`. `opener`
-/// opens the relay leg through the runner-link binding; `instance` is the
-/// proving object's host instance.
+/// `{pin: {machine, runner_key, host_key}, runner_id, relay}`.
 #[wasm_bindgen]
 pub async fn prove_runner_pairing(
-    opener: JsValue,
+    relay_opener: JsValue,
     home: String,
     instance: String,
     key: String,
     relay: String,
     runner_key: String,
 ) -> Result<String, JsError> {
-    let (host, machine) =
-        RelayHost::candidate(&opener, &home, &relay, &key, &runner_key).map_err(js_error)?;
-    let expected = Expected {
+    let proven = prove_pairing(
+        opener(&relay_opener),
         home,
         instance,
-        version: version(),
-        machine,
-        pin: None,
-    };
-    let link = Link::connect(&host, expected).await.map_err(js_error)?;
-    let request_id = link.next_id();
-    let admitted = link
-        .exchange(&host, HostFrame::Lines { request_id }, CONTROL_WINDOW_MS)
-        .await;
-    let hello = link.hello().clone();
-    link.close();
-    match admitted {
-        Ok(RunnerFrame::Lines { .. }) => {}
-        Ok(_) => return Err(js_error("the runner did not admit this home's bind")),
-        Err(error) => return Err(js_error(error)),
-    }
-    let machine = hello
-        .machine_id
-        .ok_or_else(|| js_error(LinkError::Refused("runner has no machine identity")))?;
-    Ok(serde_json::json!({
-        "pin": {"machine": machine, "runner_key": runner_key, "host_key": host.host_key()},
-        "runner_id": hello.runner_id,
-        "relay": relay,
-    })
-    .to_string())
+        version(),
+        &key,
+        &relay,
+        &runner_key,
+    )
+    .await
+    .map_err(js_error)?;
+    serde_json::to_string(&proven).map_err(js_error)
 }

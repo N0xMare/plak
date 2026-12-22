@@ -370,11 +370,11 @@ Deny yanked versions and warn on wildcards, except versionless
 repository-only path edges, while the Code Mode engines stay Git pins. Material duplicate-version costs need release
 justification. Run the dependency audit for dependency changes. Provider
 SDKs are references/oracles, not production dependencies. The hosted
-composition root alone links rustls with the ring provider on wasm32 for
-the runner edge carrier; building it needs a Clang with the wasm32
-target and an archiver that preserves wasm objects. The hosted smoke
-gate runs on both Linux and macOS under `--full`; `batch-mac` skips it.
-The portable library closures stay free of both.
+host crates (`plakd-core` and `plakd-cloudflare`) alone link rustls with
+the ring provider on wasm32 for the runner edge carrier; building them
+needs a Clang with the wasm32 target and an archiver that preserves wasm
+objects. The hosted smoke gate runs on both Linux and macOS under `--full`;
+`batch-mac` skips it. The portable L0 library closures stay free of both.
 
 Linux `batch` also adds `cloudflare` when hosted packages change. Under
 `--full`, the musl qualification container drops `cloudflare`.

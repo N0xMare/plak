@@ -18,16 +18,18 @@ use plakd_wire_types::workspace_view::{
     FilesListResponse, FilesReadRequest, FilesReadResponse, FilesSearchRequest,
     FilesSearchResponse, LIST_ENTRIES, LITERAL_BYTES, NODE_BYTES, NodeRequest, PAGE_BYTES,
     PATH_BYTES, ProcessesResponse, RESULT_BYTES, SEARCH_MATCHES, SessionRoute, WorkspaceReadError,
+    WorkspaceRefusal,
 };
 use plakous::model::{Digest, DigestDomain, parse_hex_lower32};
 use plakous::runner::protocol::{
-    HostFrame, LineStatus, Operation, Refusal, Request, RequestClass, RunnerFrame, capabilities,
-    verbs,
+    HostFrame, LineStatus, Operation, Refusal, Request, RequestClass, RunnerFrame, VersionTriple,
+    capabilities, verbs,
 };
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::channel::{RelayLegOpener, RunnerConfig};
 use super::{Expected, Link, LinkError, RunnerHost, digest, hex};
 
 type Failure = WorkspaceReadError;
@@ -852,6 +854,42 @@ fn processes(lines: &[LineStatus], owners: &BTreeMap<String, String>) -> Vec<Pro
         })
         .flatten()
         .collect()
+}
+
+/// Answers one session workspace read from the paired runner `name` in
+/// `config`, returning JSON `{status, body}` (`200` on success, or the
+/// refusal's HTTP status and `{error}`).
+pub async fn read_session_workspace_json(
+    opener: Rc<dyn RelayLegOpener>,
+    config: &RunnerConfig,
+    version: VersionTriple,
+    name: &str,
+    instance: String,
+    route: &str,
+    placement: &str,
+    request: &str,
+) -> String {
+    let refusal = |error: WorkspaceReadError| {
+        json!({ "status": error.status(), "body": WorkspaceRefusal { error } }).to_string()
+    };
+    let Some(route) = SessionRoute::parse(route) else {
+        return refusal(WorkspaceReadError::InvalidRequest);
+    };
+    let session = match SessionRead::parse(route, request) {
+        Ok(session) => session,
+        Err(error) => return refusal(error),
+    };
+    let Ok(placement) = serde_json::from_str::<Placement>(placement) else {
+        return refusal(WorkspaceReadError::NoWorkspace);
+    };
+    let Some(route) = config.route(opener, version, name) else {
+        return refusal(WorkspaceReadError::RunnerUnavailable);
+    };
+    let expected = route.expected(instance);
+    match read(route.host.as_ref(), expected, &placement, &session).await {
+        Ok(body) => json!({ "status": 200, "body": body }).to_string(),
+        Err(error) => refusal(error),
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -3,9 +3,13 @@
 //! protocol to a hosted object through the relay. Built only with
 //! `runner-fixture`.
 
-use wasm_bindgen::prelude::*;
+use std::sync::Arc;
 
-use crate::runner::carrier::{Carrier, printed_public_key, private_key, public_key};
+use plakd_core::runner::carrier::{
+    Carrier, generate_key, printed_public_key, private_key, public_key,
+};
+use plakous::runtime::WasmUtcClock;
+use wasm_bindgen::prelude::*;
 
 fn js_error(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
@@ -26,6 +30,7 @@ impl FixtureCarrier {
             private_key(key).map_err(js_error)?,
             public_key(host_key).map_err(js_error)?,
             relay,
+            Arc::new(WasmUtcClock),
         )
         .map_err(js_error)?;
         Ok(Self { carrier })
@@ -57,11 +62,7 @@ impl FixtureCarrier {
 /// the fake runner holds. Test keys are generated per run, never stored.
 #[wasm_bindgen]
 pub fn fixture_generate_key() -> Result<String, JsError> {
-    use base64::Engine as _;
-    let document =
-        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-            .map_err(|_| JsError::new("key generation failed"))?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(document.as_ref()))
+    generate_key().map_err(js_error)
 }
 
 /// The printed public key of a base64url PKCS#8 Ed25519 private key.

@@ -1,23 +1,25 @@
 use std::io::Write as _;
 use std::sync::Arc;
 
-use base64::Engine as _;
+use plakous::model::SystemClock;
 use rustls::pki_types::ServerName;
 use rustls::sign::CertifiedKey;
-
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{Carrier, SERVER_NAME, client_config, printed_public_key, private_key, public_key};
+use super::{
+    Carrier, SERVER_NAME, client_config, generate_key, printed_public_key, private_key, public_key,
+};
 
 const ROUTE: &str = "wss://relay.example/v1/test/aaaa/home";
 /// A route the native runner accepts.
 const RELAY: &str = "wss://edge.invalid/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-000000000001";
 
+fn clock() -> Arc<dyn plakous::model::Clock> {
+    Arc::new(SystemClock)
+}
+
 fn key() -> Arc<CertifiedKey> {
-    let document =
-        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-    private_key(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(document.as_ref()))
-        .unwrap()
+    private_key(&generate_key().unwrap()).unwrap()
 }
 
 fn spki(key: &CertifiedKey) -> Vec<u8> {
@@ -89,7 +91,7 @@ async fn drive(
 #[tokio::test]
 async fn hosted_host_interoperates_with_the_native_runner_carrier() {
     let (host_key, runner_key) = (key(), key());
-    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), RELAY).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), RELAY, clock()).unwrap();
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let host_pin = spki(&host_key);
     let runner = tokio::spawn(async move {
@@ -113,7 +115,7 @@ async fn hosted_host_interoperates_with_the_native_runner_carrier() {
 #[tokio::test]
 async fn the_native_runner_carrier_refuses_another_host_key() {
     let (host_key, runner_key, other) = (key(), key(), key());
-    let mut host = Carrier::host(host_key, spki(&runner_key), RELAY).unwrap();
+    let mut host = Carrier::host(host_key, spki(&runner_key), RELAY, clock()).unwrap();
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let runner = tokio::spawn(plakd_runner::edge::runner_carrier(
         near,
@@ -130,8 +132,8 @@ async fn the_native_runner_carrier_refuses_another_host_key() {
 #[test]
 fn both_hosted_ends_interoperate() {
     let (host_key, runner_key) = (key(), key());
-    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE).unwrap();
-    let mut runner = Carrier::runner(runner_key, spki(&host_key), ROUTE).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE, clock()).unwrap();
+    let mut runner = Carrier::runner(runner_key, spki(&host_key), ROUTE, clock()).unwrap();
     host.send(&[1]).unwrap();
     for _ in 0..8 {
         let up = runner.take_outgoing();
@@ -151,27 +153,27 @@ fn both_hosted_ends_interoperate() {
 fn wrong_pin_or_route_never_establishes() {
     let (host_key, runner_key, other) = (key(), key(), key());
     // The host pinned another runner key.
-    let mut host = Carrier::host(host_key.clone(), spki(&other), ROUTE).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&other), ROUTE, clock()).unwrap();
     let mut runner = native_runner(runner_key.clone(), spki(&host_key), ROUTE);
     assert!(shuttle(&mut host, &mut runner).is_err());
     assert!(!host.established());
     // The runner pinned another host key.
-    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE, clock()).unwrap();
     let mut runner = native_runner(runner_key.clone(), spki(&other), ROUTE);
     assert!(shuttle(&mut host, &mut runner).is_err());
     assert!(!host.established());
     // Another relay route binds another ALPN.
-    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE, clock()).unwrap();
     let mut runner = native_runner(runner_key, spki(&host_key), "wss://relay.example/v1/x/b/h");
     assert!(shuttle(&mut host, &mut runner).is_err());
     assert!(!host.established());
     // Equal keys are refused before any handshake.
-    assert!(Carrier::host(host_key.clone(), spki(&host_key), ROUTE).is_err());
+    assert!(Carrier::host(host_key.clone(), spki(&host_key), ROUTE, clock()).is_err());
 }
 
 fn established() -> (Carrier, rustls::ClientConnection) {
     let (host_key, runner_key) = (key(), key());
-    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE).unwrap();
+    let mut host = Carrier::host(host_key.clone(), spki(&runner_key), ROUTE, clock()).unwrap();
     let mut runner = native_runner(runner_key, spki(&host_key), ROUTE);
     shuttle(&mut host, &mut runner).unwrap();
     assert!(host.established());

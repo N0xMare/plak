@@ -22,12 +22,16 @@ base64 = { workspace = true }
 futures-channel.workspace = true
 plakd-accounts.workspace = true
 plakd-wire-types.workspace = true
+ring.workspace = true
+rustls = { workspace = true, features = ["ring"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
 plakous = { workspace = true, features = ["anthropic", "claude", "codemode", "codex", "coding-tools", "external-agents", "gateway-client", "grok", "image-decode", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "store", "web-fetch", "xai"] }
+# Ring reads WebCrypto randomness on wasm32.
+ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 sha2.workspace = true
 uuid.workspace = true
 
@@ -46,8 +50,9 @@ plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 plakd-wire-types = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
 proptest = { workspace = true, features = ["std"] }
+rustls = { workspace = true, features = ["ring", "std"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "test-util", "time"] }
 
 [features]
 test-support = ["plakous/test-support", "plakd-wire-types/test-support"]

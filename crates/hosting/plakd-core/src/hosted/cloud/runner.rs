@@ -26,7 +26,15 @@ use sha2::{Digest as _, Sha256};
 
 use super::line::actor::{HostError, LocalFuture};
 
+// One edge policy for both carrier ends; the native runner owns the file.
+#[path = "../../../../plakd-runner/src/edge/policy.rs"]
+mod policy;
+
+pub mod carrier;
+pub mod channel;
 pub mod directories;
+pub mod leg;
+pub mod pairing;
 pub mod workspace;
 pub mod workspace_view;
 

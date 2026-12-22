@@ -3,12 +3,12 @@ use std::sync::Arc;
 use js_sys::Function;
 use plakd_core::TreeStoreErrorKind;
 use plakd_core::runner::RunnerRoute;
+use plakd_core::runner::channel::RunnerConfig;
 use plakd_core::tree::{TreeCoordinator, VcsHost, refused_delivery};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
 use crate::database::DoDatabase;
-use crate::runner::RunnerConfig;
 use plakous::runtime::{WasmRuntime, WasmUtcClock};
 
 #[wasm_bindgen]
@@ -209,7 +209,11 @@ struct RelayVcs {
 
 impl VcsHost for RelayVcs {
     fn route(&self, name: &str) -> Option<RunnerRoute> {
-        self.runners.route(&self.opener, name)
+        self.runners.route(
+            crate::runner::opener(&self.opener),
+            crate::runner::version(),
+            name,
+        )
     }
 
     fn instance(&self) -> String {

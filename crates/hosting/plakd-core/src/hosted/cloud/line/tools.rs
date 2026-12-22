@@ -201,6 +201,26 @@ pub struct LineTools {
 }
 
 impl LineTools {
+    /// Parses a deployment `LINE_TOOLS` JSON document (an empty document
+    /// enables nothing), resolving each server's bearer secret from `secrets`
+    /// with the deployment's cell `heap`.
+    ///
+    /// # Errors
+    /// Prefixes any JSON or resolution error with `LINE_TOOLS: `.
+    pub fn parse_deployment(
+        document: &str,
+        secrets: &Secrets<'_>,
+        heap: CellHeap,
+    ) -> Result<Self, String> {
+        let invalid = |reason: &dyn std::fmt::Display| format!("LINE_TOOLS: {reason}");
+        let document = if document.trim().is_empty() {
+            HostedLineTools::default()
+        } else {
+            serde_json::from_str(document).map_err(|error| invalid(&error))?
+        };
+        Self::resolve(document, secrets, heap).map_err(|reason| invalid(&reason))
+    }
+
     /// The tools a line configured under `settings_tools` runs with: those,
     /// resolved against the deployment's `secrets`, or this activation's
     /// `LINE_TOOLS` when the settings carry none.
@@ -565,5 +585,34 @@ fn record(
             record_failure(server, home, &error);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_deployment_handles_empty_and_prefixes_errors() {
+        let none = |_: &str| None;
+        let tools = LineTools::parse_deployment("  ", &none, CellHeap::default()).unwrap();
+        assert!(!tools.external_agents(None));
+
+        let err = LineTools::parse_deployment("{bad", &none, CellHeap::default())
+            .err()
+            .unwrap();
+        assert!(err.starts_with("LINE_TOOLS: "), "{err}");
+
+        let err = LineTools::parse_deployment(
+            r#"{"templates":{"root":{"mcp":["missing"]}}}"#,
+            &none,
+            CellHeap::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            err.starts_with("LINE_TOOLS: ") && err.contains("missing"),
+            "{err}"
+        );
     }
 }

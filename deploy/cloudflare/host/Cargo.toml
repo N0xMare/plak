@@ -20,26 +20,11 @@ crate-type = ["cdylib"]
 # The workerd tests' fixtures, never deployed: the offline fake runner.
 runner-fixture = []
 
-# The runner edge carrier and relay leg also build natively for their tests.
-[dependencies]
-base64.workspace = true
-ring.workspace = true
-rustls = { workspace = true, features = ["ring"] }
-
-[dev-dependencies]
-rustls = { workspace = true, features = ["ring", "std"] }
-
-# The native runner carrier, for the hosted carrier's interop test.
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-plakd-runner = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+base64.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 js-sys = "=0.3.106"
 plakd-core.workspace = true
-# Ring reads WebCrypto randomness on wasm32.
-ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 # Reserved for the hosted wire composition work.
 plakd-wire-types.workspace = true
 # Each line keeps its sessions in its object's SQLite storage.

@@ -1,9 +1,4 @@
-//! Cloudflare platform bindings for the preview hosted host. Only the
-//! runner carrier and relay leg also build natively, for their tests.
-
-// Reserve space for the serialization envelope below the 32 MiB RPC cap.
-#[cfg(target_arch = "wasm32")]
-const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
+//! Cloudflare platform bindings for the preview hosted host.
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn same_principals(stored: &[String], proposed: &[String]) -> bool {
@@ -36,6 +31,7 @@ mod home;
 mod line;
 #[cfg(target_arch = "wasm32")]
 mod pairing;
+#[cfg(target_arch = "wasm32")]
 pub mod runner;
 #[cfg(target_arch = "wasm32")]
 mod tree;
