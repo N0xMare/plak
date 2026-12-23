@@ -456,7 +456,7 @@ impl HomePlatform for SocketHost {
                 .unwrap_or_default();
             let mut value: Value = serde_json::from_str(&text)?;
             if let Some(arr) = value.as_array_mut() {
-                value = arr.first_mut().map(Value::take).unwrap_or(Value::Null);
+                value = arr.first_mut().map_or(Value::Null, Value::take);
             }
             if value["body"]["settlement"]["kind"] == "applied"
                 && value["body"]["settlement"].get("body").is_none()

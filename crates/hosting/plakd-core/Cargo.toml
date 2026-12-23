@@ -30,7 +30,7 @@ url.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
-plakous = { workspace = true, features = ["anthropic", "claude", "codemode", "codex", "coding-tools", "external-agents", "gateway-client", "grok", "image-decode", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "store", "wasm-runtime", "web-fetch", "xai"] }
+plakous = { workspace = true, features = ["anthropic", "claude", "codemode", "codex", "coding-tools", "external-agents", "gateway-client", "grok", "image-decode", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-wasm-sql", "store", "wasm-runtime", "web-fetch", "xai"] }
 # Ring reads WebCrypto randomness on wasm32.
 ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 sha2.workspace = true

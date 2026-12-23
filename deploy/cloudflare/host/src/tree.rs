@@ -118,8 +118,10 @@ impl TreePlatform<DoDatabase> for CfTreePlatform {
             let promise = self
                 .js
                 .deliver_to_line(line, &stream_json, &batch_json, ack as f64)
-                .map_err(js_host_error)?;
-            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+                .map_err(|e| js_host_error(&e))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             let Some(text) = value.as_string() else {
                 return Ok(None);
             };
@@ -138,8 +140,10 @@ impl TreePlatform<DoDatabase> for CfTreePlatform {
             let promise = self
                 .js
                 .project_directory(&projection_json, &closed_json)
-                .map_err(js_host_error)?;
-            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+                .map_err(|e| js_host_error(&e))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             Ok(value.as_bool() == Some(true))
         })
     }
@@ -149,8 +153,13 @@ impl TreePlatform<DoDatabase> for CfTreePlatform {
         line: &'a str,
     ) -> LocalFuture<'a, Result<Option<Vec<String>>, HostError>> {
         Box::pin(async move {
-            let promise = self.js.closable_for_delete(line).map_err(js_host_error)?;
-            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            let promise = self
+                .js
+                .closable_for_delete(line)
+                .map_err(|e| js_host_error(&e))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             let Some(text) = value.as_string() else {
                 return Ok(None);
             };
@@ -160,16 +169,20 @@ impl TreePlatform<DoDatabase> for CfTreePlatform {
 
     fn forget_line<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool, HostError>> {
         Box::pin(async move {
-            let promise = self.js.forget_line(line).map_err(js_host_error)?;
-            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            let promise = self.js.forget_line(line).map_err(|e| js_host_error(&e))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             Ok(value.as_bool() == Some(true))
         })
     }
 
     fn get_alarm(&self) -> LocalFuture<'_, Result<Option<i64>, HostError>> {
         Box::pin(async move {
-            let promise = self.js.get_alarm().map_err(js_host_error)?;
-            let value = JsFuture::from(promise).await.map_err(js_host_error)?;
+            let promise = self.js.get_alarm().map_err(|e| js_host_error(&e))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             if value.is_null() || value.is_undefined() {
                 return Ok(None);
             }
@@ -190,16 +203,20 @@ impl TreePlatform<DoDatabase> for CfTreePlatform {
             let promise = self
                 .js
                 .set_alarm(at_ms.map(|ms| ms as f64))
-                .map_err(js_host_error)?;
-            JsFuture::from(promise).await.map_err(js_host_error)?;
+                .map_err(|e| js_host_error(&e))?;
+            JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             Ok(())
         })
     }
 
     fn erase_storage(&self) -> LocalFuture<'_, Result<(), HostError>> {
         Box::pin(async move {
-            let promise = self.js.erase_storage().map_err(js_host_error)?;
-            JsFuture::from(promise).await.map_err(js_host_error)?;
+            let promise = self.js.erase_storage().map_err(|e| js_host_error(&e))?;
+            JsFuture::from(promise)
+                .await
+                .map_err(|e| js_host_error(&e))?;
             Ok(())
         })
     }
@@ -278,7 +295,7 @@ pub struct TreeBinding(Rc<TreeActor<DoDatabase, CfTreePlatform>>);
 impl TreeBinding {
     #[wasm_bindgen(constructor)]
     pub fn open(
-        host: Function,
+        host: &Function,
         platform: TreePlatformJs,
         id: &str,
         home: &str,
@@ -468,8 +485,8 @@ impl TreeBinding {
     }
 }
 
-fn js_host_error(value: JsValue) -> HostError {
-    let message = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
+fn js_host_error(value: &JsValue) -> HostError {
+    let message = js_sys::Reflect::get(value, &JsValue::from_str("message"))
         .ok()
         .and_then(|v| v.as_string())
         .or_else(|| value.as_string())
