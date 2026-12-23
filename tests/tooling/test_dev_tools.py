@@ -86,13 +86,33 @@ raise SystemExit(0)
 ''',
         )
         mock_wasm_tools(self.bin, self.env)
+        self.sysroot = self.root / 'rust sysroot'
+        self.wasm = self.sysroot / 'lib/rustlib/wasm32-unknown-unknown/lib'
+        self.musl = self.sysroot / 'lib/rustlib/x86_64-unknown-linux-musl/lib'
+        self.env['FAKE_WASM_LIB'] = str(self.wasm)
+        self.executable(
+            'rustc',
+            f'''import sys
+if sys.argv[1:] == ['--print', 'sysroot']:
+    print({str(self.sysroot)!r})
+elif sys.argv[1:] == ['--version']:
+    print('rustc 1.100.0')
+''',
+        )
         self.executable("jj", 'print("jj 0.46.0")\n')
         self.executable(
             "rustup",
             r'''import json, os, sys
 with open(os.environ["DEV_TOOLS_CALLS"], "a") as log:
     log.write(json.dumps(dict(args=sys.argv[1:], env_names=[])) + "\n")
-if sys.argv[1:] not in (["target", "add", "wasm32-unknown-unknown"], ["component", "add", "llvm-tools"]):
+if sys.argv[1:] == ["target", "list", "--installed"]:
+    raise SystemExit(0)
+if sys.argv[1:] == ["target", "add", "wasm32-unknown-unknown"]:
+    from pathlib import Path
+    lib = Path(os.environ["FAKE_WASM_LIB"])
+    lib.mkdir(parents=True, exist_ok=True)
+    (lib / "libcore-test.rlib").touch()
+elif sys.argv[1:] != ["component", "add", "llvm-tools"]:
     raise SystemExit(9)
 ''',
         )
@@ -285,8 +305,8 @@ if sys.argv[1:] not in (["target", "add", "wasm32-unknown-unknown"], ["component
                 ],
                 ["tools/gate/install_cloudflare_tools.py", prefix],
                 ["tools/dev/jj-tools.py", "install", prefix],
+                ["target", "list", "--installed"],
                 ["target", "add", "wasm32-unknown-unknown"],
-                *([["component", "add", "llvm-tools"]] if sys.platform == "darwin" else []),
             ],
         )
         self.assertTrue(all(call["env_names"] == ["CARGO_TARGET_DIR"] for call in calls[:3]))
@@ -346,6 +366,7 @@ if sys.argv[1:] not in (["target", "add", "wasm32-unknown-unknown"], ["component
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn("check-nextest", help_result.stdout)
+        self.assertIn("check-rust-target TARGET", help_result.stdout)
         self.assertFalse(any(call["args"][:1] == ["install"] for call in self.calls()))
         self.assertFalse(any("--fetch" in call["args"] for call in self.calls()))
 
@@ -532,12 +553,11 @@ if sys.argv[1:] == ['nextest', '--version']:
         shared.symlink_to(custom, target_is_directory=True)
         self.assertEqual(resolve(), [str(local), 'jj'])
 
-    def test_doctor_reports_optional_and_required_failures(self):
+    def prepare_doctor(self):
         (self.root / 'tools/dev').mkdir()
         shutil.copy(ROOT / 'tools/dev/doctor.sh', self.root / 'tools/dev')
         shutil.copy(ROOT / 'rust-toolchain.toml', self.root)
         for name, version in [
-            ('rustc', '1.100.0'),
             ('clippy-driver', '1'),
             ('rustfmt', '1'),
             ('cargo-nextest', '0.9.100'),
@@ -548,32 +568,137 @@ if sys.argv[1:] == ['nextest', '--version']:
             ('jj', '0.47.1'),
         ]:
             self.executable(name, f'print("{name} {version}")')
-        self.executable('rustup', 'print("wasm32-unknown-unknown")')
-        self.executable('node', 'raise SystemExit(1)')
-        env = self.env.copy()
-        self.mock_wasm_probe(env)
+        self.mock_wasm_probe(self.env)
 
-        def doctor():
+    def doctor(self):
+        return subprocess.run(
+            [BASH, 'tools/dev/doctor.sh'],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+
+    def without_rustup(self):
+        (self.bin / 'rustup').unlink()
+        for name in ('awk', 'bash', 'cmp', 'dirname', 'grep', 'mkdir', 'mktemp', 'rm'):
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.env['PATH'] = str(self.bin)
+
+    def add_core(self, lib):
+        lib.mkdir(parents=True, exist_ok=True)
+        (lib / 'libcore-test.rlib').touch()
+
+    def test_doctor_checks_both_linux_targets_without_rustup(self):
+        self.prepare_doctor()
+        self.executable('uname', 'import sys; print("Linux" if sys.argv[1] == "-s" else "x86_64")')
+        self.without_rustup()
+        self.add_core(self.wasm)
+        self.musl.mkdir(parents=True)
+        missing = self.doctor()
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('FAIL  x86_64-unknown-linux-musl -> use nix develop', missing.stdout)
+        self.assertNotIn('rustup', missing.stdout + missing.stderr)
+        self.add_core(self.musl)
+        result = self.doctor()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS  wasm32-unknown-unknown', result.stdout)
+        self.assertIn('PASS  x86_64-unknown-linux-musl', result.stdout)
+
+    def test_cloudflare_checks_sysroot_without_rustup(self):
+        self.prepare_doctor()
+        self.without_rustup()
+        self.wasm.mkdir(parents=True)
+        missing = self.run_script('check-cloudflare')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('wasm32-unknown-unknown is required', missing.stderr)
+        self.add_core(self.wasm)
+        result = self.run_script('check-cloudflare')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_active_sysroot_overrides_unrelated_rustup_even_after_add(self):
+        self.prepare_doctor()
+        self.add_core(self.musl)
+        self.executable('rustup', 'print("wasm32-unknown-unknown")')
+        doctor = self.doctor()
+        self.assertNotEqual(doctor.returncode, 0)
+        self.assertIn('FAIL  wasm32-unknown-unknown', doctor.stdout)
+        cloudflare = self.run_script('check-cloudflare')
+        self.assertNotEqual(cloudflare.returncode, 0)
+        self.assertIn('wasm32-unknown-unknown is required', cloudflare.stderr)
+        install = self.run_script('install')
+        self.assertNotEqual(install.returncode, 0)
+        self.assertIn('active rustc still lacks wasm32-unknown-unknown', install.stderr)
+
+    def test_empty_target_and_unavailable_toolchains_fail(self):
+        self.assertEqual(self.run_script('check-rust-target', '').returncode, 1)
+        self.assertEqual(self.calls(), [])
+        self.without_rustup()
+        self.executable('rustc', 'pass')
+        args = ('check-rust-target', 'wasm32-unknown-unknown')
+        self.assertEqual(self.run_script(*args).returncode, 1)
+        (self.bin / 'rustc').unlink()
+        self.assertEqual(self.run_script(*args).returncode, 1)
+
+    def test_install_skips_rustup_for_bundled_wasm_and_working_archiver(self):
+        self.add_core(self.wasm)
+        result = self.run_script('install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call['args'][0] in ('target', 'component') for call in self.calls()))
+
+    def test_install_requires_wasm_without_rustup(self):
+        self.mock_wasm_probe(self.env)
+        self.without_rustup()
+        missing = self.run_script('install')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('use nix develop or install wasm32-unknown-unknown', missing.stderr)
+        self.add_core(self.wasm)
+        result = self.run_script('install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_musl_toolchain_without_rustup(self):
+        self.without_rustup()
+        self.executable('uname', 'import sys; print("Linux" if sys.argv[1] == "-s" else "x86_64")')
+        self.executable('musl-gcc', 'pass')
+        self.env.pop('CC_x86_64_unknown_linux_musl', None)
+        self.env.pop('CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER', None)
+        (self.root / 'tools/musl').mkdir()
+        shutil.copy(ROOT / 'tools/musl/musl-toolchain.sh', self.root / 'tools/musl')
+
+        def probe():
             return subprocess.run(
-                [BASH, 'tools/dev/doctor.sh'],
+                [BASH, '-ec', 'source tools/musl/musl-toolchain.sh; echo "$CARGO_BUILD_TARGET"'],
                 cwd=self.root,
-                env=env,
+                env=self.env,
                 capture_output=True,
                 text=True,
             )
 
-        result = doctor()
+        self.add_core(self.wasm)
+        missing = probe()
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn('missing Rust musl target: use nix develop', missing.stderr)
+        self.add_core(self.musl)
+        result = probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'x86_64-unknown-linux-musl')
+
+    def test_doctor_reports_optional_and_required_failures(self):
+        self.prepare_doctor()
+        self.executable('rustup', 'print("wasm32-unknown-unknown")')
+        self.executable('node', 'raise SystemExit(1)')
+        result = self.doctor()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('WARN  node', result.stdout)
         self.assertIn(str(self.bin / 'ruff'), result.stdout)
-        env['FAKE_PYTHON_MODE'] = 'old'
-        old = doctor()
+        self.env['FAKE_PYTHON_MODE'] = 'old'
+        old = self.doctor()
         self.assertNotEqual(old.returncode, 0)
         self.assertIn('FAIL  python3 >= 3.11', old.stdout)
-        env['FAKE_PYTHON_MODE'] = 'ok'
-        env['FAKE_RUFF_VERSION'] = '0.1.0'
-        self.executable('rustup', 'pass')
-        bad = doctor()
+        self.env['FAKE_PYTHON_MODE'] = 'ok'
+        self.env['FAKE_RUFF_VERSION'] = '0.1.0'
+        self.executable('rustup', 'print("wasm32-unknown-unknown-extra")')
+        bad = self.doctor()
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn('FAIL  ruff', bad.stdout)
         self.assertIn('rustup target add wasm32-unknown-unknown', bad.stdout)

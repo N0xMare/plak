@@ -99,6 +99,20 @@ install_crate() {
   CARGO_TARGET_DIR="$build_dir" cargo install --locked --root "$prefix" --version "$version" "$crate"
 }
 
+plak_has_rust_target() {
+  local target=$1 sysroot installed file
+  [[ -n $target ]] || return 1
+  # A host rustup may describe a different compiler than the active Nix toolchain.
+  if sysroot=$(rustc --print sysroot 2>/dev/null) && [[ -n $sysroot && -d "$sysroot/lib/rustlib" ]]; then
+    for file in "$sysroot/lib/rustlib/$target/lib"/libcore-*.rlib; do
+      [[ -f $file ]] && return 0
+    done
+    return 1
+  fi
+  installed=$(rustup target list --installed 2>/dev/null) || return 1
+  grep -Fxq -- "$target" <<<"$installed" || return 1
+}
+
 # ring compiles C for wasm32. Apple's ar can succeed but discard the object.
 require_wasm_clang() (
   source "$root/tools/gate/wasm-clang.sh"
@@ -128,9 +142,10 @@ require_wasm_clang() (
   fi
 )
 
+usage='usage: dev-tools.sh check|check-nextest|install|deny|check-cloudflare|check-wasm-clang|check-rust-target TARGET'
 case "${1:-check}" in
   check|check-shared)
-    [[ $# -le 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
+    [[ $# -le 1 ]] || fail "$usage"
     require_python
     if [[ ${1:-} == check-shared ]]; then
       require_exact_version cargo-nextest "$nextest_version" cargo nextest --version
@@ -143,9 +158,13 @@ case "${1:-check}" in
     printf 'Development prerequisites are available.\n'
     ;;
   check-nextest)
-    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
+    [[ $# -eq 1 ]] || fail "$usage"
     require_version cargo-nextest "$nextest_version" cargo nextest --version
     printf 'cargo-nextest %s or newer is available.\n' "$nextest_version"
+    ;;
+  check-rust-target)
+    [[ $# -eq 2 ]] || fail 'usage: dev-tools.sh check-rust-target TARGET'
+    plak_has_rust_target "$2"
     ;;
   check-wasm-clang)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check-wasm-clang'
@@ -160,11 +179,11 @@ case "${1:-check}" in
       || fail "wasm-opt $wasm_opt_version is required; run just dev-tools install"
     [[ -n "$bindgen_version" && "$(wasm-bindgen --version 2>/dev/null)" == "wasm-bindgen $bindgen_version" ]] \
       || fail "wasm-bindgen $bindgen_version is required; run just dev-tools install"
-    grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)" \
+    plak_has_rust_target wasm32-unknown-unknown \
       || fail 'wasm32-unknown-unknown is required; run just dev-tools install'
     ;;
   deny)
-    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
+    [[ $# -eq 1 ]] || fail "$usage"
     require_version cargo-deny "$deny_version" cargo deny --version
     cd "$root"
     exec cargo deny check --config "$root/.config/deny.toml" advisories bans licenses sources
@@ -179,7 +198,7 @@ case "${1:-check}" in
     install_crate just "$(pin_version just)"
     ;;
   install)
-    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
+    [[ $# -eq 1 ]] || fail "$usage"
     cd "$root"
     require_python
     command -v cargo >/dev/null 2>&1 || fail 'Cargo is required; install the repository-pinned Rust toolchain'
@@ -196,17 +215,21 @@ case "${1:-check}" in
     install_crate wasm-bindgen-cli "$bindgen_version" wasm-bindgen
     python3 tools/gate/install_cloudflare_tools.py "$prefix"
     python3 tools/dev/jj-tools.py install "$prefix"
-    command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'
-    rustup target add wasm32-unknown-unknown
-    if [[ $OSTYPE == darwin* ]]; then
-      rustup component add llvm-tools
+    if ! plak_has_rust_target wasm32-unknown-unknown; then
+      command -v rustup >/dev/null 2>&1 || fail 'use nix develop or install wasm32-unknown-unknown in your Rust toolchain'
+      rustup target add wasm32-unknown-unknown
+      plak_has_rust_target wasm32-unknown-unknown \
+        || fail 'active rustc still lacks wasm32-unknown-unknown; use nix develop or install the target in the active toolchain'
+    fi
+    if [[ $OSTYPE == darwin* ]] && ! require_wasm_clang >/dev/null 2>&1; then
+      if command -v rustup >/dev/null 2>&1; then rustup component add llvm-tools; fi
       require_wasm_clang >/dev/null
     fi
     printf 'Installed verification tools in %s/bin and the rustc target wasm32-unknown-unknown; the gates and just dev-tools deny use this prefix.\n' "$prefix"
     ;;
   -h|--help)
-    printf 'usage: dev-tools.sh check|check-nextest|install|deny (or check-cloudflare, check-wasm-clang)\n'
+    printf '%s\n' "$usage"
     printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s, wasm-bindgen-cli %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version" "$bindgen_version"
     ;;
-  *) fail 'usage: dev-tools.sh check|check-nextest|install|deny' ;;
+  *) fail "$usage" ;;
 esac

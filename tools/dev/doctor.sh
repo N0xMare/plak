@@ -19,11 +19,16 @@ fi
 for tool in cargo clippy-driver rustfmt; do
   if version=$("$tool" --version 2>/dev/null); then pass "$version"; else fail "$tool" "$fix"; fi
 done
-targets=$(rustup target list --installed 2>/dev/null || true)
 required=(wasm32-unknown-unknown)
 if [[ $(uname -s)-$(uname -m) == Linux-x86_64 ]]; then required+=(x86_64-unknown-linux-musl); fi
 for target in "${required[@]}"; do
-  if grep -qx "$target" <<<"$targets"; then pass "$target"; else fail "$target" "rustup target add $target"; fi
+  if bash tools/gate/dev-tools.sh check-rust-target "$target"; then
+    pass "$target"
+  elif command -v rustup >/dev/null 2>&1; then
+    fail "$target" "rustup target add $target"
+  else
+    fail "$target" "use nix develop or install $target in your Rust toolchain"
+  fi
 done
 if ar=$(bash tools/gate/dev-tools.sh check-wasm-clang 2>&1); then
   pass "wasm32 C compiler + archiver ${ar:-${AR_wasm32_unknown_unknown:-ar}}"

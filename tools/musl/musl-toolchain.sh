@@ -5,13 +5,19 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   echo "native musl build requires a Linux x86_64 host" >&2
   exit 2
 fi
-if ! command -v rustup >/dev/null; then
-  echo "native musl build requires rustup and target x86_64-unknown-linux-musl" >&2
-  exit 2
-fi
-installed_targets="$(rustup target list --installed)"
-if ! grep -qx x86_64-unknown-linux-musl <<<"$installed_targets"; then
-  echo "missing Rust musl target: rustup target add x86_64-unknown-linux-musl" >&2
+plak_has_musl_target() {
+  local root installed
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
+  if [[ -f $root/tools/gate/dev-tools.sh ]]; then
+    bash "$root/tools/gate/dev-tools.sh" check-rust-target x86_64-unknown-linux-musl
+  else
+    # Standalone shipping script copies may not include the development gates.
+    installed=$(rustup target list --installed 2>/dev/null) || return 1
+    grep -Fxq x86_64-unknown-linux-musl <<<"$installed"
+  fi
+}
+if ! plak_has_musl_target; then
+  echo "missing Rust musl target: use nix develop or run rustup target add x86_64-unknown-linux-musl" >&2
   exit 2
 fi
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl-musl-gcc}"
