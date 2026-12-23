@@ -989,7 +989,8 @@ class PackageReleaseTests(unittest.TestCase):
         self.stub(
             "cargo",
             f"""cflags="CFLAGS_${{CARGO_BUILD_TARGET//-/_}}"
-printf 'cargo %s target=%s flags=%s cflags=%s\\n' "$*" "$CARGO_BUILD_TARGET" \
+printf 'cargo %s target=%s dist_strip=%s flags=%s cflags=%s\\n' "$*" "$CARGO_BUILD_TARGET" \
+"${{CARGO_PROFILE_DIST_STRIP:-}}" \
 "$(printf '%s' "${{CARGO_ENCODED_RUSTFLAGS:-}}" | tr '\\037' ' ')" "${{!cflags:-}}" >>{self.log}
 case "$1" in
   -V) echo 'cargo 1.100.0 (aaaaaaaaa 2026-11-09)' ;;
@@ -1004,7 +1005,7 @@ case "$1" in
       *) printf '%s\\n' 'plak-runner v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
     esac ;;
   run) echo '{{"wire_version":14,"binary_id":null}}' ;;
-  build) out="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release"; mkdir -p "$out"; {writer};;
+  build) out="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/dist"; mkdir -p "$out"; {writer};;
 esac""",
         )
         self.env = {
@@ -1110,11 +1111,11 @@ esac""",
                 builds = [line for line in calls if line.startswith("cargo build")]
                 self.assertEqual(len(builds), len(ALL_EXECUTABLES))
                 for name, line in zip(ALL_EXECUTABLES, builds):
-                    self.assertIn(f"cargo build --locked -p {name} --profile release ", line)
+                    self.assertIn(f"cargo build --locked -p {name} --profile dist ", line)
                 # The schema emitter runs for the host, without the shipping target or flags.
                 (emitter,) = [line for line in calls if line.startswith("cargo run")]
                 self.assertIn(
-                    "-p plakd-wire-types --features schema --bin plak-wire-schema target= flags= ",
+                    "-p plakd-wire-types --features schema --bin plak-wire-schema target= dist_strip= flags= ",
                     emitter,
                 )
                 with tarfile.open(tarball) as archive:
@@ -1129,7 +1130,8 @@ esac""",
                 c = " ".join(f"-ffile-prefix-map={m}" for m in maps)
                 for line in builds:
                     self.assertIn(
-                        f"--profile release target={triple} flags={rust} cflags={c}", line
+                        f"--profile dist target={triple} dist_strip=debuginfo flags={rust} cflags={c}",
+                        line,
                     )
                     self.assertNotIn("maintainer", line)
         sums = (self.base / "target/release-dist/SHA256SUMS").read_text().splitlines()

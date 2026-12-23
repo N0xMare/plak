@@ -260,10 +260,52 @@ codegen-units = 16
 lto = "thin"
 strip = "symbols"
 
+# Shipping native executables (`tools/build/shipping-artifacts.sh`, `nix/packages.nix`):
+# `opt-level = "s"` with single-unit fat LTO shrinks static-PIE binaries by ~38-44%
+# and trims `.text` RSS while keeping `panic = "unwind"` (`catch_unwind` isolation
+# in `plakous-agent` and `plakd-gateway`). Hot inner-loop engines stay at
+# `opt-level = 3` so Code Mode, SQLite, SHA-256 and regex keep full throughput.
+# Daily local builds and benchmarks keep the faster `release` profile.
+[profile.dist]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+[profile.dist.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dist.package.sha2]
+opt-level = 3
+
+[profile.dist.package.regex-automata]
+opt-level = 3
+
+[profile.dist.package.aho-corasick]
+opt-level = 3
+
+[profile.dist.package.memchr]
+opt-level = 3
+
+[profile.dist.package.micro-monty]
+opt-level = 3
+
+[profile.dist.package.mm-engine]
+opt-level = 3
+
+[profile.dist.package.mm-core]
+opt-level = 3
+
+[profile.dist.package.mm-natives]
+opt-level = 3
+
 # The hosted Worker's wasm32 module (`deploy/cloudflare/host/build.sh`):
 # Cloudflare bounds the uncompressed Worker at 64 MiB, sets no compressed
 # limit, and starts a larger bundle more slowly, so it optimizes for size with
-# one fat-LTO codegen unit. Native release binaries keep `release`.
+# one fat-LTO codegen unit. Native shipping binaries use `dist`; daily local
+# builds and benchmarks keep `release`.
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"

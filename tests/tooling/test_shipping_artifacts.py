@@ -2,10 +2,13 @@ import copy
 import hashlib
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 from tests.tooling.shipping_fixture import executable, manifest, manifests
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ShippingArtifacts(unittest.TestCase):
@@ -88,6 +91,34 @@ class ShippingArtifacts(unittest.TestCase):
         (self.artifacts / "plak-host").write_text(executable("plak-host", "0.0.9"))
         with self.assertRaisesRegex(ValueError, "plak-host reports 'plak-host 0.0.9'"):
             manifests.check_versions(self.artifacts, "0.0.2")
+
+    def test_dist_and_release_profiles_preserve_shipping_and_isolation_invariants(self):
+        cargo = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        release = cargo["profile"]["release"]
+        self.assertEqual(release["lto"], "thin")
+        self.assertEqual(release["codegen-units"], 16)
+        self.assertEqual(release["strip"], "symbols")
+
+        dist = cargo["profile"]["dist"]
+        self.assertEqual(dist["inherits"], "release")
+        self.assertEqual(dist["opt-level"], "s")
+        self.assertEqual(dist["lto"], "fat")
+        self.assertEqual(dist["codegen-units"], 1)
+        # catch_unwind isolation in plakous-agent and plakd-gateway forbids panic = "abort".
+        self.assertEqual(dist["panic"], "unwind")
+        self.assertEqual(dist["strip"], "symbols")
+        for hot_crate in (
+            "libsqlite3-sys",
+            "sha2",
+            "regex-automata",
+            "aho-corasick",
+            "memchr",
+            "micro-monty",
+            "mm-engine",
+            "mm-core",
+            "mm-natives",
+        ):
+            self.assertEqual(dist["package"][hot_crate]["opt-level"], 3, hot_crate)
 
 
 if __name__ == "__main__":

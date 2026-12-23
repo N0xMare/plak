@@ -209,30 +209,42 @@ resume install/check the same prerequisites, including the appropriate targets.
 ### 6.1 Cargo-native executable build
 
 Build `plak`, `plak-gateway` and `plak-runner` each in its own locked
-Cargo resolution with the `release` profile. None links a Code Mode
-evaluator; `plak-runner` links no provider crate, `plak-gateway` no runner
-crate, and `plak` only the wire client.
-Build `plak-host` separately with the same locked release profile and
-explicit supported target. It links the actor engine and Code Mode, never
-the runner machine or gateway service.
+Cargo resolution. None links a Code Mode evaluator; `plak-runner` links no
+provider crate, `plak-gateway` no runner crate, and `plak` only the wire client.
+Build `plak-host` separately with its own locked resolution and explicit
+supported target. It links the actor engine and Code Mode, never the runner
+machine or gateway service.
 No build script invokes Cargo or downloads dependencies. Use separate target
 dirs for simultaneous worktrees and a stable compiler-cache scratch root.
+
+Cargo defines two native optimized profiles in `Cargo.toml`:
+- `release` (`lto = "thin"`, `codegen-units = 16`, `strip = "symbols"`): fast
+  local release builds and benchmarks.
+- `dist` (`inherits = "release"`, `opt-level = "s"`, `lto = "fat"`,
+  `codegen-units = 1`, `panic = "unwind"`, `strip = "symbols"`, with
+  `opt-level = 3` package overrides for hot inner-loop engines such as
+  `libsqlite3-sys`, `sha2`, `regex-automata`/`aho-corasick`/`memchr` and the
+  `micro-monty` VM crates): shipping release executables built by
+  `tools/build/shipping-artifacts.sh` and `nix/packages.nix`. Keeping
+  `panic = "unwind"` is mandatory because `plakous-agent` and `plakd-gateway`
+  rely on `catch_unwind` isolation.
 
 Shipping artifact recipes (`tools/build/shipping-artifacts.sh`) require a
 clean Git tree, derive revision only from Git, recheck it before emission,
 build `plak`, `plak-gateway`, `plak-runner` and `plak-host` each in its own
-isolated locked Cargo resolution, remap physical Rust/native paths, reject
-ambient `RUSTFLAGS` and scan stripped artifacts. Prove linkage on raw symbols
-before stripping copies. Cargo owns profile options and their symbol/size
-trade-offs.
+isolated locked Cargo resolution with `--profile dist`, remap physical
+Rust/native paths, reject ambient `RUSTFLAGS` and scan stripped artifacts.
+They override `CARGO_PROFILE_DIST_STRIP=debuginfo` during the Cargo build so
+linkage checks inspect raw symbols before stripping staged copies. Cargo owns
+profile options and their symbol/size trade-offs.
 
 The public Nix flake (`flake.nix`) reads `rust-toolchain.toml` and
 `Cargo.lock` as its single source of truth (never duplicating crate or
 toolchain pins) for `x86_64-linux` and `aarch64-darwin`. It exports
 `devShells.default`, isolated per-binary `packages` (`plak`/`default`,
-`plak-host`, `plak-gateway`, `plak-runner` — built as static-PIE musl ELFs on
-`x86_64-linux`), `nixosModules` and `homeManagerModules` (enforcing runtime
-secret paths outside `/nix/store`).
+`plak-host`, `plak-gateway`, `plak-runner` — built with `--profile dist` as
+static-PIE musl ELFs on `x86_64-linux`), `nixosModules` and
+`homeManagerModules` (enforcing runtime secret paths outside `/nix/store`).
 
 Native x86_64 musl validates target/compiler/linker before Cargo and
 uses static PIE without a dynamic loader. Caller selections win and

@@ -122,7 +122,7 @@ let
             export AR_x86_64_unknown_linux_musl="${pkgs.pkgsStatic.stdenv.cc.bintools.bintools}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}ar"
             export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="rust-lld"
             cargo build --locked --offline -j "$NIX_BUILD_CORES" \
-              --profile release \
+              --profile dist \
               --target ${muslTarget} \
               -p ${pname}
             runHook postBuild
@@ -131,7 +131,7 @@ let
           ''
             runHook preBuild
             cargo build --locked --offline -j "$NIX_BUILD_CORES" \
-              --profile release \
+              --profile dist \
               -p ${pname}
             runHook postBuild
           '';
@@ -139,7 +139,7 @@ let
       installPhase =
         let
           binPath =
-            if isLinux then "target/${muslTarget}/release/${pname}" else "target/release/${pname}";
+            if isLinux then "target/${muslTarget}/dist/${pname}" else "target/dist/${pname}";
         in
         ''
           runHook preInstall

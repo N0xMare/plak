@@ -51,7 +51,7 @@ fi
 triple="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
 export CARGO_BUILD_TARGET="${triple:?could not determine Rust target}"
 # Linkage proof needs raw symbols; strip only the staged shipping copies.
-export CARGO_PROFILE_RELEASE_STRIP=debuginfo
+export CARGO_PROFILE_DIST_STRIP=debuginfo
 target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
 [[ "$target_dir" == /* ]] || target_dir="$repo_root/$target_dir"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
@@ -80,9 +80,9 @@ done <<<"$maps"
 export CARGO_ENCODED_RUSTFLAGS CC_SHELL_ESCAPED_FLAGS=1 "${c_flags_var?}" "${cxx_flags_var?}"
 
 for name in "${executables[@]}"; do
-  cargo build --locked ${offline[@]+"${offline[@]}"} -p "$name" --profile release >&2
+  cargo build --locked ${offline[@]+"${offline[@]}"} -p "$name" --profile dist >&2
 done
-built="$target_dir/$triple/release"
+built="$target_dir/$triple/dist"
 for name in "${executables[@]}"; do
   if [[ ! -x "$built/$name" ]]; then
     echo "shipping-artifacts: cargo did not write $built/$name" >&2
