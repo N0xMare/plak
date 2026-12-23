@@ -36,7 +36,8 @@ steps GROUPS:
 
 [doc("offline authenticated edge runner relay tests")]
 runner-link:
-    sh deploy/cloudflare/runner-link/tests/offline.sh
+    source tools/gate/dev-tools-prefix.sh; \
+    PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh deploy/cloudflare/runner-link/tests/offline.sh
 
 [doc("offline private binding test against the loopback gateway")]
 gateway-vpc-offline:

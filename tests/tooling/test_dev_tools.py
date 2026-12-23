@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.tooling.path_fixtures import path_without_jj
+from tests.tooling.path_fixtures import mock_wasm_tools, path_without_jj
 
 ROOT = Path(__file__).resolve().parents[2]
 # Resolved from this process's PATH, so a test that narrows the script's
@@ -25,6 +25,7 @@ class DevToolsTests(unittest.TestCase):
         shutil.copyfile(
             ROOT / "tools/gate/dev-tools-prefix.sh", self.root / "tools/gate/dev-tools-prefix.sh"
         )
+        shutil.copyfile(ROOT / "tools/gate/wasm-clang.sh", self.root / "tools/gate/wasm-clang.sh")
         shutil.copyfile(ROOT / "tools/gate/dev-tools.pins", self.root / "tools/gate/dev-tools.pins")
         self.bin = self.root / "bin"
         self.bin.mkdir()
@@ -79,13 +80,14 @@ if "--version" in sys.argv:
 raise SystemExit(0)
 ''',
         )
+        mock_wasm_tools(self.bin, self.env)
         self.executable("jj", 'print("jj 0.46.0")\n')
         self.executable(
             "rustup",
             r'''import json, os, sys
 with open(os.environ["DEV_TOOLS_CALLS"], "a") as log:
     log.write(json.dumps(dict(args=sys.argv[1:], env_names=[])) + "\n")
-if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
+if sys.argv[1:] not in (["target", "add", "wasm32-unknown-unknown"], ["component", "add", "llvm-tools"]):
     raise SystemExit(9)
 ''',
         )
@@ -110,6 +112,37 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_wasm_clang_resolves_only_the_default_nix_wrapper(self):
+        store = self.root / "nix/store"
+        wrapper = store / "abc-clang-wrapper-21"
+        compiler = store / "def-clang-21"
+        for package in (wrapper, compiler):
+            self.executable("clang", "pass", package / "bin")
+        self.executable("uname", 'print("Linux")')
+        env = dict(self.env, PATH=f"{wrapper}/bin:{self.env['PATH']}")
+        env.pop("CC_wasm32_unknown_unknown", None)
+
+        def selected():
+            return subprocess.check_output(
+                [
+                    BASH,
+                    "-eu",
+                    "-c",
+                    '. tools/gate/wasm-clang.sh; plak_wasm_clang; printf %s "${CC_wasm32_unknown_unknown-unset}"',
+                ],
+                cwd=self.root,
+                env=env,
+                text=True,
+            )
+
+        self.assertEqual(selected(), "unset")
+        metadata = wrapper / "nix-support/orig-cc"
+        metadata.parent.mkdir()
+        metadata.write_text(f"{compiler}\n")
+        self.assertEqual(selected(), str(compiler / "bin/clang"))
+        env["CC_wasm32_unknown_unknown"] = "caller-clang"
+        self.assertEqual(selected(), "caller-clang")
 
     def test_missing_and_broken_python_are_rejected(self):
         isolated = self.root / "isolated-bin"
@@ -248,6 +281,7 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                 ["tools/gate/install_cloudflare_tools.py", prefix],
                 ["tools/dev/jj-tools.py", "install", prefix],
                 ["target", "add", "wasm32-unknown-unknown"],
+                *([["component", "add", "llvm-tools"]] if sys.platform == "darwin" else []),
             ],
         )
         self.assertTrue(all(call["env_names"] == ["CARGO_TARGET_DIR"] for call in calls[:3]))

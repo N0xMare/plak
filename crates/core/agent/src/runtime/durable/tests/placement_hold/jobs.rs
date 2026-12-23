@@ -44,7 +44,19 @@ async fn joined_shutdown_reuses_a_started_job_stop() -> TestResult {
     release(Release::AlreadyStopping).await
 }
 
+#[tokio::test]
+async fn dropping_agent_with_in_place_runner_job_outside_tokio_does_not_panic() -> TestResult {
+    release(Release::DropUnbound).await
+}
+
+#[tokio::test]
+async fn dropping_bound_agent_off_tokio_stops_runner_job_after_driver_abort() -> TestResult {
+    release(Release::DropBound).await
+}
+
 enum Release {
+    DropBound,
+    DropUnbound,
     Stop,
     Transfer,
     AlreadyStopping,
@@ -69,8 +81,15 @@ async fn release(release: Release) -> TestResult {
         Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
         model,
         registry,
-    )?
-    .with_runner_services(services);
+    )?;
+    if matches!(release, Release::DropBound | Release::DropUnbound) {
+        builder = builder.with_runner_backend(Arc::new((*services.backend()).clone().validated()));
+        if matches!(release, Release::DropUnbound) {
+            builder = builder.runtime(crate::TokioRuntime::shared());
+        }
+    } else {
+        builder = builder.with_runner_services(services);
+    }
     let host = Arc::new(ObservedJobHost::default());
     let retained = matches!(release, Release::Transfer);
     if retained {
@@ -79,6 +98,9 @@ async fn release(release: Release) -> TestResult {
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions.create("create:runner-release", builder).await?;
+    if matches!(release, Release::DropBound | Release::DropUnbound) {
+        return drop_outside_tokio(agent, &runner).await;
+    }
     agent.prompt("start a job").await?.result().await?;
     let service = lock_mutex(&tool.sessions).clone().ok_or("service")?;
     let port = plakous_tools::JoinedSessionsPort::runner(service.clone());
@@ -129,5 +151,51 @@ async fn release(release: Release) -> TestResult {
             Some(plakous_tools::JobStopReason::SessionExit)
         );
     }
+    Ok(())
+}
+
+async fn drop_outside_tokio(agent: Agent, runner: &InProcessRunner) -> TestResult {
+    use plakous_tools::{
+        JoinedProcessCommand, JoinedProcessStartRequest, JoinedProcessTerminalMode, internal,
+    };
+
+    let sessions = &agent.inner.job_sessions;
+    assert!(internal::awaits_runner_in_place(sessions));
+    let job = internal::start_process_awaited(
+        sessions,
+        JoinedProcessStartRequest::new(
+            JoinedProcessCommand::literal(
+                "/bin/sh",
+                ["-c".to_owned(), "exec sleep 30".to_owned()],
+            )?,
+            ".",
+            Vec::new(),
+            true,
+            JoinedProcessTerminalMode::Pipes,
+        )?,
+        plakous_tools::OperationContext::new(CancellationToken::new()),
+        4096,
+    )
+    .await?;
+    internal::promote_awaited(sessions, job).await?;
+    assert_eq!(sessions.jobs()[0].status, plakous_tools::JobStatus::Running);
+    // Only Drop can stop the job once the driver has lost its completion sender.
+    let mut completion = agent.inner.completion.clone();
+    agent.abort_driver_for_test();
+    assert!(completion.changed().await.is_err());
+    assert!(*lock_mutex(&agent.inner.job_release_mode) == crate::runtime::JobReleaseMode::Pending);
+    let mut terminal = runner.sessions.job_terminal_changes();
+    assert_eq!(
+        runner.sessions.jobs()[0].status,
+        plakous_tools::JobStatus::Running
+    );
+    std::thread::spawn(move || drop(agent))
+        .join()
+        .map_err(|_| "agent drop panicked")?;
+    tokio::time::timeout(Duration::from_secs(5), terminal.changed()).await??;
+    assert_eq!(
+        runner.sessions.jobs()[0].status,
+        plakous_tools::JobStatus::Stopped(plakous_tools::JobStopReason::SessionExit)
+    );
     Ok(())
 }

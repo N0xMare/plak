@@ -273,6 +273,8 @@ struct AgentInner {
     credential_wait: Arc<Mutex<Option<CredentialWait>>>,
     job_stop: Arc<Mutex<JobStopState>>,
     executor: crate::executor::Executor,
+    #[cfg(not(target_arch = "wasm32"))]
+    cleanup_context: Option<tokio::runtime::Handle>,
     job_sessions: plakous_tools::JoinedProcessSessions,
     /// Whether a host-owned `JobHost` holds the process service, so a
     /// transfer release can leave running jobs for the next owner.

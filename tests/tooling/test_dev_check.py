@@ -110,6 +110,8 @@ class DevCheckWorkerTests(unittest.TestCase):
                     )
 
     def setUp(self):
+        from tests.tooling.path_fixtures import mock_wasm_tools
+
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -125,6 +127,7 @@ class DevCheckWorkerTests(unittest.TestCase):
             "test_artifacts.py",
             "dev-tools.sh",
             "dev-tools-prefix.sh",
+            "wasm-clang.sh",
             "test-tmpdir.sh",
             "test-env.sh",
             "sccache-wrapper.sh",
@@ -159,6 +162,7 @@ class DevCheckWorkerTests(unittest.TestCase):
             GATE_SYSROOT=str(self.sysroot),
             GATE_REAL_RUSTC=real_rustc or '',
         )
+        mock_wasm_tools(self.bin, self.env)
         self.env.pop('PLAK_TEST_BINARY', None)
         self.env.pop('PLAK_NEXTEST_PARTITION', None)
         self.env.pop('PLAK_BATCH_BASE', None)
@@ -304,7 +308,7 @@ if failure:
     raise SystemExit(failure)
 if sys.argv[1].endswith('changed_packages.py'):
     if '--dependents' in sys.argv:
-        print(os.environ.get('GATE_DEPENDENTS', '\n'.join(sys.argv[3:])), end='')
+        print(os.environ.get('GATE_DEPENDENTS', '\n'.join(sys.argv[3:])))
     elif '--batch-filter' in sys.argv:
         print(os.environ.get('GATE_BATCH_FILTER', 'all()') if os.environ.get('PLAK_BATCH_BASE') else 'all()')
     elif '--batch-cloudflare' in sys.argv:
@@ -543,7 +547,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 1)
         phases = [c['args'][0] for c in calls if c['args'][0] != 'nextest']
         self.assertEqual(phases[0], 'fetch')
-        self.assertCountEqual(phases[1:-1], ['fmt', *CLIPPIES])
+        self.assertCountEqual(phases[1:-1], ['fmt', *CLIPPIES, 'clippy'])
         self.assertEqual(phases[-1], 'test')
         self.assertCountEqual(
             [Path(s[0]).name for s in scripts if s[0].endswith('.py')],
@@ -557,7 +561,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             ],
         )
         self.assertIn(
-            'failed static steps: fmt workspace mac-sensitive features clippy',
+            'failed static steps: fmt workspace mac-sensitive features wasm-clippy clippy',
             result.stdout,
         )
         self.assertIn('failed groups: static tooling', result.stdout)
@@ -920,6 +924,59 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         summary = result.stdout.splitlines()[-2:]
         self.assertEqual(summary, [self.WASM_SKIP, '== ok: steps gate passed =='])
 
+    def assert_hosted_clippy(self, calls):
+        triple = 'wasm32-unknown-unknown'
+        hosted = [c for c in calls if c['target'] == triple]
+        self.assertEqual(len(hosted), 1)
+        self.assertEqual(
+            hosted[0]['args'],
+            [
+                'clippy',
+                '--locked',
+                '-p',
+                'plakd-core',
+                '-p',
+                'plakd-cloudflare',
+                '--lib',
+                '--target',
+                triple,
+                '--',
+                '-D',
+                'warnings',
+            ],
+        )
+        self.assertTrue(hosted[0]['target_dir'].endswith('/wasm-check'))
+
+    def test_fast_lints_hosted_libraries_for_explicit_or_affected_packages(self):
+        for args in (('--fast', 'plakd-core'), ('--fast',)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                self.env['GATE_CHANGED'] = 'plakd-cloudflare\n'
+                result, calls, _ = self.run_gate(*args)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assert_hosted_clippy(calls)
+
+    def test_missing_wasm_target_fails_hosted_clippy_outside_qualification(self):
+        shutil.rmtree(self.sysroot / 'lib/rustlib/wasm32-unknown-unknown')
+        for args in (('--steps', 'static'), ('--fast', 'plakd-core')):
+            with self.subTest(args=args):
+                result, _, _ = self.run_gate(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('just dev-tools install', result.stdout)
+                self.assertIn('failed static steps: wasm-clippy', result.stdout)
+                self.assertNotIn('skip wasm32-unknown-unknown:', result.stdout)
+
+    def test_static_without_wasm_target_keeps_native_coverage(self):
+        shutil.rmtree(self.sysroot / 'lib/rustlib/wasm32-unknown-unknown')
+        result, calls, _ = self.run_gate('--qual-container', '--steps', 'static')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('skip wasm32-unknown-unknown:', result.stdout)
+        self.assertEqual(
+            result.stdout.splitlines()[-2],
+            '== skipped: wasm32-unknown-unknown hosted clippy (spec 06 §7.5) ==',
+        )
+        self.assertEqual([c['target'] for c in calls if c['args'][0] == 'clippy'], ['host-triple'])
+
     def test_fast_tier_defaults_to_touched_package_tests(self):
         self.env['GATE_CHANGED'] = 'plakous-model\nplak-gateway\n'
         result, calls, scripts = self.run_gate('--fast')
@@ -995,9 +1052,12 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         )
         self.assertTrue(features['target_dir'].endswith('standalone'), features)
         self.assertCountEqual(
-            [row['args'][0] for row in after_fetch if 'args' in row], ['fmt', *CLIPPIES]
+            [row['args'][0] for row in after_fetch if 'args' in row], ['fmt', *CLIPPIES, 'clippy']
         )
-        clippies = [row['args'] for row in records if row.get('args', [''])[0] == 'clippy']
+        self.assert_hosted_clippy(calls)
+        clippies = [
+            c['args'] for c in calls if c['args'][0] == 'clippy' and c['target'] == 'host-triple'
+        ]
         self.assertEqual(clippies[0][:3], ['clippy', '--locked', '--workspace'])
         self.assertIn('--all-features', clippies[0])
         self.assertIn('--all-targets', clippies[0])
@@ -1036,7 +1096,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('== failed static steps: clippy ==', result.stdout)
         self.assertNotIn('clippy:packages', result.stdout)
-        self.assertFalse(any(call['args'][0] == 'clippy' for call in calls))
+        self.assert_hosted_clippy(calls)
+        self.assertFalse(
+            any(c['args'][0] == 'clippy' and c['target'] == 'host-triple' for c in calls)
+        )
 
     def test_full_runs_the_ignored_soak(self):
         full, calls, _ = self.run_gate('--full')

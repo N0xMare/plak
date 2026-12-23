@@ -222,23 +222,56 @@ wasm_target_installed() {
   [[ -d "$sysroot/lib/rustlib/$1/lib" ]]
 }
 
+missing_wasm_target() {
+  local triple="$wasm_portability_target" check=$1 record=$2
+  if [[ "$qual_container" == true ]]; then
+    echo "skip ${triple}: the preloaded musl qualification image does not include this rustc target (spec 06 section 7.5)"
+    printf '%s\n' "${triple} ${check} (spec 06 §7.5)" >>"$record"
+    return 0
+  fi
+  echo "error: rustc target ${triple} is not installed for the pinned toolchain; run \`just dev-tools install\`" >&2
+  return 1
+}
+
+prepare_wasm_compiler() {
+  source tools/gate/wasm-clang.sh
+  plak_wasm_clang
+  if [[ $OSTYPE == darwin* ]]; then
+    local wasm_ar
+    wasm_ar=$(bash tools/gate/dev-tools.sh check-wasm-clang) || return 1
+    export AR_wasm32_unknown_unknown="$wasm_ar"
+  fi
+}
+
+# Standalone already checks both libraries separately. For shorter gates,
+# lint the hosted graph once alongside native clippy in its own target dir.
+run_hosted_clippy() (
+  local triple="$wasm_portability_target"
+  if selected standalone; then return 0; fi
+  if [[ "$tier" == fast && ${#worker_clippy[@]} -gt 0 ]]; then
+    case " ${worker_clippy[*]} " in
+      *' plakd-core '*|*' plakd-cloudflare '*) ;;
+      *) return 0 ;;
+    esac
+  fi
+  if ! wasm_target_installed "$triple"; then
+    missing_wasm_target 'hosted clippy' "$group_spool/static.skips"
+    return $?
+  fi
+  prepare_wasm_compiler || return 1
+  echo "== clippy: plakd-core + plakd-cloudflare ($triple) =="
+  CARGO_BUILD_TARGET="$triple" CARGO_TARGET_DIR="$target_dir/wasm-check" \
+    nice -n 5 cargo clippy --locked -p plakd-core -p plakd-cloudflare --lib --target "$triple" -- -D warnings
+)
+
 run_wasm_portability_checks() {
   local triple="$wasm_portability_target" crates crate feature action
   local -a args
   if ! wasm_target_installed "$triple"; then
-    if [[ "$qual_container" == true ]]; then
-      echo "skip ${triple}: the preloaded musl qualification image does not include this rustc target (spec 06 section 7.5)"
-      printf '%s\n' "${triple} portable check (spec 06 §7.5)" >>"$skip_record"
-      return 0
-    fi
-    echo "error: rustc target ${triple} is not installed for the pinned toolchain; run \`just dev-tools install\`" >&2
-    return 1
+    missing_wasm_target 'portable check' "$skip_record"
+    return $?
   fi
-  if [[ $OSTYPE == darwin* ]]; then
-    local wasm_ar
-    wasm_ar=$(bash tools/gate/dev-tools.sh check-wasm-clang) || return 1
-    local -x AR_wasm32_unknown_unknown="$wasm_ar"
-  fi
+  prepare_wasm_compiler || return 1
   crates="$(python3 tools/gate/check_workspace.py --wasm-libraries)" || return 1
   if [[ -z "${crates//[[:space:]]/}" ]]; then
     echo "error: the portable crate set is empty" >&2
@@ -281,6 +314,7 @@ run_static_tree_checks() {
     CARGO_TARGET_DIR="$feature_target" python3 tools/gate/check_features.py ${worker_features[@]+"${worker_features[@]}"} \
       || failed="${failed:+$failed }features"
   fi
+  run_hosted_clippy || failed="${failed:+$failed }wasm-clippy"
   printf '%s %s\n' "$SECONDS" "$failed" >"$group_spool/static-tree.state"
 }
 
@@ -294,6 +328,7 @@ run_static_structure() {
 begin_static() {
   local clippy_jobs=$jobs
   static_started=$SECONDS
+  : >"$group_spool/static.skips"
   if [[ "$tier" != batch-mac ]]; then
     # Populate the registry before checks launch Cargo in separate targets.
     echo "== dependencies: fetch locked (offline first) =="
@@ -343,7 +378,7 @@ finish_static() {
   fi
   end=$((tree_end > static_preflight_end ? tree_end : static_preflight_end))
   echo "== time: static $((end - static_started)) s =="
-  record_group_result static "$status"
+  record_group_result static "$status" "$(cat "$group_spool/static.skips")"
 }
 
 run_group() {

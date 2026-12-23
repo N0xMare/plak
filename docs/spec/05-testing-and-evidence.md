@@ -89,7 +89,7 @@ paperwork or source-size quota. Canonical groups:
 
 | Group | Coverage |
 | --- | --- |
-| static | warning-denied workspace all-features/all-targets clippy; Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
+| static | warning-denied workspace all-features/all-targets clippy and hosted wasm32 library clippy (except Mac batch); Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
 | builds | `plak-gateway` and `plak-runner` default resolutions, warnings denied, and linkage proof over `plak`, `plak-gateway` and `plak-runner` |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported L0 package, default resolution, isolated target, warnings denied |
@@ -119,9 +119,11 @@ addition to batch. Landing subsets are not install evidence.
 
 Fast scopes own tests to affected packages (or explicit package list),
 including reverse deps only with `--rdeps`; clippy includes reverse deps
-and workspace manifest inputs select all. Global formatting/structure
-remains; fast skips the feature check. Use Git working
-tree or applicable JJ root/copy base; `PLAK_FAST_BASE` overrides fast only.
+and workspace manifest inputs select all. Fast lints both hosted libraries
+on wasm32 when either `plakd-core` or `plakd-cloudflare` is in that clippy
+scope. Global formatting/structure remains; fast skips the feature check.
+Use Git working tree or applicable JJ root/copy base; `PLAK_FAST_BASE`
+overrides fast only.
 
 Set `PLAK_BATCH_BASE` to pre-batch commit. Include nonignored untracked
 files; choose longest-prefix package, shared Cargo/nextest/fixture

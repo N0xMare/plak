@@ -65,8 +65,12 @@ fn limits(
 /// name, for requests that must name an absolute executable.
 fn unix_program(name: &str) -> Result<&'static str, TestError> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            candidate.is_file()
+                && rustix::fs::access(candidate, rustix::fs::Access::EXEC_OK).is_ok()
+        })
         .and_then(|candidate| candidate.into_os_string().into_string().ok())
         .map(String::leak)
         .map(|program| &*program)
@@ -1842,7 +1846,7 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
         .await?;
     assert_eq!(stdin.stdout().as_ref(), b"exact\0stdin");
 
-    // Basename programs resolve on the host's minimal PATH (not ambient env).
+    // Basename programs resolve on the captured host PATH.
     let relative = environment
         .execute_literal_process(
             literal_request("printf", [String::from("not-run")])?,

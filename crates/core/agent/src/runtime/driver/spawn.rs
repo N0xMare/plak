@@ -268,6 +268,12 @@ impl PreparedAgent {
                 credential_wait,
                 job_stop,
                 executor: self.executor.clone(),
+                #[cfg(not(target_arch = "wasm32"))]
+                cleanup_context: if plakous_tools::internal::awaits_runner_in_place(&job_sessions) {
+                    tokio::runtime::Handle::try_current().ok()
+                } else {
+                    None
+                },
                 job_sessions,
                 has_job_host,
                 job_release_mode,

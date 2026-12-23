@@ -52,6 +52,15 @@ impl Drop for AgentInner {
             // A self-exited driver can no longer perform terminal cleanup.
             #[cfg(not(target_arch = "wasm32"))]
             if plakous_tools::internal::awaits_runner_in_place(&sessions) {
+                // Restore the context that let an unbound TokioRuntime spawn the
+                // driver. Bound and custom executors can spawn without one.
+                let _context = if tokio::runtime::Handle::try_current().is_err() {
+                    self.cleanup_context
+                        .as_ref()
+                        .map(tokio::runtime::Handle::enter)
+                } else {
+                    None
+                };
                 drop(self.executor.spawn(async move {
                     let _ = crate::runtime::cleanup::stop_session_exit_jobs(sessions, owner).await;
                 }));

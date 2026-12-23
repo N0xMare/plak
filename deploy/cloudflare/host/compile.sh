@@ -13,6 +13,8 @@ bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' tools/gate/dev-too
 }
 
 triple=wasm32-unknown-unknown
+. tools/gate/wasm-clang.sh
+plak_wasm_clang
 if [ "$(uname -s)" = Darwin ]; then
     AR_wasm32_unknown_unknown=$(bash tools/gate/dev-tools.sh check-wasm-clang)
     export AR_wasm32_unknown_unknown

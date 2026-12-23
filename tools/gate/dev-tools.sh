@@ -78,6 +78,8 @@ install_crate() {
 
 # ring compiles C for wasm32. Apple's ar can succeed but discard the object.
 require_wasm_clang() (
+  source "$root/tools/gate/wasm-clang.sh"
+  plak_wasm_clang
   local cc=${CC_wasm32_unknown_unknown:-clang}
   local object=/dev/null scratch ar
   command -v "$cc" >/dev/null 2>&1 \
