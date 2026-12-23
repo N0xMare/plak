@@ -1177,9 +1177,11 @@ impl<D: Database + Send + Sync, P: TreePlatform<D>> TreeActor<D, P> {
             if busy && let Ok(Some(owed)) = coordinator.owed_publication() {
                 at = Some(at.map_or(owed.due_at, |current| current.min(owed.due_at)));
             }
-            // A deleted tree keeps an alarm until it has erased itself.
-            if at.is_none() && coordinator.forgetting().unwrap_or(false) {
-                at = Some(now.saturating_add(i64::try_from(FORGET_RETRY_MS).unwrap_or(i64::MAX)));
+            // A deleted tree keeps a bounded retry alarm until it has erased
+            // itself, even if a distant timer remains in storage.
+            if coordinator.forgetting().unwrap_or(false) {
+                let retry = now.saturating_add(i64::try_from(FORGET_RETRY_MS).unwrap_or(i64::MAX));
+                at = Some(at.map_or(retry, |deadline| deadline.min(retry)));
             }
             at
         };

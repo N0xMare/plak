@@ -27,6 +27,15 @@
 //!    Bearer and `HttpOnly` cookies, `Owner` refused on `/auth/login`, `User`
 //!    refused on `/admin/*`, CSRF `Origin` enforcement, and secret-free
 //!    `POST /_host/backup` snapshots.
+//! 6. Code Mode execution (`code-mode-js` with `exec` -> yield -> `wait` and
+//!    `code-mode-py`) invoking nested runner tools (`write`, `read`, `bash`)
+//!    with persisted nested transcript rows (`parent_call_id` + `cell_id`).
+//! 7. Subagent tree spawn & runner delegation (`spawn_agent`, child `write` +
+//!    `read` + `submit_result`, `wait_agents`), verifying `TreeView` projection,
+//!    child line SQLite persistence, usage rollup, and full delete reclamation.
+//! 8. Real `jj` VCS workspace detection (`is_jj: true` for colocated and
+//!    non-colocated repos), workspace read/diff APIs (`files/list`, `files/read`,
+//!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 
 #![allow(
     clippy::expect_used,
@@ -71,9 +80,11 @@ use plakd_native::ops::{
 use plakd_runner::machine::Machine;
 use plakd_wire_types::hosted_settings::HostedLineTools;
 use plakd_wire_types::observation::TurnPhase;
+use plakd_wire_types::topology::WorkspaceMode;
 use plakd_wire_types::views::transcript::TranscriptRow;
 use plakd_wire_types::wire;
 use plakous::runner::protocol::VersionTriple;
+use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
@@ -172,27 +183,147 @@ fn init_git_workspace(dir: &Path) {
     run(&["commit", "-q", "-m", "initial"]);
 }
 
+/// Extracts numeric semver components from a directory name like `0.48.0` or `jj-0.48.0`
+/// so `.dev-tools/jj` candidates sort by version number rather than lexicographically.
+fn semver_sort_key(path: &Path) -> (Vec<u64>, String) {
+    let label = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let trimmed = label.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let nums = trimmed
+        .split(['.', '-'])
+        .map_while(|part| part.parse::<u64>().ok())
+        .collect();
+    (nums, label)
+}
+
+/// Resolves the `jj` binary following `AGENTS.md` precedence:
+/// `PLAK_TEST_JJ`, then `PATH`, then the newest pinned binary under `.dev-tools/jj`.
+fn find_jj_binary() -> PathBuf {
+    if let Some(env_jj) = std::env::var_os("PLAK_TEST_JJ").filter(|v| !v.is_empty()) {
+        return PathBuf::from(env_jj);
+    }
+    if Command::new("jj")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return PathBuf::from("jj");
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for ancestor in manifest_dir.ancestors() {
+        let jj_root = ancestor.join(".dev-tools").join("jj");
+        if let Ok(entries) = fs::read_dir(&jj_root) {
+            let mut candidates: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("jj"))
+                .filter(|path| path.is_file())
+                .collect();
+            candidates.sort_by_key(|p| semver_sort_key(p));
+            if let Some(newest) = candidates.pop() {
+                return newest;
+            }
+        }
+    }
+    panic!("jj binary not found via PLAK_TEST_JJ, PATH, or .dev-tools/jj");
+}
+
+fn run_jj(jj: &Path, dir: &Path, args: &[&str]) {
+    let out = Command::new(jj)
+        .args(["--no-pager"])
+        .args(args)
+        .env("JJ_CONFIG", "/dev/null")
+        .current_dir(dir)
+        .output()
+        .expect("jj invocation must succeed");
+    assert!(
+        out.status.success(),
+        "jj {:?} in {} failed: {}",
+        args,
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn init_jj_workspaces(parent_root: &Path) -> (PathBuf, PathBuf) {
+    let jj = find_jj_binary();
+    fs::create_dir_all(parent_root).unwrap();
+
+    // Colocated jj repo: has both `.jj/` and `.git/`, supports `changes/status`,
+    // `changes/diff`, `files/*`, AND native `jj` fork/mint/seal/adopt!
+    let colocated = parent_root.join("jj-repo");
+    fs::create_dir_all(&colocated).unwrap();
+    run_jj(&jj, &colocated, &["git", "init", "--colocate"]);
+    let git_cfg = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&colocated)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git must be installed");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_cfg(&["config", "user.email", "e2e@example.test"]);
+    git_cfg(&["config", "user.name", "E2E Test"]);
+    run_jj(
+        &jj,
+        &colocated,
+        &["config", "set", "--repo", "user.name", "E2E Test"],
+    );
+    run_jj(
+        &jj,
+        &colocated,
+        &["config", "set", "--repo", "user.email", "e2e@example.test"],
+    );
+    fs::write(
+        colocated.join("README.md"),
+        "# jj e2e workspace\nline two\n",
+    )
+    .unwrap();
+    run_jj(&jj, &colocated, &["commit", "-m", "initial"]);
+
+    // Non-colocated jj repo: has `.jj/` only (`is_jj: true, is_git: false`).
+    let jj_only = parent_root.join("jj-only");
+    fs::create_dir_all(&jj_only).unwrap();
+    run_jj(&jj, &jj_only, &["git", "init", "--no-colocate"]);
+
+    (colocated, jj_only)
+}
+
+fn template_json(description: &str, composition: &str, spawns: &[&str], may_adopt: bool) -> Value {
+    json!({
+        "account": GATEWAY_ACCOUNT,
+        "model": "gpt-5.6-luna",
+        "effort": "low",
+        "composition": composition,
+        "protocol": "auto",
+        "description": description,
+        "max_tier": "mutate",
+        "tools": [],
+        "spawns": spawns,
+        "may_adopt": may_adopt,
+        "delegation": "explicit",
+        "requires_native_mint": false,
+        "show_model": false
+    })
+}
+
 fn e2e_settings_json(principals: &[&str]) -> String {
     json!({
         "revision": 1,
         "default_profile": { "root": "coder", "working_set": [] },
         "profiles": {},
         "templates": {
-            "coder": {
-                "account": GATEWAY_ACCOUNT,
-                "model": "gpt-5.6-luna",
-                "effort": "low",
-                "composition": "direct",
-                "protocol": "auto",
-                "description": "Root coding agent",
-                "max_tier": "mutate",
-                "tools": [],
-                "spawns": [],
-                "may_adopt": false,
-                "delegation": "explicit",
-                "requires_native_mint": false,
-                "show_model": false
-            }
+            "coder": template_json("Root coding agent", "direct", &[], false)
         },
         "prompts": { "variant": "parity" },
         "tools": {
@@ -204,6 +335,56 @@ fn e2e_settings_json(principals: &[&str]) -> String {
         "principals": principals,
         "subagents": false,
         "max_model_rounds": 6,
+        "compaction_enabled": false
+    })
+    .to_string()
+}
+
+fn code_mode_settings_json(principals: &[&str]) -> String {
+    json!({
+        "revision": 1,
+        "default_profile": { "root": "coder-js", "working_set": [] },
+        "profiles": {},
+        "templates": {
+            "coder-js": template_json("JS Code Mode coding agent", "code-mode-js", &[], false),
+            "coder-py": template_json("Python Code Mode coding agent", "code-mode-py", &[], false)
+        },
+        "prompts": { "variant": "parity" },
+        "tools": {
+            "web_search_max_uses": 1,
+            "web_search_allowed_domains": [],
+            "web_search_blocked_domains": [],
+            "x_search_allowed_handles": []
+        },
+        "principals": principals,
+        "subagents": false,
+        "max_model_rounds": 10,
+        "compaction_enabled": false
+    })
+    .to_string()
+}
+
+fn subagents_settings_json(principals: &[&str], may_adopt: bool) -> String {
+    json!({
+        "revision": 1,
+        "default_profile": { "root": "coder", "working_set": ["helper"] },
+        "profiles": {
+            "main": { "root": "coder", "working_set": ["helper"], "display_name": "Main" }
+        },
+        "templates": {
+            "coder": template_json("Root delegating agent", "direct", &["helper"], may_adopt),
+            "helper": template_json("Delegated worker agent", "direct", &[], false)
+        },
+        "prompts": { "variant": "parity" },
+        "tools": {
+            "web_search_max_uses": 1,
+            "web_search_allowed_domains": [],
+            "web_search_blocked_domains": [],
+            "x_search_allowed_handles": []
+        },
+        "principals": principals,
+        "subagents": true,
+        "max_model_rounds": 16,
         "compaction_enabled": false
     })
     .to_string()
@@ -326,6 +507,7 @@ struct TestGatewayState {
     next_resp: AtomicU64,
     reservations: Mutex<HashMap<String, Value>>,
     transmissions: Mutex<HashMap<String, Vec<String>>>,
+    tool_calls: Mutex<Vec<String>>,
     dispatches: AtomicU64,
     invalid: AtomicU64,
     hold: GatewayHold,
@@ -354,6 +536,7 @@ impl TestGateway {
             next_resp: AtomicU64::new(0),
             reservations: Mutex::new(HashMap::new()),
             transmissions: Mutex::new(HashMap::new()),
+            tool_calls: Mutex::new(Vec::new()),
             dispatches: AtomicU64::new(0),
             invalid: AtomicU64::new(0),
             hold: GatewayHold::new(),
@@ -482,6 +665,20 @@ enum ScriptStep {
         name: String,
         args: Value,
     },
+    CustomToolCall {
+        text: Option<String>,
+        name: String,
+        input: String,
+    },
+}
+
+impl ScriptStep {
+    fn tool_name(&self) -> Option<&str> {
+        match self {
+            Self::Text(_) => None,
+            Self::ToolCall { name, .. } | Self::CustomToolCall { name, .. } => Some(name.as_str()),
+        }
+    }
 }
 
 fn extract_item_text(item: &Value) -> String {
@@ -496,6 +693,29 @@ fn extract_item_text(item: &Value) -> String {
     }
 }
 
+fn extract_cell_id(output: &str) -> Option<String> {
+    let rest = output.split("cell ID ").nth(1)?;
+    let id = rest
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ')' | ']' | '"'))
+        .next()?;
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+fn parse_spawned_agent_id(raw: &str) -> String {
+    let outer: Value = serde_json::from_str(raw)
+        .unwrap_or_else(|err| panic!("spawn_agent output must be valid JSON ({err}): {raw}"));
+    if let Some(id) = outer["agent_id"].as_str() {
+        return id.to_owned();
+    }
+    if let Some(inner_str) = outer["result"].as_str()
+        && let Ok(inner) = serde_json::from_str::<Value>(inner_str)
+        && let Some(id) = inner["agent_id"].as_str()
+    {
+        return id.to_owned();
+    }
+    panic!("spawn_agent output missing agent_id: {raw}");
+}
+
 fn script_step(body: &Value) -> ScriptStep {
     let input = body["input"].as_array().cloned().unwrap_or_default();
     let users: Vec<String> = input
@@ -503,6 +723,7 @@ fn script_step(body: &Value) -> ScriptStep {
         .filter(|item| item["role"].as_str() == Some("user"))
         .map(extract_item_text)
         .collect();
+    let all_user_text = users.join("\n");
     let prompt = users.last().cloned().unwrap_or_default();
 
     let last_user_idx = input
@@ -512,7 +733,12 @@ fn script_step(body: &Value) -> ScriptStep {
     let turn_items = &input[last_user_idx..];
     let turn_calls: Vec<&Value> = turn_items
         .iter()
-        .filter(|item| item["type"].as_str() == Some("function_call"))
+        .filter(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("function_call" | "custom_tool_call")
+            )
+        })
         .collect();
 
     let output_of = |name: &str| -> Option<String> {
@@ -522,14 +748,273 @@ fn script_step(body: &Value) -> ScriptStep {
             .find(|item| item["name"].as_str() == Some(name))?;
         let call_id = call["call_id"].as_str()?;
         let result = turn_items.iter().find(|item| {
-            item["type"].as_str() == Some("function_call_output")
-                && item["call_id"].as_str() == Some(call_id)
+            matches!(
+                item["type"].as_str(),
+                Some("function_call_output" | "custom_tool_call_output")
+            ) && item["call_id"].as_str() == Some(call_id)
         })?;
         Some(match &result["output"] {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         })
     };
+
+    let tool_names: Vec<&str> = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let write_name = if tool_names.contains(&"write") {
+        "write"
+    } else {
+        "write_file"
+    };
+    let read_name = if tool_names.contains(&"read") {
+        "read"
+    } else {
+        "read_file"
+    };
+    let exec_is_custom = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
+
+    // Child subagent turn (delegated with structured Result schema).
+    if all_user_text.contains("Result schema:") {
+        if all_user_text.contains("jj-child-edit") {
+            if turn_calls.is_empty() {
+                return ScriptStep::ToolCall {
+                    text: None,
+                    name: write_name.to_owned(),
+                    args: json!({
+                        "path": "jj-child.txt",
+                        "content": "landed from jj forked subagent\n"
+                    }),
+                };
+            }
+            if turn_calls.len() == 1 {
+                return ScriptStep::ToolCall {
+                    text: None,
+                    name: "submit_result".to_owned(),
+                    args: json!({ "answer": "jj-child-ready" }),
+                };
+            }
+            return ScriptStep::Text("jj child submitted".to_owned());
+        }
+        // Standard delegated subagent: write a file on the runner, read it back,
+        // and return the verified content via `submit_result`.
+        if turn_calls.is_empty() {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: write_name.to_owned(),
+                args: json!({
+                    "path": "child-output.txt",
+                    "content": "written by delegated subagent\n"
+                }),
+            };
+        }
+        if turn_calls.len() == 1 {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: read_name.to_owned(),
+                args: json!({ "path": "child-output.txt" }),
+            };
+        }
+        if turn_calls.len() == 2 {
+            let read_out = output_of(read_name).unwrap_or_default();
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "submit_result".to_owned(),
+                args: json!({ "answer": format!("child-verified: {}", read_out.trim()) }),
+            };
+        }
+        return ScriptStep::Text("submitted".to_owned());
+    }
+
+    // Code Mode JS scenario: exec cell with nested runner write/read/bash that yields
+    // and is continued through `wait`.
+    if prompt.starts_with("codemode-js") {
+        if turn_calls.is_empty() {
+            let code = [
+                "// @exec: {\"yield_time_ms\": 50}",
+                "await tools.write({ path: \"codemode-js.txt\", content: \"written from js code mode\\n\" });",
+                "const body = await tools.read({ path: \"codemode-js.txt\" });",
+                "const ran = await tools.bash({ command: \"sleep 0.25 && printf 'js-yield-ok'\" });",
+                "text(`js-ok: ${String(body).trim()} | ${String(ran.output ?? '').trim()}`);",
+            ]
+            .join("\n");
+            return if exec_is_custom {
+                ScriptStep::CustomToolCall {
+                    text: None,
+                    name: "exec".to_owned(),
+                    input: code,
+                }
+            } else {
+                ScriptStep::ToolCall {
+                    text: None,
+                    name: "exec".to_owned(),
+                    args: json!({ "code": code, "yield_time_ms": 50 }),
+                }
+            };
+        }
+        let last_name = turn_calls
+            .last()
+            .and_then(|c| c["name"].as_str())
+            .unwrap_or("exec");
+        let last_out = output_of(last_name).unwrap_or_default();
+        if let Some(cell_id) = extract_cell_id(&last_out) {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "wait".to_owned(),
+                args: json!({ "cell_id": cell_id, "yield_time_ms": 15000 }),
+            };
+        }
+        return ScriptStep::Text(format!("codemode-js done: {last_out}"));
+    }
+
+    // Code Mode Python scenario: exec cell calling nested runner write + read.
+    if prompt.starts_with("codemode-py") {
+        if turn_calls.is_empty() {
+            let code = [
+                "await write(path=\"codemode-py.txt\", content=\"written from py code mode\\n\")",
+                "body = await read(path=\"codemode-py.txt\")",
+                "print(f\"py-ok: {str(body).strip()}\")",
+            ]
+            .join("\n");
+            return if exec_is_custom {
+                ScriptStep::CustomToolCall {
+                    text: None,
+                    name: "exec".to_owned(),
+                    input: code,
+                }
+            } else {
+                ScriptStep::ToolCall {
+                    text: None,
+                    name: "exec".to_owned(),
+                    args: json!({ "code": code }),
+                }
+            };
+        }
+        let last_name = turn_calls
+            .last()
+            .and_then(|c| c["name"].as_str())
+            .unwrap_or("exec");
+        let last_out = output_of(last_name).unwrap_or_default();
+        if let Some(cell_id) = extract_cell_id(&last_out) {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "wait".to_owned(),
+                args: json!({ "cell_id": cell_id, "yield_time_ms": 15000 }),
+            };
+        }
+        return ScriptStep::Text(format!("codemode-py done: {last_out}"));
+    }
+
+    // Subagent delegation scenario: spawn helper, wait for settlement, return result.
+    if prompt.starts_with("delegate-file") {
+        let schema = json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"]
+        })
+        .to_string();
+        if turn_calls.is_empty() {
+            return ScriptStep::ToolCall {
+                text: Some("Spawning helper agent.".to_owned()),
+                name: "spawn_agent".to_owned(),
+                args: json!({
+                    "template": "helper",
+                    "description": "runner-helper",
+                    "prompt": "Write child-output.txt on the runner, read it back, and submit the result.",
+                    "tier": "mutate",
+                    "output_schema": schema
+                }),
+            };
+        }
+        let spawned_raw = output_of("spawn_agent")
+            .unwrap_or_else(|| panic!("expected spawn_agent output in delegate-file turn"));
+        let child_id = parse_spawned_agent_id(&spawned_raw);
+        if turn_calls.len() == 1 {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "wait_agents".to_owned(),
+                args: json!({ "agent_ids": [child_id], "timeout_ms": 30000 }),
+            };
+        }
+        let waited = output_of("wait_agents").unwrap_or_default();
+        return ScriptStep::Text(format!("delegation complete: {waited}"));
+    }
+
+    // jj VCS scenario: mutate tracked README.md in the colocated jj workspace.
+    if prompt.starts_with("mutate-readme") {
+        if turn_calls.is_empty() {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: write_name.to_owned(),
+                args: json!({
+                    "path": "README.md",
+                    "content": "# jj e2e workspace\nline two\nmutated-in-jj-turn\n"
+                }),
+            };
+        }
+        let write_out = output_of(write_name).unwrap_or_default();
+        return ScriptStep::Text(format!("readme mutated: {write_out}"));
+    }
+
+    // jj VCS fork stage 1: spawn forked child (real `jj workspace add`) and wait
+    // until it seals, returning the child agent_id so the test can assert root
+    // isolation and minted workspace presence BEFORE adopt runs.
+    if prompt.starts_with("jj-fork-spawn") {
+        let schema = json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"]
+        })
+        .to_string();
+        if turn_calls.is_empty() {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "spawn_agent".to_owned(),
+                args: json!({
+                    "template": "helper",
+                    "description": "jj-fork-helper",
+                    "prompt": "jj-child-edit: write jj-child.txt in your forked jj workspace",
+                    "tier": "mutate",
+                    "workspace": "fork",
+                    "output_schema": schema
+                }),
+            };
+        }
+        let spawned_raw = output_of("spawn_agent")
+            .unwrap_or_else(|| panic!("expected spawn_agent output in jj-fork-spawn turn"));
+        let child_id = parse_spawned_agent_id(&spawned_raw);
+        if turn_calls.len() == 1 {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "wait_agents".to_owned(),
+                args: json!({ "agent_ids": [child_id], "timeout_ms": 30000 }),
+            };
+        }
+        return ScriptStep::Text(format!("jj-fork-sealed:{child_id}"));
+    }
+
+    // jj VCS fork stage 2: adopt the sealed child's candidate into the root repo
+    // and return the exact `apply_agent_changes` JSON payload.
+    if let Some(child_id) = prompt.strip_prefix("jj-fork-adopt ") {
+        let child_id = child_id.trim();
+        if turn_calls.is_empty() {
+            return ScriptStep::ToolCall {
+                text: None,
+                name: "apply_agent_changes".to_owned(),
+                args: json!({ "agent_id": child_id, "action": "adopt" }),
+            };
+        }
+        let adopted = output_of("apply_agent_changes")
+            .unwrap_or_else(|| panic!("expected apply_agent_changes output in jj-fork-adopt turn"));
+        return ScriptStep::Text(adopted);
+    }
 
     // Scenario 1: History FTS5 recall via deferred `tool_call` -> `sessions_search`.
     if let Some(query) = prompt.strip_prefix("recall ") {
@@ -549,22 +1034,6 @@ fn script_step(body: &Value) -> ScriptStep {
 
     // Scenario 2: Real coding tools (`write` then `read`) on the paired runner.
     if prompt.starts_with("writefile") {
-        let tool_names: Vec<&str> = body["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        let write_name = if tool_names.contains(&"write") {
-            "write"
-        } else {
-            "write_file"
-        };
-        let read_name = if tool_names.contains(&"read") {
-            "read"
-        } else {
-            "read_file"
-        };
         if turn_calls.is_empty() {
             return ScriptStep::ToolCall {
                 text: Some("Writing file on runner.".to_owned()),
@@ -611,7 +1080,7 @@ fn script_step(body: &Value) -> ScriptStep {
                 text: None,
                 name: "bash".to_owned(),
                 args: json!({
-                    "command": "printf 'sleep-started\\n' > sleep-started.flag && exec sleep 30"
+                    "command": "printf '%s\\n' \"$$\" > sleep-started.tmp && mv sleep-started.tmp sleep-started.flag && exec sleep 30"
                 }),
             };
         }
@@ -643,7 +1112,9 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
 
     let text_opt = match step {
         ScriptStep::Text(text) => Some(text.as_str()),
-        ScriptStep::ToolCall { text, .. } => text.as_deref(),
+        ScriptStep::ToolCall { text, .. } | ScriptStep::CustomToolCall { text, .. } => {
+            text.as_deref()
+        }
     };
     if let Some(text) = text_opt {
         let part = json!({ "type": "output_text", "text": text, "annotations": [] });
@@ -746,6 +1217,50 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
             "output_index": index,
             "item_id": item_id,
             "arguments": args_str
+        }));
+        stream.push(json!({
+            "type": "response.output_item.done",
+            "output_index": index,
+            "item": item
+        }));
+        output.push(item);
+    }
+
+    if let ScriptStep::CustomToolCall { name, input, .. } = step {
+        let item_id = format!("ctc_{id}");
+        let call_id = format!("call_{id}");
+        let item = json!({
+            "type": "custom_tool_call",
+            "id": item_id,
+            "status": "completed",
+            "call_id": call_id,
+            "name": name,
+            "input": input
+        });
+        let index = output.len();
+        stream.push(json!({
+            "type": "response.output_item.added",
+            "output_index": index,
+            "item": {
+                "type": "custom_tool_call",
+                "id": item_id,
+                "status": "in_progress",
+                "call_id": call_id,
+                "name": name,
+                "input": ""
+            }
+        }));
+        stream.push(json!({
+            "type": "response.custom_tool_call_input.delta",
+            "output_index": index,
+            "item_id": item_id,
+            "delta": input
+        }));
+        stream.push(json!({
+            "type": "response.custom_tool_call_input.done",
+            "output_index": index,
+            "item_id": item_id,
+            "input": input
         }));
         stream.push(json!({
             "type": "response.output_item.done",
@@ -991,6 +1506,9 @@ async fn handle_gateway_req(
             let resp_num = state.next_resp.fetch_add(1, Ordering::SeqCst) + 1;
             let model = body["model"].as_str().unwrap_or("gpt-5.6-luna");
             let step = script_step(&body);
+            if let Some(tool_name) = step.tool_name() {
+                state.tool_calls.lock().unwrap().push(tool_name.to_owned());
+            }
             let parts = build_sse_events(resp_num, model, &step);
             state
                 .transmissions
@@ -1036,9 +1554,15 @@ impl Drop for E2eStack {
     }
 }
 
+enum WorkspaceInit {
+    Git,
+    ColocatedJj,
+}
+
 struct E2eStack {
     _dir: tempfile::TempDir,
     workspace: PathBuf,
+    jj_only_workspace: Option<PathBuf>,
     gateway: TestGateway,
     host: Option<NativeHost>,
     host_cfg: HostConfig,
@@ -1049,9 +1573,27 @@ struct E2eStack {
 
 impl E2eStack {
     async fn start() -> Self {
+        Self::start_with(
+            WorkspaceInit::Git,
+            e2e_settings_json(&["alice@example.test"]),
+        )
+        .await
+    }
+
+    async fn start_with(workspace_init: WorkspaceInit, settings_json: String) -> Self {
         let (dir, root) = private_tempdir();
-        let workspace = root.join("workspace");
-        init_git_workspace(&workspace);
+        let (runner_root, workspace, jj_only_workspace) = match workspace_init {
+            WorkspaceInit::Git => {
+                let ws = root.join("workspace");
+                init_git_workspace(&ws);
+                (ws.clone(), ws, None)
+            }
+            WorkspaceInit::ColocatedJj => {
+                let parent_root = root.join("workspaces");
+                let (colocated, jj_only) = init_jj_workspaces(&parent_root);
+                (parent_root, colocated, Some(jj_only))
+            }
+        };
 
         let gateway = TestGateway::start().await;
 
@@ -1113,7 +1655,7 @@ impl E2eStack {
         let runner_toml_path = runner_machine.runner_home().config_path();
         let runner_toml = format!(
             "roots = [{}]\nidle_exit_seconds = 300\n\n[edge]\nurl = {}\nkey_file = {}\ntoken_file = {}\n",
-            serde_json::to_string(&workspace.display().to_string()).unwrap(),
+            serde_json::to_string(&runner_root.display().to_string()).unwrap(),
             serde_json::to_string(&relay_ws_url).unwrap(),
             serde_json::to_string(&runner_edge_key.display().to_string()).unwrap(),
             serde_json::to_string(&runner_relay_token_file.display().to_string()).unwrap(),
@@ -1250,7 +1792,7 @@ impl E2eStack {
             "PUT",
             "/admin/settings",
             &[("if-match", "\"0\""), ("content-type", "application/json")],
-            Some(e2e_settings_json(&["alice@example.test"]).as_bytes()),
+            Some(settings_json.as_bytes()),
         )
         .await
         .unwrap();
@@ -1265,6 +1807,7 @@ impl E2eStack {
         Self {
             _dir: dir,
             workspace,
+            jj_only_workspace,
             gateway,
             host: Some(host),
             host_cfg,
@@ -1564,6 +2107,16 @@ async fn e2e_real_client_runner_gateway_streaming_tools_workspace_reads_usage_an
         sleep_flag.exists()
     })
     .await;
+    let raw_pid: i32 = fs::read_to_string(&sleep_flag)
+        .expect("sleep-started.flag must contain child pid")
+        .trim()
+        .parse()
+        .expect("sleep-started.flag must hold an integer pid");
+    let child_pid = Pid::from_raw(raw_pid).expect("child pid must be positive");
+    assert!(
+        test_kill_process(child_pid).is_ok(),
+        "expected foreground sleep child pid {raw_pid} to be alive before interrupt"
+    );
     conn.control(&view, plakd_wire_types::SessionIntent::Interrupt)
         .await
         .expect("interrupt running bash turn");
@@ -1586,6 +2139,19 @@ async fn e2e_real_client_runner_gateway_streaming_tools_workspace_reads_usage_an
         ),
         "expected Cancelled turn after interrupting foreground bash, got {:?}",
         cancel_finished.outcome
+    );
+    let dead_deadline = Instant::now() + Duration::from_secs(2);
+    let mut child_dead = false;
+    while Instant::now() < dead_deadline {
+        if test_kill_process(child_pid) == Err(rustix::io::Errno::SRCH) {
+            child_dead = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        child_dead,
+        "foreground sleep child pid {raw_pid} did not exit (expected ESRCH) after TurnPhase::Cancelled"
     );
     let after_cancel = run_prompt_and_settle(&mut conn, &mut view, "after-cancel").await;
     assert_eq!(after_cancel, "echo after-cancel");
@@ -2220,4 +2786,625 @@ async fn e2e_security_auth_revocation_csrf_and_secret_free_backup() {
     );
 
     host.drain(Duration::from_secs(3), true).await.unwrap();
+}
+
+// ============================================================================
+// Scenario 6: Code Mode (`code-mode-js` + `code-mode-py`) Nested Runner Tools
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_code_mode_js_and_py_nested_runner_tools() {
+    let stack = E2eStack::start_with(
+        WorkspaceInit::Git,
+        code_mode_settings_json(&["alice@example.test"]),
+    )
+    .await;
+
+    let mut conn = Connection::open(&stack.client_host, "e2e-codemode")
+        .await
+        .unwrap();
+    let runner_label = conn.runner("devbox").await.unwrap();
+    let workspace_str = stack.workspace.display().to_string();
+
+    // 6a. JavaScript Code Mode (`code-mode-js`): `exec` yields mid-cell and `wait`
+    //     completes nested runner `write`, `read`, and `bash` calls cleanly through
+    //     Line -> Tree -> Home.
+    let (_js_session_id, js_node) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner: runner_label.clone(),
+            workspace: workspace_str.clone(),
+            profile: None,
+            template: Some("coder-js".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut js_view = conn.attach(&js_node).await.unwrap();
+    let js_answer = run_prompt_and_settle(&mut conn, &mut js_view, "codemode-js").await;
+    assert!(
+        js_answer.contains("js-ok: written from js code mode") && js_answer.contains("js-yield-ok"),
+        "expected JS Code Mode nested runner result in settled answer, got: {js_answer}"
+    );
+    assert_eq!(
+        fs::read_to_string(stack.workspace.join("codemode-js.txt"))
+            .expect("JS Code Mode cell must have written file on runner"),
+        "written from js code mode\n"
+    );
+
+    // Verify gateway observed both `exec` and `wait` calls for the yielded JS cell.
+    {
+        let calls = stack.gateway.state.tool_calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|c| c == "exec"),
+            "expected gateway to observe exec call: {calls:?}"
+        );
+        assert!(
+            calls.iter().any(|c| c == "wait"),
+            "expected gateway to observe wait continuation call for yielded JS cell: {calls:?}"
+        );
+    }
+
+    // Verify nested tool rows persisted under the `exec` cell on fresh attach!
+    let fresh_js = conn.attach(&js_node).await.unwrap();
+    let js_tools: Vec<&plakd_wire_types::views::transcript::ToolItem> = fresh_js
+        .rows()
+        .filter_map(|r| match &r.row {
+            TranscriptRow::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect();
+    let exec_row = js_tools
+        .iter()
+        .find(|t| t.name == "exec")
+        .expect("expected persisted exec tool row in JS Code Mode transcript");
+    let nested_js: Vec<&plakd_wire_types::views::transcript::ToolItem> = js_tools
+        .iter()
+        .copied()
+        .filter(|t| t.parent_call_id.as_deref() == Some(exec_row.call_id.as_str()))
+        .collect();
+    assert!(
+        nested_js.len() >= 3,
+        "expected nested write/read/bash tool rows under exec cell, got: {nested_js:?}"
+    );
+    let nested_js_names: Vec<&str> = nested_js.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        nested_js_names,
+        vec!["write", "read", "process_session_start"],
+        "expected nested write, read, and process_session_start (bash) rows in call order under JS exec cell"
+    );
+    assert!(
+        nested_js.iter().all(|t| t.cell_id.is_some()),
+        "expected every nested row to carry a cell_id: {nested_js:?}"
+    );
+
+    // 6b. Python Code Mode (`code-mode-py`): nested runner `write` + `read` cell.
+    let (_py_session_id, py_node) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner: runner_label,
+            workspace: workspace_str,
+            profile: None,
+            template: Some("coder-py".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut py_view = conn.attach(&py_node).await.unwrap();
+    let py_answer = run_prompt_and_settle(&mut conn, &mut py_view, "codemode-py").await;
+    assert!(
+        py_answer.contains("py-ok: written from py code mode"),
+        "expected Python Code Mode nested runner result in settled answer, got: {py_answer}"
+    );
+    assert_eq!(
+        fs::read_to_string(stack.workspace.join("codemode-py.txt"))
+            .expect("Python Code Mode cell must have written file on runner"),
+        "written from py code mode\n"
+    );
+
+    let fresh_py = conn.attach(&py_node).await.unwrap();
+    let py_tools: Vec<&plakd_wire_types::views::transcript::ToolItem> = fresh_py
+        .rows()
+        .filter_map(|r| match &r.row {
+            TranscriptRow::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect();
+    let py_exec = py_tools
+        .iter()
+        .find(|t| t.name == "exec")
+        .expect("expected persisted exec tool row in Python Code Mode transcript");
+    let nested_py: Vec<_> = py_tools
+        .iter()
+        .filter(|t| t.parent_call_id.as_deref() == Some(py_exec.call_id.as_str()))
+        .collect();
+    assert!(
+        nested_py.len() >= 2,
+        "expected nested write/read tool rows under Python exec cell, got: {nested_py:?}"
+    );
+    let nested_py_names: Vec<&str> = nested_py.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        nested_py_names
+            .iter()
+            .any(|n| matches!(*n, "write" | "write_file"))
+            && nested_py_names
+                .iter()
+                .any(|n| matches!(*n, "read" | "read_file")),
+        "expected nested write and read tool names under Python exec cell, got: {nested_py_names:?}"
+    );
+
+    assert_eq!(
+        stack.gateway.state.invalid.load(Ordering::Relaxed),
+        0,
+        "gateway received unexpected/invalid requests"
+    );
+
+    stack.shutdown().await;
+}
+
+// ============================================================================
+// Scenario 7: Subagent Tree Spawn, Runner Delegation, Persistence & Usage Rollup
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_subagent_tree_spawn_delegation_persistence_and_usage_rollup() {
+    let stack = E2eStack::start_with(
+        WorkspaceInit::Git,
+        subagents_settings_json(&["alice@example.test"], false),
+    )
+    .await;
+
+    let mut conn = Connection::open(&stack.client_host, "e2e-subagents")
+        .await
+        .unwrap();
+    let runner_label = conn.runner("devbox").await.unwrap();
+    let (session_id, node) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner: runner_label,
+            workspace: stack.workspace.display().to_string(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
+
+    // Root spawns a real `helper` child on `TreeActor`; child writes & reads
+    // `child-output.txt` on the paired runner and returns via `submit_result`.
+    let root_answer = run_prompt_and_settle(&mut conn, &mut view, "delegate-file").await;
+    assert!(
+        root_answer.contains("child-verified:")
+            && root_answer.contains("written by delegated subagent"),
+        "expected root answer to carry child's submitted runner result, got: {root_answer}"
+    );
+    assert_eq!(
+        fs::read_to_string(stack.workspace.join("child-output.txt"))
+            .expect("delegated child must have written child-output.txt on paired runner"),
+        "written by delegated subagent\n"
+    );
+
+    // Verify Tree projection (`RefreshTopologyTree` -> `TreeView`).
+    let tree = conn.topology(&mut view).await.unwrap();
+    assert_eq!(tree.tree_id, node.tree_id);
+    assert_eq!(
+        tree.nodes.len(),
+        2,
+        "expected root + 1 spawned child in TreeView: {tree:?}"
+    );
+    let root_row = tree
+        .nodes
+        .iter()
+        .find(|n| n.agent_id == node.agent_id)
+        .expect("root node present in TreeView");
+    assert_eq!(root_row.depth, 0);
+    let child_row = tree
+        .nodes
+        .iter()
+        .find(|n| n.agent_id != node.agent_id)
+        .expect("child node present in TreeView");
+    assert_eq!(child_row.depth, 1);
+    assert_eq!(
+        child_row.parent_agent_id.as_deref(),
+        Some(node.agent_id.as_str())
+    );
+    assert_eq!(child_row.template.as_deref(), Some("helper"));
+    assert!(
+        child_row.has_session,
+        "child must have a bound line session"
+    );
+    assert!(
+        child_row.finished(),
+        "child must have settled: {child_row:?}"
+    );
+
+    // Verify both root AND child Line stores are persisted on disk under `<state_dir>/lines/`.
+    let line_dirs: Vec<PathBuf> = fs::read_dir(stack.host_cfg.state_dir.join("lines"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(
+        line_dirs.len(),
+        2,
+        "expected 2 persisted line stores (root + child): {line_dirs:?}"
+    );
+    for dir in &line_dirs {
+        assert!(
+            dir.join("session.sqlite3").exists(),
+            "expected session.sqlite3 in {}",
+            dir.display()
+        );
+    }
+
+    // Verify usage rollup in BOTH session usage projection AND Home `/api/gateway/status`.
+    // Reattach on a fresh connection to confirm projection & usage survive reattach.
+    let mut fresh_conn = Connection::open(&stack.client_host, "e2e-subagents-fresh")
+        .await
+        .unwrap();
+    let mut fresh_view = fresh_conn.attach(&node).await.unwrap();
+    let fresh_tree = fresh_conn.topology(&mut fresh_view).await.unwrap();
+    assert_eq!(fresh_tree.nodes.len(), 2);
+    let usage = fresh_view
+        .session_usage
+        .as_ref()
+        .or(view.session_usage.as_ref())
+        .expect("expected SessionUsage observation on root attachment");
+    assert_eq!(
+        usage.agents.len(),
+        2,
+        "expected session usage rollup for root + child: {usage:?}"
+    );
+    assert!(
+        usage.total.turns >= 2 && usage.total.model_calls >= 5,
+        "expected rolled-up turns/model_calls across root + child: {usage:?}"
+    );
+
+    let expected_dispatches = stack.gateway.state.dispatches.load(Ordering::SeqCst);
+    assert!(
+        expected_dispatches >= 5,
+        "expected at least 5 model dispatches across root + child, got {expected_dispatches}"
+    );
+    let usage_deadline = Instant::now() + Duration::from_secs(5);
+    let mut rolled_up_input_tokens = 0_u64;
+    while Instant::now() < usage_deadline {
+        let status = routes::get(&stack.client_host, "/api/gateway/status")
+            .await
+            .unwrap();
+        if let Some(tokens) = status["usage"]["30d"][GATEWAY_ACCOUNT]["input_tokens"].as_u64() {
+            rolled_up_input_tokens = tokens;
+            // Root (3 dispatches) + child (4 dispatches) * 24 input_tokens = 168 > 72 (root alone).
+            if rolled_up_input_tokens >= expected_dispatches * 24 {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        rolled_up_input_tokens >= expected_dispatches * 24,
+        "expected Home usage rollup to include root + child tokens (>= {}), got {rolled_up_input_tokens}",
+        expected_dispatches * 24
+    );
+
+    // Deleting the session must reclaim the Tree store AND BOTH root + child Line stores.
+    drop(fresh_conn);
+    let delete_ans = conn
+        .call(wire::Op::DeleteSession {
+            session: session_id.clone(),
+            abandon_children: false,
+            abandon_jobs: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_ans,
+        plak_client::Answer::Wire(wire::Answer::Deleted { .. })
+    ));
+    let tree_db = stack
+        .host_cfg
+        .state_dir
+        .join("trees")
+        .join(format!("{}.sqlite3", node.tree_id));
+    wait_until(
+        Duration::from_secs(15),
+        "tree and both root+child line stores reclaimed",
+        || !tree_db.exists() && line_dirs.iter().all(|dir| !dir.exists()),
+    )
+    .await;
+
+    assert_eq!(stack.gateway.state.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
+}
+
+// ============================================================================
+// Scenario 8: Real `jj` VCS Workspace Detection, Reads, Diffs, and Fork+Adopt
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_jj_vcs_workspace_detection_reads_diffs_and_fork_adopt() {
+    let stack = E2eStack::start_with(
+        WorkspaceInit::ColocatedJj,
+        subagents_settings_json(&["alice@example.test"], true),
+    )
+    .await;
+    let colocated_str = stack.workspace.display().to_string();
+    let jj_only_str = stack
+        .jj_only_workspace
+        .as_ref()
+        .unwrap()
+        .display()
+        .to_string();
+
+    // 8a. Verify `POST /api/runners/devbox/dirs` reports `is_jj: true` for both
+    //     colocated (`is_git: true, is_jj: true`) and pure jj (`is_git: false, is_jj: true`).
+    let dirs = routes::post(&stack.client_host, "/api/runners/devbox/dirs", &json!({}))
+        .await
+        .unwrap();
+    let dir_entries = dirs["entries"].as_array().expect("dirs entries array");
+    let colocated_entry = dir_entries
+        .iter()
+        .find(|e| e["path"].as_str() == Some(colocated_str.as_str()))
+        .unwrap_or_else(|| panic!("expected jj-repo in dirs response: {dirs}"));
+    assert_eq!(colocated_entry["is_jj"], true, "{colocated_entry}");
+    assert_eq!(colocated_entry["is_git"], true, "{colocated_entry}");
+
+    let jj_only_entry = dir_entries
+        .iter()
+        .find(|e| e["path"].as_str() == Some(jj_only_str.as_str()))
+        .unwrap_or_else(|| panic!("expected jj-only in dirs response: {dirs}"));
+    assert_eq!(jj_only_entry["is_jj"], true, "{jj_only_entry}");
+    assert_eq!(jj_only_entry["is_git"], false, "{jj_only_entry}");
+
+    // 8b. Create session inside the colocated `jj` repo and mutate tracked `README.md`.
+    let mut conn = Connection::open(&stack.client_host, "e2e-jj-vcs")
+        .await
+        .unwrap();
+    let runner_label = conn.runner("devbox").await.unwrap();
+    let (session_id, node) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner: runner_label,
+            workspace: colocated_str.clone(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
+
+    let mutate_answer = run_prompt_and_settle(&mut conn, &mut view, "mutate-readme").await;
+    assert!(
+        mutate_answer.contains("readme mutated:"),
+        "unexpected mutate-readme answer: {mutate_answer}"
+    );
+
+    // 8c. Verify workspace file & VCS APIs (`files/list`, `files/read`,
+    //     `changes/status`, `changes/diff`).
+    let list_resp = routes::post(
+        &stack.client_host,
+        &format!("/api/sessions/{session_id}/files/list"),
+        &json!({ "path": "" }),
+    )
+    .await
+    .unwrap();
+    let file_entries = list_resp["entries"].as_array().unwrap();
+    assert!(
+        file_entries.iter().any(|e| e["path"] == "README.md"),
+        "expected README.md in files/list: {list_resp}"
+    );
+    assert!(
+        !file_entries
+            .iter()
+            .any(|e| matches!(e["path"].as_str(), Some(".jj" | ".git"))),
+        "files/list must not expose protected .jj/.git directories: {list_resp}"
+    );
+
+    let read_resp = routes::post(
+        &stack.client_host,
+        &format!("/api/sessions/{session_id}/files/read"),
+        &json!({ "path": "README.md", "offset": 0, "max_bytes": 4096 }),
+    )
+    .await
+    .unwrap();
+    let decoded_readme = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(read_resp["bytes_b64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        decoded_readme,
+        "# jj e2e workspace\nline two\nmutated-in-jj-turn\n"
+    );
+
+    let status_resp = routes::post(
+        &stack.client_host,
+        &format!("/api/sessions/{session_id}/changes/status"),
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        status_resp["git_view"], true,
+        "colocated jj repo must report git_view: true in changes/status: {status_resp}"
+    );
+    let readme_change = status_resp["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == "README.md")
+        .unwrap_or_else(|| panic!("expected README.md in changes/status: {status_resp}"))
+        .clone();
+
+    let diff_resp = routes::post(
+        &stack.client_host,
+        &format!("/api/sessions/{session_id}/changes/diff"),
+        &json!({
+            "repository": status_resp["repository"],
+            "observation": status_resp["observation"],
+            "entry": readme_change,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(diff_resp["binary"], false, "{diff_resp}");
+    let patch_text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(diff_resp["bytes_b64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        patch_text.contains("+mutated-in-jj-turn"),
+        "expected unified diff for README.md to contain added line, got:\n{patch_text}"
+    );
+
+    // 8d. Real `jj` occupancy VCS lifecycle (`host:vcs` parity): mint a forked `jj`
+    //     workspace (`jj workspace add`), have child edit inside the copy, seal,
+    //     verify root isolation and minted workspace existence BEFORE adopt,
+    //     adopt candidate into the root `jj` repo with exact JSON outcome verification,
+    //     and verify unmint on delete.
+    let child_file = stack.workspace.join("jj-child.txt");
+    assert!(
+        !child_file.exists(),
+        "jj-child.txt must not exist before forked child runs"
+    );
+    let sealed_answer = run_prompt_and_settle(&mut conn, &mut view, "jj-fork-spawn").await;
+    let forked_child_id = sealed_answer
+        .strip_prefix("jj-fork-sealed:")
+        .unwrap_or_else(|| panic!("expected jj-fork-sealed:<id>, got: {sealed_answer}"))
+        .trim()
+        .to_owned();
+
+    // Before adopt: root workspace MUST NOT have `jj-child.txt`, and `.plak/workspaces`
+    // MUST contain the minted `jj` workspace copy (so the post-delete unmint check is non-vacuous).
+    assert!(
+        !child_file.exists(),
+        "forked child edit must stay isolated from root workspace prior to adopt"
+    );
+    let workspaces_dir = stack.workspace.join(".plak").join("workspaces");
+    let minted_entries: Vec<PathBuf> = fs::read_dir(&workspaces_dir)
+        .unwrap_or_else(|err| {
+            panic!(
+                "expected minted jj workspace under {} before adopt: {err}",
+                workspaces_dir.display()
+            )
+        })
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    assert!(
+        !minted_entries.is_empty(),
+        "expected at least one minted jj copy under {} before adopt",
+        workspaces_dir.display()
+    );
+
+    let adopt_raw = run_prompt_and_settle(
+        &mut conn,
+        &mut view,
+        &format!("jj-fork-adopt {forked_child_id}"),
+    )
+    .await;
+    let adopt_outer: Value = serde_json::from_str(&adopt_raw).unwrap_or_else(|err| {
+        panic!("apply_agent_changes output must be JSON ({err}): {adopt_raw}")
+    });
+    let adopt_payload: Value = if let Some(inner) = adopt_outer["result"].as_str() {
+        serde_json::from_str(inner).unwrap_or_else(|err| {
+            panic!("apply_agent_changes inner result must be JSON ({err}): {inner}")
+        })
+    } else {
+        adopt_outer
+    };
+    assert_eq!(
+        adopt_payload["outcome"].as_str(),
+        Some("adopted"),
+        "expected exact outcome == \"adopted\" from apply_agent_changes, got: {adopt_payload}"
+    );
+    let adopted_files: Vec<&str> = adopt_payload["files"]
+        .as_array()
+        .expect("adopt payload must include files array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        adopted_files
+            .iter()
+            .any(|entry| entry.contains("jj-child.txt")),
+        "expected jj-child.txt in adopted files list: {adopted_files:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&child_file)
+            .expect("adopted jj-child.txt must land in root jj workspace"),
+        "landed from jj forked subagent\n"
+    );
+    let tree = conn.topology(&mut view).await.unwrap();
+    let forked_child = tree
+        .nodes
+        .iter()
+        .find(|n| n.agent_id == forked_child_id)
+        .expect("forked child present in TreeView");
+    assert_eq!(forked_child.workspace_mode, WorkspaceMode::Fork);
+
+    // Deleting the session removes the minted `jj` workspace (`unmint`/`unpin`)
+    // and reclaims Tree/Line stores while keeping adopted files in the root repo.
+    let delete_ans = conn
+        .call(wire::Op::DeleteSession {
+            session: session_id.clone(),
+            abandon_children: false,
+            abandon_jobs: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_ans,
+        plak_client::Answer::Wire(wire::Answer::Deleted { .. })
+    ));
+    let tree_db = stack
+        .host_cfg
+        .state_dir
+        .join("trees")
+        .join(format!("{}.sqlite3", node.tree_id));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let no_copies = !workspaces_dir.exists()
+            || fs::read_dir(&workspaces_dir).map_or(true, |mut entries| entries.next().is_none());
+        if !tree_db.exists() && no_copies {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let remaining_ws: Vec<PathBuf> = fs::read_dir(&workspaces_dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            let remaining_lines: Vec<PathBuf> =
+                fs::read_dir(stack.host_cfg.state_dir.join("lines"))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .collect();
+            panic!(
+                "timed out waiting for jj forked workspace unminted and tree reclaimed: \
+                 tree_db_exists={} remaining_ws={remaining_ws:?} remaining_lines={remaining_lines:?}",
+                tree_db.exists()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(&child_file).unwrap(),
+        "landed from jj forked subagent\n",
+        "adopted file must survive session deletion"
+    );
+
+    assert_eq!(stack.gateway.state.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
 }

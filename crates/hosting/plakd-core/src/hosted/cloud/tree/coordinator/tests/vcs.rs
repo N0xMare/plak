@@ -1406,6 +1406,11 @@ fn deleting_a_session_removes_its_copies_and_pins() {
                 "{op}: {effects:?}"
             );
         }
+        assert_eq!(
+            tree.next_alarm().unwrap(),
+            None,
+            "teardown must disarm idle workspace reclamation timers"
+        );
     });
 }
 

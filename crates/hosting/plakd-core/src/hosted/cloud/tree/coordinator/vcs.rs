@@ -206,12 +206,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return Ok(());
         };
         if teardown {
+            // Teardown replaces idle workspace reclamation: disarm any queued
+            // `reclaim:<workspace>` timers so a deleted tree's alarm is never
+            // stranded behind a distant idle-reclamation deadline.
+            for workspace in tree.workspaces().keys() {
+                self.disarm(tx, &format!("{RECLAIM}{workspace}"))?;
+            }
             for intent in tree
                 .hosted_teardown_stages(&runner)
                 .map_err(topology_error)?
             {
                 self.begin_stage(tx, tree, &intent, now)?;
             }
+            return Ok(());
         }
         for (workspace, due) in tree.reclaimable() {
             let due = i64::try_from(due).unwrap_or(i64::MAX);
@@ -736,6 +743,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             VcsStageKind::Unmint => {
                 let removed = decode::<()>(ran);
+                if removed.is_ok() {
+                    self.disarm(tx, &format!("{RECLAIM}{workspace}"))?;
+                }
                 let refused = removed.as_ref().err().map(ToString::to_string);
                 let unpins = tree
                     .hosted_finish_unmint(&workspace, removed, runner)

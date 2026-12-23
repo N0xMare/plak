@@ -703,6 +703,67 @@ async fn forget_waits_for_vcs_retries_busy_line_and_erases_storage() {
 }
 
 #[tokio::test]
+async fn forgetting_tree_clamps_distant_timer_to_forget_retry_window() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("tree.sqlite3");
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", true).unwrap();
+            let db = NativeDatabase::hosted(conn);
+            let (platform, state) = MockPlatform::new(1_000);
+            let coordinator = TreeCoordinator::open(TREE_ID.to_owned(), db, 1_000).unwrap();
+            let actor = Rc::new(TreeActor::new(coordinator, platform));
+            let (stream, create) = create_envelope(1);
+            actor.deliver(&stream, &[create], 0).await.unwrap();
+            actor.alarm().await.unwrap();
+            yield_tasks().await;
+
+            assert!(actor.close_for_delete().await.unwrap());
+            actor.alarm().await.unwrap();
+            yield_tasks().await;
+            actor.alarm().await.unwrap();
+            yield_tasks().await;
+            assert_eq!(actor.coordinator().unwrap().next_alarm().unwrap(), None);
+            actor.coordinator().unwrap().mark_forgetting().unwrap();
+
+            // Plant a distant future `vcs_step` timer (as an idle workspace
+            // reclamation timer at +600s leaves in `object_protocol_timer`).
+            let distant_deadline = 601_000_i64;
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            let generation: Vec<u8> = raw
+                .query_row(
+                    "SELECT generation FROM cloud_admission LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            raw.execute(
+                "INSERT INTO object_protocol_timer(kind, key, generation, deadline, seq) \
+                 VALUES('vcs_step', 'reclaim:ws-c1', ?1, ?2, NULL)",
+                rusqlite::params![generation, distant_deadline],
+            )
+            .unwrap();
+            drop(raw);
+            assert_eq!(
+                actor.coordinator().unwrap().next_alarm().unwrap(),
+                Some(distant_deadline)
+            );
+
+            // Even with a distant timer in storage, `schedule()` on a forgetting
+            // tree must clamp the alarm to `now + FORGET_RETRY_MS` rather than
+            // stranding the deleted tree for 10 minutes.
+            actor.schedule(Some(false)).await;
+            assert_eq!(
+                state.borrow().alarm,
+                Some(1_000 + i64::try_from(FORGET_RETRY_MS).unwrap())
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn refused_and_retry_later_states_behave_exact() {
     let local = tokio::task::LocalSet::new();
     local
