@@ -35,9 +35,7 @@ plakous = { workspace = true, features = [
     "gateway-client",
     "grok",
     "runner-protocol",
-    "sessions-sqlite",
     "store",
-    "web-fetch",
 ] }
 ring.workspace = true
 rusqlite.workspace = true
