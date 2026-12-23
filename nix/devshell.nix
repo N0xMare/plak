@@ -32,15 +32,15 @@ pkgs.mkShell {
     pkgs.nodejs
     pkgs.pkg-config
     pkgs.git
-    pkgs.llvmPackages.clang-unwrapped
-    pkgs.llvmPackages.bintools-unwrapped
+    pkgs.llvmPackages.clang
   ]
   ++ lib.optionals isLinux [
     pkgs.pkgsStatic.stdenv.cc
   ];
 
-  # Export unwrapped Clang and llvm-ar for wasm32-unknown-unknown so `ring`
-  # compiles cleanly without Nix's glibc wrapper headers (matches tools/gate/wasm-clang.sh).
+  # Export unwrapped Clang and llvm-ar directly by store path (not on PATH, so host
+  # `clang` stays Nix-wrapped) for wasm32-unknown-unknown so `ring` compiles cleanly
+  # without Nix's glibc wrapper headers (matches tools/gate/wasm-clang.sh).
   CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
   AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.bintools-unwrapped}/bin/llvm-ar";
 

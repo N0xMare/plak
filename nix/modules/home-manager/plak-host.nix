@@ -67,6 +67,9 @@ in
         KillSignal = "SIGTERM";
         TimeoutStopSec = 90;
 
+        # Accommodate per-session SQLite WAL FDs plus live `VACUUM INTO` backups.
+        LimitNOFILE = 8192;
+
         Restart = "on-failure";
         RestartSec = 5;
       };

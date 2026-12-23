@@ -229,6 +229,7 @@ lib.optionalAttrs isLinux {
     assert storeSecretFailures != [ ];
     assert hostUnit.Type == "notify";
     assert hostUnit.TimeoutStopSec == 90;
+    assert hostUnit.LimitNOFILE == 8192;
     assert hostUnit.UMask == "0077";
     assert hostUnit.User == "plakhost";
     assert hostUnit.NoNewPrivileges == true;
@@ -298,6 +299,7 @@ lib.optionalAttrs isLinux {
     assert failures == [ ];
     assert hostSvc.Type == "notify";
     assert hostSvc.TimeoutStopSec == 90;
+    assert hostSvc.LimitNOFILE == 8192;
     assert hostSvc.UMask == "0077";
     assert gwSvc.Type == "simple";
     assert gwSvc.UMask == "0077";
