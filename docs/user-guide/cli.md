@@ -24,11 +24,12 @@ the file `$PLAK_CONFIG` names). `plak host add` writes it with mode `0600`.
 A host can carry a default machine, workspace and profile, so the common
 call is `plak run "prompt"`.
 
-For the self-hosted local host, use its browser token:
+For a native [`plak-host`](self-hosting.md), use a `user` bearer token in a
+`0600` file (or local `workerd`'s `browser-token`):
 
 ```sh
-plak host add local http://127.0.0.1:8788 \
-    --bearer-file ~/.local/state/plak-local/browser-token \
+plak host add home https://host.tailnet.ts.net \
+    --bearer-file ~/.config/plak/home.token \
     --machine build --workspace /home/me/dev/app --profile main --default
 plak status
 ```
@@ -42,8 +43,9 @@ service token as a browser principal only when the deployment names it in
 then `service:<client id>`, and the settings document must list it.
 
 The owner's commands, `plak export`, `plak import` and `plak diagnostics`,
-use the owner's credential from `--admin-file`: the self-hosted host's
-`owner-token`, or the owner's Access service token ID and secret on two lines.
+use the owner's credential from `--admin-file`: a native `plak-host` `owner`
+token (or local `workerd`'s `owner-token`) on one line, or the owner's Access
+service token ID and secret on two lines.
 
 `plak` refuses a credential file that others can read, a host URL with a
 user name or password, and plain `http` to anything but a loopback address. `plak host ls`,

@@ -25,6 +25,8 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/sessions/<session>/changes/status` | `POST` | The workspace's version-control status. |
 | `/api/sessions/<session>/changes/diff` | `POST` | The workspace's diff. |
 | `/api/sessions/<session>/processes` | `POST` | The session's running processes. |
+| `/auth/login` | `POST` | Native `plak-host` only: exchanges a `user`-role bearer token (`{"token":"..."}`, `Content-Type: application/json`) for an `HttpOnly; SameSite=Strict` (`; Secure` on HTTPS) `plak_session` cookie (`200 {"ok":true,"exp":...}`). Returns `401` for an unknown token, `403` for an `owner` token or non-`same-origin` `Sec-Fetch-Site`, `415` for non-JSON, and `405 Allow: POST` for other methods. |
+| `/auth/logout` | `POST` | Native `plak-host` only: clears the `plak_session` cookie (`204`). |
 | any other path | `GET`, `HEAD` | The web client build, if the deployment serves one. |
 
 The six `/api/sessions/<session>/...` routes take a JSON body. The host finds
@@ -39,20 +41,32 @@ removing a principal closes its sockets.
 
 Ingress refuses a request unless:
 
-- it arrives on exactly the deployment's `WEB_ORIGIN` (HTTPS on Cloudflare,
-  `http://127.0.0.1:<port>` locally), with a matching `Host`;
+- it arrives on exactly the deployment's `WEB_ORIGIN` (HTTPS on Cloudflare or
+  a TLS-terminated `plak-host`, `http://127.0.0.1:<port>` locally), with a
+  matching `Host`;
 - any `Origin` header equals `WEB_ORIGIN`, and a `PUT` or `POST` carries one;
 - a WebSocket upgrade is a `GET` to `/wire` with `Origin` equal to
   `WEB_ORIGIN` and no query string, and `/wire` is never fetched without an
   upgrade;
 - the `/api/*` routes carry no query string.
 
-On Cloudflare the principal is the email in the browser Access assertion (or
-`service:<client id>` for a scripted Access service token). On the local
-host it is the `--principal` name, authenticated by the `plak_local` cookie or
-`Authorization: Bearer <browser-token>`. A non-browser client on the local
-host sends the bearer header and `Origin: http://127.0.0.1:<port>` on the
-upgrade.
+Authentication depends on the host shell:
+
+- **Native [`plak-host`](self-hosting.md):** named tokens hashed in
+  `tokens.toml` with `user` or `owner` roles. Native desktop, mobile, and CLI
+  clients send `Authorization: Bearer <token>` (and `Origin: <WEB_ORIGIN>` on
+  writes and `/wire` upgrades). Browser clients call `POST /auth/login` from
+  `WEB_ORIGIN` with a `user` token (`owner` tokens are refused with `403`) to
+  obtain the `plak_session` cookie (`HttpOnly; SameSite=Strict`, plus `; Secure`
+  on HTTPS); cookie-authenticated `/api/*` `GET`/`HEAD` requests accept either
+  `Sec-Fetch-Site: same-origin` (browser same-origin fetches) or an exact
+  `Origin: <WEB_ORIGIN>`. Revoking a token invalidates its cookies and closes
+  every active `/wire` socket for that token's principal with `1008` (other
+  valid devices for the same principal can reconnect).
+- **Cloudflare Workers:** the principal is the email in the browser Access
+  assertion (or `service:<client id>` for a scripted Access service token).
+- **Local `workerd`:** the principal is the `--principal` name, authenticated
+  by the `plak_local` cookie or `Authorization: Bearer <browser-token>`.
 
 ## Schema
 

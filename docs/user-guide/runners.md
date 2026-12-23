@@ -1,17 +1,22 @@
 # Runners
 
-Pair a machine to let a Cloudflare host work in its checkouts. The host runs
-the agent loop and calls the model through the gateway. `plak-runner` runs
-the file and shell tools in the selected workspace. It connects out through
-the `runner-link` relay Worker, so you don't need to open an inbound port.
+Pair a machine to let a Plak host (native [`plak-host`](self-hosting.md) or
+Cloudflare) work in its checkouts. The host runs the agent loop and calls the
+model through the gateway. `plak-runner` runs the file and shell tools in the
+selected workspace. It connects out to the host's in-process relay (`plak-host`)
+or the `runner-link` relay Worker (Cloudflare), so you don't need to open an
+inbound port.
 
 **Choose the runner user before pairing.** Commands run with that user's
 full permissions, without an approval prompt. Workspace roots limit which
 directories a host may select, not what a command can access. Keep the
 gateway on a separate machine. See the [security model](known-limits-and-security-model.md).
 
-The local host cannot pair runners: pairing answers `501` and runner presence
-reads unknown. For Cloudflare, this guide assumes you [build from source](getting-started.md#build-from-source)
+Local `workerd` cannot pair runners: pairing answers `501` and runner presence
+reads unknown. Native `plak-host` pairs runners through its in-process relay
+using a one-line relay bearer (`runner-relay.token`, not a device token; see
+[self-hosting.md](self-hosting.md#pair-a-runner)).
+For Cloudflare, this guide assumes you [build from source](getting-started.md#build-from-source)
 at the current revision. If you installed a tagged release such as `v0.0.7`,
 follow the runner guide at that tag instead. Its protocol and commands may differ.
 

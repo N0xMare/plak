@@ -185,6 +185,10 @@ again. Paid compaction and account operations do not resume.
 
 ## Private Workers VPC binding
 
+A native [`plak-host`](self-hosting.md#gateway) does not use Workers VPC; it
+reaches `plak-gateway` directly over loopback or private Tailnet HTTP with a
+caller key.
+
 A Cloudflare host reaches the gateway through a private Workers VPC service
 binding (`GATEWAY`), not a public hostname. The gateway has one TCP listener,
 so this binding takes it over.

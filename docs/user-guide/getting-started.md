@@ -2,18 +2,22 @@
 
 Choose a path before installing:
 
-- To **run your first prompt** on an existing Cloudflare host, install the
-  executables below, then [configure the CLI](cli.md#configure-a-host).
-  Ask the owner for a paired machine name and a workspace path on it.
-- To **host sessions**, set up a [private gateway](gateway.md#private-workers-vpc-binding),
+- To **run your first prompt** on an existing host (native `plak-host` or
+  Cloudflare), install the executables below, then
+  [configure the CLI](cli.md#configure-a-host). Ask the owner for a paired
+  machine name and a workspace path on it.
+- To **self-host natively on Linux or macOS** (for example over a private
+  Tailnet with `tailscale serve`), follow [Native self-hosting](self-hosting.md)
+  to run `plak-host` with a separate `plak-gateway` and paired runners.
+- To **host on Cloudflare**, set up a [private gateway](gateway.md#private-workers-vpc-binding),
   [deploy on Cloudflare](../../deploy/cloudflare/host/README.md#deploying),
   [configure access and templates](configuration.md#reading-and-pushing) and
   [pair a runner](runners.md#pair-a-runner-with-a-cloudflare-host).
-- To **check the setup locally**, follow this page through `plak status`.
-  You'll run a gateway and the host in separate terminals and use a third
-  for the CLI. Local `workerd` cannot pair runners (`501`) or create sessions.
-  Leave `plak-runner` stopped and keep workspace machines separate from the
-  gateway. See the [security model](known-limits-and-security-model.md).
+- To **check the Cloudflare bundle locally**, follow this page through
+  `plak status`. You'll run a gateway and local `workerd` in separate terminals
+  and use a third for the CLI. Local `workerd` cannot pair runners (`501`) or
+  create sessions. Leave `plak-runner` stopped and keep workspace machines
+  separate from the gateway. See the [security model](known-limits-and-security-model.md).
 
 Upgrading? This checkout uses wire protocol 14, runner protocol 11 and
 runtime epoch 44. It upgrades epoch 43 in place. Older stores and their
@@ -75,6 +79,10 @@ git clone https://github.com/N0xMare/plak.git
 cd plak
 CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p plak -p plak-gateway -p plak-runner
 ```
+
+To self-host natively, build `plak-host` separately for your supported target
+(Linux x86_64 musl or Apple Silicon macOS) as shown in
+[Native self-hosting](self-hosting.md#build-and-initialize).
 
 From the checkout root in each terminal, run
 `export PATH="$PWD/target/release:$PATH"` to use these binaries.

@@ -28,13 +28,15 @@ install that release with its own tagged `install.sh` too.
 
 | Status | Meaning |
 | --- | --- |
-| `403` | The request failed authentication or the ingress checks: wrong origin or `Host`, a missing or foreign `Origin` on a write or upgrade, a query string on an `/api` route, a principal that is not in `principals`, or an owner credential that does not match. Locally, a browser request needs the `plak_local` cookie or `Authorization: Bearer <browser-token>`, and `/admin` needs the owner token. |
+| `401` | Unknown or invalid bearer token on native `plak-host` `POST /auth/login`. |
+| `403` | The request failed authentication or the ingress checks: wrong origin or `Host`, a missing or foreign `Origin` on a write or upgrade, a non-`same-origin` `Sec-Fetch-Site`, a query string on an `/api` route, a principal that is not in `principals`, or an owner credential that does not match. On `plak-host`, browser requests need a `plak_session` cookie (from `POST /auth/login` with a `user` token; `owner` tokens are refused with `403`) plus `Sec-Fetch-Site: same-origin` or exact `Origin`, or `Authorization: Bearer <user-token>`, and `/admin` needs an `owner` token or the `0600` Unix admin socket. Locally on `workerd`, a browser request needs the `plak_local` cookie or `Authorization: Bearer <browser-token>`, and `/admin` needs the owner token. |
+| `415` | Non-`application/json` `Content-Type` on native `plak-host` `POST /auth/login`. |
 | `503` | The deployment is incomplete (on Cloudflare: missing or equal Access audiences, missing `WEB_ORIGIN` or `ACCESS_ADMIN_CLIENT_ID`; locally: any Access variable set or a token missing), Access keys could not be fetched, or Home could not answer. |
 | `405` | The method is not allowed on that path; the `Allow` header lists the ones that are. |
 | `428` | A settings `PUT` without a strong `If-Match: "<revision>"`. |
 | `412` | The `If-Match` revision is stale. `GET` the settings again and retry with its `ETag`. |
 | `400` | The settings document does not parse or validate, or a browser push changed `principals` or `line_tools`. Only the owner's `PUT /admin/settings` changes them. |
-| `501` | Runner pairing is not configured: the local host never offers it, and a Cloudflare deployment needs `RUNNER_LINK`, `HOME_ID` and `RUNNER_EDGE_KEY`. |
+| `501` | Runner pairing is not configured: local `workerd` never offers it, a Cloudflare deployment needs `RUNNER_LINK`, `HOME_ID` and `RUNNER_EDGE_KEY`, and native `plak-host` starts its in-process relay when `runner-relay.token` is present (`init` creates it; configuring `[runners.*]` without it fails startup). |
 
 Invalid settings return `400` with the validation reason. An unreadable
 request body returns a bare `400`.

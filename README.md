@@ -33,12 +33,13 @@ planes so a shell command on a runner can never read provider keys:
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
-  <img alt="Plak architecture: Clients connect over authenticated HTTPS /api and WebSocket /wire to the Cloudflare Workers or local workerd Host (Home, Tree, and recursive Line Durable Objects running Plakous). The Host holds no provider keys and runs no shell, separating model and MCP calls to self-hosted plak-gateway (secrets only, no shell) from outbound end-to-end encrypted tool calls to the plak-runner fleet via plak-runner-link (workspaces only, no model keys)." src="docs/assets/architecture-light.svg" width="100%">
+  <img alt="Plak architecture: Clients connect over authenticated HTTPS /api and WebSocket /wire to the Plak Host (native plak-host, Cloudflare Workers, or local workerd running Home, Tree, and recursive Line actors over Plakous). The Host holds no provider keys and runs no shell, separating model and MCP calls to self-hosted plak-gateway (secrets only, no shell) from outbound end-to-end encrypted tool calls to the plak-runner fleet via the in-process relay or plak-runner-link (workspaces only, no model keys)." src="docs/assets/architecture-light.svg" width="100%">
 </picture>
 
-- **Single-owner durability:** each Durable Object (`Home`, `Tree`, `Line`)
-  owns one slice of state and communicates through receipted messages; every
-  admitted root turn produces one terminal result.
+- **Single-owner durability:** one shared actor core (`Home`, `Tree`, `Line`
+  in `plakd-core`, backed by SQLite) runs either natively under `plak-host` or
+  as Cloudflare Durable Objects; actors communicate through receipted messages
+  and every admitted root turn produces one terminal result.
 - **Unified multi-provider loop:** one codec per provider protocol (Responses,
   Messages, Chat Completions) with exact-route authentication and no fallback
   across routes.
@@ -60,10 +61,11 @@ map, turn lifecycle, and extension points, or the
 
 ## Install and setup
 
-Install `plak`, `plak-gateway`, and `plak-runner` into `~/.local/bin` on Linux
-x86_64 or Apple Silicon macOS (the host deploys from source; keep the host and
-all three binaries on the same release, or
-[build from source](docs/user-guide/getting-started.md#build-from-source)):
+For the latest tagged Cloudflare release (`v0.0.8`), install `plak`,
+`plak-gateway`, and `plak-runner` into `~/.local/bin` on Linux x86_64 or Apple
+Silicon macOS (`v0.0.8` predates `plak-host`; for native self-hosting from this
+checkout, [build all four binaries from source](docs/user-guide/getting-started.md#build-from-source)
+so the host, gateway, runners, and CLI stay on the same revision):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.8/install.sh | PLAK_VERSION=0.0.8 sh
@@ -71,16 +73,21 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 1. **Gateway:** run `plak-gateway` with your provider keys or subscription
-   logins and [connect it to the host](docs/user-guide/gateway.md#private-workers-vpc-binding).
-2. **Host:** [deploy on Cloudflare](deploy/cloudflare/host/README.md#deploying)
-   and [push settings](docs/user-guide/configuration.md#reading-and-pushing)
-   (or follow [Getting started](docs/user-guide/getting-started.md) to try
-   settings and gateway access on local `workerd` without Cloudflare; local
-   `workerd` does not pair runners or run sessions).
-3. **Runners:** [pair `plak-runner`](docs/user-guide/runners.md#pair-a-runner-with-a-cloudflare-host)
-   on each Linux or macOS machine whose checkouts agents should reach.
-4. **CLI:** save your Access client ID and secret on two lines in a `0600` file
-   and run a session (`plak run` makes a live model call and may incur charges):
+   logins over loopback/tailnet for [`plak-host`](docs/user-guide/self-hosting.md)
+   or [connect it via Workers VPC](docs/user-guide/gateway.md#private-workers-vpc-binding)
+   for Cloudflare.
+2. **Host:** run [`plak-host`](docs/user-guide/self-hosting.md) natively on
+   Linux or macOS (e.g. behind `tailscale serve`), or
+   [deploy on Cloudflare](deploy/cloudflare/host/README.md#deploying), then
+   [push settings](docs/user-guide/configuration.md#reading-and-pushing)
+   (or follow [Getting started](docs/user-guide/getting-started.md) to test
+   settings and gateway access on local `workerd` without pairing runners).
+3. **Runners:** [pair `plak-runner`](docs/user-guide/runners.md) on each Linux
+   or macOS machine whose checkouts agents should reach.
+4. **CLI:** point `plak` at a native host (`--bearer-file` with a `user` token)
+   or a Cloudflare host (`--access-file` with your Access client ID and secret
+   on two lines in a `0600` file) and run a session (`plak run` makes a live
+   model call and may incur charges):
 
 ```sh
 plak host add team https://host.example.com --access-file ~/.config/plak/team.token --default
@@ -108,8 +115,9 @@ plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.8", features = 
 
 ### User guide
 
-- [User guide index](docs/user-guide/README.md) and
-  [Getting started](docs/user-guide/getting-started.md)
+- [User guide index](docs/user-guide/README.md),
+  [Getting started](docs/user-guide/getting-started.md), and
+  [Native self-hosting (`plak-host`)](docs/user-guide/self-hosting.md)
 - [Configuration](docs/user-guide/configuration.md) and
   [Providers and accounts](docs/user-guide/providers-and-accounts.md)
 - [Gateway](docs/user-guide/gateway.md) and
@@ -128,9 +136,9 @@ and Apple Silicon macOS.
 
 | Path | Contents |
 | --- | --- |
-| [`bin/`](bin/) | `plak`, `plak-gateway`, and `plak-runner` binaries |
+| [`bin/`](bin/) | `plak`, `plak-host`, `plak-gateway`, and `plak-runner` binaries |
 | [`crates/plakous/`](crates/plakous/) | Published `plakous` facade over L0 (`plakous-model`, `plakous-tools`, `plakous-agent`) and `plakous-providers` |
-| [`crates/hosting/`](crates/hosting/) | `plakd-core`, `plakd-gateway`, `plakd-runner`, `plakd-accounts`, and `plakd-wire-types` |
+| [`crates/hosting/`](crates/hosting/) | `plakd-core`, `plakd-native`, `plakd-gateway`, `plakd-runner`, `plakd-accounts`, and `plakd-wire-types` |
 | [`crates/client/`](crates/client/) | `plak-client` wire and session client library |
 | [`deploy/cloudflare/`](deploy/cloudflare/) | `host` (`Home`, `Tree`, `Line` Workers) and `runner-link` relay |
 | [`docs/`](docs/), [`tests/`](tests/), [`tools/`](tools/) | User guide, normative spec, offline integration contracts, and gate/release tooling |

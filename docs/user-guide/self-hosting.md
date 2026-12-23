@@ -9,9 +9,11 @@ shell can read everything its OS user can read.
 
 ## Build and initialize
 
-Use one checkout and version for all four binaries. The [installer](getting-started.md)
-provides `plak`, `plak-gateway` and `plak-runner`; build `plak-host` from
-source with the pinned Rust toolchain. From the repository root:
+Use one checkout and version for all four binaries (`plak-host`, `plak`,
+`plak-gateway`, and `plak-runner`). Until a tagged release ships a matching
+native host and loopback-capable runner, build all four from this checkout
+([Getting started](getting-started.md#build-from-source)) and build `plak-host`
+separately with the pinned Rust toolchain. From the repository root:
 
 ```bash
 # Linux x86_64 with the musl target and musl-gcc

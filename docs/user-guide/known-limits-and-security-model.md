@@ -27,10 +27,17 @@ because a shell can still do anything the runner's user can.
 
 On Cloudflare, every route and asset sits behind Cloudflare Access. Browser
 routes admit only the principals the settings document lists; `/admin/*` admits
-only the owner's service token, under a separate Access application. The
-local host admits plain HTTP on its loopback origin only, with two random
-tokens in the state directory: anyone who can read those files, or the
-browser cookie, acts as that principal or as the owner.
+only the owner's service token, under a separate Access application. On native
+[`plak-host`](self-hosting.md), authentication uses SHA-256 hashed named tokens
+in `tokens.toml` (`0600`) with `user` and `owner` roles: browser logins exchange
+a `user` token (never `owner`) for an HMAC-signed `HttpOnly; SameSite=Strict`
+(`; Secure` on HTTPS) `plak_session` cookie, `/admin/*` admits `owner` tokens
+over the TCP listener (HTTPS whenever `web_origin` is HTTPS) or local
+peer-UID-verified requests on the `0600` Unix admin socket,
+and `tailscale serve` is treated strictly as private HTTPS transport with no
+proxy-header trust. The local `workerd` host admits plain HTTP on its loopback
+origin only, with two random tokens in the state directory: anyone who can read
+those files, or the browser cookie, acts as that principal or as the owner.
 
 ## Credentials stay in the gateway
 
