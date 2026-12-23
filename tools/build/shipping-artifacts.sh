@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the shipping executables, plak, plak-gateway and plak-runner, for this
-# host's release target: x86_64-unknown-linux-musl on Linux (the native musl
-# toolchain of tools/musl/musl-toolchain.sh), the native target on Apple
+# Build the shipping executables, plak, plak-gateway, plak-runner and plak-host,
+# for this host's release target: x86_64-unknown-linux-musl on Linux (the native
+# musl toolchain of tools/musl/musl-toolchain.sh), the native target on Apple
 # Silicon. Prints the directory of verified, stripped executables and their
 # manifest.json on stdout; reports go to stderr.
 #
@@ -13,7 +13,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$repo_root"
-executables=(plak plak-gateway plak-runner)
+executables=(plak plak-gateway plak-runner plak-host)
 offline=()
 case "${1:-}" in
   "") ;;
@@ -89,7 +89,7 @@ for name in "${executables[@]}"; do
     exit 2
   fi
 done
-python3 tools/build/check-artifact-linkage.py "$built" >&2
+python3 tools/build/check-artifact-linkage.py "$built" --target "$triple" >&2
 
 output_dir="$built/stripped"
 mkdir -p "$output_dir"

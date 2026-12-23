@@ -25,8 +25,17 @@ class UninstallTests(unittest.TestCase):
         for name in ("release", "maintainer", "sidecars"):
             (self.lib / name / "fixture").mkdir(parents=True)
             (self.lib / name / "fixture/artifact").write_text("installed")
-        # monty and the two former Code Mode hosts are links older installs left.
-        for name in ("plakd", "plakous-js-host", "plakous-py-host", "monty"):
+        # Current executables (including optional plak-host) plus retired links older installs left.
+        for name in (
+            "plak",
+            "plak-gateway",
+            "plak-runner",
+            "plak-host",
+            "plakd",
+            "plakous-js-host",
+            "plakous-py-host",
+            "monty",
+        ):
             (self.bin / name).symlink_to(self.lib / "release/fixture" / name)
         (self.home / ".plak").mkdir()
         (self.home / ".plak/keep").write_text("product state")
@@ -56,9 +65,12 @@ class UninstallTests(unittest.TestCase):
         (self.bin / "plakd").write_text("not installed by Plak")
         (self.bin / "monty").unlink()
         (self.bin / "monty").symlink_to("/unrelated/monty")
+        (self.bin / "plak-host").unlink()
+        (self.bin / "plak-host").symlink_to("/unrelated/plak-host")
         self.assertEqual(self.uninstall().returncode, 0)
         self.assertTrue((self.bin / "plakd").is_file())
         self.assertEqual(os.readlink(self.bin / "monty"), "/unrelated/monty")
+        self.assertEqual(os.readlink(self.bin / "plak-host"), "/unrelated/plak-host")
 
     def test_symlinked_root_is_refused_before_any_removal(self):
         shutil.rmtree(self.lib / "sidecars")
@@ -100,7 +112,7 @@ class UninstallTests(unittest.TestCase):
     def cargo_links(self, home):
         directory = home / "bin"
         directory.mkdir(parents=True)
-        for name in ("plakd", "plakous-js-host", "plakous-py-host"):
+        for name in ("plak-host", "plakd", "plakous-js-host", "plakous-py-host"):
             (directory / name).symlink_to(self.lib / "maintainer/fixture" / name)
         return directory
 
@@ -128,7 +140,7 @@ class UninstallTests(unittest.TestCase):
         for path in [*self.bin.iterdir(), *cargo.iterdir(), *self.lib.iterdir()]:
             self.assertIn(str(path), result.stderr)
             self.assertTrue(path.exists() or path.is_symlink())
-        self.assertEqual(len(list(self.bin.iterdir())), 4)
-        self.assertEqual(len(list(cargo.iterdir())), 3)
+        self.assertEqual(len(list(self.bin.iterdir())), 8)
+        self.assertEqual(len(list(cargo.iterdir())), 4)
         self.assertEqual(len(list(self.lib.iterdir())), 3)
         self.assertEqual((self.home / ".plak/keep").read_text(), "product state")

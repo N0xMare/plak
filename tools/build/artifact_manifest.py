@@ -1,4 +1,4 @@
-"""Emit a closed manifest for the shipping executables, plak, plak-gateway and plak-runner."""
+"""Emit a closed manifest for the shipping executables, plak, plak-gateway, plak-host and plak-runner."""
 
 import argparse
 import hashlib
@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-NAMES = ("plak", "plak-gateway", "plak-runner")
+NAMES = ("plak", "plak-gateway", "plak-host", "plak-runner")
 HEX = r"[0-9a-f]"
 REVISION = rf"(?:{HEX}{{40}}|{HEX}{{64}})"
 SHA256 = rf"{HEX}{{64}}"
@@ -79,7 +79,7 @@ def validate_manifest(data):
         data,
         "schema revision platform flavor product_version lock_sha256 toolchain files snapshot_id",
     )
-    require(type(data["schema"]) is int and data["schema"] == 2, "unknown manifest schema")
+    require(type(data["schema"]) is int and data["schema"] == 3, "unknown manifest schema")
     require(data["flavor"] == "release", "expected plain release build")
     matches(data["revision"], REVISION, "revision")
     matches(data["product_version"], VERSION, "product version")
@@ -145,7 +145,7 @@ def check_versions(directory, product_version):
 def make_manifest(directory, platform, revision, product_version, lock_sha256, toolchain):
     files = {name: file_facts(directory / name) for name in NAMES}
     document = {
-        "schema": 2,
+        "schema": 3,
         "revision": revision,
         "platform": platform,
         "flavor": "release",

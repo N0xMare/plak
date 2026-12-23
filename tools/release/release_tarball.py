@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Pack built release executables into `plak-<version>-<triple>.tar.gz`.
+"""Pack built release executables into `plak-<version>-<triple>.tar.gz` and `plak-host-<version>-<triple>.tar.gz`.
 
-The tarball holds one top-level directory `plak-<version>-<triple>/` with the
-`plak`, `plak-gateway` and `plak-runner` executables, the shipping manifest, the
-repository `LICENSE`, `THIRD-PARTY` (third-party material any executable
-reaches through normal dependency edges for the target), and
+The primary tarball holds one top-level directory `plak-<version>-<triple>/`
+with the `plak`, `plak-gateway` and `plak-runner` executables, the shipping
+manifest, the repository `LICENSE`, `THIRD-PARTY` (third-party material those
+executables reach through normal dependency edges for the target), and
 `licenses/<name>-<version>/` with the license and NOTICE files those packages
-ship. The closure is the release builds', not the
+ship. The separate host tarball `plak-host-<version>-<triple>.tar.gz` holds
+`plak-host-<version>-<triple>/` with `plak-host`, the same shipping manifest,
+`LICENSE`, and `THIRD-PARTY` + `licenses/` for `plak-host`'s own isolated
+closure. The closure is the release builds', not the
 workspace-unified resolve: the same Cargo resolutions as
 `tools/build/shipping-artifacts.sh` (each executable alone, at its default
 features), from `cargo tree -e normal`, with each package's license and
 repository taken from `cargo metadata`. One workspace `cargo metadata` unifies
 member features and dev-dependencies into those edges, which pulls in crates
-no executable links. The archive is
+no executable links. Each archive is
 deterministic: sorted entries, fixed owner and modes, and one modification
 time (the release commit's).
 `SHA256SUMS` in the output directory is rewritten over every release tarball and wire schema
@@ -20,7 +23,7 @@ there, so tarballs built on different hosts can be collected into one
 directory and summed together.
 
 `--require-static` refuses an ELF executable with a program interpreter: the
-Linux tarball must run on any distribution.
+Linux tarballs must run on any distribution.
 """
 
 from __future__ import annotations
@@ -39,9 +42,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
+HOST_EXECUTABLES = ("plak-host",)
 ROOT_PACKAGES = EXECUTABLES
 # One resolution per executable, matching `shipping-artifacts.sh`; never the whole workspace.
 RELEASE_RESOLUTIONS = tuple((name,) for name in EXECUTABLES)
+HOST_RELEASE_RESOLUTIONS = tuple((name,) for name in HOST_EXECUTABLES)
 LICENSE_FILE = re.compile(
     r"(^|[-_.])(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE|THIRD[-_]PARTY)", re.I
 )
@@ -117,10 +122,12 @@ def parse_tree_packages(text: str) -> set[tuple[str, str]]:
     return found
 
 
-def release_closure(triple: str) -> set[tuple[str, str]]:
+def release_closure(
+    triple: str, resolutions: tuple[tuple[str, ...], ...] = RELEASE_RESOLUTIONS
+) -> set[tuple[str, str]]:
     """`(name, version)` of every package the release build reaches for `triple`."""
     found: set[tuple[str, str]] = set()
-    for packages in RELEASE_RESOLUTIONS:
+    for packages in resolutions:
         command = release_tree_command(triple, packages)
         try:
             result = subprocess.run(
@@ -149,7 +156,11 @@ def _carries_third_party_material(package: dict, members: set[str]) -> bool:
     return package["id"] not in members or package["name"] == "plakous"
 
 
-def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> list[dict]:
+def third_party(
+    metadata: dict,
+    linked: set[tuple[str, str]] | None = None,
+    root_packages: tuple[str, ...] = ROOT_PACKAGES,
+) -> list[dict]:
     """Packages with third-party material reachable by normal dependency edges.
 
     `linked` is the release build's closure (`release_closure`). Without it,
@@ -161,7 +172,7 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
         packages = {package["id"]: package for package in metadata["packages"]}
         nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
         by_name = {packages[id_]["name"]: id_ for id_ in members}
-        pending = [by_name[name] for name in ROOT_PACKAGES]
+        pending = [by_name[name] for name in root_packages]
         seen: set[str] = set()
         while pending:
             id_ = pending.pop()
@@ -204,9 +215,15 @@ def license_files(package: dict) -> list[Path]:
     return sorted(files)
 
 
-def third_party_text(triple: str, packages: list[dict]) -> str:
+def third_party_text(
+    triple: str, packages: list[dict], executables: tuple[str, ...] = EXECUTABLES
+) -> str:
+    if len(executables) == 1:
+        names = executables[0]
+    else:
+        names = f"{', '.join(executables[:-1])} or {executables[-1]}"
     lines = [
-        f"Packages carrying third-party material linked into plak, plak-gateway or plak-runner for {triple}.",
+        f"Packages carrying third-party material linked into {names} for {triple}.",
         "License and NOTICE files each package ships are under licenses/<name>-<version>/.",
         "",
     ]
@@ -221,10 +238,12 @@ def require_static(path: Path) -> None:
     data = path.read_bytes()
     if data[:4] != b"\x7fELF":
         return
-    if data[4] != 2 or data[5] != 1:
+    if len(data) < 64 or data[4] != 2 or data[5] != 1:
         raise ReleaseError(f"{path.name}: expected a 64-bit little-endian ELF")
     (phoff,) = struct.unpack_from("<Q", data, 0x20)
     phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    if phnum == 0 or phentsize < 56 or phoff + phnum * phentsize > len(data):
+        raise ReleaseError(f"{path.name}: truncated or invalid ELF program header table")
     for index in range(phnum):
         (kind,) = struct.unpack_from("<I", data, phoff + index * phentsize)
         if kind == 3:  # PT_INTERP
@@ -244,24 +263,27 @@ def pack(
     metadata: dict,
     static: bool,
     linked: set[tuple[str, str]] | None = None,
+    *,
+    archive_prefix: str = "plak",
+    executables: tuple[str, ...] = EXECUTABLES,
 ) -> Path:
-    for name in EXECUTABLES:
+    for name in executables:
         path = artifacts / name
         if not path.is_file():
             raise ReleaseError(f"missing executable {path}")
         if static:
             require_static(path)
-    packages = third_party(metadata, linked)
-    stem = f"plak-{version}-{triple}"
+    packages = third_party(metadata, linked, root_packages=executables)
+    stem = f"{archive_prefix}-{version}-{triple}"
     files: dict[str, tuple[bytes, int]] = {}
-    for name in EXECUTABLES:
+    for name in executables:
         files[name] = ((artifacts / name).read_bytes(), 0o755)
     manifest = artifacts / "manifest.json"
     if not manifest.is_file():
         raise ReleaseError(f"missing shipping manifest {manifest}")
     files["manifest.json"] = (manifest.read_bytes(), 0o644)
     files["LICENSE"] = ((ROOT / "LICENSE").read_bytes(), 0o644)
-    files["THIRD-PARTY"] = (third_party_text(triple, packages).encode(), 0o644)
+    files["THIRD-PARTY"] = (third_party_text(triple, packages, executables).encode(), 0o644)
     for package in packages:
         package_root = Path(package["manifest_path"]).parent
         for path in license_files(package):
@@ -308,6 +330,30 @@ def pack(
     return tarball
 
 
+def pack_host(
+    version: str,
+    triple: str,
+    artifacts: Path,
+    out: Path,
+    mtime: int,
+    metadata: dict,
+    static: bool,
+    linked: set[tuple[str, str]] | None = None,
+) -> Path:
+    return pack(
+        version,
+        triple,
+        artifacts,
+        out,
+        mtime,
+        metadata,
+        static,
+        linked,
+        archive_prefix="plak-host",
+        executables=HOST_EXECUTABLES,
+    )
+
+
 def write_sums(out: Path) -> None:
     assets = sorted([*out.glob("plak-*.tar.gz"), *out.glob("plak-*-wire-schema.json")])
     (out / "SHA256SUMS").write_text("".join(f"{sha256(path)}  {path.name}\n" for path in assets))
@@ -326,27 +372,60 @@ def main(argv: list[str]) -> int:
         help="cargo metadata JSON; its normal edges are the closure "
         "(default: metadata for licenses, cargo tree for the release closure)",
     )
+    parser.add_argument(
+        "--archive",
+        choices=("primary", "host", "all"),
+        default="primary",
+        help="which release archive(s) to pack (default: primary)",
+    )
     parser.add_argument("--require-static", action="store_true")
     args = parser.parse_args(argv)
     try:
         metadata = load_metadata(args.triple, args.metadata)
-        # A supplied graph is trusted (fixtures). The release build's closure is
-        # cargo tree, so workspace-unified metadata cannot widen THIRD-PARTY.
-        linked = None if args.metadata is not None else release_closure(args.triple)
-        tarball = pack(
-            args.version,
-            args.triple,
-            args.artifacts,
-            args.out,
-            args.mtime,
-            metadata,
-            args.require_static,
-            linked,
-        )
+        written: list[Path] = []
+        if args.archive in ("primary", "all"):
+            # A supplied graph is trusted (fixtures). The release build's closure is
+            # cargo tree, so workspace-unified metadata cannot widen THIRD-PARTY.
+            linked = (
+                None
+                if args.metadata is not None
+                else release_closure(args.triple, RELEASE_RESOLUTIONS)
+            )
+            written.append(
+                pack(
+                    args.version,
+                    args.triple,
+                    args.artifacts,
+                    args.out,
+                    args.mtime,
+                    metadata,
+                    args.require_static,
+                    linked,
+                )
+            )
+        if args.archive in ("host", "all"):
+            host_linked = (
+                None
+                if args.metadata is not None
+                else release_closure(args.triple, HOST_RELEASE_RESOLUTIONS)
+            )
+            written.append(
+                pack_host(
+                    args.version,
+                    args.triple,
+                    args.artifacts,
+                    args.out,
+                    args.mtime,
+                    metadata,
+                    args.require_static,
+                    host_linked,
+                )
+            )
     except (ReleaseError, OSError, subprocess.CalledProcessError) as error:
         print(f"release-tarball: {error}", file=sys.stderr)
         return 1
-    print(tarball)
+    for tarball in written:
+        print(tarball)
     return 0
 
 

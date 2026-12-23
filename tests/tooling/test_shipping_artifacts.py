@@ -26,11 +26,15 @@ class ShippingArtifacts(unittest.TestCase):
         reordered = dict(reversed(list(self.data.items())))
         self.assertEqual(manifests.canonical(reordered), self.manifest.read_bytes())
         self.assertEqual(manifests.read_canonical(self.manifest.read_bytes()), self.data)
-        self.assertEqual(sorted(self.data["files"]), ["plak", "plak-gateway", "plak-runner"])
+        self.assertEqual(self.data["schema"], 3)
+        self.assertEqual(
+            sorted(self.data["files"]), ["plak", "plak-gateway", "plak-host", "plak-runner"]
+        )
         for mutation in (
             {"unknown": "anything"},
             {"build_info": {}},
             {"schema": 1},
+            {"schema": 2},
             {"flavor": "maintainer"},
             {"revision": "9" * 39},
             {"files": {"plak-gateway": self.data["files"]["plak-gateway"]}},
@@ -43,16 +47,20 @@ class ShippingArtifacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "noncanonical"):
             manifests.read_canonical(b'{"z": 1, "a": 2}\n')
         # Changing one executable moves only its facts and the snapshot id.
-        path = self.artifacts / "plak-runner"
-        length = path.stat().st_size
-        path.write_text("X" * length)
-        changed = manifest(self.artifacts)
-        expected = copy.deepcopy(self.data)
-        digest = hashlib.sha256(b"X" * length).hexdigest()
-        expected["files"]["plak-runner"].update(sha256=digest, display_id=digest[:12])
-        expected["snapshot_id"] = changed["snapshot_id"]
-        self.assertNotEqual(self.data["snapshot_id"], changed["snapshot_id"])
-        self.assertEqual(expected, changed)
+        for target_name in ("plak-runner", "plak-host"):
+            with self.subTest(changed=target_name):
+                path = self.artifacts / target_name
+                before = path.read_bytes()
+                length = len(before)
+                path.write_text("X" * length)
+                changed = manifest(self.artifacts)
+                expected = copy.deepcopy(self.data)
+                digest = hashlib.sha256(b"X" * length).hexdigest()
+                expected["files"][target_name].update(sha256=digest, display_id=digest[:12])
+                expected["snapshot_id"] = changed["snapshot_id"]
+                self.assertNotEqual(self.data["snapshot_id"], changed["snapshot_id"])
+                self.assertEqual(expected, changed)
+                path.write_bytes(before)
 
     def test_path_scan_checks_each_shipping_binary_and_each_prefix(self):
         forbidden = (self.root / "physical checkout", self.root / "cargo-home")
@@ -75,6 +83,10 @@ class ShippingArtifacts(unittest.TestCase):
             manifests.check_versions(self.artifacts, "0.0.3")
         (self.artifacts / "plak-runner").write_text(executable("plak-gateway"))
         with self.assertRaisesRegex(ValueError, "plak-runner reports 'plak-gateway 0.0.2'"):
+            manifests.check_versions(self.artifacts, "0.0.2")
+        (self.artifacts / "plak-runner").write_text(executable("plak-runner"))
+        (self.artifacts / "plak-host").write_text(executable("plak-host", "0.0.9"))
+        with self.assertRaisesRegex(ValueError, "plak-host reports 'plak-host 0.0.9'"):
             manifests.check_versions(self.artifacts, "0.0.2")
 
 

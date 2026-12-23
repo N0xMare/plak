@@ -2,7 +2,8 @@
 # Build and pack the release tarball for this host's supported target:
 # x86_64-unknown-linux-musl on Linux x86_64 (the native musl toolchain of
 # tools/musl/musl-toolchain.sh, static PIE), aarch64-apple-darwin on Apple Silicon.
-# Writes plak-<version>-<triple>.tar.gz (plak, plak-gateway and plak-runner), its
+# Writes plak-<version>-<triple>.tar.gz (plak, plak-gateway and plak-runner),
+# plak-host-<version>-<triple>.tar.gz (standalone native plak-host), the shared
 # manifest, the protocol wire schema and SHA256SUMS into the output directory
 # (default: <target dir>/release-dist).
 #
@@ -82,5 +83,5 @@ trap 'rm -f "$schema"' EXIT
 chmod 0644 "$schema"
 mv "$schema" "$release_out/plak-$release-$triple-wire-schema.json"
 python3 tools/release/release_tarball.py --version "$release" --triple "$triple" \
-  --artifacts "$artifacts" --out "$release_out" \
+  --artifacts "$artifacts" --out "$release_out" --archive all \
   --mtime "$(git log -1 --format=%ct HEAD)" ${static[@]+"${static[@]}"}

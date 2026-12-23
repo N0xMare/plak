@@ -38,6 +38,8 @@ VERSION = "0.0.2"
 LINUX = "x86_64-unknown-linux-musl"
 DARWIN = "aarch64-apple-darwin"
 EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
+HOST_EXECUTABLES = ("plak-host",)
+ALL_EXECUTABLES = (*EXECUTABLES, *HOST_EXECUTABLES)
 
 
 def sha(data: bytes) -> str:
@@ -50,10 +52,10 @@ def executable_bytes(name: str, tag: str = "one") -> bytes:
 
 def write_executables(directory: pathlib.Path, tag: str = "one") -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    for name in EXECUTABLES:
+    for name in ALL_EXECUTABLES:
         (directory / name).write_bytes(executable_bytes(name, tag))
         (directory / name).chmod(0o755)
-    (directory / "manifest.json").write_text('{"fixture":true}\n')
+    (directory / "manifest.json").write_text(f'{{"fixture":"{tag}"}}\n')
 
 
 def fake_metadata(base: pathlib.Path) -> dict:
@@ -86,6 +88,7 @@ def fake_metadata(base: pathlib.Path) -> dict:
     packages = [
         package("plak-gateway", base / "ws/bin/plak-gateway", None, "MIT", {"LICENSE": "ours"}),
         package("plak-runner", base / "ws/bin/plak-runner", None, "MIT", {"LICENSE": "ours"}),
+        package("plak-host", base / "ws/bin/plak-host", None, "MIT", {"LICENSE": "ours"}),
         package("plak", base / "ws/bin/plak", None, "MIT", {"LICENSE": "ours"}),
         package(
             "plakous",
@@ -105,6 +108,13 @@ def fake_metadata(base: pathlib.Path) -> dict:
             {"LICENSE-MIT": "mit", "LICENSE-APACHE": "apache", "src.rs": ""},
         ),
         package("deep", base / "registry/deep", registry, "BSD-3-Clause", {"COPYING": "bsd"}),
+        package(
+            "micro-monty",
+            base / "registry/micro-monty",
+            registry,
+            "MIT",
+            {"LICENSE": "monty mit"},
+        ),
         package("testonly", base / "registry/testonly", registry, "MIT", {"LICENSE": "x"}),
         package("buildonly", base / "registry/buildonly", registry, "MIT", {"LICENSE": "x"}),
     ]
@@ -121,16 +131,19 @@ def fake_metadata(base: pathlib.Path) -> dict:
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
         node("plak-runner-id", ("left-id", normal)),
+        node("plak-host-id", ("plakous-id", normal), ("micro-monty-id", normal)),
         node("plak-id", ("left-id", normal)),
         node("plakous-id"),
         node("left-id", ("deep-id", normal)),
         node("deep-id"),
+        node("micro-monty-id"),
         node("testonly-id"),
         node("buildonly-id"),
     ]
     members = [
         "plak-gateway-id",
         "plak-runner-id",
+        "plak-host-id",
         "plak-id",
         "plakous-id",
     ]
@@ -142,14 +155,24 @@ def fake_metadata(base: pathlib.Path) -> dict:
     }
 
 
-def make_release(base: pathlib.Path, triple: str = LINUX, tag: str = "one") -> pathlib.Path:
-    """A release directory with releases/download/v<VERSION>/{tarball,SHA256SUMS}."""
-    artifacts = base / f"artifacts-{triple}-{tag}"
+def make_release(
+    base: pathlib.Path,
+    triple: str = LINUX,
+    tag: str = "one",
+    *,
+    include_host: bool = False,
+    version: str = VERSION,
+) -> pathlib.Path:
+    """A release directory with releases/download/v<version>/{tarball(s),SHA256SUMS}."""
+    artifacts = base / f"artifacts-{version}-{triple}-{tag}"
     write_executables(artifacts, tag)
-    out = base / "site/releases/download" / f"v{VERSION}"
-    release_tarball.pack(
-        VERSION, triple, artifacts, out, 1_700_000_000, fake_metadata(base / "meta"), static=False
-    )
+    out = base / "site/releases/download" / f"v{version}"
+    metadata = fake_metadata(base / "meta")
+    release_tarball.pack(version, triple, artifacts, out, 1_700_000_000, metadata, static=False)
+    if include_host:
+        release_tarball.pack_host(
+            version, triple, artifacts, out, 1_700_000_000, metadata, static=False
+        )
     return out
 
 
@@ -264,6 +287,55 @@ class ReleaseTarballTests(unittest.TestCase):
         sums = (out / "SHA256SUMS").read_text()
         self.assertIn(f"{hashlib.sha256(schema.read_bytes()).hexdigest()}  {schema.name}\n", sums)
 
+    def test_separate_host_tarball_layout_determinism_and_shared_sums(self) -> None:
+        out = make_release(self.base, include_host=True)
+        primary = out / f"plak-{VERSION}-{LINUX}.tar.gz"
+        host = out / f"plak-host-{VERSION}-{LINUX}.tar.gz"
+        first_host = host.read_bytes()
+        make_release(self.base, include_host=True)
+        self.assertEqual(host.read_bytes(), first_host)
+        stem = f"plak-host-{VERSION}-{LINUX}"
+        with tarfile.open(host) as archive:
+            members = {member.name: member for member in archive.getmembers()}
+            self.assertEqual(
+                sorted(members),
+                sorted(
+                    [
+                        stem,
+                        f"{stem}/LICENSE",
+                        f"{stem}/THIRD-PARTY",
+                        f"{stem}/plak-host",
+                        f"{stem}/manifest.json",
+                        f"{stem}/licenses",
+                        f"{stem}/licenses/micro-monty-1.0.0",
+                        f"{stem}/licenses/micro-monty-1.0.0/LICENSE",
+                        f"{stem}/licenses/micro-monty-1.0.0/LICENSE-PSF-2.0",
+                        f"{stem}/licenses/micro-monty-1.0.0/LICENSE-Unicode-3.0",
+                        f"{stem}/licenses/micro-monty-1.0.0/NOTICE",
+                        f"{stem}/licenses/plakous-1.0.0",
+                        f"{stem}/licenses/plakous-1.0.0/LICENSE",
+                        f"{stem}/licenses/plakous-1.0.0/NOTICE",
+                    ]
+                ),
+            )
+            self.assertEqual(members[f"{stem}/plak-host"].mode, 0o755)
+            self.assertEqual(
+                archive.extractfile(f"{stem}/plak-host").read(), executable_bytes("plak-host")
+            )
+            third_party = archive.extractfile(f"{stem}/THIRD-PARTY").read().decode()
+        self.assertIn(f"linked into plak-host for {LINUX}.", third_party)
+        listed = [line.split()[0] for line in third_party.splitlines()[3:]]
+        self.assertEqual(listed, ["micro-monty", "plakous"])
+        # Primary tarball remains lean: no plak-host binary or micro-monty notices.
+        with tarfile.open(primary) as archive:
+            names = archive.getnames()
+            self.assertFalse(any("plak-host" in name or "micro-monty" in name for name in names))
+        sums = (out / "SHA256SUMS").read_text()
+        self.assertEqual(
+            sums,
+            f"{sha(primary.read_bytes())}  {primary.name}\n{sha(first_host)}  {host.name}\n",
+        )
+
     def test_require_static_refuses_an_elf_with_a_program_interpreter(self) -> None:
         def elf(interp: bool) -> bytes:
             header = bytearray(64)
@@ -276,14 +348,33 @@ class ReleaseTarballTests(unittest.TestCase):
         artifacts = self.base / "artifacts"
         write_executables(artifacts)
         metadata = fake_metadata(self.base / "meta")
-        for name in EXECUTABLES:
+        for name in ALL_EXECUTABLES:
             (artifacts / name).write_bytes(elf(False))
         release_tarball.pack(VERSION, LINUX, artifacts, self.base / "ok", 0, metadata, static=True)
+        release_tarball.pack_host(
+            VERSION, LINUX, artifacts, self.base / "ok", 0, metadata, static=True
+        )
         (artifacts / "plak-runner").write_bytes(elf(True))
         with self.assertRaisesRegex(
             release_tarball.ReleaseError, "plak-runner: dynamically linked"
         ):
             release_tarball.pack(
+                VERSION, LINUX, artifacts, self.base / "no", 0, metadata, static=True
+            )
+        (artifacts / "plak-host").write_bytes(elf(True))
+        with self.assertRaisesRegex(release_tarball.ReleaseError, "plak-host: dynamically linked"):
+            release_tarball.pack_host(
+                VERSION, LINUX, artifacts, self.base / "no", 0, metadata, static=True
+            )
+        truncated = bytearray(64)
+        truncated[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<Q", truncated, 0x20, 64)
+        struct.pack_into("<HH", truncated, 0x36, 56, 2)
+        (artifacts / "plak-host").write_bytes(bytes(truncated))
+        with self.assertRaisesRegex(
+            release_tarball.ReleaseError, "plak-host: truncated or invalid ELF"
+        ):
+            release_tarball.pack_host(
                 VERSION, LINUX, artifacts, self.base / "no", 0, metadata, static=True
             )
         self.assertFalse((self.base / "no").exists())
@@ -390,6 +481,33 @@ class ReleaseTarballTests(unittest.TestCase):
             self.assertNotIn("--features", command)
             self.assertNotIn("--all-features", command)
             self.assertNotIn("--no-default-features", command)
+        host_commands = [
+            release_tarball.release_tree_command(DARWIN, packages)
+            for packages in release_tarball.HOST_RELEASE_RESOLUTIONS
+        ]
+        self.assertEqual(
+            host_commands,
+            [
+                [
+                    "cargo",
+                    "tree",
+                    "--locked",
+                    "--offline",
+                    "-e",
+                    "normal",
+                    "--target",
+                    DARWIN,
+                    "--prefix",
+                    "none",
+                    "--charset",
+                    "ascii",
+                    "-f",
+                    "{p}",
+                    "-p",
+                    "plak-host",
+                ]
+            ],
+        )
 
 
 class ReleaseClosureTests(unittest.TestCase):
@@ -460,13 +578,15 @@ class InstallScriptTests(unittest.TestCase):
         self.lib = self.home / ".local/lib/plak/release"
         self.bin = self.home / ".local/bin"
 
-    def assert_installed(self, triple: str, tag: str) -> None:
+    def assert_installed(self, triple: str, tag: str, *, with_host: bool = False) -> None:
+        expected = ALL_EXECUTABLES if with_host else EXECUTABLES
         directory = self.lib / f"{VERSION}-{triple}"
         self.assertEqual(
-            sorted(path.name for path in directory.iterdir()), ["manifest.json", *EXECUTABLES]
+            sorted(path.name for path in directory.iterdir()),
+            sorted(["manifest.json", *expected]),
         )
-        self.assertEqual(sorted(path.name for path in self.bin.iterdir()), list(EXECUTABLES))
-        for name in EXECUTABLES:
+        self.assertEqual(sorted(path.name for path in self.bin.iterdir()), sorted(expected))
+        for name in expected:
             link = self.bin / name
             self.assertEqual(os.readlink(link), str(directory / name))
             ran = subprocess.run([link], capture_output=True, text=True, check=True)
@@ -477,9 +597,9 @@ class InstallScriptTests(unittest.TestCase):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def install(self, **env: str) -> subprocess.CompletedProcess[str]:
+    def install(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["/bin/sh", str(ROOT / "install.sh")],
+            ["/bin/sh", str(ROOT / "install.sh"), *args],
             env={**self.env, **env},
             capture_output=True,
             text=True,
@@ -516,7 +636,9 @@ class InstallScriptTests(unittest.TestCase):
         stem = f"plak-{VERSION}-{LINUX}"
         with tarfile.open(self.release / f"{stem}.tar.gz", "w:gz") as archive:
             for name in ("plak-gateway", "manifest.json"):
-                archive.add(self.base / f"artifacts-{LINUX}-one" / name, arcname=f"{stem}/{name}")
+                archive.add(
+                    self.base / f"artifacts-{VERSION}-{LINUX}-one" / name, arcname=f"{stem}/{name}"
+                )
         release_tarball.write_sums(self.release)
         result = self.install()
         self.assertEqual(result.returncode, 1)
@@ -569,6 +691,191 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_installed(DARWIN, "mac")
 
+    def test_default_install_does_not_require_or_install_plak_host_even_when_published(
+        self,
+    ) -> None:
+        # Without plak-host published, default install succeeds.
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed(LINUX, "one", with_host=False)
+        # With plak-host published in SHA256SUMS, default install still stays lean.
+        make_release(self.base, LINUX, "two", include_host=True)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed(LINUX, "two", with_host=False)
+        self.assertFalse((self.bin / "plak-host").exists())
+
+    def test_with_host_flag_and_env_install_verify_and_uninstall_plak_host(self) -> None:
+        make_release(self.base, LINUX, "host-one", include_host=True)
+        for label, args, env in (
+            ("--with-host", ("--with-host",), {}),
+            ("install --with-host", ("install", "--with-host"), {}),
+            ("PLAK_WITH_HOST=1", (), {"PLAK_WITH_HOST": "1"}),
+        ):
+            with self.subTest(mode=label):
+                self.gh_log.write_text("")
+                result = self.install(*args, FAKE_GH="1", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_installed(LINUX, "host-one", with_host=True)
+                verified = [
+                    line.split()[2]
+                    for line in self.gh_log.read_text().splitlines()
+                    if line.startswith("attestation verify ")
+                ]
+                self.assertEqual(len(verified), 2, verified)
+                self.assertTrue(verified[0].endswith(f"plak-{VERSION}-{LINUX}.tar.gz"))
+                self.assertTrue(verified[1].endswith(f"plak-host-{VERSION}-{LINUX}.tar.gz"))
+                # Same-version reinstall without --with-host preserves matching plak-host.
+                if label == "PLAK_WITH_HOST=1":
+                    plain = self.install()
+                    self.assertEqual(plain.returncode, 0, plain.stderr)
+                    self.assertIn(f"preserved installed plak-host {VERSION}", plain.stderr)
+                    self.assert_installed(LINUX, "host-one", with_host=True)
+                    # Rebuilt same-version release (distinct manifest) refuses without --with-host
+                    # and leaves the existing working install untouched with no leftover staging dir.
+                    make_release(self.base, LINUX, "host-rebuilt", include_host=True)
+                    rebuilt_plain = self.install()
+                    self.assertEqual(rebuilt_plain.returncode, 1)
+                    self.assertIn(
+                        f"rebuilt release {VERSION} replaces installed plak-host",
+                        rebuilt_plain.stderr,
+                    )
+                    self.assert_installed(LINUX, "host-one", with_host=True)
+                    self.assertEqual([p.name for p in self.lib.iterdir()], [f"{VERSION}-{LINUX}"])
+                    # Rerunning with --with-host updates all 4 executables to the rebuilt release.
+                    rebuilt_host = self.install("--with-host")
+                    self.assertEqual(rebuilt_host.returncode, 0, rebuilt_host.stderr)
+                    self.assert_installed(LINUX, "host-rebuilt", with_host=True)
+                    # Upgrading to a newer release without --with-host warns about older plak-host.
+                    next_version = "0.0.3"
+                    make_release(self.base, LINUX, "next", include_host=True, version=next_version)
+                    upgrade = self.install(PLAK_VERSION=f"v{next_version}")
+                    self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+                    self.assertIn("still points to", upgrade.stderr)
+                    self.assertIn("--with-host", upgrade.stderr)
+                    self.assertEqual(
+                        os.readlink(self.bin / "plak-host"),
+                        str(self.lib / f"{VERSION}-{LINUX}/plak-host"),
+                    )
+                    # Piped stdin (curl ... | PLAK_WITH_HOST=1 sh) works even when gh drains stdin.
+                    self.stub(
+                        "gh",
+                        f'cat >/dev/null\necho "$*" >>{self.gh_log}\n'
+                        '[ -n "${FAKE_GH:-}" ] || exit 1\n'
+                        'case "$1" in attestation) exit "${FAKE_GH_VERIFY:-0}" ;; esac',
+                    )
+                    piped = subprocess.run(
+                        ["/bin/sh"],
+                        input=(ROOT / "install.sh").read_text(),
+                        env={**self.env, "PLAK_WITH_HOST": "1", "FAKE_GH": "1"},
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    self.assertEqual(piped.returncode, 0, piped.stderr)
+                    self.assert_installed(LINUX, "host-rebuilt", with_host=True)
+                # Uninstall --dry-run reports plak-host link without removing anything.
+                dry = self.install("uninstall", "--dry-run")
+                self.assertEqual(dry.returncode, 0, dry.stderr)
+                self.assertIn(str(self.bin / "plak-host"), dry.stderr)
+                self.assertTrue((self.bin / "plak-host").is_symlink())
+                # Real uninstall removes plak-host link and release snapshot cleanly.
+                un = self.install("uninstall")
+                self.assertEqual(un.returncode, 0, un.stderr)
+                self.assertEqual(list(self.bin.iterdir()), [])
+                self.assertFalse(self.lib.exists())
+
+    def test_with_host_refuses_missing_archive_checksum_mismatch_or_bad_manifest(self) -> None:
+        # 1. Missing plak-host entry in SHA256SUMS fails fast (before downloading primary tarball)
+        #    and installs nothing.
+        primary_tarball = self.release / f"plak-{VERSION}-{LINUX}.tar.gz"
+        saved_primary = primary_tarball.read_bytes()
+        primary_tarball.unlink()
+        result = self.install("--with-host")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"no entry for plak-host-{VERSION}-{LINUX}.tar.gz", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+        primary_tarball.write_bytes(saved_primary)
+
+        # 2. Checksum mismatch on plak-host archive installs nothing.
+        make_release(self.base, LINUX, "one", include_host=True)
+        sums = self.release / "SHA256SUMS"
+        good = sums.read_text()
+        bad_lines = [
+            f"{'0' * 64}  plak-host-{VERSION}-{LINUX}.tar.gz"
+            if line.endswith(f"plak-host-{VERSION}-{LINUX}.tar.gz")
+            else line
+            for line in good.splitlines()
+        ]
+        sums.write_text("\n".join(bad_lines) + "\n")
+        result = self.install(PLAK_WITH_HOST="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"checksum mismatch for plak-host-{VERSION}-{LINUX}.tar.gz", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+        # 3. Missing plak-host tarball on server (present in SHA256SUMS) installs nothing.
+        sums.write_text(good)
+        host_tarball = self.release / f"plak-host-{VERSION}-{LINUX}.tar.gz"
+        saved_host = host_tarball.read_bytes()
+        host_tarball.unlink()
+        result = self.install("--with-host")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not download plak-host-{VERSION}-{LINUX}.tar.gz", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+        # 4. Attestation failure on plak-host archive installs nothing.
+        host_tarball.write_bytes(saved_host)
+        self.stub(
+            "gh",
+            f'echo "$*" >>{self.gh_log}\n'
+            'case "$1:$3" in attestation:*plak-host-*) exit 1 ;; *) exit 0 ;; esac',
+        )
+        result = self.install("--with-host")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            f"GitHub attestation verification failed for plak-host-{VERSION}-{LINUX}.tar.gz",
+            result.stderr,
+        )
+        self.assertFalse((self.home / ".local").exists())
+
+        # 5. Refuses to overwrite a non-symlink regular file at ~/.local/bin/plak-host.
+        self.bin.mkdir(parents=True, exist_ok=True)
+        hand_built = self.bin / "plak-host"
+        hand_built.write_text("#!/bin/sh\necho custom\n")
+        hand_built.chmod(0o755)
+        result = self.install("--with-host", PLAK_SKIP_ATTESTATION="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refusing to overwrite non-symlink file", result.stderr)
+        self.assertTrue(hand_built.is_file() and not hand_built.is_symlink())
+        self.assertEqual(hand_built.read_text(), "#!/bin/sh\necho custom\n")
+        self.assertFalse(self.lib.exists())
+        shutil.rmtree(self.home / ".local")
+
+        # 6. Manifest mismatch between primary and plak-host tarballs installs nothing.
+        host_stem = f"plak-host-{VERSION}-{LINUX}"
+        alt_manifest = self.base / "alt-manifest.json"
+        alt_manifest.write_text('{"fixture":"mismatched"}\n')
+        with tarfile.open(host_tarball, "w:gz") as archive:
+            archive.add(
+                self.base / f"artifacts-{VERSION}-{LINUX}-one/plak-host",
+                arcname=f"{host_stem}/plak-host",
+            )
+            archive.add(alt_manifest, arcname=f"{host_stem}/manifest.json")
+        release_tarball.write_sums(self.release)
+        result = self.install("--with-host", PLAK_SKIP_ATTESTATION="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("plak-host manifest does not match release manifest", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+        # 7. Invalid PLAK_WITH_HOST value or extra CLI args fail before touching ~/.local.
+        result = self.install(PLAK_WITH_HOST="yes")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PLAK_WITH_HOST must be 0 or 1", result.stderr)
+        result = self.install("uninstall", "--with-host")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.home / ".local").exists())
+
 
 class PinInstallerTests(unittest.TestCase):
     def test_updates_both_commands_and_refuses_a_partial_edit(self) -> None:
@@ -612,6 +919,9 @@ class PackageReleaseTests(unittest.TestCase):
         for path in (
             "tools/release/package-release.sh",
             "tools/release/release_tarball.py",
+            "tools/release/micro-monty/NOTICE",
+            "tools/release/micro-monty/LICENSE-PSF-2.0",
+            "tools/release/micro-monty/LICENSE-Unicode-3.0",
             "tools/build/shipping-artifacts.sh",
             "tools/musl/musl-toolchain.sh",
             "LICENSE",
@@ -674,7 +984,7 @@ class PackageReleaseTests(unittest.TestCase):
         writer = "; ".join(
             f'[[ "$*" != *"-p {name} "* ]] || {{ printf %s {shlex.quote(executable(name, VERSION))} '
             f'>"$out/{name}"; chmod 755 "$out/{name}"; }}'
-            for name in EXECUTABLES
+            for name in ALL_EXECUTABLES
         )
         self.stub(
             "cargo",
@@ -689,6 +999,7 @@ case "$1" in
   tree)
     case "$*" in
       *"-p plak-gateway"*) printf '%s\\n' 'plak-gateway v1.0.0' 'plakous v1.0.0' ;;
+      *"-p plak-host"*) printf '%s\\n' 'plak-host v1.0.0' 'plakous v1.0.0' 'micro-monty v1.0.0' ;;
       *"-p plak") printf '%s\\n' 'plak v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
       *) printf '%s\\n' 'plak-runner v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
     esac ;;
@@ -748,16 +1059,24 @@ esac""",
                 self.assertEqual(result.returncode, 0, result.stderr)
                 dist = self.base / "target/release-dist"
                 tarball = dist / f"plak-{VERSION}-{triple}.tar.gz"
-                self.assertEqual(result.stdout.strip(), str(tarball))
+                host_tarball = dist / f"plak-host-{VERSION}-{triple}.tar.gz"
+                self.assertEqual(
+                    result.stdout.strip().splitlines(), [str(tarball), str(host_tarball)]
+                )
                 schema = dist / f"plak-{VERSION}-{triple}-wire-schema.json"
                 artifact_manifest = dist / f"plak-{VERSION}-{triple}-manifest.json"
                 self.assertEqual(json.loads(artifact_manifest.read_bytes())["platform"], triple)
                 self.assertEqual(
                     json.loads(schema.read_text()), {"wire_version": 14, "binary_id": None}
                 )
+                sums_text = (dist / "SHA256SUMS").read_text()
                 self.assertIn(
                     f"{hashlib.sha256(schema.read_bytes()).hexdigest()}  {schema.name}",
-                    (dist / "SHA256SUMS").read_text(),
+                    sums_text,
+                )
+                self.assertIn(
+                    f"{hashlib.sha256(host_tarball.read_bytes()).hexdigest()}  {host_tarball.name}",
+                    sums_text,
                 )
                 with tarfile.open(tarball) as archive:
                     self.assertEqual(
@@ -770,10 +1089,27 @@ esac""",
                 listed = [line.split()[0] for line in third_party.splitlines()[3:]]
                 self.assertEqual(listed, ["deep", "left", "plakous"])
                 self.assertNotIn("jj-lib", third_party)
+                self.assertNotIn("micro-monty", third_party)
+                with tarfile.open(host_tarball) as archive:
+                    self.assertEqual(
+                        archive.extractfile(f"plak-host-{VERSION}-{triple}/manifest.json").read(),
+                        artifact_manifest.read_bytes(),
+                    )
+                    packed_host = archive.extractfile(
+                        f"plak-host-{VERSION}-{triple}/plak-host"
+                    ).read()
+                    self.assertEqual(packed_host.decode(), executable("plak-host", VERSION))
+                    host_third_party = (
+                        archive.extractfile(f"plak-host-{VERSION}-{triple}/THIRD-PARTY")
+                        .read()
+                        .decode()
+                    )
+                host_listed = [line.split()[0] for line in host_third_party.splitlines()[3:]]
+                self.assertEqual(host_listed, ["micro-monty", "plakous"])
                 calls = self.log.read_text().splitlines()
                 builds = [line for line in calls if line.startswith("cargo build")]
-                self.assertEqual(len(builds), len(EXECUTABLES))
-                for name, line in zip(EXECUTABLES, builds):
+                self.assertEqual(len(builds), len(ALL_EXECUTABLES))
+                for name, line in zip(ALL_EXECUTABLES, builds):
                     self.assertIn(f"cargo build --locked -p {name} --profile release ", line)
                 # The schema emitter runs for the host, without the shipping target or flags.
                 (emitter,) = [line for line in calls if line.startswith("cargo run")]
@@ -786,7 +1122,7 @@ esac""",
                         packed = archive.extractfile(f"plak-{VERSION}-{triple}/{name}").read()
                         self.assertEqual(packed.decode(), executable(name, VERSION))
                 manifest = json.loads(artifact_manifest.read_bytes())
-                self.assertEqual(sorted(manifest["files"]), list(EXECUTABLES))
+                self.assertEqual(sorted(manifest["files"]), sorted(ALL_EXECUTABLES))
                 maps = (f"{self.base}=/cargo", f"{self.repo}=/plak", f"{self.base}/target=/target")
                 maps = sorted(maps, key=lambda mapping: len(mapping.split("=")[0]))
                 rust = " ".join(f"--remap-path-prefix={m}" for m in maps)
@@ -797,7 +1133,7 @@ esac""",
                     )
                     self.assertNotIn("maintainer", line)
         sums = (self.base / "target/release-dist/SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(sums), 4)
+        self.assertEqual(len(sums), 6)
 
     def test_a_missing_cargo_home_is_created_and_remapped(self) -> None:
         env = {key: value for key, value in self.env.items() if key != "CARGO_HOME"}
@@ -824,8 +1160,11 @@ esac""",
         result = self.run_script("--tag", f"v{VERSION}-rc.2", FAKE_TAG=f"v{VERSION}-rc.2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            result.stdout.strip(),
-            str(self.base / f"target/release-dist/plak-{VERSION}-rc.2-{LINUX}.tar.gz"),
+            result.stdout.strip().splitlines(),
+            [
+                str(self.base / f"target/release-dist/plak-{VERSION}-rc.2-{LINUX}.tar.gz"),
+                str(self.base / f"target/release-dist/plak-host-{VERSION}-rc.2-{LINUX}.tar.gz"),
+            ],
         )
         for tag, head_tag, message in (
             (f"v{VERSION}", "v" + VERSION.replace(".", "x"), "not tagged"),
