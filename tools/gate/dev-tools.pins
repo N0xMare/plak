@@ -3,8 +3,8 @@
 #
 #   tool version [target sha256 url]
 #
-# tools/gate/dev-tools.sh installs Rust tools from crates.io and verifies
-# hosted tool archives; .agents/setup installs Linux archives (for jj, the newest).
+# tools/gate/dev-tools.sh prefers verified archives for the host target and
+# falls back to locked Cargo builds for crates without available downloads.
 # tools/dev/jj-tools.py installs every jj line for its platform; the musl image
 # recipe reads the cargo-nextest, cargo-deny and ruff versions.
 wasm-bindgen-cli 0.2.129

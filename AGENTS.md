@@ -35,6 +35,13 @@ and the gateway.
 
 ## Dev
 
+### First 60 seconds in a fresh checkout / worktree
+
+Run `just doctor` to check prerequisites, or `.agents/setup` to install them.
+Linked Git worktrees automatically reuse the primary checkout's `.dev-tools`.
+Run `just fast` for the worker gate and `just dev-host` for an isolated loopback
+sandbox. Use `just dev-host --smoke` to check readiness and tear it down.
+
 Rust 1.100.0 is the pinned toolchain and MSRV. Supported platforms are Linux
 x86_64 musl and Apple Silicon macOS. All gates require a working jj: use
 `PLAK_TEST_JJ`, then `PATH`, then the newest pinned jj under `.dev-tools/jj`.

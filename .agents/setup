@@ -1,116 +1,74 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd -P "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
-repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
-started_at="$SECONDS"
-
-step() {
-  printf '\n==> %s\n' "$1"
-}
-
-install_system_packages() {
-  local -a packages=(musl-tools clang lld)
-  local -a missing=()
-  local package
-  for package in "${packages[@]}"; do
-    dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed || missing+=("$package")
+fail() { echo "error: $*" >&2; exit 1; }
+require() {
+  local tool hint=$1
+  shift
+  for tool; do
+    command -v "$tool" >/dev/null || fail "missing $tool; $hint"
   done
-  if ((${#missing[@]} == 0)); then
-    echo "System packages already installed."
-    return
-  fi
-  sudo apt-get update
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
 }
 
-pins="$repo_root/tools/gate/dev-tools.pins"
-pinned_target=x86_64-unknown-linux-musl
+case $(uname -s) in
+  Darwin)
+    xcode-select -p >/dev/null || fail 'run xcode-select --install'
+    require 'install Homebrew, then brew install llvm python' clang python3
+    if ! printf 'int probe;' | "${CC_wasm32_unknown_unknown:-clang}" --target=wasm32-unknown-unknown -x c -c -o /dev/null - 2>/dev/null; then
+      require 'install Homebrew, then brew install llvm' brew
+      llvm=$(brew --prefix llvm)
+      [[ -x $llvm/bin/clang ]] || fail 'run brew install llvm'
+      export CC_wasm32_unknown_unknown="$llvm/bin/clang"
+      echo "For future shells: export CC_wasm32_unknown_unknown=$llvm/bin/clang"
+    fi
+    ;;
+  Linux)
+    if [[ -e /etc/NIXOS ]] || grep -Eq '^ID="?nixos"?$' /etc/os-release 2>/dev/null; then
+      require 'run nix develop' clang ar rustup python3 curl git musl-gcc ld.lld
+    elif command -v apt-get >/dev/null && command -v dpkg-query >/dev/null; then
+      missing=()
+      for package in musl-tools clang lld python3 curl build-essential; do
+        [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) == installed ]] || missing+=("$package")
+      done
+      if ((${#missing[@]})); then
+        as_root=()
+        if (( EUID != 0 )); then as_root=(sudo); fi
+        "${as_root[@]}" apt-get update
+        "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+      fi
+    else
+      require 'install LLVM, musl tools and Python 3.11+' clang ld.lld musl-gcc python3 curl ar
+    fi
+    ;;
+  *) fail 'expected Linux or macOS' ;;
+esac
 
-# Installs the last pins line for a tool on this target (for jj, the newest
-# version), unless the destination already reports that version.
-install_pinned() {
-  local name="$1" destination="$2" line version checksum url installed
-  line="$(awk -v tool="$name" -v target="$pinned_target" \
-    '$1 == tool && $3 == target { line = $2 " " $4 " " $5 } END { print line }' "$pins")"
-  read -r version checksum url <<<"$line"
-  if [[ -z "$url" ]]; then
-    printf 'error: %s pins no %s for %s\n' "$pins" "$name" "$pinned_target" >&2
-    return 1
-  fi
-  # The version field, without a build suffix such as jj's `-<commit>`.
-  installed="$("$destination" --version 2>/dev/null)" || true
-  read -r _ installed _ <<<"$installed"
-  if [[ "${installed%%-*}" == "$version" ]]; then
-    printf '%s %s already installed.\n' "$name" "$version"
-    return
-  fi
+python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' \
+  || fail 'put Python 3.11+ on PATH before running setup'
 
-  local archive member temporary
-  temporary="$(mktemp -d)"
-  archive="$temporary/archive.tar.gz"
-  trap 'rm -rf "$temporary"' RETURN
-  curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$archive"
-  printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status \
-    || { printf 'error: checksum mismatch for %s\n' "$url" >&2; return 1; }
-  member="$(tar -tzf "$archive" | awk -v name="$name" '{ n = split($0, part, "/") } !found && part[n] == name { print; found = 1 }')"
-  [[ -n "$member" ]] || { printf 'error: no %s in %s\n' "$name" "$url" >&2; return 1; }
-  tar -xzf "$archive" -C "$temporary" "$member"
-  mkdir -p "$(dirname "$destination")"
-  install -m 0755 "$temporary/$member" "$destination"
-  rm -rf "$temporary"
-  trap - RETURN
-  printf 'Installed %s %s.\n' "$name" "$version"
-}
-
-step "Install Linux prerequisites"
-install_system_packages
-
-step "Install the pinned Rust toolchain"
-if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
-  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal --default-toolchain none
+if ! command -v rustup >/dev/null; then
+  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+    sh -s -- -y --profile minimal --default-toolchain none
 fi
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-rustup toolchain install 1.100.0 \
-  --profile minimal \
-  --component clippy,rustfmt \
-  --target x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,wasm32-unknown-unknown
-
-profile_marker="# plak orb tool paths"
-if grep -Fqx "$profile_marker" "$HOME/.bash_profile" 2>/dev/null; then
-  sed -i '/^# plak orb tool paths$/{n;s|^export PATH=.*$|export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"|;}' "$HOME/.bash_profile"
+channel=$(awk -F'"' '/^channel =/ {print $2}' rust-toolchain.toml)
+rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+if [[ $(uname -s)-$(uname -m) == Linux-x86_64 ]]; then
+  rustup target add x86_64-unknown-linux-musl
+fi
+command -v just >/dev/null || bash tools/gate/dev-tools.sh bootstrap-just
+source tools/gate/dev-tools-prefix.sh
+prefix=$(plak_dev_tools_prefix "$PWD")
+if [[ -z ${PLAK_DEV_TOOLS:-} && $prefix != "$PWD/.dev-tools" ]] &&
+    bash tools/gate/dev-tools.sh check-shared && bash tools/gate/dev-tools.sh check-cloudflare; then
+  echo "Reusing verification tools from $prefix"
 else
-  cat >> "$HOME/.bash_profile" <<'EOF'
-
-# plak orb tool paths
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-EOF
+  just dev-tools install
 fi
-
-step "Install the command runner and jj"
-install_pinned just "$HOME/.local/bin/just"
-install_pinned jj "$HOME/.local/bin/jj"
-
-step "Install repository-pinned verification and Cloudflare/Wasm tools"
-dev_tools="$repo_root/.dev-tools/bin"
-install_pinned cargo-nextest "$dev_tools/cargo-nextest"
-install_pinned cargo-deny "$dev_tools/cargo-deny"
-install_pinned ruff "$dev_tools/ruff"
-python3 "$repo_root/tools/gate/install_cloudflare_tools.py" "$repo_root/.dev-tools"
-bindgen_version="$(awk '$1 == "wasm-bindgen-cli" { print $2; exit }' "$pins")"
-if [[ "$("$dev_tools/wasm-bindgen" --version 2>/dev/null || true)" != "wasm-bindgen $bindgen_version" ]]; then
-  CARGO_TARGET_DIR="$repo_root/.dev-tools/build" cargo install --locked --root "$repo_root/.dev-tools" --version "$bindgen_version" wasm-bindgen-cli
-fi
-if ! command -v wrangler >/dev/null 2>&1; then
-  npm install -g wrangler
-fi
-
-step "Prefetch locked Rust dependencies"
-cd "$repo_root"
 cargo fetch --locked
 for manifest in tests/fixtures/*/Cargo.toml; do
   cargo fetch --locked --manifest-path "$manifest"
 done
 mkdir -p target/plak-test-tmp
-
-printf '\nOrb setup completed in %ss.\n' "$((SECONDS - started_at))"
+echo 'Setup complete. For future shells: export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"'

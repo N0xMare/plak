@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
 # Sourced by gates and tool installation; copies reuse their launch's pins.
 plak_dev_tools_prefix() {
-  local root=$1 launch
-  if [[ -d "$root/.dev-tools/bin" ]]; then
+  local root=$1 part=${2:-bin} launch common primary
+  if [[ -n ${PLAK_DEV_TOOLS:-} ]]; then
+    printf '%s\n' "$PLAK_DEV_TOOLS"
+    return
+  fi
+  if [[ -d "$root/.dev-tools/$part" ]]; then
     printf '%s\n' "$root/.dev-tools"
     return
+  fi
+  # A linked worktree has a .git file; don't search enclosing repositories.
+  if [[ -f "$root/.git" ]] &&
+      common=$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE \
+        git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+      [[ $common == */.git ]]; then
+    primary=${common%/*}/.dev-tools
+    if [[ -d $primary/$part && ! -L $primary && ! -L $primary/$part ]]; then
+      printf '%s\n' "$primary"
+      return
+    fi
   fi
   case "$root" in
     */.plak/worktrees/*) launch=${root%%/.plak/worktrees/*} ;;
@@ -24,7 +39,7 @@ plak_test_jj() {
     return
   fi
   if ! command -v jj >/dev/null 2>&1; then
-    prefix="$(plak_dev_tools_prefix "$root")"
+    prefix="$(plak_dev_tools_prefix "$root" jj)"
     while read -r tool version _; do
       [[ "$tool" == jj && -x "$prefix/jj/$version/jj" ]] || continue
       IFS=. read -r major minor patch <<<"$version"

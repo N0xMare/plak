@@ -61,6 +61,15 @@ full:
 soak:
     tools/gate/dev-check.sh --soak
 
+[doc("check development prerequisites without installing anything")]
+doctor:
+    bash tools/dev/doctor.sh
+
+[positional-arguments]
+[doc("run an isolated loopback host, gateway and runner (--smoke for a readiness test)")]
+dev-host *ARGS:
+    python3 tools/dev/dev-host.py "$@"
+
 dev-tools *ARGS:
     tools/gate/dev-tools.sh {{ARGS}}
 

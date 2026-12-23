@@ -41,6 +41,9 @@ class DevToolsTests(unittest.TestCase):
             FAKE_RUFF_VERSION="0.17.3",
         )
         self.env.pop("PLAK_TEST_JJ", None)
+        self.env.pop("PLAK_DEV_TOOLS", None)
+        # Exercise the Cargo fallback without downloading any host archives.
+        self.executable("uname", 'print("unsupported")')
         self.executable(
             "python3",
             r'''import os, sys
@@ -51,6 +54,8 @@ if sys.argv[1:] != ['-c', 'import sys; raise SystemExit(sys.version_info < (3, 1
     import json
     with open(os.environ['DEV_TOOLS_CALLS'], 'a') as log:
         log.write(json.dumps(dict(args=sys.argv[1:], env_names=[])) + '\n')
+    if sys.argv[1] == 'tools/dev/install-archive.py':
+        raise SystemExit(int(os.environ.get('FAKE_ARCHIVE_STATUS', '0')))
     raise SystemExit(int(os.environ.get('FAKE_FETCH_STATUS', '0')))
 ''',
         )
@@ -359,7 +364,7 @@ if sys.argv[1:] == ['nextest', '--version']:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [])
 
-    def test_copy_prefix_requires_local_bin_and_uses_launch_build_cache(self):
+    def test_copy_prefix_requires_local_bin(self):
         for layout in ('worktrees', 'workspaces'):
             copy = self.root / '.plak' / layout / 'copy'
             (copy / '.dev-tools').mkdir(parents=True)
@@ -381,9 +386,272 @@ if sys.argv[1:] == ['nextest', '--version']:
             self.assertEqual(prefix(), str(self.root / '.dev-tools'))
             (copy / '.dev-tools/bin').mkdir()
             self.assertEqual(prefix(), str(copy / '.dev-tools'))
-        source = (ROOT / 'tools/gate/dev-tools.sh').read_text()
-        self.assertIn('CARGO_TARGET_DIR="$prefix/build"', source)
-        self.assertNotIn('CARGO_TARGET_DIR="$root/.dev-tools/build"', source)
+
+    def linked_checkout(self, *, bare=False):
+        primary = self.root / 'main'
+        checkout = self.root / 'linked'
+        env = dict(self.env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'):
+            env.pop(key, None)
+
+        def git(*args):
+            subprocess.run(['git', *args], env=env, capture_output=True, check=True)
+
+        git('init', str(primary))
+        git(
+            '-C',
+            str(primary),
+            '-c',
+            'user.name=Test',
+            '-c',
+            'user.email=test@example.invalid',
+            'commit',
+            '--allow-empty',
+            '-m',
+            'base',
+        )
+        if bare:
+            repo = self.root / 'repo.git'
+            git('clone', '--bare', str(primary), str(repo))
+        else:
+            repo = primary
+        git('-C', str(repo), 'worktree', 'add', '--detach', str(checkout))
+        shutil.copytree(self.root / 'tools', checkout / 'tools')
+        (self.bin / 'jj').unlink()
+        env['PATH'] = path_without_jj(env['PATH'], self.root / 'filtered')
+        env['DEV_TOOLS_ROOT'] = str(checkout)
+
+        def resolve(**overrides):
+            return subprocess.check_output(
+                [
+                    BASH,
+                    '-c',
+                    'source tools/gate/dev-tools-prefix.sh; plak_dev_tools_prefix "$PWD"; plak_test_jj "$PWD"',
+                ],
+                cwd=checkout,
+                env=dict(env, **overrides),
+                text=True,
+            ).splitlines()
+
+        return primary, checkout, env, resolve
+
+    def test_bare_worktree_does_not_borrow_from_bare_repo_parent(self):
+        _, checkout, _, resolve = self.linked_checkout(bare=True)
+        parent_tools = self.root / '.dev-tools'
+        (parent_tools / 'bin').mkdir(parents=True)
+        self.executable('jj', 'pass', parent_tools / 'jj/0.47.1')
+        self.assertEqual(resolve(), [str(checkout / '.dev-tools'), 'jj'])
+
+    def test_worktree_requires_requested_part_and_ignores_git_hook_environment(self):
+        primary, checkout, _, resolve = self.linked_checkout()
+        shared = primary / '.dev-tools'
+        local = checkout / '.dev-tools'
+        self.executable('jj', 'pass', shared / 'jj/0.47.1')
+        self.assertEqual(resolve(), [str(local), str(shared / 'jj/0.47.1/jj')])
+        (shared / 'bin').mkdir()
+        result = resolve(
+            GIT_DIR=str(self.root / 'elsewhere'),
+            GIT_COMMON_DIR=str(self.root / 'other/.git'),
+            GIT_WORK_TREE=str(self.root),
+        )
+        self.assertEqual(result, [str(shared), str(shared / 'jj/0.47.1/jj')])
+
+    def mock_wasm_probe(self, env):
+        self.executable(
+            'cc-probe', 'import sys; open(sys.argv[sys.argv.index("-o")+1], "wb").write(b"obj")'
+        )
+        self.executable(
+            'ar-probe', 'import sys; sys.stdout.write("obj" if sys.argv[1]=="p" else "")'
+        )
+        env.update(
+            CC_wasm32_unknown_unknown=str(self.bin / 'cc-probe'),
+            AR_wasm32_unknown_unknown=str(self.bin / 'ar-probe'),
+        )
+
+    def test_setup_reuses_only_healthy_borrowed_tools(self):
+        primary, checkout, env, _ = self.linked_checkout()
+        (checkout / '.agents').mkdir()
+        shutil.copy(ROOT / '.agents/setup', checkout / '.agents')
+        shutil.copy(ROOT / 'rust-toolchain.toml', checkout)
+        env['HOME'] = str(self.root / 'home')
+        shared = primary / '.dev-tools'
+        self.executable('jj', 'print("jj 0.47.1")', shared / 'bin')
+        self.executable('uname', 'print("Darwin")')
+        self.executable('xcode-select', 'pass')
+        self.executable('clang', 'pass')
+        self.executable('just', 'import sys; print(*sys.argv[1:])')
+        self.executable('rustup', 'print("wasm32-unknown-unknown")')
+        self.executable('wasm-opt', 'print("wasm-opt version 133 (version_133)")', shared / 'bin')
+        self.executable('wasm-bindgen', 'print("wasm-bindgen 0.2.129")', shared / 'bin')
+        self.executable('workerd', 'print("workerd 2026-11-29")', shared / 'bin')
+        self.mock_wasm_probe(env)
+
+        def setup(**overrides):
+            return subprocess.check_output(
+                [BASH, '.agents/setup'],
+                cwd=checkout,
+                env=dict(env, **overrides),
+                text=True,
+                stderr=subprocess.STDOUT,
+            )
+
+        output = setup()
+        self.assertIn(f'Reusing verification tools from {shared}', output)
+        self.assertNotIn('dev-tools install', output)
+        self.assertIn('dev-tools install', setup(PLAK_DEV_TOOLS=str(shared)))
+        self.assertIn('dev-tools install', setup(FAKE_DENY_VERSION='0.1.0'))
+        self.executable('workerd', 'print("workerd old")', shared / 'bin')
+        self.assertIn('dev-tools install', setup())
+
+    def test_worktree_fallback_and_local_install(self):
+        primary, checkout, env, resolve = self.linked_checkout()
+        shared = primary / '.dev-tools'
+        local = checkout / '.dev-tools'
+        custom = self.root / 'custom'
+        jj = Path('jj/0.47.1/jj')
+        for prefix in (shared, custom):
+            (prefix / 'bin').mkdir(parents=True)
+            self.executable('jj', 'pass', (prefix / jj).parent)
+        self.assertEqual(resolve(), [str(shared), str(shared / jj)])
+        subprocess.run(
+            [BASH, 'tools/gate/dev-tools.sh', 'install'],
+            cwd=checkout,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        self.assertTrue((local / 'build').is_dir())
+        self.assertFalse((shared / 'build').exists())
+        (local / 'bin').mkdir()
+        self.assertEqual(resolve(), [str(local), str(shared / jj)])
+        self.executable('jj', 'pass', (local / jj).parent)
+        self.assertEqual(resolve(), [str(local), str(local / jj)])
+        self.assertEqual(resolve(PLAK_DEV_TOOLS=str(custom)), [str(custom), str(custom / jj)])
+        shutil.rmtree(local)
+        shutil.rmtree(shared)
+        shared.symlink_to(custom, target_is_directory=True)
+        self.assertEqual(resolve(), [str(local), 'jj'])
+
+    def test_doctor_reports_optional_and_required_failures(self):
+        (self.root / 'tools/dev').mkdir()
+        shutil.copy(ROOT / 'tools/dev/doctor.sh', self.root / 'tools/dev')
+        shutil.copy(ROOT / 'rust-toolchain.toml', self.root)
+        for name, version in [
+            ('rustc', '1.100.0'),
+            ('clippy-driver', '1'),
+            ('rustfmt', '1'),
+            ('cargo-nextest', '0.9.100'),
+            ('cargo-deny', '0.19.0'),
+            ('wasm-bindgen', '0.2.129'),
+            ('wasm-opt', 'version 133 (version_133)'),
+            ('workerd', '2026-11-29'),
+            ('jj', '0.47.1'),
+        ]:
+            self.executable(name, f'print("{name} {version}")')
+        self.executable('rustup', 'print("wasm32-unknown-unknown")')
+        self.executable('node', 'raise SystemExit(1)')
+        env = self.env.copy()
+        self.mock_wasm_probe(env)
+
+        def doctor():
+            return subprocess.run(
+                [BASH, 'tools/dev/doctor.sh'],
+                cwd=self.root,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+        result = doctor()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('WARN  node', result.stdout)
+        self.assertIn(str(self.bin / 'ruff'), result.stdout)
+        env['FAKE_PYTHON_MODE'] = 'old'
+        old = doctor()
+        self.assertNotEqual(old.returncode, 0)
+        self.assertIn('FAIL  python3 >= 3.11', old.stdout)
+        env['FAKE_PYTHON_MODE'] = 'ok'
+        env['FAKE_RUFF_VERSION'] = '0.1.0'
+        self.executable('rustup', 'pass')
+        bad = doctor()
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('FAIL  ruff', bad.stdout)
+        self.assertIn('rustup target add wasm32-unknown-unknown', bad.stdout)
+        self.assertFalse((self.root / '.dev-tools').exists())
+
+    def test_linux_prefers_pinned_archives_but_builds_bindgen(self):
+        self.executable("uname", 'import sys; print("Linux" if sys.argv[1] == "-s" else "x86_64")')
+        result = self.run_script("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = [row["args"] for row in self.calls()]
+        downloads = [call for call in args if call[0] == "tools/dev/install-archive.py"]
+        self.assertEqual(
+            [Path(call[1]).name for call in downloads], ["cargo-nextest", "cargo-deny", "ruff"]
+        )
+        for _, _, digest, url in downloads:
+            self.assertEqual(len(digest), 64)
+            self.assertIn("x86_64-unknown-linux-musl", url)
+        self.assertEqual([call[-1] for call in args if call[0] == "install"], ["wasm-bindgen-cli"])
+
+    def test_download_failure_removes_untracked_old_binary_only_for_source_fallback(self):
+        self.executable("uname", 'import sys; print("Linux" if sys.argv[1] == "-s" else "x86_64")')
+        prefix = self.root / '.dev-tools/bin'
+        self.executable('cargo-nextest', 'print("cargo-nextest 0.1.0")', prefix)
+        result = self.run_script('install', env=dict(self.env, FAKE_ARCHIVE_STATUS='2'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((prefix / 'cargo-nextest').exists())
+        result = self.run_script('install', env=dict(self.env, FAKE_ARCHIVE_STATUS='75'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((prefix / 'cargo-nextest').exists())
+        self.assertIn(
+            'cargo-nextest', [c['args'][-1] for c in self.calls() if c['args'][0] == 'install']
+        )
+
+    def test_bootstrap_just_uses_disposable_build_directory(self):
+        self.executable('cargo', 'import os; print(os.environ["CARGO_TARGET_DIR"])')
+        env = dict(self.env, HOME=str(self.root))
+        self.assertNotEqual(self.run_script('bootstrap-just', 'extra', env=env).returncode, 0)
+        result = self.run_script('bootstrap-just', env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = Path(result.stdout.strip())
+        self.assertNotEqual(target, self.root / '.local/build')
+        self.assertFalse(target.exists())
+
+    def test_archive_digest_checked_before_replacing_binary(self):
+        import hashlib
+        import tarfile
+
+        tool = self.root / 'ruff'
+        tool.write_text('verified')
+        archive = self.root / 'archive.tar.gz'
+        with tarfile.open(archive, 'w:gz') as release:
+            release.add(tool, arcname='ruff-target/ruff')
+        tool.write_text('previous')
+
+        def install(digest):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    ROOT / 'tools/dev/install-archive.py',
+                    tool,
+                    digest,
+                    archive.as_uri(),
+                ],
+                capture_output=True,
+            )
+
+        self.assertEqual(install('0' * 64).returncode, 2)
+        self.assertEqual(tool.read_text(), 'previous')
+        self.assertEqual(install(hashlib.sha256(archive.read_bytes()).hexdigest()).returncode, 0)
+        self.assertEqual(tool.read_text(), 'verified')
+        self.assertTrue(os.access(tool, os.X_OK))
+        for count in [0, 2]:
+            with tarfile.open(archive, 'w:gz') as release:
+                for i in range(count):
+                    release.add(tool, arcname=f'{i}/ruff')
+            bad = install(hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(f'expected one ruff in archive, found {count}', bad.stderr.decode())
 
     def test_invalid_mode_is_rejected(self):
         result = self.run_script("invalid")
