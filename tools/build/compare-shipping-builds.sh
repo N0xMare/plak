@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Report only: builds plak, plak-gateway and plak-runner twice, from two clean detached
+# Report only: builds plak, plak-gateway, plak-host and plak-runner twice, from two clean detached
 # checkouts with separate Cargo homes and targets, and compares the manifests.
 set -euo pipefail
 if [[ $# != 1 || -z "$1" || "$1" == --help ]]; then

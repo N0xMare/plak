@@ -8,7 +8,12 @@ Choose a path before installing:
   machine name and a workspace path on it.
 - To **self-host natively on Linux or macOS** (for example over a private
   Tailnet with `tailscale serve`), follow [Native self-hosting](self-hosting.md)
-  to run `plak-host` with a separate `plak-gateway` and paired runners.
+  or use the [Nix flake and NixOS/Home Manager modules](nix.md) to run
+  `plak-host` with a separate `plak-gateway` and paired runners.
+- To **try a disposable native stack from a checkout** (loopback gateway,
+  `plak-host`, paired `plak-runner` and `plak`, offline with a fake upstream),
+  run `just doctor` then `just dev-host` (or `just dev-host --smoke` for an
+  automated readiness check and teardown).
 - To **host on Cloudflare**, set up a [private gateway](gateway.md#private-workers-vpc-binding),
   [deploy on Cloudflare](../../deploy/cloudflare/host/README.md#deploying),
   [configure access and templates](configuration.md#reading-and-pushing) and
@@ -35,27 +40,42 @@ deploy the matching tag's host and follow that tag's guide (for example,
 
 `install.sh` installs the `plak` command line (see [The `plak` command
 line](cli.md)), `plak-gateway` and `plak-runner` from GitHub Releases for
-`aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. It refuses every other
-platform. Use the script from the release tag you install, with
-`PLAK_VERSION` set to that release:
+`aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. Pass `--with-host`
+(or set `PLAK_WITH_HOST=1`) to also install `plak-host` from its separate
+release archive. It refuses every other platform. Use the script from the
+release tag you install, with `PLAK_VERSION` set to that release:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.8/install.sh | PLAK_VERSION=0.0.8 sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+For releases that publish the separate `plak-host` archive, pass
+`PLAK_WITH_HOST=1` (or `sh install.sh --with-host`) to also install
+`plak-host` alongside the primary executables (for `v0.0.8`, which predates
+the `plak-host` archive, [build from source](#build-from-source) or use the
+[Nix flake](nix.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v<version>/install.sh | PLAK_VERSION=<version> PLAK_WITH_HOST=1 sh
+```
+
+Nix users can install any binary directly from the public flake instead; see
+[Nix flake, NixOS, and Home Manager](nix.md).
+
 For another release, change both version numbers. Without `PLAK_VERSION`
 the script resolves the latest release. It downloads
-the release tarball and `SHA256SUMS`, refuses a checksum mismatch, and verifies
+the release tarball(s) and `SHA256SUMS`, refuses a checksum mismatch, and verifies
 the GitHub build attestation when `gh` is installed and signed in
 (`PLAK_SKIP_ATTESTATION=1` skips that check). A release that still ships
 `plakd` instead of these executables is refused with the URL of that release's
 own installer.
 
 Each release unpacks into `~/.local/lib/plak/release/<version>-<triple>`, with
-`plak`, `plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
+`plak`, `plak-gateway`, `plak-runner` (and `plak-host` when `--with-host` or
+`PLAK_WITH_HOST=1` is used) links in `~/.local/bin`. Nothing needs `sudo`.
 Keep `~/.local/bin` on `PATH` in each terminal. The installer does not start
-services or install the host.
+services.
 
 To remove the links and the unpacked releases, run from a checkout or the
 release tag's script:
@@ -66,26 +86,35 @@ sh install.sh uninstall
 ```
 
 Uninstall removes only links that point into `~/.local/lib/plak` (including
-links an older install made for `plakd` and its retired evaluators) and the
-`release`, `maintainer` and `sidecars` roots there. It never deletes the
-product home or credentials.
+`plak-host` and links an older install made for `plakd` and its retired
+evaluators) and the `release`, `maintainer` and `sidecars` roots there. It
+never deletes the product home or credentials.
 
 ### Build from source
 
-With Rust 1.100.0 (pinned by `rust-toolchain.toml`) and a C toolchain:
+With Rust 1.100.0 (pinned by `rust-toolchain.toml`) and a C toolchain, check
+your local prerequisites with `just doctor` (or run `just dev-tools install`
+to fetch pinned tools, reused automatically across linked Git worktrees):
 
 ```sh
 git clone https://github.com/N0xMare/plak.git
 cd plak
+just doctor
 CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p plak -p plak-gateway -p plak-runner
 ```
 
 To self-host natively, build `plak-host` separately for your supported target
 (Linux x86_64 musl or Apple Silicon macOS) as shown in
-[Native self-hosting](self-hosting.md#build-and-initialize).
+[Native self-hosting](self-hosting.md#build-and-initialize), or run an isolated
+offline native sandbox directly from the checkout:
+
+```sh
+just dev-host --smoke   # bring up loopback gateway, host, runner and CLI, verify, and tear down
+just dev-host           # keep the disposable native sandbox running until Ctrl-C
+```
 
 From the checkout root in each terminal, run
-`export PATH="$PWD/target/release:$PATH"` to use these binaries.
+`export PATH="$PWD/target/release:$PATH"` to use the release binaries.
 
 ## Start the gateway
 
@@ -294,6 +323,8 @@ could use. Running a prompt, with `plak run` or the `plak_run` tool of
 
 ## Next
 
+- Self-host natively on Linux or macOS: [Native self-hosting](self-hosting.md).
+- Install or deploy with Nix: [Nix flake, NixOS, and Home Manager](nix.md).
 - Drive sessions from a shell or an agent: [The `plak` command line](cli.md).
 - Understand the moving parts: [Architecture](architecture.md).
 - Write your own client: [Integrating](integrating.md).

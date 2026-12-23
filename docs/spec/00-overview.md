@@ -136,8 +136,8 @@ classes and directory policy.
 | `plakd-native` | `crates/hosting/plakd-native` | `host` | Native shell over `plakd-core`: actor scheduling, SQLite files, listeners, token authentication, relay and lifecycle |
 | `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
 | `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
-| `plak-host` | `bin/plak-host` | `bin` | The standalone host binary over `plakd-native`: `init`, `serve`, `status`, `doctor`, `drain`, `backup`, `token add`, `token list` and `token revoke` |
-| `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`, `stop`; links no provider or Code Mode crate |
+| `plak-host` | `bin/plak-host` | `bin` | The standalone host binary over `plakd-native`: `init`, `serve`, `status`, `doctor`, `drain`, `backup`, `restore`, `token`, `settings` and `runner` |
+| `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `identity`, `init-edge`, `edge-key`, `ps`, `status`, `stop`; links no provider or Code Mode crate |
 | `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts an optional leading `gateway` group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
@@ -147,7 +147,9 @@ classes and directory policy.
 Code Mode evaluators are not workspace crates: the facade links the pinned
 djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
 in process under `codemode`. Releases ship `plak`, `plak-runner` and
-`plak-gateway` (chapter 06 §1); both host shells ship as source.
+`plak-gateway` in the primary archive and `plak-host` in a separate host
+archive under the closed schema-3 shipping manifest (chapter 06 §§1, 6.6);
+the Cloudflare host shell ships as source.
 
 ## Facade features
 

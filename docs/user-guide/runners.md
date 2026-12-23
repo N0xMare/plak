@@ -31,6 +31,8 @@ protocol **11** before [pairing](#pair-a-runner-with-a-cloudflare-host).
 | `connect --edge` | Runs the outbound edge uplink to the relay, reconnecting with backoff. It starts the daemon when an authenticated host asks to bind. |
 | `connect --stdio` | Bridges standard input and output to the daemon, starting it detached when none answers. |
 | `allow <host_id> [--edge-key KEY]` | Adds a host's home ID to this runner's allowlist in `runner.toml`, and with `--edge-key` pins that host's edge public key. |
+| `identity [--key-file FILE] [--json]` | Prints this machine's public fingerprint, existing `runner_id`, protocol, and edge public key without creating a runner ID or key. |
+| `init-edge --home-id UUID --host-key KEY (--url URL \| --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name NAME] [--force] [--json]` | Validates a private relay token file, creates or reuses the endpoint key, atomically updates `runner.toml` with `[edge]`, host consent and roots, and prints the matching `plak-host runner pair` command. |
 | `edge-key generate <file> [--replace]` | Creates a private endpoint key and prints its public key. `--replace` atomically replaces an existing key. |
 | `edge-key public <file>` | Prints the public key of an existing key file. |
 | `ps` | The lines and jobs this machine's daemon holds. |
@@ -70,19 +72,12 @@ Access service token for the runner role.
   python3 -c 'import uuid; print(uuid.uuid4())'
   ```
 
-- **The machine fingerprint**: the lowercase hexadecimal SHA-256 of the
-  runner machine's OS identity, lowercased and without a trailing newline. On
-  Linux it comes from `/etc/machine-id`:
-
-  ```sh
-  printf %s "$(tr 'A-F' 'a-f' < /etc/machine-id)" | sha256sum
-  ```
-
-  On macOS it comes from `IOPlatformUUID`:
-
-  ```sh
-  printf %s "$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ { print tolower($4) }')" | shasum -a 256
-  ```
+- **The machine fingerprint**: run `plak-runner identity` (or
+  `plak-runner identity --json`) on the runner machine. It prints the lowercase
+  hexadecimal SHA-256 of the machine's OS identity (`/etc/machine-id` on Linux,
+  `IOPlatformUUID` on macOS) without creating a runner ID or key. When using
+  `plak-runner init-edge --url-template 'wss://.../v1/<deployment>/{fingerprint}/<home ID>'`,
+  the runner substitutes `{fingerprint}` automatically.
 
 - **The relay URL**: `wss://<relay host>/v1/<deployment>/<machine fingerprint>/<home ID>`,
   with no username, password, query or fragment. `<deployment>` is 1 to 63
@@ -113,38 +108,30 @@ then provision the secrets and deploy with `deploy.py secrets` and
 
 ### 3. The runner's key, token and consent
 
-On the runner machine, generate a separate key:
+Save the runner's Access service token in `~/.plak/edge/access.token` (mode
+`0600` in a `0700` directory), client ID on the first line and client secret
+on the second. Then enroll in one atomic step with `init-edge` (pass `--force`
+to update an existing `[edge]` section, or `--replace-key` to rotate the key):
 
 ```sh
-mkdir -p ~/.plak/edge && chmod 700 ~/.plak/edge
-mkdir -p ~/.plak/runner
-plak-runner edge-key generate ~/.plak/edge/runner.key
-```
-
-Keep the printed runner public key for pairing. Save the runner's Access
-service token in `~/.plak/edge/access.token` (mode `0600`), client ID on the
-first line and client secret on the second. Edit `~/.plak/runner/runner.toml`
-to include both `roots` and `[edge]`. Replace the example paths and relay URL:
-
-```toml
-roots = ["/home/me/src"]
-
-[edge]
-url = "wss://relay.example.com/v1/<deployment>/<machine fingerprint>/<home ID>"
-key_file = "/home/me/.plak/edge/runner.key"
-token_file = "/home/me/.plak/edge/access.token"
-```
-
-Set `HOME_ID` to the deployment's home ID and `HOST_PUBLIC_KEY` to the
-**host** public key from step 2. Pin it and leave the uplink running:
-
-```sh
-plak-runner allow "$HOME_ID" --edge-key "$HOST_PUBLIC_KEY"
+plak-runner init-edge \
+  --home-id "$HOME_ID" \
+  --host-key "$HOST_PUBLIC_KEY" \
+  --url-template "wss://relay.example.com/v1/<deployment>/{fingerprint}/$HOME_ID" \
+  --token-file "$HOME/.plak/edge/access.token" \
+  --name build \
+  --root /home/me/src
 plak-runner status
 plak-runner connect --edge
 ```
 
-`allow --edge-key` refuses until `[edge]` is configured. The uplink refuses
+`init-edge` creates or reuses `~/.plak/edge/runner.key`, writes `roots`,
+`[edge]`, `hosts` and `edge.host_keys` atomically to `~/.plak/runner/runner.toml`,
+and prints the exact relay URL, runner public key, and a ready-to-run
+`plak-host runner pair` command (used when pairing with a native `plak-host`).
+You can also inspect the public key at any time with `plak-runner identity`.
+
+The uplink refuses
 to start when the URL's fingerprint is not this machine's, when the URL's
 home is this runner home's own host ID, or when the key or token file is
 unsafe. Key and token files must be owned by you, mode `0600` or `0400`, with

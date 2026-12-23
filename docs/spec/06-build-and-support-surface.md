@@ -8,13 +8,13 @@ selects its exact cohort. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-The `plak`, `plak-gateway` and `plak-runner` executables
-ship as release artifacts: each release tag carries one tarball per
-supported target and `SHA256SUMS` (§6.6). Both host shells ship as source.
-Build `plak-host` for a native deployment or build the
-`deploy/cloudflare/host` bundle and deploy it to
-Cloudflare or run it under the pinned workerd (§6.2). There is no
-self-update (§6.3).
+The `plak`, `plak-gateway`, `plak-runner` and `plak-host` executables
+ship as release artifacts: each release tag carries one primary tarball
+(`plak`, `plak-gateway` and `plak-runner`) and one separate host tarball
+(`plak-host-<version>-<triple>.tar.gz`) per supported target, plus wire
+schemas and `SHA256SUMS` (§6.6). The Cloudflare shell (`deploy/cloudflare/host`)
+ships as source for Cloudflare Workers or local pinned `workerd` (§6.2).
+There is no self-update (§6.3).
 Provider feature selection grants neither retry nor credential authority;
 the header-free exchange observer is shared across those routes.
 
@@ -177,9 +177,12 @@ for regeneration.
 
 To count linkage evidence, check the release `plak`, `plak-gateway` and
 `plak-runner` symbols against the Code Mode engine markers in
-`tools/gate/check_workspace.py`: no shipped executable links an evaluator.
-Missing or stale artifacts, or an unreadable symbol listing, are not proof.
-Inspect the release selection, not all-features test output.
+`tools/gate/check_workspace.py` (no primary executable links an evaluator)
+and verify `plak-host` separately against its forbidden closures
+(`plakd-runner`, `plakd-gateway`) and target linkage format (static-PIE ELF
+without interpreter on musl; arm64 Mach-O with only system libraries on
+macOS). Missing or stale artifacts, or an unreadable symbol listing, are not
+proof. Inspect the release selection, not all-features test output.
 
 ## 5. Unsafe surface
 
@@ -217,9 +220,19 @@ dirs for simultaneous worktrees and a stable compiler-cache scratch root.
 
 Shipping artifact recipes (`tools/build/shipping-artifacts.sh`) require a
 clean Git tree, derive revision only from Git, recheck it before emission,
-remap physical Rust/native paths, reject ambient `RUSTFLAGS` and scan
-stripped artifacts. Prove linkage on raw symbols before stripping copies.
-Cargo owns profile options and their symbol/size trade-offs.
+build `plak`, `plak-gateway`, `plak-runner` and `plak-host` each in its own
+isolated locked Cargo resolution, remap physical Rust/native paths, reject
+ambient `RUSTFLAGS` and scan stripped artifacts. Prove linkage on raw symbols
+before stripping copies. Cargo owns profile options and their symbol/size
+trade-offs.
+
+The public Nix flake (`flake.nix`) reads `rust-toolchain.toml` and
+`Cargo.lock` as its single source of truth (never duplicating crate or
+toolchain pins) for `x86_64-linux` and `aarch64-darwin`. It exports
+`devShells.default`, isolated per-binary `packages` (`plak`/`default`,
+`plak-host`, `plak-gateway`, `plak-runner` — built as static-PIE musl ELFs on
+`x86_64-linux`), `nixosModules` and `homeManagerModules` (enforcing runtime
+secret paths outside `/nix/store`).
 
 Native x86_64 musl validates target/compiler/linker before Cargo and
 uses static PIE without a dynamic loader. Caller selections win and
@@ -269,12 +282,12 @@ chapter 02 [§4.5](02-plak-product.md#45-ingress) and
 ### 6.3 Updating
 
 There is no in-product updater. Install a new `plak`, `plak-gateway` and
-`plak-runner` with the matching tagged installer (§6.6): new launches
-follow the stable link and running processes keep their images.
-Stage the matching source-built `plak-host` separately. Installation is not
-migration or restart. Drain and restart the gateway, then drain and restart
-`plak-host` on its state directory (chapter 02 §4.6), then restart the
-runner uplink.
+`plak-runner` (and `plak-host` with `--with-host` or `PLAK_WITH_HOST=1`) with
+the matching tagged installer (§6.6), or stage a matching source or Nix build:
+new launches follow the stable link and running processes keep their images.
+Installation is not migration or restart. Drain and restart the gateway, then
+drain and restart `plak-host` on its state directory (chapter 02 §4.6), then
+restart the runner uplink.
 
 Deploy a new host bundle with deferred Durable Object code updates under
 the two-phase revision and rollback rules of chapter 02
@@ -298,17 +311,20 @@ Dev-dependencies between publishable packages are path-only so Cargo
 omits them from the registry manifests. Verify the packaged cohort
 against a local registry overlay before publication.
 The host layer and executables are not published to the registry.
-Distribute `plak`, `plak-gateway` and `plak-runner` as release artifacts
-through the installer (§6.6).
+Distribute `plak`, `plak-gateway`, `plak-runner` and the separate `plak-host`
+archive as release artifacts through the installer (§6.6).
 
 ### 6.6 Release artifacts and the installer
 
 Package clean tagged revisions only (untagged is rehearsal). A numbered
 RC suffix names the archive, not the executable version. Linux artifacts
 are x86_64 musl without an ELF interpreter; a source GNU install is not
-shipping evidence. Package the `plak`, `plak-gateway` and `plak-runner`
-executables, each built in its own Cargo resolution, a closed manifest and
-complete third-party notices/licenses. Deterministic archive metadata
+shipping evidence. Package the primary `plak`, `plak-gateway` and `plak-runner`
+executables in `plak-<version>-<triple>.tar.gz` and `plak-host` in its
+separate `plak-host-<version>-<triple>.tar.gz` archive, each built in its own
+isolated Cargo resolution and verified for linkage, alongside a closed
+shipping manifest (`schema: 3`) covering all four binaries and complete
+third-party notices/licenses scoped per archive. Deterministic archive metadata
 and the wire schema plus checksums bind deployment
 facts; no negotiation. The manifest binds clean revision, release flavor,
 target, product/toolchain/lock identity, file lengths/digests and the
@@ -336,10 +352,17 @@ Use the matching tagged installer, unprivileged, on either supported
 target. Download HTTPS by default; verify checksum and available
 attestation before installation (explicit mirror/skip overrides are not
 default trust). The installer refuses a release that predates the
-standalone executables. It publishes one immutable snapshot per version
-and target under `~/.local/lib/plak/release` and moves only owned links in
-`~/.local/bin`. Uninstall validates ownership and removes only managed
-links and snapshots, never the product home or credentials.
+standalone executables. By default it installs `plak`, `plak-gateway` and
+`plak-runner`; passing `--with-host` or setting `PLAK_WITH_HOST=1` also
+verifies and installs the separate `plak-host` archive into the same snapshot.
+On reinstall without `--with-host`, a matching installed `plak-host` from the
+same version is preserved, a rebuilt same-version snapshot whose manifest
+differs refuses before mutating `~/.local` (requiring `--with-host` or
+`PLAK_WITH_HOST=1`), and an older installed `plak-host` prints a note.
+It publishes one immutable snapshot per version and target under
+`~/.local/lib/plak/release` and moves only owned links in `~/.local/bin`.
+Uninstall validates ownership and removes only managed links (including
+`plak-host`) and snapshots, never the product home or credentials.
 
 Fleet orchestration is external and grants no extra platform support.
 Rollback of the executables is reinstalling the previous tag; rollback of

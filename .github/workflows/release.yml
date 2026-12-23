@@ -1,7 +1,7 @@
 # A pushed v* tag gates on recorded upstream currency, fmt, policy, cargo-deny,
-# clippy and offline nextest before building, attesting and publishing the two
-# release tarballs (plak, plak-gateway and plak-runner) and wire schemas, then
-# publishes the crates.io cohort.
+# clippy and offline nextest before building, attesting and publishing the
+# release tarballs (primary plak, plak-gateway, plak-runner plus separate
+# plak-host per target) and wire schemas, then publishes the crates.io cohort.
 # A manual workflow_dispatch rehearses packaging and building without
 # publishing and reports upstream currency without blocking.
 name: release

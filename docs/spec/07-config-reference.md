@@ -17,9 +17,12 @@ settings document.
 file. The closed grammar, bounds and defaults belong to
 `crates/hosting/plakd-native/src/config.rs`. State and configuration
 paths are absolute, the listener binds a specific address, and `web_origin`
-names the canonical HTTPS origin or explicit loopback HTTP origin. Gateway,
-runner and authentication secrets are file references, never inline values.
-Deployment settings do not replace Home's settings or prove runner pins.
+names the canonical HTTPS origin or explicit loopback HTTP origin. Optional
+`runners_file` sets the `0600` dynamic runner store path (default
+`<state_dir>/runners.toml`); it is merged with static `[runners.*]` entries in
+`host.toml`, with static entries taking precedence. Gateway, runner and
+authentication secrets are file references, never inline values. Deployment
+settings do not replace Home's settings or prove runner pins.
 
 A template names a provider kind, never a named account. The session's
 exact account of that kind (`vertical[/name]`) selects the credential and
@@ -141,7 +144,10 @@ bind.
 ### 3.6 Runners
 
 A hosted home reaches the runners it paired through the deployment's
-`RUNNERS` variable or native `host.toml` runner tables (chapter 02 §4.8).
+`RUNNERS` variable on Cloudflare, or on native `plak-host` through the merge
+of static `[runners.*]` tables in `host.toml` and dynamic entries in
+`runners_file` (default `<state_dir>/runners.toml`, mode `0600`, `O_NOFOLLOW`),
+where static `host.toml` entries always take precedence (chapter 02 §§3, 4.8).
 
 ### 3.7 `runner.toml`
 

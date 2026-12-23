@@ -578,18 +578,38 @@ Both shells expose the owner admin routes for Home. The Cloudflare shell
 is deployed and configured, not invoked through a host command line. The
 native host, gateway and runner each have their own command line.
 
-**Native host.** `plak-host init` provisions the host and `serve` runs it
-in the foreground. `status` reports host state, `doctor` checks configuration
-and health, `drain` requests graceful shutdown and `backup` snapshots actor
-storage (section 4.6). `token add`, `token list` and `token revoke` manage
-named device tokens. `bin/plak-host/src/main.rs` owns the command grammar.
+**Native host.** `plak-host init` provisions the host (auto-generating a
+lowercase UUID v4 Home ID when `--home-id` is omitted, without altering an
+existing Home) and `serve` runs it in the foreground. `status` reports host
+state, `doctor` checks configuration and health, `drain` requests graceful
+shutdown, `backup` snapshots actor storage, and `restore <snapshot>` restores
+verified actor databases while the host is stopped (refusing running hosts,
+corrupt databases, or secret-tainted snapshots while preserving `runners.toml`
+and `backups/`; section 4.6). `token add [--out FILE]`, `token list` and
+`token revoke` manage named device tokens; `--out` writes the raw bearer
+atomically to an `0600` regular file (`O_NOFOLLOW`, owner-only parent, outside
+host-managed paths and `state_dir`) without printing the token to stdout.
+`settings init|get|push` generates a minimal validated settings document,
+reads current settings and `ETag`, and pushes settings over `admin.sock`
+under `If-Match` compare-and-swap. `runner invite|pair|list|rm` manages
+dynamic runners persisted in `<state_dir>/runners.toml` (`0600`, `O_NOFOLLOW`,
+configurable via `runners_file` in `host.toml`), merged with static
+`[runners.*]` entries in `host.toml` where static entries always take
+precedence. `bin/plak-host/src/main.rs` owns the command grammar.
 
 The `0600` Unix admin socket verifies the peer UID and serves `/admin/*`
-plus the local-only `GET /_host/status`, `POST /_host/drain` and
-`POST /_host/backup`. Token edits are not HTTP routes. While the host runs,
-`token add` and `token revoke` use a sibling `0600` socket formed by appending
-`.t` to the admin socket path (`admin.sock.t` by default). Both ends verify
-the peer UID. Offline edits require exclusive ownership of `host.lock`.
+plus the local-only `GET /_host/status`, `POST /_host/drain`,
+`POST /_host/backup`, `GET /_host/runners` and `DELETE /_host/runners/<name>`.
+Dynamic runner persistence (`runners.toml`) is mutated only via the local
+peer-UID-verified `admin.sock` (`POST /admin/runners/<name>/pair` and
+`DELETE /_host/runners/<name>`) or offline under `host.lock`, never via
+`/api/*`, `PUT /api/settings`, or remote TCP `/admin/*`; live pairing and
+removal hot-reload the host's runner registry immediately with zero host
+restart and disconnect superseded or removed relay slots. Token edits are not
+HTTP routes. While the host runs, `token add` and `token revoke` use a sibling
+`0600` socket formed by appending `.t` to the admin socket path (`admin.sock.t`
+by default). Both ends verify the peer UID. Offline edits require exclusive
+ownership of `host.lock`.
 
 ### 3.1 The owner admin routes
 
@@ -710,6 +730,15 @@ and dropped, so `<command> runner connect --stdio` is the same as
   `--edge-key` it also pins that host's edge public key; this requires an
   existing `[edge]` table. Consent is written under a lock and only when it
   changed, and the updated file must still parse.
+- `identity [--key-file FILE] [--json]` prints public machine identity
+  (`fingerprint`, existing `runner_id`, `protocol` and `runner_key`) without
+  creating a runner ID or endpoint key.
+- `init-edge --home-id UUID --host-key KEY (--url URL | --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name NAME] [--force] [--json]`
+  validates a path-only private relay credential file (`0600` in an owned
+  `0700` directory), creates or reuses the endpoint key, atomically updates
+  `runner.toml` with `[edge]`, `hosts`, `edge.host_keys` and any `--root`
+  entries under the consent lock, and prints the matching `plak-host runner pair`
+  command.
 - `edge-key generate FILE [--replace]` exclusively creates a private mode
   0600 endpoint key file and prints only its public key; only `--replace`
   atomically replaces an existing safe file. `edge-key public FILE` prints
@@ -1481,8 +1510,16 @@ format cut. The credential gateway and runners stay on owner machines.
 
 The product ships one client, the `plak` command line, over the
 repository-only `plak-client` crate, and no terminal or web UI. On `/wire`,
-`plak` has the same authority as a browser principal. Diagnostics, export and
-import use the separate owner credential (`--admin-file`) on admin routes.
+`plak` has the same authority as a browser principal. Diagnostics, export,
+import, `export-all` and `import-all` use the separate owner credential
+(`--admin-file`) on admin routes. `export-all` stages owner settings and
+portable exports of settled sessions (including archived sessions unless
+`--active-only` is set; refusing busy sessions unless `--skip-busy` is set)
+behind a checksummed `manifest.json`; `import-all` verifies every checksum
+offline (`--dry-run` plans without contacting a host), pushes settings unless
+`--skip-settings` is set (requiring `--overwrite-settings` when the target
+already has settings), imports each session through `/admin/import` into the
+matching home, and reapplies title and archive metadata over wire protocol 14.
 Other clients are maintained independently and
 speak wire protocol 14 (section 4.4); a deployment may serve an
 operator-supplied web build behind the same ingress (section 4.5).

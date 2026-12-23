@@ -23,16 +23,21 @@ Start here:
 - **[Architecture](architecture.md)**: the crate map, the three trust zones,
   how a turn travels, Direct and Code Mode tools, and which customization to
   reach for first.
-- **[Getting started](getting-started.md)**: install `plak`, the gateway and
-  the runner, run the local host, wire the gateway, push settings and
+- **[Getting started](getting-started.md)**: install `plak`, the gateway,
+  the runner and optionally `plak-host`, run `just doctor` and the isolated
+  native sandbox (`just dev-host`), wire the gateway, push settings and
   connect the CLI.
 - **[Native self-hosting](self-hosting.md)**: run `plak-host` on Linux or
-  macOS, authenticate devices, pair runners and upgrade safely.
+  macOS, authenticate devices, pair runners with zero restart, back up and
+  restore snapshots, and upgrade safely.
+- **[Nix flake, NixOS, and Home Manager](nix.md)**: install isolated packages,
+  enter `nix develop`, and deploy `plak-host`, `plak-gateway` and `plak-runner`
+  declaratively with zero secrets in `/nix/store`.
 - **[Credential gateway](gateway.md)**: `plak-gateway` verbs, listeners,
   caller keys, the kill switch, `gateway.toml` and the private Workers VPC
   binding.
-- **[Runners](runners.md)**: `plak-runner`, `runner.toml`, edge keys and
-  pairing a runner with a Cloudflare host.
+- **[Runners](runners.md)**: `plak-runner`, `runner.toml`, `identity`,
+  `init-edge`, edge keys and pairing a runner with a native or Cloudflare host.
 - **[Configuration](configuration.md)**: the hosted settings document, the
   deployment variables, `gateway.toml` and `runner.toml`.
 - **[Providers and accounts](providers-and-accounts.md)**: the accounts the

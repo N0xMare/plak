@@ -9,11 +9,20 @@ shell can read everything its OS user can read.
 
 ## Build and initialize
 
-Use one checkout and version for all four binaries (`plak-host`, `plak`,
-`plak-gateway`, and `plak-runner`). Until a tagged release ships a matching
-native host and loopback-capable runner, build all four from this checkout
-([Getting started](getting-started.md#build-from-source)) and build `plak-host`
-separately with the pinned Rust toolchain. From the repository root:
+Use one release tag or checkout for all four binaries (`plak-host`, `plak`,
+`plak-gateway`, and `plak-runner`). For releases that publish the separate
+`plak-host` archive, install all four with the matching tagged installer
+(`--with-host` / `PLAK_WITH_HOST=1`); for `v0.0.8` (which predates the
+`plak-host` archive and `plak-runner init-edge`), build from source below or
+use the [Nix flake](nix.md):
+
+```sh
+# Release installer (for releases publishing the separate plak-host archive)
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v<version>/install.sh | PLAK_VERSION=<version> PLAK_WITH_HOST=1 sh
+```
+
+Or build `plak-host` separately from source with the pinned Rust toolchain
+([Getting started](getting-started.md#build-from-source)):
 
 ```bash
 # Linux x86_64 with the musl target and musl-gcc
@@ -22,11 +31,12 @@ bash -c 'source tools/musl/musl-toolchain.sh && cargo build --release --locked -
 cargo build --release --locked -p plak-host --target aarch64-apple-darwin
 ```
 
-Put the resulting `target/<target>/release/plak-host` on the service user's
-PATH. The service examples use `/usr/local/bin/plak-host`. Run the following
-as that user, with `PLAK_HOME` unset. For a different location use
-`init --config-dir DIR --state-dir DIR` and pass `--config DIR/host.toml`
-to subsequent commands, including the service.
+Put `plak-host` on the service user's PATH (the service examples below use
+`/usr/local/bin/plak-host`). Run the following as that user, with `PLAK_HOME`
+unset. For a different location use `init --config-dir DIR --state-dir DIR`
+and pass `--config DIR/host.toml` to subsequent commands, including the
+service. For declarative NixOS or Home Manager deployments, see
+[Nix flake, NixOS, and Home Manager](nix.md).
 
 ### Gateway
 
@@ -55,17 +65,18 @@ private network; never expose this port publicly.
 
 ### Host and device tokens
 
-Choose a permanent home ID and save it and the printed **public** edge key
-for pairing. For Tailnet access set `origin` to the actual
-`https://<box>.<tailnet>.ts.net` **before** initialization. Otherwise keep
-the loopback origin for local clients.
+Initialize the host. `plak-host init` automatically generates a lowercase
+UUID v4 Home ID when `--home-id` is omitted (pass `--home-id UUID` only when
+recreating a specific Home identity, such as during fleet migration). For
+Tailnet access set `origin` to the actual `https://<box>.<tailnet>.ts.net`
+**before** initialization; otherwise keep the loopback origin for local
+clients.
 
 ```sh
 umask 077
 origin=http://127.0.0.1:8787
-home_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
 plak-host init --listen 127.0.0.1:8787 --web-origin "$origin" \
-  --home-id "$home_id" --deployment private --gateway-url http://127.0.0.1:8181
+  --deployment private --gateway-url http://127.0.0.1:8181
 ```
 
 Securely transfer **only** the caller key to the host user's
@@ -75,41 +86,44 @@ and state private, outside checkout roots and any web assets directory.
 There is no bundled web UI. To serve your own build set `assets_dir` to its
 absolute path.
 
-Create one token per device. `token add` prints the bearer **once**; use a
-private destination, not terminal logs, shell arguments or a synced folder.
+Create one token per device. Pass `--out PATH` to write each raw bearer
+atomically to an `0600` private file (`O_NOFOLLOW`, owner-only `0700` parent,
+outside host-managed paths and `state_dir`) without printing it to stdout.
 Keep the owner token separate from clients.
 
 ```sh
 umask 077
 mkdir -m 700 "$HOME/plak-devices"
-plak-host token add --name laptop --principal local@localhost --role user > "$HOME/plak-devices/laptop"
-plak-host token add --name operator --principal operator --role owner > "$HOME/plak-devices/operator"
+plak-host token add --name laptop --principal local@localhost --role user --out "$HOME/plak-devices/laptop"
+plak-host token add --name operator --principal operator --role owner --out "$HOME/plak-devices/operator"
 plak-host status --dry-run
 plak-host serve
 ```
 
-`serve` runs in the foreground. Use a second terminal as the same user:
+`serve` runs in the foreground. Use a second terminal as the same user to
+check health and push the initial settings document over `admin.sock`:
 
 ```sh
 plak-host status
 plak-host doctor
+plak-host settings init --principal local@localhost --account openai=lead \
+  --out "$HOME/plak-devices/settings.json" --push
+plak-host settings get
+```
+
+`settings init` accepts repeatable `--principal` and `--account KIND=NAME`
+(or `KIND=NAME:MODEL`) flags and validates the generated JSON before writing
+or pushing. For later edits, run `plak-host settings push FILE` (or `-` for
+stdin); it auto-reads the current `ETag` unless `--if-match REV` is supplied,
+and refuses stale updates with HTTP `412`.
+
+The `0600` `admin.sock` checks the peer UID and grants owner access. Never
+proxy it. You can also check gateway readiness directly on it:
+
+```sh
 sock="$HOME/.plak/host/state/admin.sock"
 curl --fail --unix-socket "$sock" http://localhost/admin/gateway/status
 ```
-
-The `0600` socket checks the peer UID and grants owner access. Never proxy
-it. Copy the [settings example](getting-started.md#push-settings) into a
-private `settings.json`, matching the account and the **user principal**
-(`local@localhost` here). On a fresh Home:
-
-```sh
-curl --fail -i --unix-socket "$sock" -X PUT -H 'If-Match: "0"' \
-  -H 'Content-Type: application/json' --data-binary @settings.json \
-  http://localhost/admin/settings
-```
-
-Expect `204`. For later updates read `GET /admin/settings` and use the
-returned ETag. A `412` means read again and reconcile changes.
 
 ## Private HTTPS and clients
 
@@ -149,52 +163,64 @@ that principal can reconnect with their own valid tokens.
 
 ## Pair a runner
 
-1. On the runner, [compute the machine fingerprint](runners.md#1-choose-the-identities).
-   Use the host's saved home ID and public edge key. Generate a distinct
-   endpoint key with `plak-runner edge-key generate ~/.plak/edge/runner.key`
-   after creating that private directory. Save its printed public key.
-   Transfer the host's `~/.plak/host/runner-relay.token` securely to the
-   runner as `~/.plak/edge/relay.token` (`0600`, one raw bearer line).
-   This is **not** a device token or either endpoint's private key.
-2. Set `~/.plak/runner/runner.toml` as below, replacing paths and route
-   components. Use the same URL throughout pairing. For a colocated runner
-   use `ws://127.0.0.1:8787/v1/private/<fingerprint>/<home-id>` instead.
-   Plain WS is limited to literal `127.0.0.1` or `[::1]`; the pinned TLS 1.3
-   runner carrier still authenticates and encrypts the inner channel.
+Dynamic runners are stored in `<state_dir>/runners.toml` (`0600`, `O_NOFOLLOW`,
+configurable via `runners_file` in `host.toml`) and merged with static
+`[runners.*]` tables in `host.toml`, where static entries always take
+precedence. Pairing and removal hot-reload immediately with **zero host
+restart**, even when `host.toml` itself is read-only (such as in `/nix/store`).
 
-   ```toml
-   roots = ["/home/me/src"]
-   [edge]
-   url = "wss://<box>.<tailnet>.ts.net/v1/private/<fingerprint>/<home-id>"
-   key_file = "/home/me/.plak/edge/runner.key"
-   token_file = "/home/me/.plak/edge/relay.token"
-   ```
-
-3. On the runner set `home_id` and `host_public_key` to the host values,
-   run `plak-runner allow "$home_id" --edge-key "$host_public_key"`, then
-   keep `plak-runner connect --edge` running. Check `plak-runner status`.
-4. On the host submit the runner public key and route for proof. For example,
-   create `pair.json` with fields `relay` (exact URL) and `runner_key`
-   (printed runner public key), then run:
+1. On the host, generate non-secret pairing metadata and the ready-to-run
+   enrollment command (pass `--relay-base` if the runner connects over a
+   different origin than `web_origin`, such as loopback `ws://127.0.0.1:8787`):
 
    ```sh
-   curl --fail --unix-socket "$sock" -H 'Content-Type: application/json' \
-     --data-binary @pair.json http://localhost/admin/runners/build/pair
+   plak-host runner invite build --deployment private
    ```
 
-5. Verify the returned machine and pins. Add the proven values to `host.toml`:
+   Securely transfer `~/.plak/host/runner-relay.token` to the runner machine as
+   `~/.plak/edge/relay.token` (`0600` inside a `0700` directory). This is
+   **not** a device token or either endpoint's private key.
 
-   ```toml
-   [runners.build]
-   relay = "<reply relay>"
-   runner_key = "<reply pin.runner_key>"
-   runner_id = "<reply runner_id>"
-   machine_id = "<reply pin.machine>"
+2. On the runner, run the printed `plak-runner init-edge` command, replacing
+   `<path/to/runner-relay.token>` with `~/.plak/edge/relay.token` and adding
+   one or more `--root` workspace directories:
+
+   ```sh
+   plak-runner init-edge \
+     --home-id <home-id> \
+     --host-key <host-public-key> \
+     --url-template 'wss://<box>.<tailnet>.ts.net/v1/private/{fingerprint}/<home-id>' \
+     --token-file "$HOME/.plak/edge/relay.token" \
+     --name build \
+     --root /home/me/src
    ```
 
-   Drain and restart the host to load the table. Verify presence with
-   `GET /api/runners/status` as a user. Do not grant a template runner tools
-   until the expected machine is online.
+   `init-edge` creates or reuses `~/.plak/edge/runner.key`, writes `[edge]` and
+   the pinned host key atomically to `~/.plak/runner/runner.toml`, and prints
+   the matching `plak-host runner pair` command. Start the outbound uplink and
+   keep it running under a supervisor:
+
+   ```sh
+   plak-runner connect --edge
+   ```
+
+   Plain `ws://` is limited to literal `127.0.0.1` or `[::1]`; the pinned
+   TLS 1.3 runner carrier still authenticates and encrypts the inner channel.
+
+3. On the live host, run the printed `plak-host runner pair` command (add
+   `--os linux` or `--os macos` if desired) and verify presence:
+
+   ```sh
+   plak-host runner pair build --relay <printed-relay-url> --runner-key <runner-public-key>
+   plak-host runner list
+   ```
+
+   `runner pair` proves the Ed25519 TLS 1.3 handshake over `admin.sock`,
+   persists the entry to `runners.toml`, and hot-reloads the live host without
+   restarting. Remove a dynamic runner live with `plak-host runner rm build`
+   (refuses static `host.toml` entries and runners with active sessions). Do
+   not grant a template runner tools until `plak-host runner list` shows the
+   expected machine online.
 
 ## Run under a service manager
 
@@ -258,17 +284,28 @@ manual backups. Copy any snapshot you need to keep outside that directory.
    let turns and jobs settle. Run `plak-host backup --label before-upgrade`.
    Copy the resulting snapshot off-machine securely. It contains private
    actor databases, not host keys or config; protect those separately. Save
-   `GET /admin/settings` too. For a [format cut](troubleshooting.md#upgrading-the-host),
-   follow the reset procedure instead of attempting an in-place upgrade.
-2. Install the matching new binaries alongside the old ones, then switch the
-   launch paths atomically. Do not overwrite running executables. Ensure the
-   service managers won't respawn an old build on a clean exit.
+   `plak-host settings get` too. For a [format cut](troubleshooting.md#upgrading-the-host)
+   or moving a settled fleet across hosts, use `plak export-all <dir>` and
+   `plak import-all <dir>` ([The `plak` command line](cli.md#fleet-migration))
+   into a fresh host initialized with the same `--home-id`.
+2. Install the matching new binaries alongside the old ones (`install.sh --with-host`,
+   Nix profile/NixOS rebuild, or source build), then switch the launch paths
+   atomically. Do not overwrite running executables. Ensure the service
+   managers won't respawn an old build on a clean exit.
 3. As the gateway user run `plak-gateway drain`, wait for exit, restart
    `plak-gateway serve` and verify `plak-gateway check` before proceeding.
 4. As the host user run `plak-host drain`. Expect `/wire` close `1012`
    (service restart). Wait for exit: the host checkpoints WALs with
    `wal_checkpoint(TRUNCATE)` before releasing its lock. Do not delete the
    lock or WAL files. For a stopped-host snapshot use `plak-host backup --offline`.
+   To restore a verified snapshot while the host is stopped (preserving
+   `runners.toml` and `backups/` and refusing corrupt or secret-tainted
+   snapshots):
+
+   ```sh
+   plak-host restore /path/to/snapshot
+   ```
+
 5. Start `plak-host serve` again on the same state, or use
    `sudo systemctl start plak-host` or
    `launchctl kickstart "gui/$(id -u)/local.plak.host"`. Startup snapshots
@@ -277,5 +314,5 @@ manual backups. Copy any snapshot you need to keep outside that directory.
    preserve the state and backup; don't open upgraded files with an older build.
 6. Restart each `plak-runner connect --edge` uplink using the new binary.
    Check [runner version changes](runners.md#upgrade-a-runner) before
-   stopping any daemon. Verify runner presence and `plak status` before
+   stopping any daemon. Verify `plak-host runner list` and `plak status` before
    resuming submissions. Reconnect clients; don't resubmit uncertain work.

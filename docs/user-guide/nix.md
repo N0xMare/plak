@@ -202,6 +202,15 @@ sudo -u plakhost plak-host status --config /etc/plak-host/host.toml
 sudo -u plakhost plak-host doctor --config /etc/plak-host/host.toml
 ```
 
+Even though `/etc/plak-host/host.toml` points into the read-only `/nix/store`,
+`plak-host` stores dynamically paired runners in `runners_file` (default
+`/var/lib/plak-host/state/runners.toml`, mode `0600`), which is already
+writable under `StateDirectory = [ "plak-host" "plak-host/state" "plak-host/config" ]`. You can
+pair and remove runners live with **zero host restart** via
+`sudo -u plakhost plak-host runner invite|pair|list|rm --config /etc/plak-host/host.toml`
+(see [Native self-hosting](self-hosting.md#pair-a-runner)); any static
+`services.plak-host.runners.*` entries in `host.toml` always take precedence.
+
 ### `nixosModules.plak-gateway`
 
 ```nix
