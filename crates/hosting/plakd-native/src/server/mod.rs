@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use crate::auth::TokenAuth;
 use crate::config::HostConfig;
 use crate::runner_link::RunnerLink;
+use crate::runners::LiveRunners;
 use crate::storage::ActorStoreManager;
 use crate::supervisor::ActorBus;
 
@@ -66,6 +67,7 @@ pub(crate) struct ServerState {
     pub(crate) bus: ActorBus,
     pub(crate) stores: Arc<ActorStoreManager>,
     pub(crate) token_auth: Arc<TokenAuth>,
+    pub(crate) live_runners: Arc<LiveRunners>,
     pub(crate) runner_link: Option<Arc<RunnerLink>>,
     pub(crate) draining: Arc<AtomicBool>,
     pub(crate) drain_tx: mpsc::Sender<DrainRequest>,

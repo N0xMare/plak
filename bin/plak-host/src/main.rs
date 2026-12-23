@@ -1,5 +1,7 @@
 //! Foreground native actor host and local operator commands.
 
+mod runners;
+mod settings;
 mod tokens;
 
 use std::path::{Path, PathBuf, absolute};
@@ -7,7 +9,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use plakd_native::backup::{DEFAULT_BACKUP_RETENTION, create_backup_in, validate_label};
+use plakd_native::backup::{
+    DEFAULT_BACKUP_RETENTION, create_backup_in, restore_backup, validate_label,
+};
 use plakd_native::config::{DEFAULT_LISTEN, HostConfig};
 use plakd_native::holder::{HostLock, HostLockError};
 use plakd_native::lifecycle::{HostStartOptions, NativeHost};
@@ -70,9 +74,24 @@ enum Command {
         #[arg(long)]
         offline: bool,
     },
+    /// Restore actor databases from a verified backup snapshot while the host is stopped.
+    Restore {
+        /// Snapshot directory created by `plak-host backup` or pre-migration snapshots.
+        snapshot: PathBuf,
+        #[command(flatten)]
+        config: Config,
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage device bearer tokens.
     #[command(subcommand)]
     Token(tokens::Action),
+    /// Initialize, inspect, or push Home settings over the local Unix admin socket.
+    #[command(subcommand)]
+    Settings(settings::Action),
+    /// Invite, pair, list, or remove dynamic runners with zero host restart.
+    #[command(subcommand)]
+    Runner(runners::Action),
 }
 
 #[derive(Args)]
@@ -91,15 +110,18 @@ struct Init {
     gateway_url: Option<String>,
     #[arg(long, value_name = "DIR")]
     assets_dir: Option<PathBuf>,
-    /// Seed a new Home with this identity. Never change an existing Home.
+    /// Seed a new Home with this UUID (auto-generated lowercase UUID v4 when omitted). Never changes an existing Home.
     #[arg(long, value_name = "UUID")]
     home_id: Option<String>,
     /// Deployment component of the runner pairing route.
     #[arg(long, value_name = "NAME")]
     deployment: Option<String>,
-    /// Replace host.toml, preserving existing keys and tokens.
+    /// Replace host.toml, preserving existing keys, tokens, and Home ID.
     #[arg(long)]
     force: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -129,9 +151,92 @@ impl Config {
         }
     }
 
-    fn load(self) -> Result<HostConfig> {
-        Ok(HostConfig::load(&self.path()?)?)
+    fn load_with_path(self) -> Result<(PathBuf, HostConfig)> {
+        let path = self.path()?;
+        let config = HostConfig::load(&path)?;
+        Ok((path, config))
     }
+
+    fn load(self) -> Result<HostConfig> {
+        Ok(self.load_with_path()?.1)
+    }
+}
+
+fn normalize_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut suffix = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        suffix.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if let Ok(mut canon) = std::fs::canonicalize(parent) {
+            for part in suffix.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+fn same_path_target(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    if a == b || normalize_for_compare(a) == normalize_for_compare(b) {
+        return true;
+    }
+    if let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b))
+        && ma.dev() == mb.dev()
+        && ma.ino() == mb.ino()
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn reject_host_managed_path(
+    config: &HostConfig,
+    config_path: &Path,
+    out: &Path,
+) -> Result<()> {
+    let norm_out = normalize_for_compare(out);
+    let norm_state_dir = normalize_for_compare(&config.state_dir);
+    if norm_out == norm_state_dir || norm_out.starts_with(&norm_state_dir) {
+        return Err(format!(
+            "--out path {} refuses to write inside host-managed state_dir {}",
+            out.display(),
+            config.state_dir.display()
+        )
+        .into());
+    }
+    let token_socket = tokens::socket(config);
+    let mut protected: Vec<(&str, &Path)> = vec![
+        ("host.toml", config_path),
+        ("tokens_file", &config.tokens_file),
+        ("cookie_key_file", &config.cookie_key_file),
+        ("runner_edge_key_file", &config.runner_edge_key_file),
+        ("runner_relay_token_file", &config.runner_relay_token_file),
+        ("runners_file", &config.runners_file),
+        ("admin_socket", &config.admin_socket),
+        ("token_socket", &token_socket),
+    ];
+    if let Some(gw_key) = &config.gateway_key_file {
+        protected.push(("gateway_key_file", gw_key));
+    }
+    for (label, managed) in protected {
+        if same_path_target(out, managed) {
+            return Err(format!(
+                "--out path {} refuses to overwrite host-managed {label}",
+                out.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn init(args: Init) -> Result<()> {
@@ -155,18 +260,33 @@ fn init(args: Init) -> Result<()> {
         args.gateway_url.as_deref(),
         assets_dir.as_deref(),
         args.deployment.as_deref(),
-        args.home_id.as_deref().map(|id| (&lock, id)),
+        Some((&lock, args.home_id.as_deref())),
     )?;
     let config = HostConfig::load(&report.config_path)?;
-    println!("config: {}", report.config_path.display());
-    println!("state_dir: {}", config.state_dir.display());
-    println!("admin_socket: {}", config.admin_socket.display());
-    println!("runner_edge_public_key: {}", report.runner_edge_public_key);
-    if let Some(name) = args.deployment {
-        println!(
-            "runner route: /v1/{name}/<machine>/{}",
-            args.home_id.as_deref().unwrap_or("<home>")
-        );
+    let home_id = report.home_id.ok_or("init did not produce a Home UUID")?;
+    if args.json {
+        let mut payload = json!({
+            "config": report.config_path,
+            "state_dir": config.state_dir,
+            "admin_socket": config.admin_socket,
+            "home_id": home_id,
+            "edge_public_key": report.runner_edge_public_key,
+            "runner_edge_public_key": report.runner_edge_public_key,
+        });
+        if let Some(name) = args.deployment {
+            payload["deployment"] = json!(name);
+            payload["runner_route"] = json!(format!("/v1/{name}/<machine>/{home_id}"));
+        }
+        println!("{payload}");
+    } else {
+        println!("config: {}", report.config_path.display());
+        println!("state_dir: {}", config.state_dir.display());
+        println!("admin_socket: {}", config.admin_socket.display());
+        println!("home_id: {home_id}");
+        println!("runner_edge_public_key: {}", report.runner_edge_public_key);
+        if let Some(name) = args.deployment {
+            println!("runner route: /v1/{name}/<machine>/{home_id}");
+        }
     }
     Ok(())
 }
@@ -386,7 +506,38 @@ async fn run(command: Command) -> Result<()> {
             label,
             offline,
         } => backup(&config.load()?, dest, &label, offline).await?,
+        Command::Restore {
+            snapshot,
+            config,
+            json,
+        } => restore(&config.load()?, snapshot, json)?,
         Command::Token(action) => tokens::run(action).await?,
+        Command::Settings(action) => settings::run(action).await?,
+        Command::Runner(action) => runners::run(action).await?,
+    }
+    Ok(())
+}
+
+fn restore(config: &HostConfig, snapshot: PathBuf, json: bool) -> Result<()> {
+    let snapshot = absolute(snapshot)?;
+    let lock = HostLock::acquire(&config.state_dir)?;
+    let receipt = restore_backup(&config.state_dir, &snapshot, &lock)?;
+    if json {
+        println!("{}", serde_json::to_string(&receipt)?);
+    } else {
+        println!(
+            "restored {} database(s) from {} into {}",
+            receipt.databases_restored,
+            receipt.snapshot.display(),
+            receipt.state_dir.display()
+        );
+        if let Some(home_id) = &receipt.home_id {
+            println!("home_id: {home_id}");
+        }
+        println!(
+            "trees: {}, lines: {}",
+            receipt.trees_restored, receipt.lines_restored
+        );
     }
     Ok(())
 }

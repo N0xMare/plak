@@ -17,7 +17,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use plakd_core::home::{IngressIdentity, body_limit};
+use plakd_core::home::{HomeResponse, IngressIdentity, body_limit};
 use plakd_core::ingress::{
     self, AdminRoute, AuthOutcome, AuthRole as IngressAuthRole, IngressConfig, IngressDecision,
     IngressRequest, IngressRoute,
@@ -30,8 +30,12 @@ use tokio::sync::watch;
 use crate::alarms::now_unix_ms;
 use crate::auth::{AuthRole, TokenAuth};
 use crate::backup::{DEFAULT_BACKUP_RETENTION, create_backup_in};
+use crate::config::{RunnerEntry, validate_runner_alias};
 use crate::io_file::{ensure_private_dir, reject_unsafe_path};
 use crate::ops::{BackupReply, DrainReply, HostStatus};
+use crate::runners::{
+    RunnerListEntry, RunnerListReply, RunnerRemoveReply, RunnerStoreError, parse_runner_relay_route,
+};
 use crate::supervisor::NATIVE_OWNER_PRINCIPAL;
 
 use super::http_util::{
@@ -155,6 +159,18 @@ async fn handle_unix_admin_request(
             return method_not_allowed("POST");
         }
         return handle_host_backup(&state, req).await;
+    }
+    if path == "/_host/runners" {
+        if method != Method::GET {
+            return method_not_allowed("GET");
+        }
+        return handle_host_runners_list(&state).await;
+    }
+    if let Some(name) = path.strip_prefix("/_host/runners/") {
+        if method != Method::DELETE {
+            return method_not_allowed("DELETE");
+        }
+        return handle_host_runner_remove(&state, name).await;
     }
     if path == "/admin" || path.starts_with("/admin/") {
         return handle_unix_admin_route(&state, req).await;
@@ -302,6 +318,131 @@ async fn handle_host_backup(state: &ServerState, req: Request<Incoming>) -> Resp
     }
 }
 
+async fn handle_host_runners_list(state: &ServerState) -> Response<Full<Bytes>> {
+    let pins = state.bus.home_runner_pins().await;
+    let runners = state
+        .live_runners
+        .list()
+        .into_iter()
+        .map(|(name, source, entry)| {
+            let pinned = pins
+                .get(&name)
+                .is_some_and(|machine| machine == &entry.machine_id);
+            let presence = state.runner_link.as_ref().and_then(|link| {
+                let (deployment, machine_hash, routed_home) =
+                    parse_runner_relay_route(&entry.relay, &state.home_id, &entry.machine_id)?;
+                Some(link.runner_presence(&deployment, &machine_hash, &routed_home))
+            });
+            RunnerListEntry {
+                name,
+                source,
+                relay: entry.relay,
+                runner_id: entry.runner_id,
+                machine_id: entry.machine_id,
+                os: entry.os,
+                pinned,
+                online: Some(presence.as_ref().is_some_and(|info| info.online)),
+                channels: presence
+                    .as_ref()
+                    .filter(|info| info.online)
+                    .map(|info| info.channels),
+                channel_cap: presence.and_then(|info| info.online.then_some(info.cap).flatten()),
+            }
+        })
+        .collect();
+    let reply = RunnerListReply {
+        home_id: state.home_id.clone(),
+        runners,
+    };
+    json_response(StatusCode::OK, &reply)
+}
+
+async fn handle_host_runner_remove(state: &ServerState, name: &str) -> Response<Full<Bytes>> {
+    if name.contains('/') || validate_runner_alias(name).is_err() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid runner alias" }),
+        );
+    }
+    if state.live_runners.is_static(name) {
+        let error = RunnerStoreError::StaticRunner(name.to_owned());
+        return json_response(StatusCode::CONFLICT, &json!({ "error": error.to_string() }));
+    }
+    if state.live_runners.get(name).is_none() {
+        let error = RunnerStoreError::UnknownRunner(name.to_owned());
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": error.to_string() }),
+        );
+    }
+
+    let (_, owner_identity) =
+        TokenAuth::verify_unix_admin_peer_as(NATIVE_OWNER_PRINCIPAL, now_unix_ms());
+    match state
+        .bus
+        .home_admin(
+            owner_identity,
+            json!({ "kind": "unpair", "runner": name }),
+            None,
+        )
+        .await
+    {
+        Ok(HomeResponse::Http {
+            status: 204 | 404, ..
+        }) => {}
+        Ok(HomeResponse::Http { status: 409, .. }) => {
+            return json_response(
+                StatusCode::CONFLICT,
+                &json!({
+                    "error": format!("runner '{name}' has active sessions and cannot be removed")
+                }),
+            );
+        }
+        Ok(_) | Err(_) => return empty_response(StatusCode::SERVICE_UNAVAILABLE),
+    }
+
+    let (removed, shares_route) = match state.live_runners.remove_dynamic(name) {
+        Ok(res) => res,
+        Err(RunnerStoreError::StaticRunner(alias)) => {
+            return json_response(
+                StatusCode::CONFLICT,
+                &json!({ "error": RunnerStoreError::StaticRunner(alias).to_string() }),
+            );
+        }
+        Err(RunnerStoreError::UnknownRunner(alias)) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &json!({ "error": RunnerStoreError::UnknownRunner(alias).to_string() }),
+            );
+        }
+        Err(error) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({ "error": error.to_string() }),
+            );
+        }
+    };
+
+    let _ = state.bus.home_reload_runners().await;
+
+    let disconnected = if !shares_route
+        && let Some(link) = &state.runner_link
+        && let Some((deployment, machine_hash, routed_home)) =
+            parse_runner_relay_route(&removed.relay, &state.home_id, &removed.machine_id)
+    {
+        link.disconnect_machine(&deployment, &machine_hash, &routed_home)
+    } else {
+        false
+    };
+
+    let reply = RunnerRemoveReply {
+        name: name.to_owned(),
+        removed: true,
+        disconnected,
+    };
+    json_response(StatusCode::OK, &reply)
+}
+
 async fn handle_unix_admin_route(
     state: &ServerState,
     req: Request<Incoming>,
@@ -345,7 +486,7 @@ async fn handle_unix_admin_route(
         IngressDecision::Admitted {
             identity,
             route: IngressRoute::Admin(op),
-        } => serve_admin(state, identity, op, req).await,
+        } => serve_admin(state, identity, op, req, true).await,
         IngressDecision::Reject {
             status,
             headers,
@@ -365,16 +506,31 @@ async fn handle_unix_admin_route(
     }
 }
 
+#[derive(Deserialize)]
+struct ProvenPairingReply {
+    pin: ProvenPinReply,
+    runner_id: String,
+    relay: String,
+}
+
+#[derive(Deserialize)]
+struct ProvenPinReply {
+    machine: String,
+    runner_key: String,
+}
+
 pub(super) async fn serve_admin(
     state: &ServerState,
     identity: IngressIdentity,
     op: AdminRoute,
     req: Request<Incoming>,
+    local_unix_admin: bool,
 ) -> Response<Full<Bytes>> {
     let Ok(operation) = serde_json::to_value(&op) else {
         return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let kind = operation["kind"].as_str().unwrap_or_default();
+    let kind = operation["kind"].as_str().unwrap_or_default().to_owned();
+    let runner_name = operation["runner"].as_str().unwrap_or_default().to_owned();
     match state
         .bus
         .home_authorizes(
@@ -391,15 +547,121 @@ pub(super) async fn serve_admin(
         Err(_) => return empty_response(StatusCode::SERVICE_UNAVAILABLE),
     }
 
-    let limit = body_limit(kind);
+    let limit = body_limit(&kind);
     let body = if limit > 0 {
         read_body_utf8(req, limit, state.body_read_timeout).await
     } else {
         None
     };
 
+    // Extract and validate optional `os` tag on local Unix `pair` requests
+    // before forwarding to HomeActor so dynamic `runners.toml` entries preserve it cleanly.
+    let pair_os = if local_unix_admin && kind == "pair" {
+        let os = body
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|val| val.get("os").and_then(|v| v.as_str()).map(str::to_owned));
+        if let Some(ref tag) = os
+            && (tag.is_empty()
+                || tag.len() > 32
+                || !tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": "os must be 1..=32 ASCII alphanumeric, '-', or '_'" }),
+            );
+        }
+        os
+    } else {
+        None
+    };
+
+    let rollback_identity = IngressIdentity {
+        principal: identity.principal.clone(),
+        exp: identity.exp,
+    };
+
     match state.bus.home_admin(identity, operation, body).await {
-        Ok(reply) => home_response_to_http(reply, false),
+        Ok(reply) => {
+            if local_unix_admin
+                && kind == "pair"
+                && !runner_name.is_empty()
+                && !state.live_runners.is_static(&runner_name)
+                && let HomeResponse::Http {
+                    status: 200,
+                    body: Some(ref resp_body),
+                    ..
+                } = reply
+            {
+                let Ok(proved) = serde_json::from_str::<ProvenPairingReply>(resp_body) else {
+                    return json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &json!({ "error": "failed to decode pairing proof" }),
+                    );
+                };
+                let entry = RunnerEntry {
+                    relay: proved.relay,
+                    runner_key: proved.pin.runner_key,
+                    runner_id: proved.runner_id,
+                    machine_id: proved.pin.machine,
+                    os: pair_os,
+                };
+                match state.live_runners.upsert_dynamic(&runner_name, entry) {
+                    Ok(replaced) => {
+                        let _ = state.bus.home_reload_runners().await;
+                        if let Some((prev, false)) = replaced
+                            && let Some(link) = &state.runner_link
+                            && let Some((deployment, machine_hash, routed_home)) =
+                                parse_runner_relay_route(
+                                    &prev.relay,
+                                    &state.home_id,
+                                    &prev.machine_id,
+                                )
+                        {
+                            let _ =
+                                link.disconnect_machine(&deployment, &machine_hash, &routed_home);
+                        }
+                    }
+                    Err(error) => {
+                        // Keep SQLite pins and dynamic `runners.toml` consistent on write failure.
+                        let rollback = state
+                            .bus
+                            .home_admin(
+                                rollback_identity,
+                                json!({ "kind": "unpair", "runner": runner_name }),
+                                None,
+                            )
+                            .await;
+                        let rollback_ok = matches!(
+                            rollback,
+                            Ok(HomeResponse::Http {
+                                status: 204 | 404,
+                                ..
+                            })
+                        );
+                        if !rollback_ok {
+                            tracing::warn!(
+                                target: "plakd_native::server",
+                                runner = %runner_name,
+                                "failed to roll back Home runner pin after runners.toml write error: {error}"
+                            );
+                        }
+                        let message = if rollback_ok {
+                            error.to_string()
+                        } else {
+                            format!("{error} (failed to roll back Home runner pin)")
+                        };
+                        return json_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            &json!({ "error": message }),
+                        );
+                    }
+                }
+            }
+            home_response_to_http(reply, false)
+        }
         Err(_) => empty_response(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

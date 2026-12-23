@@ -58,7 +58,7 @@ impl ShardState {
             bus: self.ctx.bus.clone(),
             alarms: Arc::clone(&self.ctx.alarms),
             stores: Arc::clone(&self.ctx.stores),
-            runner_config: Arc::clone(&self.ctx.runner_config),
+            live_runners: Arc::clone(&self.ctx.live_runners),
             runner_link: self.ctx.runner_link.clone(),
             runner_version: self.ctx.runner_version.clone(),
         };

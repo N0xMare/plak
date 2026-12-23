@@ -504,6 +504,30 @@ impl RunnerLink {
         }
     }
 
+    /// Force-closes any active primary leg and cancels pending channel dial-backs
+    /// for `(deployment, machine, home)`. Returns `true` when an active primary
+    /// leg was present and signaled to close.
+    pub fn disconnect_machine(&self, deployment: &str, machine: &str, home: &str) -> bool {
+        let key = MachineKey {
+            deployment: deployment.to_owned(),
+            machine: machine.to_owned(),
+            home: home.to_owned(),
+        };
+        let mut machines = self.machines.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = machines.get_mut(&key) else {
+            return false;
+        };
+        let Some(mut primary) = entry.primary.take() else {
+            return false;
+        };
+        if let Some(tx) = primary.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        cancel_pending_for_primary(entry, &primary.leg_id);
+        entry.last_seen_ms = Some(now_ms());
+        true
+    }
+
     /// Returns live online status, active channel count, cap, and last load sample
     /// for `(deployment, machine, home)`.
     pub fn runner_presence(

@@ -25,6 +25,7 @@ use crate::http_client::NativeHttpPorts;
 use crate::io_file::read_private_bytes;
 use crate::notify;
 use crate::runner_link::{RelayAuth, RelayAuthError, RunnerLink};
+use crate::runners::{DynamicRunnerStore, LiveRunners, RunnerStoreError};
 use crate::server::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_DRAIN_TIMEOUT_MS, DEFAULT_HEADER_READ_TIMEOUT,
     DEFAULT_MAX_TCP_CONNECTIONS, DrainRequest, MAX_DRAIN_TIMEOUT_MS, ServerState,
@@ -57,6 +58,9 @@ pub enum LifecycleError {
     /// Runner relay token file failed to load.
     #[error(transparent)]
     RelayAuth(#[from] RelayAuthError),
+    /// Dynamic `runners.toml` file failed to load.
+    #[error(transparent)]
+    Runners(#[from] RunnerStoreError),
     /// Actor supervisor failed to start.
     #[error(transparent)]
     Supervisor(#[from] SupervisorError),
@@ -109,6 +113,7 @@ pub struct NativeHost {
     supervisor: ActorSupervisor,
     stores: Arc<ActorStoreManager>,
     token_auth: Arc<TokenAuth>,
+    live_runners: Arc<LiveRunners>,
     runner_link: Option<Arc<RunnerLink>>,
     draining: Arc<AtomicBool>,
     drain_rx: Option<mpsc::Receiver<DrainRequest>>,
@@ -171,17 +176,26 @@ impl NativeHost {
             _ => Zeroizing::new(String::new()),
         };
 
+        let dynamic_runners = DynamicRunnerStore::load(&config.runners_file)?;
+        let has_runners = !config.runners.is_empty() || !dynamic_runners.entries().is_empty();
+
         let runner_edge_key =
-            load_optional_secret(&config.runner_edge_key_file, !config.runners.is_empty())?;
+            load_optional_secret(&config.runner_edge_key_file, has_runners)?.map(Arc::new);
         let runner_link = match RelayAuth::load_file(&config.runner_relay_token_file) {
             Ok(auth) => Some(RunnerLink::new(auth)),
             Err(RelayAuthError::Io(error))
-                if error.kind() == io::ErrorKind::NotFound && config.runners.is_empty() =>
+                if error.kind() == io::ErrorKind::NotFound && !has_runners =>
             {
                 None
             }
             Err(error) => return Err(LifecycleError::RelayAuth(error)),
         };
+
+        let live_runners = Arc::new(LiveRunners::new(
+            config.runners.clone(),
+            dynamic_runners,
+            runner_edge_key.clone(),
+        ));
 
         let line_tools = Arc::new(
             LineTools::resolve(
@@ -213,6 +227,7 @@ impl NativeHost {
             http_ports,
             gateway_key,
             runner_edge_key,
+            live_runners: Arc::clone(&live_runners),
             runner_link: runner_link.clone(),
             line_tools,
             runner_version: options.runner_version,
@@ -251,6 +266,7 @@ impl NativeHost {
             bus: supervisor.bus(),
             stores: Arc::clone(&stores),
             token_auth: Arc::clone(&token_auth),
+            live_runners: Arc::clone(&live_runners),
             runner_link: runner_link.clone(),
             draining: Arc::clone(&draining),
             drain_tx,
@@ -283,6 +299,7 @@ impl NativeHost {
             supervisor,
             stores,
             token_auth,
+            live_runners,
             runner_link,
             draining,
             drain_rx: Some(drain_rx),
@@ -316,6 +333,12 @@ impl NativeHost {
     #[must_use]
     pub fn token_auth(&self) -> &Arc<TokenAuth> {
         &self.token_auth
+    }
+
+    /// Live hot-reloadable [`LiveRunners`] registry (static `host.toml` + dynamic `runners.toml`).
+    #[must_use]
+    pub fn live_runners(&self) -> &Arc<LiveRunners> {
+        &self.live_runners
     }
 
     /// In-process [`RunnerLink`] handle if configured.

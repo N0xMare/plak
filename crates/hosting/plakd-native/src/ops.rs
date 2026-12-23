@@ -7,6 +7,7 @@
 //! - [`doctor_host`]: non-destructive diagnostic check of directories, private
 //!   key permissions, lock status, and SQLite store inventory (never echoes secrets).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -21,6 +22,13 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use plakd_core::runner::carrier;
+use plakd_core::sql::{Database as _, NativeDatabase};
+use plakd_wire_types::hosted_settings::{
+    HostedProfile, HostedPromptVariant, HostedPrompts, HostedSettingsRevision, HostedTemplate,
+    HostedToolPolicy,
+};
+use plakd_wire_types::topology::{Delegation, TemplateName, Tier};
+use plakd_wire_types::{CompositionSelection, HostedSettings, ProtocolSelection};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
@@ -29,9 +37,16 @@ use zeroize::Zeroizing;
 use crate::auth::{AuthError, CookieKey, TokenStore};
 use crate::config::{ConfigError, DEFAULT_LISTEN, HostConfig};
 use crate::holder::{HostLock, HostLockError};
-use crate::io_file::{ensure_private_dir, open_private_ro, reject_unsafe_path, write_private};
+use crate::io_file::{
+    ensure_private_dir, open_private_ro, reject_unsafe_path, validate_private_out_path,
+    write_private,
+};
 use crate::lifecycle::inspect_stored_home_revision;
 use crate::runner_link::RelayAuth;
+use crate::runners::{
+    DynamicRunnerStore, RunnerListEntry, RunnerListReply, RunnerRemoveReply, RunnerSource,
+    RunnerStoreError, merge_runners,
+};
 use crate::storage::ActorStoreManager;
 
 /// Failure running an operator helper command.
@@ -58,6 +73,9 @@ pub enum OpsError {
     /// HTTP exchange over the Unix admin socket failed.
     #[error("unix admin HTTP error: {0}")]
     Http(String),
+    /// Dynamic `runners.toml` store failed.
+    #[error(transparent)]
+    Runners(#[from] RunnerStoreError),
     /// Underlying I/O error.
     #[error("operator I/O error: {0}")]
     Io(#[from] io::Error),
@@ -144,6 +162,8 @@ pub struct InitHostReport {
     pub runner_edge_public_key: String,
     /// Path to `runner-relay.token` (`0600`) if generated or already present.
     pub runner_relay_token_path: Option<PathBuf>,
+    /// Seeded or existing stable Home UUID, if initialized.
+    pub home_id: Option<String>,
 }
 
 /// Initializes a native host state/config directory pair with strict `0700`/`0600`
@@ -153,13 +173,16 @@ pub fn init_host_dir(options: &InitHostOptions) -> Result<InitHostReport, OpsErr
     init_host_dir_with(options, None, None, None, None)
 }
 
-/// As [`init_host_dir`], with optional endpoints and a runner pairing hint.
+/// As [`init_host_dir`], with optional endpoints, runner pairing hint, and
+/// Home identity seeding (`Some((lock, requested_home_id))` seeds a fresh
+/// `home.sqlite3` with `requested_home_id` or an auto-generated lowercase UUID v4,
+/// or verifies/preserves the existing Home UUID).
 pub fn init_host_dir_with(
     options: &InitHostOptions,
     gateway_url: Option<&str>,
     assets_dir: Option<&Path>,
     deployment: Option<&str>,
-    seed: Option<(&HostLock, &str)>,
+    seed: Option<(&HostLock, Option<&str>)>,
 ) -> Result<InitHostReport, OpsError> {
     ensure_private_dir(&options.state_dir)?;
     ensure_private_dir(&options.config_dir)?;
@@ -260,12 +283,14 @@ pub fn init_host_dir_with(
 
     // Validate before persisting so init never writes an invalid host.toml.
     let _ = HostConfig::parse(&rendered)?;
-    if let Some((lock, id)) = seed {
+    let home_id = if let Some((lock, requested_id)) = seed {
         if lock.path() != HostLock::lock_path(&options.state_dir) {
             return Err(io::Error::other("wrong state directory lock").into());
         }
-        seed_home_id(&options.state_dir, id)?;
-    }
+        Some(seed_or_preserve_home_id(&options.state_dir, requested_id)?)
+    } else {
+        inspect_home_id(&options.state_dir.join("home.sqlite3"))
+    };
     write_private(&config_path, rendered.as_bytes())?;
 
     Ok(InitHostReport {
@@ -275,37 +300,241 @@ pub fn init_host_dir_with(
         runner_edge_key_path,
         runner_edge_public_key,
         runner_relay_token_path,
+        home_id,
     })
 }
 
-/// Seed a fresh Home through normal admission. Never rewrite an existing ID.
-fn seed_home_id(state: &Path, id: &str) -> io::Result<()> {
-    let id = uuid::Uuid::parse_str(id)
-        .map_err(|_| io::Error::other("invalid Home UUID"))?
-        .to_string();
+/// Seeds a fresh Home through normal admission (auto-generating a lowercase
+/// UUID v4 when `requested_id` is `None`), or verifies/preserves an existing
+/// Home's stable UUID. Never rewrites an existing Home ID.
+fn seed_or_preserve_home_id(state: &Path, requested_id: Option<&str>) -> io::Result<String> {
+    let requested = match requested_id {
+        Some(raw) => Some(
+            uuid::Uuid::parse_str(raw)
+                .map_err(|_| io::Error::other("invalid Home UUID"))?
+                .to_string(),
+        ),
+        None => None,
+    };
     let path = state.join("home.sqlite3");
     reject_unsafe_path(&path)?;
     if path.try_exists()? {
-        return if inspect_home_id(&path).as_ref() == Some(&id) {
-            Ok(())
-        } else {
-            Err(io::Error::other("existing Home does not match --home-id"))
-        };
+        let existing = inspect_home_id(&path)
+            .ok_or_else(|| io::Error::other("existing Home database has no readable home_id"))?;
+        if let Some(expected) = requested
+            && existing != expected
+        {
+            return Err(io::Error::other("existing Home does not match --home-id"));
+        }
+        return Ok(existing);
     }
+    let id = requested.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let stores = ActorStoreManager::new(state).map_err(io::Error::other)?;
     let db = stores.open_home().map_err(io::Error::other)?;
     plakd_core::home::Home::open(&*db, &id, crate::alarms::now_unix_ms())
         .map_err(|_| io::Error::other("Home admission failed"))?;
-    Ok(())
+    let _ = db.checkpoint_truncate();
+    Ok(id)
 }
 
 /// Check key encoding as well as private file permissions.
 pub fn check_runner_key(path: &Path) -> io::Result<()> {
-    let raw = crate::io_file::read_private_bytes(path, 4_096)?;
-    let invalid = || io::Error::other("invalid runner edge key");
-    carrier::private_key(std::str::from_utf8(&raw).map_err(|_| invalid())?.trim())
-        .map_err(|_| invalid())?;
+    let _ =
+        read_runner_edge_public_key(path).map_err(|error| io::Error::other(error.to_string()))?;
     Ok(())
+}
+
+/// Reads the `0600` Ed25519 runner edge private key inside a `Zeroizing`
+/// buffer and returns ONLY its printed public key (base64url SPKI).
+pub fn read_runner_edge_public_key(path: &Path) -> Result<String, OpsError> {
+    let raw = crate::io_file::read_private_bytes(path, 4_096)?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| OpsError::Key("runner-edge.key is not UTF-8".to_owned()))?;
+    let trimmed = Zeroizing::new(text.trim().to_owned());
+    let cert_key =
+        carrier::private_key(trimmed.as_str()).map_err(|error| OpsError::Key(error.to_string()))?;
+    Ok(carrier::printed_public_key(&cert_key))
+}
+
+/// Pre-validates that `path` is a safe destination for [`write_private_file`]
+/// (absolute, no `..`, no symlinks, owner-only `0700` parent directory if it
+/// already exists, non-directory target).
+pub fn precheck_private_out_path(path: &Path) -> Result<(), OpsError> {
+    validate_private_out_path(path)?;
+    Ok(())
+}
+
+/// Atomically writes `bytes` to `path` at mode `0600` (`O_NOFOLLOW`, owner-only
+/// `0700` parent directory, temp + fsync + rename + dir fsync).
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), OpsError> {
+    write_private(path, bytes)?;
+    Ok(())
+}
+
+/// Validates a [`HostedSettings`] document against `plakd_core`'s real
+/// `HomeTransaction::put_settings` / `admit_hosted_settings` validator using an
+/// in-memory SQLite Home store.
+pub fn validate_hosted_settings(settings: &HostedSettings) -> Result<(), OpsError> {
+    let conn = Connection::open_in_memory()
+        .map_err(|error| OpsError::InvalidRequest(format!("settings validator failed: {error}")))?;
+    let db = NativeDatabase::hosted(conn);
+    let home = plakd_core::home::Home::open(&db, "00000000-0000-4000-8000-000000000000", 0)
+        .map_err(|error| OpsError::InvalidRequest(format!("settings validator failed: {error}")))?;
+    db.transaction(|tx| home.bind(tx)?.put_settings(0, settings))
+        .map_err(|error| OpsError::InvalidRequest(format!("invalid settings: {error}")))?;
+    Ok(())
+}
+
+/// Parses and validates a raw JSON string as a [`HostedSettings`] document
+/// against `plakd_core`'s real validator.
+pub fn validate_hosted_settings_json(json_text: &str) -> Result<HostedSettings, OpsError> {
+    let settings: HostedSettings = serde_json::from_str(json_text)
+        .map_err(|error| OpsError::InvalidRequest(format!("invalid settings JSON: {error}")))?;
+    validate_hosted_settings(&settings)?;
+    Ok(settings)
+}
+
+/// Builds a minimal valid `revision: 1` [`HostedSettings`] document from
+/// `--principal` values and optional `--account <kind>=<name>[:<model>]` specs,
+/// validated through [`validate_hosted_settings`] (`plakd_core`'s real validator).
+pub fn build_minimal_settings(
+    principals: &[String],
+    accounts: &[String],
+) -> Result<HostedSettings, OpsError> {
+    if principals.is_empty() {
+        return Err(OpsError::InvalidRequest(
+            "at least one --principal is required".to_owned(),
+        ));
+    }
+    let mut templates = BTreeMap::new();
+    let mut ordered_names = Vec::new();
+
+    if accounts.is_empty() {
+        ordered_names.push("lead".to_owned());
+        templates.insert(
+            "lead".to_owned(),
+            default_hosted_template("openai", "gpt-5.4", "Default lead template"),
+        );
+    } else {
+        for spec in accounts {
+            let (kind_raw, rest) = spec.split_once('=').ok_or_else(|| {
+                OpsError::InvalidRequest(format!(
+                    "invalid --account '{spec}': expected KIND=NAME or KIND=NAME:MODEL"
+                ))
+            })?;
+            let (canonical_kind, default_model) = canonical_provider_kind(kind_raw)?;
+            let (name, model) = match rest.split_once(':') {
+                Some((n, m)) => {
+                    if m.trim().is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        return Err(OpsError::InvalidRequest(format!(
+                            "invalid model in --account '{spec}'"
+                        )));
+                    }
+                    (n, m)
+                }
+                None => (rest, default_model),
+            };
+            TemplateName::parse(name).map_err(|error| {
+                OpsError::InvalidRequest(format!(
+                    "invalid template name in --account '{spec}': {error}"
+                ))
+            })?;
+            if templates.contains_key(name) {
+                return Err(OpsError::InvalidRequest(format!(
+                    "duplicate template name '{name}' in --account flags"
+                )));
+            }
+            ordered_names.push(name.to_owned());
+            templates.insert(
+                name.to_owned(),
+                default_hosted_template(
+                    canonical_kind,
+                    model,
+                    &format!("{name} ({canonical_kind})"),
+                ),
+            );
+        }
+    }
+
+    let root = ordered_names.first().cloned();
+    let working_set = ordered_names.into_iter().skip(1).collect();
+
+    let settings = HostedSettings {
+        revision: HostedSettingsRevision,
+        default_profile: HostedProfile {
+            root,
+            working_set,
+            root_composition: None,
+            display_name: None,
+            summary: None,
+            tags: Vec::new(),
+        },
+        profiles: BTreeMap::new(),
+        templates,
+        prompts: HostedPrompts {
+            variant: HostedPromptVariant::Parity,
+        },
+        tools: HostedToolPolicy {
+            web_search_max_uses: 1,
+            web_search_allowed_domains: Vec::new(),
+            web_search_blocked_domains: Vec::new(),
+            x_search_allowed_handles: Vec::new(),
+        },
+        principals: principals.to_vec(),
+        subagents: false,
+        max_model_rounds: 16,
+        compaction_enabled: false,
+        compaction_trigger_percent: None,
+        openai_compat: None,
+        api: plakd_wire_types::hosted_settings::HostedApiSettings::default(),
+        orchestration: plakd_wire_types::hosted_settings::HostedOrchestrationSettings::default(),
+        line_tools: None,
+    };
+
+    validate_hosted_settings(&settings)?;
+    Ok(settings)
+}
+
+fn canonical_provider_kind(kind: &str) -> Result<(&'static str, &'static str), OpsError> {
+    match kind {
+        "openai" => Ok(("openai", "gpt-5.4")),
+        "codex" | "chatgpt" => Ok(("codex", "gpt-5.4")),
+        "anthropic" => Ok(("anthropic", "claude-sonnet-4-6")),
+        "claude" => Ok(("claude", "claude-sonnet-4-6")),
+        "grok" | "supergrok" | "xai-oauth" => Ok(("grok", "grok-4")),
+        "xai-api" => Ok(("xai-api", "grok-4")),
+        "openrouter" => Ok(("openrouter", "openai/gpt-5.4")),
+        _ => Err(OpsError::InvalidRequest(format!(
+            "unsupported account kind '{kind}' (expected one of: openai, codex, anthropic, claude, grok, xai-api, openrouter)"
+        ))),
+    }
+}
+
+fn default_hosted_template(account: &str, model: &str, description: &str) -> HostedTemplate {
+    HostedTemplate {
+        account: account.to_owned(),
+        model: model.to_owned(),
+        effort: None,
+        processing_tier: None,
+        composition: CompositionSelection::Direct,
+        protocol: ProtocolSelection::Auto,
+        description: description.to_owned(),
+        max_tier: Tier::Mutate,
+        tools: Vec::new(),
+        spawns: Vec::new(),
+        runner: None,
+        may_adopt: false,
+        delegation: Delegation::Explicit,
+        cost_tier: None,
+        max_turns: None,
+        compaction_trigger_percent: None,
+        requires_native_mint: false,
+        show_model: false,
+        display_name: None,
+        summary: None,
+        tags: Vec::new(),
+    }
 }
 
 /// Bind a private operator socket using the same safeguards as the admin API.
@@ -490,6 +719,22 @@ pub fn doctor_host(config: &HostConfig) -> DoctorReport {
         Err(error) => push("runner_relay_token_file", false, error.to_string()),
     }
 
+    // Check optional dynamic runners.toml
+    match fs::symlink_metadata(&config.runners_file) {
+        Ok(_) => match DynamicRunnerStore::load(&config.runners_file) {
+            Ok(store) => push(
+                "runners_file",
+                true,
+                format!("{} dynamic runner(s) (0600)", store.entries().len()),
+            ),
+            Err(error) => push("runners_file", false, error.to_string()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            push("runners_file", true, "not created yet".to_owned());
+        }
+        Err(error) => push("runners_file", false, error.to_string()),
+    }
+
     // Check optional gateway key file
     if let Some(gw_key) = &config.gateway_key_file {
         match open_private_ro(gw_key) {
@@ -572,7 +817,132 @@ fn check_dir_0700(name: &str, path: &Path, push: &mut impl FnMut(&str, bool, Str
     }
 }
 
-fn inspect_home_id(path: &Path) -> Option<String> {
+/// Lists merged static (`host.toml`) + dynamic (`runners.toml`) runners offline
+/// without contacting a running host (`online: None`).
+pub fn list_runners_offline(config: &HostConfig) -> Result<RunnerListReply, OpsError> {
+    let dynamic = DynamicRunnerStore::load(&config.runners_file)?;
+    let merged = merge_runners(&config.runners, dynamic.entries());
+    let home_db = config.state_dir.join("home.sqlite3");
+    let home_id = inspect_home_id(&home_db).unwrap_or_default();
+    let pins = inspect_runner_pins(&home_db);
+    let runners = merged
+        .into_iter()
+        .map(|(name, entry)| {
+            let source = if config.runners.contains_key(&name) {
+                RunnerSource::Static
+            } else {
+                RunnerSource::Dynamic
+            };
+            let pinned = pins
+                .get(&name)
+                .is_some_and(|machine| machine == &entry.machine_id);
+            RunnerListEntry {
+                name,
+                source,
+                relay: entry.relay,
+                runner_id: entry.runner_id,
+                machine_id: entry.machine_id,
+                os: entry.os,
+                pinned,
+                online: None,
+                channels: None,
+                channel_cap: None,
+            }
+        })
+        .collect();
+    Ok(RunnerListReply { home_id, runners })
+}
+
+/// Removes a dynamic runner from `runners.toml` and unpairs its Home SQLite
+/// pin offline while holding `HostLock` (refusing static `host.toml` entries
+/// and runners with active sessions).
+pub fn remove_dynamic_runner_offline(
+    config: &HostConfig,
+    name: &str,
+    lock: &HostLock,
+) -> Result<RunnerRemoveReply, OpsError> {
+    if lock.path() != HostLock::lock_path(&config.state_dir) {
+        return Err(io::Error::other("wrong state directory lock").into());
+    }
+    if config.runners.contains_key(name) {
+        return Err(RunnerStoreError::StaticRunner(name.to_owned()).into());
+    }
+    let mut store = DynamicRunnerStore::load(&config.runners_file)?;
+    if !store.entries().contains_key(name) {
+        return Err(RunnerStoreError::UnknownRunner(name.to_owned()).into());
+    }
+
+    let home_db = config.state_dir.join("home.sqlite3");
+    if home_db.try_exists()?
+        && let Some(home_id) = inspect_home_id(&home_db)
+    {
+        let stores = ActorStoreManager::new(&config.state_dir).map_err(io::Error::other)?;
+        let db = stores.open_home().map_err(io::Error::other)?;
+        let home = plakd_core::home::Home::open(&*db, &home_id, crate::alarms::now_unix_ms())
+            .map_err(|error| io::Error::other(format!("home open failed: {error}")))?;
+        let active_sessions = db
+            .transaction::<_, plakd_core::Error>(|tx| {
+                let htx = home.bind(tx)?;
+                let Some(pin) = htx.runner_pin(name)? else {
+                    return Ok(false);
+                };
+                if htx.runner_has_live_sessions(name)? {
+                    return Ok(true);
+                }
+                let _ = htx.apply_pairing_proof(
+                    plakd_core::home::PairingChange::Unpair(name),
+                    Some(&pin),
+                    &plakd_core::home::PairingProof::TerminalJobs(pin.clone()),
+                )?;
+                Ok(false)
+            })
+            .map_err(|error| io::Error::other(format!("home unpair failed: {error}")))?;
+        let _ = db.checkpoint_truncate();
+        if active_sessions {
+            return Err(OpsError::InvalidRequest(format!(
+                "runner '{name}' has active sessions and cannot be removed"
+            )));
+        }
+    }
+
+    let _ = store.remove(&config.runners, name)?;
+    Ok(RunnerRemoveReply {
+        name: name.to_owned(),
+        removed: true,
+        disconnected: false,
+    })
+}
+
+fn inspect_runner_pins(path: &Path) -> BTreeMap<String, String> {
+    let Ok(conn) = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ) else {
+        return BTreeMap::new();
+    };
+    let Ok(mut stmt) = conn.prepare("SELECT name, pin FROM home_runner_pin") else {
+        return BTreeMap::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return BTreeMap::new();
+    };
+    let mut pins = BTreeMap::new();
+    for row in rows.flatten() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&row.1)
+            && let Some(machine) = val.get("machine").and_then(|v| v.as_str())
+        {
+            pins.insert(row.0, machine.to_owned());
+        }
+    }
+    pins
+}
+
+/// Reads the persisted Home UUID from `home.sqlite3` read-only (`O_NOFOLLOW`),
+/// returning `None` if the file does not exist or has no admitted identity.
+#[must_use]
+pub fn inspect_home_id(path: &Path) -> Option<String> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -642,5 +1012,74 @@ mod tests {
         let doctor = doctor_host(&loaded);
         assert!(doctor.ok, "{doctor:?}");
         assert!(!doctor.host_running);
+    }
+
+    #[test]
+    fn build_minimal_settings_validates_with_core_and_rejects_bad_inputs() {
+        let default_doc = build_minimal_settings(&["alice@example.test".to_owned()], &[]).unwrap();
+        assert_eq!(default_doc.principals, vec!["alice@example.test"]);
+        assert_eq!(default_doc.default_profile.root.as_deref(), Some("lead"));
+        assert!(default_doc.templates.contains_key("lead"));
+
+        let multi = build_minimal_settings(
+            &[
+                "alice@example.test".to_owned(),
+                "bob@example.test".to_owned(),
+            ],
+            &[
+                "openai=lead".to_owned(),
+                "anthropic=reviewer".to_owned(),
+                "codex=coder:gpt-5.4".to_owned(),
+                "claude=writer".to_owned(),
+                "grok=scout".to_owned(),
+                "xai-api=analyst".to_owned(),
+                "openrouter=router".to_owned(),
+                "chatgpt=helper".to_owned(),
+                "supergrok=fast".to_owned(),
+                "xai-oauth=oauth".to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(multi.default_profile.root.as_deref(), Some("lead"));
+        assert_eq!(multi.default_profile.working_set.len(), 9);
+        assert_eq!(multi.templates["lead"].account, "openai");
+        assert_eq!(multi.templates["reviewer"].account, "anthropic");
+        assert_eq!(multi.templates["coder"].account, "codex");
+        assert_eq!(multi.templates["coder"].model, "gpt-5.4");
+        assert_eq!(multi.templates["writer"].account, "claude");
+        assert_eq!(multi.templates["scout"].account, "grok");
+        assert_eq!(multi.templates["analyst"].account, "xai-api");
+        assert_eq!(multi.templates["router"].account, "openrouter");
+        assert_eq!(multi.templates["helper"].account, "codex");
+        assert_eq!(multi.templates["fast"].account, "grok");
+        assert_eq!(multi.templates["oauth"].account, "grok");
+        let serialized = serde_json::to_string(&multi).unwrap();
+        assert_eq!(validate_hosted_settings_json(&serialized).unwrap(), multi);
+
+        // Duplicate principals, reserved template names, and unknown account kinds are refused.
+        assert!(
+            build_minimal_settings(
+                &[
+                    "alice@example.test".to_owned(),
+                    "alice@example.test".to_owned(),
+                ],
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            build_minimal_settings(
+                &["alice@example.test".to_owned()],
+                &["openai=root".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(
+            build_minimal_settings(
+                &["alice@example.test".to_owned()],
+                &["bogus=lead".to_owned()]
+            )
+            .is_err()
+        );
     }
 }

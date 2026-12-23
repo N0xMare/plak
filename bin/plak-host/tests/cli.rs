@@ -474,3 +474,619 @@ fn doctor_reports_each_file_failure_once_even_when_metadata_fails() {
             .any(|item| item["name"] == "runner_relay_token")
     );
 }
+
+#[test]
+fn init_auto_uuid_prints_cleanly_in_text_and_json_and_persists() {
+    let home = Home::new();
+    let report = home.json(&["init", "--deployment", "lab", "--json"]);
+    let home_id = report["home_id"].as_str().unwrap();
+    assert_eq!(home_id.len(), 36);
+    assert_eq!(home_id, home_id.to_ascii_lowercase());
+    assert!(
+        report["edge_public_key"]
+            .as_str()
+            .is_some_and(|k| !k.is_empty())
+    );
+    assert_eq!(report["edge_public_key"], report["runner_edge_public_key"]);
+    assert_eq!(
+        report["runner_route"],
+        format!("/v1/lab/<machine>/{home_id}")
+    );
+    assert_eq!(home.json(&["doctor", "--json"])["home_id"], home_id);
+
+    // --force without --home-id preserves the auto-generated UUID.
+    let forced = home.json(&["init", "--force", "--json"]);
+    assert_eq!(forced["home_id"], home_id);
+
+    // Running daemon admits the exact same Home UUID.
+    let mut daemon = Daemon(
+        home.command(&["serve"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + WAIT;
+    loop {
+        assert!(daemon.0.try_wait().unwrap().is_none());
+        let output = home.command(&["status", "--json"]).output().unwrap();
+        if output.status.success() {
+            let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(status["home_id"], home_id);
+            break;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // Refuses overwriting host-managed files or writing inside state_dir via settings init --out.
+    for managed in ["config/host.toml", "config/tokens.toml"] {
+        let target = home.root.join(managed);
+        let before = fs::read(&target).unwrap();
+        let err = home.fails(&[
+            "settings",
+            "init",
+            "--principal",
+            "alice@example.test",
+            "--out",
+            target.to_str().unwrap(),
+        ]);
+        assert!(
+            String::from_utf8(err.stderr)
+                .unwrap()
+                .contains("host-managed")
+        );
+        assert_eq!(fs::read(&target).unwrap(), before);
+    }
+    let state_tree = home.root.join("state/trees/evil.sqlite3");
+    let state_err = home.fails(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        state_tree.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8(state_err.stderr)
+            .unwrap()
+            .contains("state_dir")
+    );
+    assert!(!state_tree.exists());
+
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
+#[test]
+fn token_add_out_writes_0600_suppresses_stdout_and_refuses_symlinks_or_world_dirs() {
+    use std::os::unix::fs::symlink;
+
+    let home = Home::new();
+    home.run(&["init"]);
+    let priv_dir = home.root.join("secrets");
+    fs::create_dir(&priv_dir).unwrap();
+    fs::set_permissions(&priv_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // 1. Text mode with --out writes 0600 `<token>\n` and suppresses raw token from stdout/stderr.
+    let tok_path = priv_dir.join("laptop.token");
+    let out = home
+        .command(&[
+            "token",
+            "add",
+            "--name",
+            "laptop",
+            "--principal",
+            "alice@example.test",
+            "--out",
+            tok_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr.clone()).unwrap();
+    let stdout = success(out);
+    assert_eq!(
+        fs::symlink_metadata(&tok_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let raw = fs::read_to_string(&tok_path).unwrap();
+    assert!(raw.ends_with('\n'));
+    let token = raw.trim();
+    assert_eq!(token.len(), 43);
+    assert!(!stdout.contains(token));
+    assert!(!stderr.contains(token));
+
+    // 2. JSON mode with --out emits metadata + token_file WITHOUT echoing token.
+    let tok2_path = priv_dir.join("ops.token");
+    let json_out = home.json(&[
+        "token",
+        "add",
+        "--name",
+        "ops",
+        "--principal",
+        "owner@example.test",
+        "--role",
+        "owner",
+        "--out",
+        tok2_path.to_str().unwrap(),
+        "--json",
+    ]);
+    let raw2 = fs::read_to_string(&tok2_path).unwrap();
+    let token2 = raw2.trim();
+    assert_eq!(token2.len(), 43);
+    assert!(json_out.get("token").is_none());
+    assert_eq!(json_out["name"], "ops");
+    assert_eq!(json_out["token_file"], tok2_path.to_str().unwrap());
+    assert!(!json_out.to_string().contains(token2));
+
+    // 3. Refuses symlink target and leaves NO orphaned token in tokens.toml.
+    let sym = priv_dir.join("symlink.token");
+    symlink(&tok_path, &sym).unwrap();
+    home.fails(&[
+        "token",
+        "add",
+        "--name",
+        "orphan-sym",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        sym.to_str().unwrap(),
+    ]);
+    assert!(!home.run(&["token", "list"]).contains("orphan-sym"));
+
+    // 4. Refuses world-readable parent dir (0755) and leaves no orphaned token.
+    let world_dir = home.root.join("world");
+    fs::create_dir(&world_dir).unwrap();
+    fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let bad_path = world_dir.join("leak.token");
+    home.fails(&[
+        "token",
+        "add",
+        "--name",
+        "orphan-world",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        bad_path.to_str().unwrap(),
+    ]);
+    assert!(!bad_path.exists());
+    assert!(!home.run(&["token", "list"]).contains("orphan-world"));
+
+    // 5. Refuses overwriting host-managed files and any path inside state_dir.
+    for managed in ["config/tokens.toml", "config/host.toml"] {
+        let target = home.root.join(managed);
+        let before = fs::read(&target).unwrap();
+        let err = home.fails(&[
+            "token",
+            "add",
+            "--name",
+            "orphan-managed",
+            "--principal",
+            "alice@example.test",
+            "--out",
+            target.to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8(err.stderr).unwrap();
+        assert!(
+            stderr.contains("host-managed"),
+            "expected host-managed refusal for {managed}: {stderr}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), before);
+        assert!(!home.run(&["token", "list"]).contains("orphan-managed"));
+    }
+    let state_wal = home.root.join("state/home.sqlite3-wal");
+    let state_err = home.fails(&[
+        "token",
+        "add",
+        "--name",
+        "orphan-state",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        state_wal.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8(state_err.stderr)
+            .unwrap()
+            .contains("state_dir")
+    );
+    assert!(!state_wal.exists());
+    assert!(!home.run(&["token", "list"]).contains("orphan-state"));
+
+    // 6. Rolls back the added token when write_private_file fails after precheck
+    // (0500 owner-only dir passes precheck, then refuses temp file creation).
+    let ro_dir = home.root.join("ro-secrets");
+    fs::create_dir(&ro_dir).unwrap();
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let ro_path = ro_dir.join("rollback.token");
+    home.fails(&[
+        "token",
+        "add",
+        "--name",
+        "orphan-rollback",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        ro_path.to_str().unwrap(),
+    ]);
+    assert!(!ro_path.exists());
+    assert!(!home.run(&["token", "list"]).contains("orphan-rollback"));
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn settings_init_get_push_and_cas_412() {
+    let home = Home::new();
+    home.run(&["init", "--home-id", HOME_ID]);
+    let daemon = home.start();
+
+    // Fresh Home has revision 0 and null document.
+    let initial = home.json(&["settings", "get", "--json"]);
+    assert_eq!(initial["revision"], 0);
+    assert_eq!(initial["etag"], "\"0\"");
+    assert!(initial["document"].is_null());
+
+    // settings init --out writes 0600 valid JSON with requested accounts.
+    let out_file = home.root.join("config/settings.json");
+    let init_res = home.json(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@example.test",
+        "--account",
+        "openai=lead",
+        "--account",
+        "anthropic=reviewer",
+        "--out",
+        out_file.to_str().unwrap(),
+        "--push",
+        "--json",
+    ]);
+    assert_eq!(init_res["revision"], 1);
+    assert_eq!(init_res["etag"], "\"1\"");
+    assert_eq!(
+        fs::symlink_metadata(&out_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    let got = home.json(&["settings", "get", "--json"]);
+    assert_eq!(got["revision"], 1);
+    assert_eq!(got["document"]["principals"], json!(["alice@example.test"]));
+    assert_eq!(
+        got["document"]["templates"]["reviewer"]["account"],
+        "anthropic"
+    );
+
+    // settings push <file> without --if-match auto-reads current ETag and advances to rev 2.
+    let mut doc = got["document"].clone();
+    doc["principals"] = json!(["alice@example.test", "bob@example.test"]);
+    fs::write(&out_file, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    let pushed = home.json(&["settings", "push", out_file.to_str().unwrap(), "--json"]);
+    assert_eq!(pushed["revision"], 2);
+    assert_eq!(pushed["etag"], "\"2\"");
+
+    // settings push - reads from stdin and advances to rev 3.
+    let mut child = home
+        .command(&["settings", "push", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(serde_json::to_string(&doc).unwrap().as_bytes())
+        .unwrap();
+    let stdin_out = success(child.wait_with_output().unwrap());
+    let stdin_json: Value = serde_json::from_str(&stdin_out).unwrap();
+    assert_eq!(stdin_json["revision"], 3);
+
+    // Explicit stale --if-match fails cleanly with CAS 412.
+    let conflict = home.fails(&[
+        "settings",
+        "push",
+        out_file.to_str().unwrap(),
+        "--if-match",
+        "1",
+    ]);
+    let err_text = String::from_utf8(conflict.stderr).unwrap();
+    assert!(
+        err_text.contains("412"),
+        "expected 412 conflict: {err_text}"
+    );
+
+    // Refuses overwriting host-managed files or writing inside state_dir via settings init --out.
+    for managed in ["config/host.toml", "config/tokens.toml"] {
+        let target = home.root.join(managed);
+        let before = fs::read(&target).unwrap();
+        let err = home.fails(&[
+            "settings",
+            "init",
+            "--principal",
+            "alice@example.test",
+            "--out",
+            target.to_str().unwrap(),
+        ]);
+        assert!(
+            String::from_utf8(err.stderr)
+                .unwrap()
+                .contains("host-managed")
+        );
+        assert_eq!(fs::read(&target).unwrap(), before);
+    }
+    let state_tree = home.root.join("state/trees/evil.sqlite3");
+    let state_err = home.fails(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        state_tree.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8(state_err.stderr)
+            .unwrap()
+            .contains("state_dir")
+    );
+    assert!(!state_tree.exists());
+
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
+#[test]
+fn restore_refuses_running_corrupt_tainted_and_recovers_on_restart() {
+    let home = Home::new();
+    home.run(&["init", "--home-id", HOME_ID]);
+    let daemon = home.start();
+
+    // Push rev 1 (alice) and take backup snap1.
+    home.run(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@example.test",
+        "--push",
+    ]);
+    let snap1 = PathBuf::from(home.run(&["backup", "--label", "rev1"]).trim());
+
+    // Advance to rev 2 (bob).
+    let v2 = home.run(&["settings", "init", "--principal", "bob@example.test"]);
+    let v2_path = home.root.join("config/v2.json");
+    fs::write(&v2_path, v2).unwrap();
+    home.run(&["settings", "push", v2_path.to_str().unwrap()]);
+    assert_eq!(home.json(&["settings", "get", "--json"])["revision"], 2);
+
+    // Restore refuses while the host is running.
+    home.fails(&["restore", snap1.to_str().unwrap()]);
+
+    // Drain cleanly.
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+
+    // Plant runners.toml and stale WAL file; restore preserves runners.toml and backups/ and clears WAL.
+    let runners_toml = home.root.join("state/runners.toml");
+    fs::write(&runners_toml, "version = 1\n").unwrap();
+    fs::set_permissions(&runners_toml, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.root.join("state/home.sqlite3-wal"), b"stale").unwrap();
+
+    // Corrupt and secret-tainted snapshots (with valid 0700/0600 modes) are refused before mutating live state.
+    let corrupt = home.root.join("corrupt-snap");
+    fs::create_dir(&corrupt).unwrap();
+    fs::set_permissions(&corrupt, fs::Permissions::from_mode(0o700)).unwrap();
+    let corrupt_db = corrupt.join("home.sqlite3");
+    fs::write(&corrupt_db, vec![0xaa_u8; 4096]).unwrap();
+    fs::set_permissions(&corrupt_db, fs::Permissions::from_mode(0o600)).unwrap();
+    let corrupt_err = home.fails(&["restore", corrupt.to_str().unwrap()]);
+    let corrupt_msg = String::from_utf8(corrupt_err.stderr).unwrap();
+    assert!(
+        corrupt_msg.contains("integrity"),
+        "expected integrity failure, got: {corrupt_msg}"
+    );
+
+    let tainted = home.root.join("tainted-snap");
+    fs::create_dir(&tainted).unwrap();
+    fs::set_permissions(&tainted, fs::Permissions::from_mode(0o700)).unwrap();
+    let tainted_db = tainted.join("home.sqlite3");
+    fs::copy(snap1.join("home.sqlite3"), &tainted_db).unwrap();
+    fs::set_permissions(&tainted_db, fs::Permissions::from_mode(0o600)).unwrap();
+    let tainted_secret = tainted.join("tokens.toml");
+    fs::write(&tainted_secret, b"version = 1\n").unwrap();
+    fs::set_permissions(&tainted_secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let tainted_err = home.fails(&["restore", tainted.to_str().unwrap()]);
+    let tainted_msg = String::from_utf8(tainted_err.stderr).unwrap();
+    assert!(
+        tainted_msg.contains("forbidden"),
+        "expected forbidden secret failure, got: {tainted_msg}"
+    );
+
+    // Valid restore succeeds.
+    let restored = home.json(&["restore", snap1.to_str().unwrap(), "--json"]);
+    assert_eq!(restored["home_id"], HOME_ID);
+    assert!(restored["databases_restored"].as_u64().unwrap() >= 1);
+    assert!(runners_toml.is_file());
+    assert!(snap1.is_dir());
+    assert!(!home.root.join("state/home.sqlite3-wal").exists());
+
+    // Restart daemon and confirm rev 1 (alice) recovered cleanly.
+    let restarted = home.start();
+    let recovered = home.json(&["settings", "get", "--json"]);
+    assert_eq!(recovered["revision"], 1);
+    assert_eq!(
+        recovered["document"]["principals"],
+        json!(["alice@example.test"])
+    );
+    home.run(&["drain", "--cut"]);
+    restarted.wait();
+}
+
+#[test]
+fn runner_invite_leaks_zero_secrets_and_readonly_host_toml_enforces_static_precedence() {
+    let home = Home::new();
+    home.run(&["init", "--home-id", HOME_ID, "--deployment", "prod"]);
+
+    // Verify `runner invite` outputs non-secret metadata without leaking secret files.
+    let invite_text = home.run(&["runner", "invite", "workbox", "--deployment", "prod"]);
+    let invite_json = home.json(&[
+        "runner",
+        "invite",
+        "workbox",
+        "--deployment",
+        "prod",
+        "--json",
+    ]);
+    assert_eq!(invite_json["name"], "workbox");
+    assert_eq!(invite_json["home_id"], HOME_ID);
+    assert_eq!(invite_json["deployment"], "prod");
+    assert!(
+        invite_json["relay_url_template"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/v1/prod/{{fingerprint}}/{HOME_ID}"))
+    );
+    assert!(
+        invite_json["command"]
+            .as_str()
+            .unwrap()
+            .contains("plak-runner init-edge")
+    );
+    for secret_name in [
+        "runner-relay.token",
+        "runner-edge.key",
+        "cookie.key",
+        "tokens.toml",
+    ] {
+        let secret_bytes = fs::read(home.root.join("config").join(secret_name)).unwrap();
+        if let Ok(secret_text) = std::str::from_utf8(&secret_bytes) {
+            let trimmed = secret_text.trim();
+            if !trimmed.is_empty() {
+                assert!(!invite_text.contains(trimmed), "leaked {secret_name}");
+                assert!(
+                    !invite_json.to_string().contains(trimmed),
+                    "leaked {secret_name} in JSON"
+                );
+            }
+        }
+    }
+
+    // Add a static runner to host.toml and make host.toml read-only (0444).
+    let pub_key = invite_json["host_public_key"].as_str().unwrap();
+    let fp = "a".repeat(64);
+    let host_toml_path = home.root.join("config/host.toml");
+    let host_toml = format!(
+        "{}\n[runners.staticbox]\nrelay = \"ws://{}/v1/prod/{fp}/{HOME_ID}\"\nrunner_key = \"{pub_key}\"\nrunner_id = \"r-static\"\nmachine_id = \"m-static\"\n",
+        fs::read_to_string(&host_toml_path).unwrap(),
+        home.addr
+    );
+    fs::write(&host_toml_path, host_toml).unwrap();
+    fs::set_permissions(&host_toml_path, fs::Permissions::from_mode(0o444)).unwrap();
+
+    // Seed a dynamic runner in state/runners.toml (0600).
+    let runners_path = home.root.join("state/runners.toml");
+    fs::write(
+        &runners_path,
+        format!(
+            r#"version = 1
+
+[runners.dynbox]
+relay = "ws://{}/v1/prod/{fp}/{HOME_ID}"
+runner_key = "{pub_key}"
+runner_id = "r-dyn"
+machine_id = "m-dyn"
+"#,
+            home.addr
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&runners_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // Start daemon against read-only host.toml.
+    let daemon = home.start();
+
+    let listed = home.json(&["runner", "list", "--json"]);
+    assert_eq!(listed["host_running"], true);
+    let rows = listed["runners"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let dyn_row = rows.iter().find(|r| r["name"] == "dynbox").unwrap();
+    let static_row = rows.iter().find(|r| r["name"] == "staticbox").unwrap();
+    assert_eq!(dyn_row["source"], "dynamic");
+    assert_eq!(static_row["source"], "static");
+
+    // Static runner refuses both `runner pair` and `runner rm`.
+    let rm_static = home.fails(&["runner", "rm", "staticbox"]);
+    assert!(
+        String::from_utf8(rm_static.stderr)
+            .unwrap()
+            .contains("host.toml")
+    );
+    let pair_static = home.fails(&[
+        "runner",
+        "pair",
+        "staticbox",
+        "--relay",
+        &format!("ws://{}/v1/prod/{fp}/{HOME_ID}", home.addr),
+        "--runner-key",
+        pub_key,
+    ]);
+    assert!(
+        String::from_utf8(pair_static.stderr)
+            .unwrap()
+            .contains("host.toml")
+    );
+
+    // Dynamic runner removal works live without restarting the host.
+    let rm_dyn = home.json(&["runner", "rm", "dynbox", "--json"]);
+    assert_eq!(rm_dyn["removed"], true);
+    let listed_after = home.json(&["runner", "list", "--json"]);
+    let rows_after = listed_after["runners"].as_array().unwrap();
+    assert_eq!(rows_after.len(), 1);
+    assert_eq!(rows_after[0]["name"], "staticbox");
+
+    // Restore writable host.toml before TempDir cleanup.
+    fs::set_permissions(&host_toml_path, fs::Permissions::from_mode(0o600)).unwrap();
+    // Refuses overwriting host-managed files or writing inside state_dir via settings init --out.
+    for managed in ["config/host.toml", "config/tokens.toml"] {
+        let target = home.root.join(managed);
+        let before = fs::read(&target).unwrap();
+        let err = home.fails(&[
+            "settings",
+            "init",
+            "--principal",
+            "alice@example.test",
+            "--out",
+            target.to_str().unwrap(),
+        ]);
+        assert!(
+            String::from_utf8(err.stderr)
+                .unwrap()
+                .contains("host-managed")
+        );
+        assert_eq!(fs::read(&target).unwrap(), before);
+    }
+    let state_tree = home.root.join("state/trees/evil.sqlite3");
+    let state_err = home.fails(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@example.test",
+        "--out",
+        state_tree.to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8(state_err.stderr)
+            .unwrap()
+            .contains("state_dir")
+    );
+    assert!(!state_tree.exists());
+
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}

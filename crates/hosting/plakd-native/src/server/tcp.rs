@@ -190,7 +190,7 @@ async fn handle_tcp_request(
                 }
             }
             match route {
-                IngressRoute::Admin(op) => serve_admin(&state, identity, op, req).await,
+                IngressRoute::Admin(op) => serve_admin(&state, identity, op, req, false).await,
                 IngressRoute::BrowserApi(op) => {
                     serve_browser_api(&state, identity, op, req, is_head).await
                 }

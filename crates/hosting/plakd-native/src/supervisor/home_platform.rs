@@ -15,18 +15,68 @@ use plakd_core::runner::channel::{RelayLegOpener, RunnerConfig};
 use plakd_core::{Delivery, Envelope, Error, Result as CoreResult};
 use plakous::runner::protocol::VersionTriple;
 use plakous::runtime::HttpTransport;
-use sha2::{Digest as _, Sha256};
-use url::Url;
 use zeroize::Zeroizing;
 
 use crate::alarms::{ActorTarget, AlarmWheel, now_unix_ms};
-use crate::config::RunnerEntry;
 use crate::line_host::SharedDatabase;
 use crate::runner_link::RunnerLink;
+use crate::runners::{LiveRunners, parse_runner_relay_route};
 
 use super::bus::ActorBus;
 use super::socket::{NativeSocket, NativeSocketStreams};
 use super::{NATIVE_OWNER_PRINCIPAL, SupervisorCounters, random_u64};
+
+/// Safe, zero-`unsafe`, append-only slot allowing `HomePlatform::runner_config(&self)`
+/// to return a borrowed `&RunnerConfig` that immediately reflects live hot-reloads
+/// without recreating `HomeActor` (preserving active `/wire` sockets).
+pub(super) struct RunnerConfigSlot {
+    head: OnceCell<Box<RunnerConfigNode>>,
+}
+
+struct RunnerConfigNode {
+    config: RunnerConfig,
+    next: OnceCell<Box<RunnerConfigNode>>,
+}
+
+impl RunnerConfigSlot {
+    pub(super) const fn new() -> Self {
+        Self {
+            head: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn push(&self, config: RunnerConfig) {
+        let new_node = Box::new(RunnerConfigNode {
+            config,
+            next: OnceCell::new(),
+        });
+        let Some(mut node) = self.head.get() else {
+            let _ = self.head.set(new_node);
+            return;
+        };
+        while let Some(next) = node.next.get() {
+            node = next;
+        }
+        let _ = node.next.set(new_node);
+    }
+
+    pub(super) fn current(&self) -> Option<&RunnerConfig> {
+        let mut node = self.head.get()?;
+        while let Some(next) = node.next.get() {
+            node = next;
+        }
+        Some(&node.config)
+    }
+}
+
+impl Drop for RunnerConfigSlot {
+    fn drop(&mut self) {
+        let mut current = self.head.take();
+        while let Some(mut node) = current {
+            current = node.next.take();
+        }
+    }
+}
 
 pub(super) struct NativeHomePlatform {
     pub(super) db: SharedDatabase,
@@ -40,10 +90,9 @@ pub(super) struct NativeHomePlatform {
     pub(super) runner_edge_key: Option<Arc<Zeroizing<String>>>,
     pub(super) runner_link: Option<Arc<RunnerLink>>,
     pub(super) runner_version: VersionTriple,
-    pub(super) runners: BTreeMap<String, RunnerEntry>,
-    pub(super) runners_json: String,
+    pub(super) live_runners: Arc<LiveRunners>,
     pub(super) home_id: OnceCell<String>,
-    pub(super) runner_config: OnceCell<RunnerConfig>,
+    pub(super) runner_config: RunnerConfigSlot,
     pub(super) next_socket_id: Cell<u64>,
     pub(super) sockets: RefCell<BTreeMap<u64, NativeSocket>>,
     pub(super) pending_accept: RefCell<Option<NativeSocketStreams>>,
@@ -51,10 +100,14 @@ pub(super) struct NativeHomePlatform {
 
 impl NativeHomePlatform {
     pub(super) fn set_home_id(&self, home_id: String) {
-        let edge = self.runner_edge_key.as_deref().map_or("", |k| k.as_str());
-        let config = RunnerConfig::parse(&home_id, edge, &self.runners_json);
+        self.live_runners.set_home_id(home_id.clone());
         let _ = self.home_id.set(home_id);
-        let _ = self.runner_config.set(config);
+        self.reload_runner_config();
+    }
+
+    pub(super) fn reload_runner_config(&self) {
+        let config = self.live_runners.snapshot_for_home();
+        self.runner_config.push(config);
     }
 
     pub(super) fn take_pending_accept(&self) -> Option<NativeSocketStreams> {
@@ -284,7 +337,7 @@ impl HomePlatform for NativeHomePlatform {
     }
 
     fn runner_config(&self) -> Option<&RunnerConfig> {
-        self.runner_config.get()
+        self.runner_config.current()
     }
 
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {
@@ -311,7 +364,7 @@ impl HomePlatform for NativeHomePlatform {
         let result = (|| -> Option<RunnerRelayStatus> {
             let link = self.runner_link.as_ref()?;
             let home_id = self.home_id.get()?;
-            let entry = self.runners.get(name)?;
+            let entry = self.live_runners.get(name)?;
             let (deployment, machine_hash, routed_home) =
                 parse_runner_relay_route(&entry.relay, home_id, machine)?;
             let info = link.runner_presence(&deployment, &machine_hash, &routed_home);
@@ -377,43 +430,4 @@ impl HomePlatform for NativeHomePlatform {
     ) -> LocalFuture<'a, StopAnswer> {
         Box::pin(self.bus.line_stop_processes(line, id, interrupt))
     }
-}
-
-fn parse_runner_relay_route(
-    relay_url: &str,
-    expected_home: &str,
-    machine_id: &str,
-) -> Option<(String, String, String)> {
-    let url = Url::parse(relay_url).ok()?;
-    let path = url.path();
-    let mut parts = path.split('/');
-    let (Some(""), Some("v1"), Some(deployment), Some(machine_hash), Some(home), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return None;
-    };
-    let expected_hash = sha256_hex(machine_id.as_bytes());
-    if home != expected_home || machine_hash != expected_hash {
-        return None;
-    }
-    Some((
-        deployment.to_owned(),
-        machine_hash.to_owned(),
-        home.to_owned(),
-    ))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }

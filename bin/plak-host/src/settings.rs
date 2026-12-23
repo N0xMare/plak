@@ -1,0 +1,278 @@
+//! Operator commands for Home settings (`settings init | get | push`).
+
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf, absolute};
+
+use clap::Subcommand;
+use plakd_native::config::HostConfig;
+use plakd_native::ops;
+use serde_json::{Value, json};
+use tokio::time::timeout;
+
+use super::{Config, PROBE, Result};
+
+const MAX_SETTINGS_BYTES: usize = 1_000_000;
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Generate a minimal validated revision-1 settings JSON document.
+    Init {
+        #[command(flatten)]
+        config: Config,
+        /// Admitted browser/CLI principal (may be repeated).
+        #[arg(long, value_name = "PRINCIPAL", required = true)]
+        principal: Vec<String>,
+        /// Add a template for a provider kind: KIND=NAME or KIND=NAME:MODEL (may be repeated).
+        #[arg(long = "account", value_name = "KIND=NAME")]
+        account: Vec<String>,
+        /// Write the generated settings JSON atomically to PATH (mode 0600).
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Push the generated settings directly to the running host over admin.sock.
+        #[arg(long)]
+        push: bool,
+        /// Expected settings revision for --push (defaults to "0" on a fresh Home).
+        #[arg(long, value_name = "REV")]
+        if_match: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch the current Home settings and `ETag` over `admin.sock`.
+    Get {
+        #[command(flatten)]
+        config: Config,
+        /// Emit a single JSON object containing etag, revision, and document.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and push a settings JSON file (or '-' for stdin) over admin.sock.
+    Push {
+        #[command(flatten)]
+        config: Config,
+        /// Path to settings JSON file, or '-' to read from stdin.
+        file: PathBuf,
+        /// Explicit expected revision for CAS (auto-reads current `ETag` when omitted).
+        #[arg(long, value_name = "REV")]
+        if_match: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+pub async fn run(action: Action) -> Result<()> {
+    match action {
+        Action::Init {
+            config,
+            principal,
+            account,
+            out,
+            push,
+            if_match,
+            json,
+        } => {
+            let settings = ops::build_minimal_settings(&principal, &account)?;
+            let mut pretty = serde_json::to_string_pretty(&settings)?;
+            pretty.push('\n');
+
+            let out_path = out.map(absolute).transpose()?;
+            let config_path = config.path()?;
+            let loaded_config = if push || config_path.try_exists().unwrap_or(false) {
+                Some(HostConfig::load(&config_path)?)
+            } else {
+                None
+            };
+            if let Some(path) = &out_path {
+                if let Some(host_config) = &loaded_config {
+                    super::reject_host_managed_path(host_config, &config_path, path)?;
+                }
+                ops::write_private_file(path, pretty.as_bytes())?;
+            }
+
+            if push {
+                let host_config = loaded_config.ok_or("host.toml could not be loaded")?;
+                let expected = match if_match.as_deref() {
+                    Some(raw) => normalize_etag(raw)?,
+                    None => "\"0\"".to_owned(),
+                };
+                let (etag, rev) = push_settings(&host_config, &pretty, &expected).await?;
+                if json {
+                    let mut payload = json!({
+                        "etag": etag,
+                        "revision": rev,
+                        "pushed": true,
+                    });
+                    if let Some(path) = &out_path {
+                        payload["path"] = json!(path);
+                    }
+                    println!("{payload}");
+                } else {
+                    if let Some(path) = &out_path {
+                        println!("wrote settings to {}", path.display());
+                    }
+                    println!("pushed settings (etag: {etag})");
+                }
+            } else if let Some(path) = &out_path {
+                if json {
+                    println!(
+                        "{}",
+                        json!({
+                            "path": path,
+                            "revision": 1,
+                        })
+                    );
+                } else {
+                    println!("wrote settings to {}", path.display());
+                }
+            } else {
+                print!("{pretty}");
+            }
+        }
+        Action::Get { config, json } => {
+            let host_config = config.load()?;
+            let (etag, rev, doc) = fetch_settings(&host_config).await?;
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "etag": etag,
+                        "revision": rev,
+                        "document": doc,
+                    })
+                );
+            } else {
+                println!("etag: {etag}");
+                println!("{}", serde_json::to_string_pretty(&doc)?);
+            }
+        }
+        Action::Push {
+            config,
+            file,
+            if_match,
+            json,
+        } => {
+            let raw = read_settings_input(&file)?;
+            let _validated = ops::validate_hosted_settings_json(&raw)?;
+            let host_config = config.load()?;
+            let expected = if let Some(raw_rev) = if_match.as_deref() {
+                normalize_etag(raw_rev)?
+            } else {
+                let (current_etag, _, _) = fetch_settings(&host_config).await?;
+                current_etag
+            };
+            let (etag, rev) = push_settings(&host_config, &raw, &expected).await?;
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "etag": etag,
+                        "revision": rev,
+                    })
+                );
+            } else {
+                println!("pushed settings (etag: {etag})");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_settings_input(file: &Path) -> Result<String> {
+    let cap = u64::try_from(MAX_SETTINGS_BYTES + 1).unwrap_or(u64::MAX);
+    let mut text = String::new();
+    if file == Path::new("-") {
+        io::stdin().take(cap).read_to_string(&mut text)?;
+    } else {
+        File::open(file)?.take(cap).read_to_string(&mut text)?;
+    }
+    if text.len() > MAX_SETTINGS_BYTES {
+        return Err(format!("settings input exceeds {MAX_SETTINGS_BYTES} byte limit").into());
+    }
+    Ok(text)
+}
+
+fn normalize_etag(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    let rev = unquoted
+        .parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == unquoted)
+        .ok_or_else(|| {
+            format!("invalid --if-match revision '{raw}': expected canonical non-negative integer")
+        })?;
+    Ok(format!("\"{rev}\""))
+}
+
+fn parse_etag_revision(etag: &str) -> Result<u64> {
+    let trimmed = etag.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    unquoted
+        .parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == unquoted)
+        .ok_or_else(|| format!("unexpected ETag from host: {etag}").into())
+}
+
+async fn fetch_settings(config: &HostConfig) -> Result<(String, u64, Value)> {
+    let response = timeout(
+        PROBE,
+        ops::unix_admin_request(&config.admin_socket, "GET", "/admin/settings", &[], None),
+    )
+    .await??;
+    if response.status != 200 {
+        let detail = response.body_text().unwrap_or("").trim();
+        if detail.is_empty() {
+            return Err(format!("/admin/settings: HTTP {}", response.status).into());
+        }
+        return Err(format!("/admin/settings: HTTP {}: {detail}", response.status).into());
+    }
+    let etag = response
+        .header("etag")
+        .ok_or("/admin/settings response missing ETag header")?
+        .to_owned();
+    let rev = parse_etag_revision(&etag)?;
+    let doc: Value = serde_json::from_slice(&response.body)?;
+    Ok((etag, rev, doc))
+}
+
+async fn push_settings(config: &HostConfig, body: &str, if_match: &str) -> Result<(String, u64)> {
+    let response = timeout(
+        PROBE,
+        ops::unix_admin_request(
+            &config.admin_socket,
+            "PUT",
+            "/admin/settings",
+            &[("if-match", if_match), ("content-type", "application/json")],
+            Some(body.as_bytes()),
+        ),
+    )
+    .await??;
+    if response.status == 412 {
+        return Err(format!(
+            "settings push conflict (HTTP 412): expected revision {if_match} is stale; re-read with 'plak-host settings get'"
+        )
+        .into());
+    }
+    if response.status != 204 {
+        let detail = response.body_text().unwrap_or("").trim();
+        if detail.is_empty() {
+            return Err(format!("/admin/settings: HTTP {}", response.status).into());
+        }
+        return Err(format!("/admin/settings: HTTP {}: {detail}", response.status).into());
+    }
+    let etag = response
+        .header("etag")
+        .ok_or("/admin/settings response missing ETag header")?
+        .to_owned();
+    let rev = parse_etag_revision(&etag)?;
+    Ok((etag, rev))
+}

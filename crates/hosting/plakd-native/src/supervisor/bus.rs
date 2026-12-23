@@ -290,6 +290,35 @@ impl ActorBus {
         rx.await.ok().flatten()
     }
 
+    /// Hot-reloads the `RunnerConfig` held by `HomeActor`'s platform from
+    /// `LiveRunners` on the serialized Home thread with zero restart.
+    pub async fn home_reload_runners(&self) -> bool {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .home_tx
+            .send(HomeMsg::ReloadRunners { reply })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.is_ok()
+    }
+
+    /// Reads the current persisted runner pin map (`alias -> machine_id`) from Home SQLite.
+    pub async fn home_runner_pins(&self) -> BTreeMap<String, String> {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .home_tx
+            .send(HomeMsg::RunnerPins { reply })
+            .await
+            .is_err()
+        {
+            return BTreeMap::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
     pub(crate) async fn home_project_directory(
         &self,
         projection: DirectoryProjection,

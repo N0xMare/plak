@@ -9,7 +9,7 @@ use futures_util::lock::Mutex as AsyncMutex;
 use plakd_core::home::{DirectoryProjection, ProcessTarget};
 use plakd_core::line::actor::{HostError, LocalFuture};
 use plakd_core::runner::RunnerRoute;
-use plakd_core::runner::channel::{RelayLegOpener, RunnerConfig};
+use plakd_core::runner::channel::RelayLegOpener;
 use plakd_core::tree::{DeliverOutcome, ForgetReply, TreeActor, TreePlatform, VcsHost};
 use plakd_core::{Delivery, Envelope, Error, Result as CoreResult, Stream};
 use plakous::runner::protocol::VersionTriple;
@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 use crate::alarms::{ActorTarget, AlarmWheel, DEFAULT_ALARM_RETRY_MS, now_unix_ms};
 use crate::line_host::SharedDatabase;
 use crate::runner_link::RunnerLink;
+use crate::runners::LiveRunners;
 use crate::storage::ActorStoreManager;
 
 use super::bus::ActorBus;
@@ -95,7 +96,7 @@ pub(super) struct NativeTreePlatform {
     pub(super) bus: ActorBus,
     pub(super) alarms: Arc<AlarmWheel>,
     pub(super) stores: Arc<ActorStoreManager>,
-    pub(super) runner_config: Arc<RunnerConfig>,
+    pub(super) live_runners: Arc<LiveRunners>,
     pub(super) runner_link: Option<Arc<RunnerLink>>,
     pub(super) runner_version: VersionTriple,
 }
@@ -182,7 +183,7 @@ impl TreePlatform<SharedDatabase> for NativeTreePlatform {
     ) -> LocalFuture<'a, Result<(), HostError>> {
         Box::pin(async move {
             let host = NativeVcsHost {
-                runners: Arc::clone(&self.runner_config),
+                runners: Arc::clone(&self.live_runners),
                 runner_link: self.runner_link.clone(),
                 version: self.runner_version.clone(),
                 instance: format!(
@@ -208,7 +209,7 @@ impl TreePlatform<SharedDatabase> for NativeTreePlatform {
 }
 
 struct NativeVcsHost {
-    runners: Arc<RunnerConfig>,
+    runners: Arc<LiveRunners>,
     runner_link: Option<Arc<RunnerLink>>,
     version: VersionTriple,
     instance: String,
@@ -217,7 +218,9 @@ struct NativeVcsHost {
 impl VcsHost for NativeVcsHost {
     fn route(&self, name: &str) -> Option<RunnerRoute> {
         let opener: Rc<dyn RelayLegOpener> = self.runner_link.as_ref()?.opener();
-        self.runners.route(opener, self.version.clone(), name)
+        self.runners
+            .runner_config()
+            .route(opener, self.version.clone(), name)
     }
 
     fn instance(&self) -> String {

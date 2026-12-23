@@ -196,6 +196,7 @@ fn build_config(
         runner_relay_token_file: config_dir.join("runner-relay.token"),
         tokens_file: config_dir.join("tokens.toml"),
         cookie_key_file: config_dir.join("cookie.key"),
+        runners_file: state_dir.join("runners.toml"),
         state_dir,
         config_dir,
         listen,
@@ -1338,4 +1339,412 @@ async fn slowloris_header_body_timeouts_and_drain_validation() {
 
     // Also confirm NativeHost::drain does not panic on Duration::MAX timeout!
     host.drain(Duration::MAX, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_zero_restart_dynamic_runner_hot_reload_and_static_precedence() {
+    use plakd_native::runners::{
+        RunnerListReply, RunnerRemoveReply, RunnerSource, RunnerStoreError,
+    };
+
+    let (_dir, root) = private_tempdir();
+    let listen = free_loopback_addr();
+    let web_origin = format!("http://{listen}");
+
+    let init = init_host_dir(&InitHostOptions {
+        state_dir: root.join("state"),
+        config_dir: root.join("config"),
+        listen: listen.to_string(),
+        web_origin: web_origin.clone(),
+        admin_socket: None,
+        generate_relay_token: true,
+        overwrite_config: false,
+    })
+    .unwrap();
+    let host_pub_bytes = public_key(&init.runner_edge_public_key).unwrap();
+    let relay_token = fs::read_to_string(init.runner_relay_token_path.as_ref().unwrap())
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    // Seed a static runner in host.toml, then mark host.toml read-only (0444)
+    // to exercise NixOS /nix/store read-only config compatibility.
+    let static_priv = generate_key().unwrap();
+    let static_pub = printed_public_key(&private_key(&static_priv).unwrap());
+    let static_machine = "static-machine-1";
+    let static_fp = sha256_hex(static_machine.as_bytes());
+    let seed_home_id = "12345678-1234-4000-8000-123456789abc";
+    let host_toml = format!(
+        "{}\n[runners.staticbox]\nrelay = \"ws://{listen}/v1/local/{static_fp}/{seed_home_id}\"\nrunner_key = \"{static_pub}\"\nrunner_id = \"runner-static-1\"\nmachine_id = \"{static_machine}\"\nos = \"linux\"\n",
+        fs::read_to_string(&init.config_path).unwrap()
+    );
+    fs::write(&init.config_path, &host_toml).unwrap();
+    fs::set_permissions(&init.config_path, fs::Permissions::from_mode(0o444)).unwrap();
+
+    // Load read-only host.toml and start NativeHost once without restarts.
+    let cfg = HostConfig::load(&init.config_path).unwrap();
+    let host = NativeHost::start(cfg.clone()).await.unwrap();
+    let addr = host.listen_addr();
+    let home_id = host.home_id().to_owned();
+
+    let user_token = host
+        .token_auth()
+        .add_token("alice", "alice@example.test", AuthRole::User, 1_700_000_000)
+        .unwrap();
+    let owner_token = host
+        .token_auth()
+        .add_token("ops", "ops@example.test", AuthRole::Owner, 1_700_000_001)
+        .unwrap();
+    let put_resp = unix_admin_request(
+        host.admin_socket(),
+        "PUT",
+        "/admin/settings",
+        &[("if-match", "\"0\""), ("content-type", "application/json")],
+        Some(sample_settings_json(&["alice@example.test"]).as_bytes()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put_resp.status, 204);
+
+    // Initially, /_host/runners lists only the static runner.
+    let initial_list: RunnerListReply = serde_json::from_slice(
+        &unix_admin_request(host.admin_socket(), "GET", "/_host/runners", &[], None)
+            .await
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(initial_list.runners.len(), 1);
+    assert_eq!(initial_list.runners[0].name, "staticbox");
+    assert_eq!(initial_list.runners[0].source, RunnerSource::Static);
+
+    // Connect a new dynamic runner primary leg (`dynbox`) while the host is running.
+    let dyn_priv = generate_key().unwrap();
+    let dyn_key = private_key(&dyn_priv).unwrap();
+    let dyn_pub = printed_public_key(&dyn_key);
+    let dyn_machine = "dynamic-machine-99";
+    let dyn_runner_id = "dynamic-runner-99";
+    let dyn_fp = sha256_hex(dyn_machine.as_bytes());
+    let dyn_path = format!("/v1/local/{dyn_fp}/{home_id}");
+    let dyn_relay_ws = format!("ws://{addr}{dyn_path}");
+
+    let (mut primary_ws, _) = dial_runner_ws(
+        addr,
+        &dyn_relay_ws,
+        &relay_token,
+        &[("plak-runner-channels", "4".to_owned())],
+    )
+    .await;
+
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+    let version = VersionTriple::current(env!("CARGO_PKG_VERSION"), "native");
+    let ws_url = dyn_relay_ws.clone();
+    let tok = relay_token.clone();
+    let runner_task = tokio::spawn(async move {
+        while let Some(msg) = primary_ws.next().await {
+            match msg {
+                Ok(Message::Text(text)) => {
+                    if let Some(channel_id) = text.strip_prefix("edge-open-v2:") {
+                        let ch_id = channel_id.to_owned();
+                        let ws_url = ws_url.clone();
+                        let tok = tok.clone();
+                        let rk = std::sync::Arc::clone(&dyn_key);
+                        let hp = host_pub_bytes.clone();
+                        let ver = version.clone();
+                        tokio::spawn(async move {
+                            let (ch_ws, _) = dial_runner_ws(
+                                addr,
+                                &ws_url,
+                                &tok,
+                                &[("plak-runner-channel", ch_id)],
+                            )
+                            .await;
+                            let (wire, bridge_task) = bridge_runner_channel_ws(ch_ws).await;
+                            let mut tls = plakd_runner::edge::runner_carrier(wire, &ws_url, rk, hp)
+                                .await
+                                .unwrap();
+                            let intent = tls.read_u8().await.unwrap();
+                            assert_eq!(intent, 1);
+                            let hello = RunnerFrame::Hello(RunnerHello {
+                                version: ver,
+                                binary_id: None,
+                                runner_id: dyn_runner_id.to_owned(),
+                                instance: "dyn-inst-1".to_owned(),
+                                boot_id: "dyn-boot-1".to_owned(),
+                                machine_id: Some(dyn_machine.to_owned()),
+                                descriptor: json!({}),
+                                capabilities: Vec::new(),
+                                path: None,
+                                home: None,
+                                job_bound: 4,
+                            });
+                            tls.write_all(&frame::encode(&hello).unwrap())
+                                .await
+                                .unwrap();
+                            tls.flush().await.unwrap();
+                            let bind_bytes = try_read_runner_frame(&mut tls).await.unwrap();
+                            let RunnerHostFrame::Bind(_) = frame::decode(&bind_bytes).unwrap()
+                            else {
+                                panic!("expected HostFrame::Bind");
+                            };
+                            let req_bytes = try_read_runner_frame(&mut tls).await.unwrap();
+                            let RunnerHostFrame::Lines { request_id } =
+                                frame::decode(&req_bytes).unwrap()
+                            else {
+                                panic!("expected HostFrame::Lines");
+                            };
+                            let reply = RunnerFrame::Lines {
+                                request_id,
+                                lines: Vec::new(),
+                            };
+                            tls.write_all(&frame::encode(&reply).unwrap())
+                                .await
+                                .unwrap();
+                            tls.flush().await.unwrap();
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            bridge_task.abort();
+                        });
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => break,
+                _ => {}
+            }
+        }
+        let _ = closed_tx.send(());
+    });
+
+    // Remote TCP /admin/runners/tcpbox/pair does not create or mutate runners.toml.
+    let tcp_pair = http_request(
+        addr,
+        "POST",
+        "/admin/runners/tcpbox/pair",
+        &[
+            ("authorization", &format!("Bearer {}", owner_token.as_str())),
+            ("content-type", "application/json"),
+        ],
+        Some(
+            &json!({
+                "relay": dyn_relay_ws,
+                "runner_key": dyn_pub,
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(tcp_pair.status, 200, "{}", tcp_pair.body);
+    assert!(
+        !cfg.runners_file.exists(),
+        "remote TCP pair must NEVER mutate runners.toml"
+    );
+    // Unpair tcpbox pin so dynbox can cleanly bind the same machine_id.
+    let unpair_tcp = unix_admin_request(
+        host.admin_socket(),
+        "POST",
+        "/admin/runners/tcpbox/unpair",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unpair_tcp.status, 204);
+
+    // Pair `dynbox` via peer-UID-verified local Unix admin.sock.
+    let pair_resp = unix_admin_request(
+        host.admin_socket(),
+        "POST",
+        "/admin/runners/dynbox/pair",
+        &[("content-type", "application/json")],
+        Some(
+            json!({
+                "relay": dyn_relay_ws,
+                "runner_key": dyn_pub,
+                "os": "linux",
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pair_resp.status, 200, "{}", pair_resp.body_text().unwrap());
+
+    // runners.toml exists at 0600 while host.toml remains read-only 0444.
+    assert_eq!(
+        fs::symlink_metadata(&cfg.runners_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::symlink_metadata(&init.config_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o444
+    );
+
+    // Without restarting, GET /api/runners/status reports dynbox online: true.
+    let status_resp = http_request(
+        addr,
+        "GET",
+        "/api/runners/status",
+        &[("authorization", &format!("Bearer {}", user_token.as_str()))],
+        None,
+    )
+    .await;
+    assert_eq!(status_resp.status, 200, "{}", status_resp.body);
+    let status_json: Value = serde_json::from_str(&status_resp.body).unwrap();
+    let list = status_json["runners"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "dynbox");
+    assert_eq!(list[0]["online"], true);
+    assert_eq!(list[0]["channel_cap"], 4);
+
+    // Without restarting, Home, Tree, and Line actors accept a session on `dynbox`.
+    let mut ws = dial_wire_ws(
+        addr,
+        &web_origin,
+        ("authorization", &format!("Bearer {}", user_token.as_str())),
+    )
+    .await;
+    let hello = serde_json::to_string(&ClientFrame::Hello(Hello {
+        proto: WIRE_VERSION,
+        binary_id: "hot-reload-test".to_owned(),
+        caps: Vec::new(),
+    }))
+    .unwrap();
+    ws.send(Message::Text(hello.into())).await.unwrap();
+    let _welcome = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let new_req = serde_json::to_string(&ClientFrame::Request {
+        id: 1,
+        op: Op::NewSession {
+            runner: RunnerLabel {
+                name: "dynbox".to_owned(),
+                runner_id: dyn_machine.to_owned(),
+            },
+            workspace: "/tmp/hot-reload-ws".to_owned(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            accounts: Vec::new(),
+        },
+    })
+    .unwrap();
+    ws.send(Message::Text(new_req.into())).await.unwrap();
+    let created_text = match tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(t) => t,
+        other => panic!("expected NewSession response, got {other:?}"),
+    };
+    let created_val: Value = serde_json::from_str(&created_text).unwrap();
+    assert_eq!(
+        created_val["outcome"]["ok"]["answer"], "created",
+        "{created_text}"
+    );
+    let session_id = created_val["outcome"]["ok"]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Confirm Tree/Line shared LiveRunners exposes `dynbox`'s OS and route.
+    assert_eq!(
+        host.live_runners().runner_config().os("dynbox").as_deref(),
+        Some("linux")
+    );
+
+    // Delete the session cleanly before removing the runner.
+    let del_req = serde_json::to_string(&ClientFrame::Request {
+        id: 2,
+        op: Op::DeleteSession {
+            session: session_id,
+            abandon_children: false,
+            abandon_jobs: false,
+        },
+    })
+    .unwrap();
+    ws.send(Message::Text(del_req.into())).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    drop(ws);
+
+    // Static precedence: attempting to modify or remove `staticbox` is refused.
+    assert!(matches!(
+        host.live_runners().remove_dynamic("staticbox"),
+        Err(RunnerStoreError::StaticRunner(name)) if name == "staticbox"
+    ));
+    let rm_static = unix_admin_request(
+        host.admin_socket(),
+        "DELETE",
+        "/_host/runners/staticbox",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rm_static.status, 409);
+    assert!(rm_static.body_text().unwrap().contains("host.toml"));
+
+    // Remove `dynbox` live via DELETE /_host/runners/dynbox without restarting.
+    let rm_dyn = unix_admin_request(
+        host.admin_socket(),
+        "DELETE",
+        "/_host/runners/dynbox",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rm_dyn.status, 200, "{}", rm_dyn.body_text().unwrap());
+    let rm_reply: RunnerRemoveReply = serde_json::from_slice(&rm_dyn.body).unwrap();
+    assert!(rm_reply.removed);
+    assert!(rm_reply.disconnected);
+
+    // Active runner primary leg closes immediately after runner removal.
+    tokio::time::timeout(Duration::from_secs(3), closed_rx)
+        .await
+        .expect("runner primary leg must close immediately after runner rm")
+        .unwrap();
+
+    // Without restarting, dynbox is removed from /_host/runners, /api/runners/status, and runners.toml.
+    let after_list: RunnerListReply = serde_json::from_slice(
+        &unix_admin_request(host.admin_socket(), "GET", "/_host/runners", &[], None)
+            .await
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(after_list.runners.len(), 1);
+    assert_eq!(after_list.runners[0].name, "staticbox");
+    assert!(
+        !fs::read_to_string(&cfg.runners_file)
+            .unwrap()
+            .contains("dynbox")
+    );
+
+    let status_after = http_request(
+        addr,
+        "GET",
+        "/api/runners/status",
+        &[("authorization", &format!("Bearer {}", user_token.as_str()))],
+        None,
+    )
+    .await;
+    let status_after_json: Value = serde_json::from_str(&status_after.body).unwrap();
+    assert_eq!(status_after_json["runners"].as_array().unwrap().len(), 0);
+
+    runner_task.abort();
+    // Restore writable mode on host.toml before TempDir cleanup.
+    fs::set_permissions(&init.config_path, fs::Permissions::from_mode(0o600)).unwrap();
+    host.drain(Duration::from_secs(3), true).await.unwrap();
 }

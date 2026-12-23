@@ -33,6 +33,10 @@ const MIB: u64 = 1024 * 1024;
 pub struct ConfigError(String);
 
 impl ConfigError {
+    pub(crate) fn parse_msg(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
     fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
@@ -336,6 +340,8 @@ pub struct HostConfig {
     pub tokens_file: PathBuf,
     /// Path to `cookie.key` (`0600`, 32 random bytes).
     pub cookie_key_file: PathBuf,
+    /// Path to the operator-managed dynamic runner file (`0600`, default `<state_dir>/runners.toml`).
+    pub runners_file: PathBuf,
     /// Optional static web assets directory.
     pub assets_dir: Option<PathBuf>,
     /// Idle warm retention for open Line actors in milliseconds.
@@ -373,6 +379,7 @@ struct HostConfigFile {
     runner_relay_token_file: Option<String>,
     tokens_file: Option<String>,
     cookie_key_file: Option<String>,
+    runners_file: Option<String>,
     assets_dir: Option<String>,
     line_warm_ms: Option<u64>,
     max_open_actors: Option<usize>,
@@ -458,6 +465,10 @@ impl HostConfig {
             Some(value) => absolute_path("cookie_key_file", &value)?,
             None => config_dir.join("cookie.key"),
         };
+        let runners_file = match file.runners_file {
+            Some(value) => absolute_path("runners_file", &value)?,
+            None => state_dir.join("runners.toml"),
+        };
         let assets_dir = file
             .assets_dir
             .as_deref()
@@ -506,6 +517,7 @@ impl HostConfig {
             runner_relay_token_file,
             tokens_file,
             cookie_key_file,
+            runners_file,
             assets_dir,
             line_warm_ms,
             max_open_actors,
@@ -567,20 +579,39 @@ fn parse_heap_mib(file: Option<HeapMibFile>) -> Result<CellHeap, ConfigError> {
     Ok(heap)
 }
 
-fn validate_runner_entry(alias: &str, entry: &RunnerEntry) -> Result<(), ConfigError> {
+/// Validates a runner alias matching `plakd-core` ingress (`[a-z][a-z0-9-]{0,31}`).
+pub fn validate_runner_alias(alias: &str) -> Result<(), ConfigError> {
     if alias.is_empty()
-        || alias.len() > 64
+        || alias.len() > 32
+        || !alias.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         || !alias
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     {
         return Err(ConfigError::new(format!(
-            "runners.{alias}: alias must be 1..=64 ASCII alphanumeric, '-', or '_'"
+            "runners.{alias}: alias must match [a-z][a-z0-9-]{{0,31}}"
         )));
     }
+    Ok(())
+}
+
+/// Validates a paired runner entry for either `host.toml` or `runners.toml`.
+pub fn validate_runner_entry(alias: &str, entry: &RunnerEntry) -> Result<(), ConfigError> {
+    validate_runner_alias(alias)?;
     if entry.runner_id.trim().is_empty() || entry.machine_id.trim().is_empty() {
         return Err(ConfigError::new(format!(
             "runners.{alias}: runner_id and machine_id must be non-empty"
+        )));
+    }
+    if let Some(os) = &entry.os
+        && (os.is_empty()
+            || os.len() > 32
+            || !os
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    {
+        return Err(ConfigError::new(format!(
+            "runners.{alias}: os must be 1..=32 ASCII alphanumeric, '-', or '_'"
         )));
     }
     if plakd_core::runner::carrier::public_key(&entry.runner_key).is_err() {
@@ -644,6 +675,10 @@ web_origin = "https://plak.example.test"
         );
         assert_eq!(cfg.tokens_file, PathBuf::from("/etc/plak/tokens.toml"));
         assert_eq!(cfg.cookie_key_file, PathBuf::from("/etc/plak/cookie.key"));
+        assert_eq!(
+            cfg.runners_file,
+            PathBuf::from("/var/lib/plak/state/runners.toml")
+        );
         assert_eq!(cfg.line_warm_ms, DEFAULT_LINE_WARM_MS);
         assert_eq!(cfg.max_open_actors, DEFAULT_MAX_OPEN_ACTORS);
         assert!((1..=8).contains(&cfg.worker_shards));

@@ -1695,6 +1695,7 @@ impl E2eStack {
             runner_relay_token_file: root.join("config").join("runner-relay.token"),
             tokens_file: root.join("config").join("tokens.toml"),
             cookie_key_file: root.join("config").join("cookie.key"),
+            runners_file: root.join("state").join("runners.toml"),
             assets_dir: None,
             line_warm_ms: 60_000,
             max_open_actors: 32,

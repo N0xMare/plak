@@ -109,9 +109,45 @@ pub(crate) fn read_private_bytes(path: &Path, max_bytes: usize) -> io::Result<Ze
     Ok(bytes)
 }
 
+/// Pre-validates that `path` is safe to atomically write as a private `0600`
+/// regular file: rejects relative paths, `..`, symlinks along any ancestor or
+/// on `path` itself, non-regular existing targets, and existing parent
+/// directories that are not owner-only (`0700`).
+pub(crate) fn validate_private_out_path(path: &Path) -> io::Result<()> {
+    reject_unsafe_path(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to write through symlink",
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target path exists and is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) => validate_owner_dir(&meta)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Atomically writes `bytes` to `path` at mode `0600` (temp + fsync + rename + dir fsync).
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
-    reject_unsafe_path(path)?;
+    validate_private_out_path(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

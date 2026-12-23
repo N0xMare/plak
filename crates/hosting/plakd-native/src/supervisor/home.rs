@@ -22,14 +22,14 @@ use tokio::task::LocalSet;
 use zeroize::Zeroizing;
 
 use crate::alarms::{ActorTarget, AlarmWheel, DEFAULT_ALARM_RETRY_MS, now_unix_ms};
-use crate::config::RunnerEntry;
 use crate::http_client::NativeHttpPorts;
 use crate::line_host::SharedDatabase;
 use crate::runner_link::RunnerLink;
+use crate::runners::LiveRunners;
 use crate::storage::ActorStoreManager;
 
 use super::bus::ActorBus;
-use super::home_platform::NativeHomePlatform;
+use super::home_platform::{NativeHomePlatform, RunnerConfigSlot};
 use super::socket::{NativeSocket, NativeSocketStreams};
 use super::{SupervisorCounters, SupervisorError};
 
@@ -82,6 +82,12 @@ pub(super) enum HomeMsg {
     },
     PairedRunners {
         reply: oneshot::Sender<Option<BTreeMap<String, String>>>,
+    },
+    ReloadRunners {
+        reply: oneshot::Sender<()>,
+    },
+    RunnerPins {
+        reply: oneshot::Sender<BTreeMap<String, String>>,
     },
     ProjectDirectory {
         projection: DirectoryProjection,
@@ -155,8 +161,7 @@ pub(super) struct HomeThreadConfig {
     pub(super) runner_edge_key: Option<Arc<Zeroizing<String>>>,
     pub(super) runner_link: Option<Arc<RunnerLink>>,
     pub(super) runner_version: VersionTriple,
-    pub(super) runners: BTreeMap<String, RunnerEntry>,
-    pub(super) runners_json: String,
+    pub(super) live_runners: Arc<LiveRunners>,
     pub(super) binary_id: String,
     pub(super) test_hooks: bool,
 }
@@ -198,10 +203,9 @@ pub(super) fn run_home_thread(
             runner_edge_key: config.runner_edge_key,
             runner_link: config.runner_link,
             runner_version: config.runner_version,
-            runners: config.runners,
-            runners_json: config.runners_json,
+            live_runners: config.live_runners,
             home_id: OnceCell::new(),
-            runner_config: OnceCell::new(),
+            runner_config: RunnerConfigSlot::new(),
             next_socket_id: Cell::new(0),
             sockets: RefCell::new(BTreeMap::new()),
             pending_accept: RefCell::new(None),
@@ -332,6 +336,21 @@ async fn handle_home_msg(
         }
         HomeMsg::PairedRunners { reply } => {
             let _ = reply.send(actor.paired_runners().ok());
+        }
+        HomeMsg::ReloadRunners { reply } => {
+            actor.host().reload_runner_config();
+            let _ = reply.send(());
+        }
+        HomeMsg::RunnerPins { reply } => {
+            let pins = actor
+                .host()
+                .database()
+                .transaction(|tx| actor.admitted().bind(tx)?.runner_pins())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, pin)| (name, pin.machine))
+                .collect();
+            let _ = reply.send(pins);
         }
         HomeMsg::ProjectDirectory {
             projection,

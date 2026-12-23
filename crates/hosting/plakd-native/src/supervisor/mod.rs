@@ -27,7 +27,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use plakd_core::line::tools::LineTools;
-use plakd_core::runner::channel::RunnerConfig;
 use plakous::model::SystemClock;
 use plakous::runner::protocol::VersionTriple;
 use plakous::runtime::TokioRuntime;
@@ -41,6 +40,7 @@ use crate::config::HostConfig;
 use crate::http_client::NativeHttpPorts;
 use crate::line_host::LineRuntimeContext;
 use crate::runner_link::RunnerLink;
+use crate::runners::LiveRunners;
 use crate::storage::{ActorStoreManager, StorageError};
 
 use home::{HomeMsg, HomeThreadConfig, run_home_thread};
@@ -131,7 +131,9 @@ pub struct SupervisorParams {
     /// Optional gateway caller key (empty string when gateway is unconfigured).
     pub gateway_key: Zeroizing<String>,
     /// Optional host Ed25519 runner edge private key (base64url PKCS#8).
-    pub runner_edge_key: Option<Zeroizing<String>>,
+    pub runner_edge_key: Option<Arc<Zeroizing<String>>>,
+    /// Shared hot-reloadable runner registry (static `host.toml` + dynamic `runners.toml`).
+    pub live_runners: Arc<LiveRunners>,
     /// Optional in-process runner-link relay.
     pub runner_link: Option<Arc<RunnerLink>>,
     /// Resolved deployment-level `LineTools`.
@@ -163,13 +165,10 @@ impl ActorSupervisor {
 
         let bus = ActorBus::new(home_tx, Arc::from(shard_senders), Arc::clone(&counters));
 
-        let runners_json = params
-            .config
-            .runners_json()
-            .map_err(|error| SupervisorError::Runtime(error.to_string()))?;
         let runner_version = params.runner_version;
         let gateway_key = Arc::new(params.gateway_key);
-        let runner_edge_key = params.runner_edge_key.map(Arc::new);
+        let runner_edge_key = params.runner_edge_key;
+        let live_runners = params.live_runners;
 
         // Start Home thread and await HomeActor::admit so we know `home_id`.
         let (ready_tx, ready_rx) = oneshot::channel::<Result<String, SupervisorError>>();
@@ -181,11 +180,10 @@ impl ActorSupervisor {
                 counters: Arc::clone(&counters),
                 http_ports: params.http_ports.clone(),
                 gateway_key: Arc::clone(&gateway_key),
-                runner_edge_key: runner_edge_key.clone(),
+                runner_edge_key,
                 runner_link: params.runner_link.clone(),
                 runner_version: runner_version.clone(),
-                runners: params.config.runners.clone(),
-                runners_json: runners_json.clone(),
+                live_runners: Arc::clone(&live_runners),
                 binary_id: params.binary_id.clone(),
                 test_hooks: params.test_hooks,
             };
@@ -212,18 +210,13 @@ impl ActorSupervisor {
             }
         };
 
-        let runner_config = Arc::new(RunnerConfig::parse(
-            &home_id,
-            runner_edge_key.as_deref().map_or("", |k| k.as_str()),
-            &runners_json,
-        ));
         let line_ctx = LineRuntimeContext {
             stores: Arc::clone(&params.stores),
             bus: bus.clone(),
             alarms: Arc::clone(&alarms),
             http_ports: params.http_ports,
             gateway_key,
-            runner_config: Arc::clone(&runner_config),
+            live_runners,
             runner_link: params.runner_link.clone(),
             runner_version: runner_version.clone(),
             line_tools: params.line_tools,

@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Subcommand, ValueEnum};
@@ -11,7 +11,7 @@ use plakd_native::auth::{AuthRole, TokenAuth, TokenStore};
 use plakd_native::config::HostConfig;
 use plakd_native::holder::{HostLock, HostLockError};
 use plakd_native::lifecycle::NativeHost;
-use plakd_native::ops::bind_operator_socket;
+use plakd_native::ops::{self, bind_operator_socket};
 use plakd_native::supervisor::ActorBus;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -29,7 +29,7 @@ pub enum Role {
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// Create a device token. Save the bearer printed once on stdout.
+    /// Create a device token. Prints the bearer once on stdout unless --out is given.
     Add {
         #[command(flatten)]
         config: Config,
@@ -39,6 +39,9 @@ pub enum Action {
         principal: String,
         #[arg(long, value_enum, default_value = "user")]
         role: Role,
+        /// Atomically write the raw bearer (`<token>\n`) to PATH (`0600`, `O_NOFOLLOW`, owner-only parent dir) and suppress printing the token to stdout. With `--json`, prints metadata and `token_file` without echoing the token.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -64,23 +67,57 @@ pub async fn run(action: Action) -> Result<()> {
             name,
             principal,
             role,
+            out,
             json,
         } => {
             let role = match role {
                 Role::User => AuthRole::User,
                 Role::Owner => AuthRole::Owner,
             };
-            let token = edit(&config.load()?, &name, Some((&principal, role))).await?;
-            eprintln!(
-                "Save this bearer now. Only its hash is stored; it will never be shown again."
-            );
-            if json {
-                println!(
-                    "{}",
-                    json!({"name":name,"principal":principal,"role":role,"token":token.as_str()})
-                );
+            let out_path = out.map(absolute).transpose()?;
+            let (config_path, host_config) = config.load_with_path()?;
+            if let Some(path) = &out_path {
+                super::reject_host_managed_path(&host_config, &config_path, path)?;
+                ops::precheck_private_out_path(path)?;
+            }
+            let token = edit(&host_config, &name, Some((&principal, role))).await?;
+            if let Some(path) = &out_path {
+                let mut payload = Zeroizing::new(Vec::with_capacity(token.len() + 1));
+                payload.extend_from_slice(token.as_bytes());
+                payload.push(b'\n');
+                if let Err(error) = ops::write_private_file(path, &payload) {
+                    if let Err(rollback_err) = edit(&host_config, &name, None).await {
+                        eprintln!(
+                            "plak-host: warning: failed to roll back token '{name}' after --out write error: {rollback_err}"
+                        );
+                    }
+                    return Err(error.into());
+                }
+                if json {
+                    println!(
+                        "{}",
+                        json!({
+                            "name": name,
+                            "principal": principal,
+                            "role": role,
+                            "token_file": path,
+                        })
+                    );
+                } else {
+                    println!("wrote token {name} to {}", path.display());
+                }
             } else {
-                println!("{}", token.as_str());
+                eprintln!(
+                    "Save this bearer now. Only its hash is stored; it will never be shown again."
+                );
+                if json {
+                    println!(
+                        "{}",
+                        json!({"name":name,"principal":principal,"role":role,"token":token.as_str()})
+                    );
+                } else {
+                    println!("{}", token.as_str());
+                }
             }
         }
         Action::Revoke { config, name } => {

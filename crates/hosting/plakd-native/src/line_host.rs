@@ -24,7 +24,7 @@ use plakd_core::line::tools::{LineTools, ListingHome, Transport};
 use plakd_core::line::topology::TopologyPort;
 use plakd_core::line::{DeliveryRetry, LineBinding};
 use plakd_core::runner::RunnerRoute;
-use plakd_core::runner::channel::{RelayLegOpener, RunnerConfig};
+use plakd_core::runner::channel::RelayLegOpener;
 use plakd_core::sql::{Database, Error as SqlError, NativeDatabase};
 use plakd_core::tree::{HistorySeed, LineDeltas};
 use plakd_core::{Delivery, Envelope};
@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 use crate::alarms::{ActorTarget, AlarmWheel, now_unix_ms};
 use crate::http_client::NativeHttpPorts;
 use crate::runner_link::RunnerLink;
+use crate::runners::LiveRunners;
 use crate::storage::{ActorStoreManager, StorageError};
 use crate::supervisor::ActorBus;
 
@@ -74,7 +75,7 @@ pub(crate) struct LineRuntimeContext {
     pub(crate) alarms: Arc<AlarmWheel>,
     pub(crate) http_ports: NativeHttpPorts,
     pub(crate) gateway_key: Arc<Zeroizing<String>>,
-    pub(crate) runner_config: Arc<RunnerConfig>,
+    pub(crate) live_runners: Arc<LiveRunners>,
     pub(crate) runner_link: Option<Arc<RunnerLink>>,
     pub(crate) runner_version: VersionTriple,
     pub(crate) line_tools: Arc<LineTools>,
@@ -311,7 +312,7 @@ impl LineHost for NativeLineHost {
                 .ok_or_else(|| refused("the line's settings revision is no longer kept by Home"))?;
             let os = runner
                 .placement()
-                .and_then(|placement| self.ctx.runner_config.os(&placement.runner));
+                .and_then(|placement| self.ctx.live_runners.runner_config().os(&placement.runner));
             setup::configure(
                 self,
                 binding,
@@ -331,7 +332,8 @@ impl LineHost for NativeLineHost {
     fn runner(&self, runner: &str) -> Option<RunnerRoute> {
         let opener: Rc<dyn RelayLegOpener> = self.ctx.runner_link.as_ref()?.opener();
         self.ctx
-            .runner_config
+            .live_runners
+            .runner_config()
             .route(opener, self.ctx.runner_version.clone(), runner)
     }
 
