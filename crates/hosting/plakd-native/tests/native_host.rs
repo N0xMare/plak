@@ -345,7 +345,9 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     assert_eq!(admin_owner.header("etag"), Some("\"1\""));
     assert!(admin_owner.body.contains("alice@example.test"));
 
-    // 2c. Cookie-authenticated GET /api/settings requires matching Origin (CSRF!).
+    // 2c. Cookie-authenticated GET /api/settings requires matching Origin or
+    // `Sec-Fetch-Site: same-origin` (browser same-origin fetch), and rejects
+    // missing headers, foreign Origin, or cross-site Sec-Fetch-Site.
     let api_missing_origin = http_request(
         addr,
         "GET",
@@ -369,6 +371,64 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     .await;
     assert_eq!(api_foreign_origin.status, 403);
 
+    let api_cross_site_fetch = http_request(
+        addr,
+        "GET",
+        "/api/settings",
+        &[
+            (COOKIE.as_str(), cookie_pair),
+            ("sec-fetch-site", "cross-site"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(api_cross_site_fetch.status, 403);
+
+    let api_cross_site_with_origin = http_request(
+        addr,
+        "GET",
+        "/api/settings",
+        &[
+            (COOKIE.as_str(), cookie_pair),
+            ("origin", &web_origin),
+            ("sec-fetch-site", "cross-site"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(api_cross_site_with_origin.status, 403);
+
+    let api_same_site_fetch = http_request(
+        addr,
+        "GET",
+        "/api/settings",
+        &[
+            (COOKIE.as_str(), cookie_pair),
+            ("sec-fetch-site", "same-site"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(api_same_site_fetch.status, 403);
+
+    let api_same_origin_fetch = http_request(
+        addr,
+        "GET",
+        "/api/settings",
+        &[
+            (COOKIE.as_str(), cookie_pair),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        api_same_origin_fetch.status, 200,
+        "{}",
+        api_same_origin_fetch.body
+    );
+    assert_eq!(api_same_origin_fetch.header("etag"), Some("\"1\""));
+
     let api_cookie_ok = http_request(
         addr,
         "GET",
@@ -380,12 +440,15 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     assert_eq!(api_cookie_ok.status, 200, "{}", api_cookie_ok.body);
     assert_eq!(api_cookie_ok.header("etag"), Some("\"1\""));
 
-    // Bearer User token also works on /api/settings.
+    // Bearer User token also works on /api/settings (and is not gated by Sec-Fetch-Site).
     let api_bearer_ok = http_request(
         addr,
         "GET",
         "/api/settings",
-        &[("authorization", &format!("Bearer {}", user_token.as_str()))],
+        &[
+            ("authorization", &format!("Bearer {}", user_token.as_str())),
+            ("sec-fetch-site", "cross-site"),
+        ],
         None,
     )
     .await;

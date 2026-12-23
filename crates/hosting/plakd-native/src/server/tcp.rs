@@ -174,12 +174,20 @@ async fn handle_tcp_request(
         IngressDecision::AuthLogout => handle_auth_logout(&state),
         IngressDecision::Admitted { identity, route } => {
             // Strict CSRF defense for cookie-authenticated /api/* requests:
-            // browsers must supply an exact matching Origin header even on GET.
-            if matches!(route, IngressRoute::BrowserApi(_))
-                && used_cookie.get()
-                && ingress_req.origin.as_deref() != Some(state.config.web_origin.as_str())
-            {
-                return empty_response(StatusCode::FORBIDDEN);
+            // writes and upgrades already require an exact Origin in
+            // ingress::decide. On GET/HEAD, browsers omit Origin on
+            // same-origin fetches and send `Sec-Fetch-Site: same-origin`, so
+            // require either an exact Origin or `Sec-Fetch-Site: same-origin`,
+            // and reject any non-`same-origin` `Sec-Fetch-Site` value.
+            if matches!(route, IngressRoute::BrowserApi(_)) && used_cookie.get() {
+                let exact_origin =
+                    ingress_req.origin.as_deref() == Some(state.config.web_origin.as_str());
+                let fetch_site = ingress_req.sec_fetch_site.as_deref();
+                let bad_fetch_site = fetch_site.is_some_and(|site| site != "same-origin");
+                let same_origin_fetch = fetch_site == Some("same-origin");
+                if bad_fetch_site || (!exact_origin && !same_origin_fetch) {
+                    return empty_response(StatusCode::FORBIDDEN);
+                }
             }
             match route {
                 IngressRoute::Admin(op) => serve_admin(&state, identity, op, req).await,
