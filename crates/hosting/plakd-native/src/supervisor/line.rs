@@ -1,7 +1,8 @@
 //! Line actor slot state, wake helpers, and shard message dispatch.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use plakd_core::home::StopAnswer;
@@ -17,6 +18,7 @@ use crate::line_host::{NativeLineHost, push_queue_snapshot};
 use crate::storage::StorageError;
 
 use super::shard::ShardState;
+use super::{SupervisorCounters, TreeLineLease, strip_actor_prefix};
 
 pub(super) enum LineMsg {
     Deliver {
@@ -85,6 +87,17 @@ pub(super) struct LineSlot {
     pub(super) warm_deadline_ms: Cell<Option<i64>>,
     pub(super) last_used_ms: Cell<i64>,
     pub(super) active_calls: Cell<usize>,
+    pub(super) tree_lease: OnceCell<TreeLineLease>,
+}
+
+impl LineSlot {
+    pub(super) fn bind_tree(&self, counters: &Arc<SupervisorCounters>, tree_id: &str) {
+        if !tree_id.is_empty() {
+            let _ = self
+                .tree_lease
+                .get_or_init(|| TreeLineLease::acquire(Arc::clone(counters), tree_id.to_owned()));
+        }
+    }
 }
 
 pub(super) struct ActiveLineCall(pub(super) Rc<LineSlot>);
@@ -133,6 +146,9 @@ pub(super) async fn handle_line_msg(shard: &Rc<ShardState>, msg: LineMsg) {
                 let line_key = format!("line:{line_id}");
                 ops::validate_delivery(&line_key, &stream, &batch, ack).map_err(str::to_owned)?;
                 let slot = shard.ensure_line(&line_id).map_err(|e| e.to_string())?;
+                if let Some(tree_id) = stream.src.strip_prefix("tree:") {
+                    slot.bind_tree(&shard.counters, tree_id);
+                }
                 slot.active_calls.set(slot.active_calls.get() + 1);
                 let _guard = ActiveLineCall(Rc::clone(&slot));
                 match &slot.state {
@@ -147,6 +163,14 @@ pub(super) async fn handle_line_msg(shard: &Rc<ShardState>, msg: LineMsg) {
                             if first.is_none() {
                                 first = Some(delivery);
                             }
+                        }
+                        if slot.tree_lease.get().is_none()
+                            && let Ok(Some(state)) = actor.state()
+                        {
+                            slot.bind_tree(
+                                &shard.counters,
+                                strip_actor_prefix(&state.tree, "tree:"),
+                            );
                         }
                         if let Err(error) = wake_line(actor) {
                             tracing::warn!(target: "plakd_native::line", line = %line_id, "wake failed: {error}");

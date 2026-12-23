@@ -251,13 +251,6 @@ impl LiveRunners {
         ));
     }
 
-    /// Builds a fresh [`RunnerConfig`] snapshot from the current state for `HomeActor`.
-    #[must_use]
-    pub fn snapshot_for_home(&self) -> RunnerConfig {
-        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        build_runner_config(&guard.home_id, self.edge_key.as_deref(), &guard.merged)
-    }
-
     /// Returns a cloned `Arc<RunnerConfig>` reflecting the latest static + dynamic merge.
     #[must_use]
     pub fn runner_config(&self) -> Arc<RunnerConfig> {

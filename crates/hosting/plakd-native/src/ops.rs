@@ -30,6 +30,7 @@ use plakd_wire_types::hosted_settings::{
 use plakd_wire_types::topology::{Delegation, TemplateName, Tier};
 use plakd_wire_types::{CompositionSelection, HostedSettings, ProtocolSelection};
 use rusqlite::{Connection, OpenFlags};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
 use zeroize::Zeroizing;
@@ -81,6 +82,214 @@ pub enum OpsError {
     Io(#[from] io::Error),
 }
 
+/// Minimum recommended `RLIMIT_NOFILE` floor for `plak-host serve`.
+pub const MIN_RECOMMENDED_NOFILE: u64 = 8_192;
+/// Hard failure floor for `plak-host doctor` `RLIMIT_NOFILE` checks.
+pub const MIN_REQUIRED_NOFILE: u64 = 1_024;
+const NOFILE_PER_OPEN_ACTOR: u64 = 20;
+const MACOS_OPEN_MAX_FALLBACK: u64 = 10_240;
+
+/// Effective soft/hard `RLIMIT_NOFILE` values (`None` denotes `RLIM_INFINITY`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NofileLimits {
+    /// Current soft limit (`rlim_cur`).
+    pub soft: Option<u64>,
+    /// Current hard limit (`rlim_max`).
+    pub hard: Option<u64>,
+}
+
+/// Result of attempting to raise `RLIMIT_NOFILE` on `plak-host serve` startup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NofileRaiseOutcome {
+    /// Target soft limit recommended for the configured `max_open_actors`.
+    pub recommended: u64,
+    /// Limits observed before the startup raise.
+    pub before: NofileLimits,
+    /// Limits observed after the startup raise.
+    pub after: NofileLimits,
+    /// True if `setrlimit` succeeded in raising the soft limit.
+    pub raised: bool,
+    /// True if the effective soft limit remains below `recommended`.
+    pub below_recommended: bool,
+}
+
+/// Computes the recommended `RLIMIT_NOFILE` ceiling for `max_open_actors`.
+#[must_use]
+pub fn recommended_nofile(max_open_actors: usize) -> u64 {
+    let scaled = u64::try_from(max_open_actors)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(NOFILE_PER_OPEN_ACTOR);
+    MIN_RECOMMENDED_NOFILE.max(scaled)
+}
+
+/// Reads the current process's soft and hard `RLIMIT_NOFILE` limits.
+#[must_use]
+pub fn current_nofile_limits() -> NofileLimits {
+    let limit = getrlimit(Resource::Nofile);
+    NofileLimits {
+        soft: limit.current,
+        hard: limit.maximum,
+    }
+}
+
+/// Best-effort raises the current process's soft `RLIMIT_NOFILE` up to
+/// [`recommended_nofile`] (clamped by the hard limit) without ever lowering an
+/// already-higher soft limit or passing `RLIM_INFINITY` as the soft limit.
+pub fn raise_nofile_for_serve(config: &HostConfig) -> NofileRaiseOutcome {
+    let recommended = recommended_nofile(config.max_open_actors);
+    let outcome = raise_nofile_with(
+        recommended,
+        cfg!(target_os = "macos"),
+        current_nofile_limits,
+        |soft, hard| {
+            setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(soft),
+                    maximum: hard,
+                },
+            )
+        },
+    );
+    if outcome.below_recommended {
+        tracing::warn!(
+            target: "plakd_native::ops",
+            nofile_soft = outcome.after.soft,
+            nofile_hard = outcome.after.hard,
+            recommended = outcome.recommended,
+            max_open_actors = config.max_open_actors,
+            "RLIMIT_NOFILE soft limit is below recommended ceiling; raise LimitNOFILE"
+        );
+    }
+    outcome
+}
+
+fn raise_nofile_with(
+    recommended: u64,
+    is_macos: bool,
+    mut get_limits: impl FnMut() -> NofileLimits,
+    mut set_limits: impl FnMut(u64, Option<u64>) -> rustix::io::Result<()>,
+) -> NofileRaiseOutcome {
+    let before = get_limits();
+    let mut raised = false;
+
+    if let Some(current) = before.soft
+        && current < recommended
+    {
+        // Always pass a finite soft target (never `None`/`RLIM_INFINITY`, which
+        // fails with `EINVAL` on macOS).
+        let target = before.hard.map_or(recommended, |max| recommended.min(max));
+        if target > current {
+            match set_limits(target, before.hard) {
+                Ok(()) => raised = true,
+                Err(rustix::io::Errno::INVAL) if is_macos && target > MACOS_OPEN_MAX_FALLBACK => {
+                    let fallback = target.min(MACOS_OPEN_MAX_FALLBACK);
+                    if fallback > current {
+                        raised = set_limits(fallback, before.hard).is_ok();
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    let after = get_limits();
+    let below_recommended = after.soft.is_some_and(|soft| soft < recommended);
+    NofileRaiseOutcome {
+        recommended,
+        before,
+        after,
+        raised,
+        below_recommended,
+    }
+}
+
+/// Evaluates an effective `RLIMIT_NOFILE` ceiling (`None` = unlimited) for
+/// `plak-host doctor`.
+///
+/// Fails (`ok: false`) only when `< 1024`; passes (`ok: true`) when `>= 1024`
+/// or unlimited, with an explicit advisory when below [`recommended_nofile`].
+#[must_use]
+pub fn check_nofile_limit(
+    effective: Option<u64>,
+    max_open_actors: usize,
+    source: &str,
+) -> DoctorCheck {
+    let recommended = recommended_nofile(max_open_actors);
+    let (ok, detail) = match effective {
+        None => (true, format!("unlimited ({source})")),
+        Some(limit) if limit < MIN_REQUIRED_NOFILE => (
+            false,
+            format!(
+                "{limit} ({source}; must be >= {MIN_REQUIRED_NOFILE}, recommended >= {recommended} for max_open_actors={max_open_actors} + live backups)"
+            ),
+        ),
+        Some(limit) if limit < recommended => (
+            true,
+            format!(
+                "{limit} ({source}; advisory: raise LimitNOFILE to >= {recommended} for max_open_actors={max_open_actors} + live backups)"
+            ),
+        ),
+        Some(limit) => (true, format!("{limit} ({source})")),
+    };
+    DoctorCheck {
+        name: "nofile".to_owned(),
+        ok,
+        detail,
+    }
+}
+
+/// Tri-state representation of an `RLIMIT_NOFILE` field on [`HostStatus`]:
+/// distinguishes fields omitted by older daemons from explicit JSON `null`
+/// (`RLIM_INFINITY`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ReportedNofile {
+    /// Field was omitted by an older daemon.
+    #[default]
+    Unknown,
+    /// Daemon reported `RLIM_INFINITY` (JSON `null`).
+    Unlimited,
+    /// Daemon reported a finite open-file limit.
+    Limit(u64),
+}
+
+impl ReportedNofile {
+    /// Converts a kernel `getrlimit` value (`None` = `RLIM_INFINITY`) into a
+    /// reported status value.
+    #[must_use]
+    pub const fn from_rlimit(limit: Option<u64>) -> Self {
+        match limit {
+            Some(value) => Self::Limit(value),
+            None => Self::Unlimited,
+        }
+    }
+
+    const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+impl Serialize for ReportedNofile {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match *self {
+            Self::Limit(value) => serializer.serialize_u64(value),
+            Self::Unlimited | Self::Unknown => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReportedNofile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Option::<u64>::deserialize(deserializer).map(Self::from_rlimit)
+    }
+}
+
 /// JSON payload returned by `GET /_host/status` on the Unix admin socket.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HostStatus {
@@ -102,6 +311,12 @@ pub struct HostStatus {
     pub state_dir: String,
     /// Bound TCP listener address.
     pub listen_addr: String,
+    /// Running host soft `RLIMIT_NOFILE`.
+    #[serde(default, skip_serializing_if = "ReportedNofile::is_unknown")]
+    pub nofile_soft: ReportedNofile,
+    /// Running host hard `RLIMIT_NOFILE`.
+    #[serde(default, skip_serializing_if = "ReportedNofile::is_unknown")]
+    pub nofile_hard: ReportedNofile,
 }
 
 /// JSON payload returned by `POST /_host/drain` on the Unix admin socket.
@@ -781,6 +996,13 @@ pub fn doctor_host(config: &HostConfig) -> DoctorReport {
         Err(error) => push("admin_socket", false, error.to_string()),
     }
 
+    let nofile = current_nofile_limits();
+    checks.push(check_nofile_limit(
+        nofile.hard,
+        config.max_open_actors,
+        "environment hard limit",
+    ));
+
     let home_db = config.state_dir.join("home.sqlite3");
     let home_revision = inspect_stored_home_revision(&home_db);
     let home_id = inspect_home_id(&home_db);
@@ -1081,5 +1303,207 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn recommended_nofile_scales_with_max_open_actors() {
+        assert_eq!(recommended_nofile(128), 8_192);
+        assert_eq!(recommended_nofile(400), 8_192);
+        assert_eq!(recommended_nofile(512), 10_240);
+        assert_eq!(recommended_nofile(1_024), 20_480);
+    }
+
+    #[test]
+    fn raise_nofile_is_idempotent_never_lowers_and_respects_hard_cap() {
+        use std::cell::Cell;
+
+        // Raises soft limit to recommended when hard limit is unlimited (finite target!).
+        let limits = Cell::new(NofileLimits {
+            soft: Some(256),
+            hard: None,
+        });
+        let mut calls = Vec::new();
+        let outcome = raise_nofile_with(
+            8_192,
+            false,
+            || limits.get(),
+            |soft, hard| {
+                calls.push((soft, hard));
+                limits.set(NofileLimits {
+                    soft: Some(soft),
+                    hard: limits.get().hard,
+                });
+                Ok(())
+            },
+        );
+        assert!(outcome.raised);
+        assert!(!outcome.below_recommended);
+        assert_eq!(outcome.after.soft, Some(8_192));
+        assert_eq!(calls, vec![(8_192, None)]);
+
+        // Calling again is idempotent (no second setrlimit call).
+        calls.clear();
+        let second = raise_nofile_with(
+            8_192,
+            false,
+            || limits.get(),
+            |soft, hard| {
+                calls.push((soft, hard));
+                limits.set(NofileLimits {
+                    soft: Some(soft),
+                    hard: limits.get().hard,
+                });
+                Ok(())
+            },
+        );
+        assert!(!second.raised);
+        assert!(!second.below_recommended);
+        assert_eq!(calls, Vec::new());
+
+        // Never lowers an already-higher soft limit.
+        let high = NofileLimits {
+            soft: Some(32_768),
+            hard: Some(65_536),
+        };
+        let mut called = false;
+        let high_outcome = raise_nofile_with(
+            8_192,
+            false,
+            || high,
+            |_, _| {
+                called = true;
+                Ok(())
+            },
+        );
+        assert!(!called);
+        assert!(!high_outcome.raised);
+        assert!(!high_outcome.below_recommended);
+        assert_eq!(high_outcome.after.soft, Some(32_768));
+
+        // Respects hard limit cap and flags below_recommended.
+        let capped = Cell::new(NofileLimits {
+            soft: Some(1_024),
+            hard: Some(4_096),
+        });
+        let mut capped_calls = Vec::new();
+        let capped_outcome = raise_nofile_with(
+            8_192,
+            false,
+            || capped.get(),
+            |soft, hard| {
+                capped_calls.push((soft, hard));
+                capped.set(NofileLimits {
+                    soft: Some(soft),
+                    hard: capped.get().hard,
+                });
+                Ok(())
+            },
+        );
+        assert!(capped_outcome.raised);
+        assert!(capped_outcome.below_recommended);
+        assert_eq!(capped_outcome.after.soft, Some(4_096));
+        assert_eq!(capped_calls, vec![(4_096, Some(4_096))]);
+
+        // macOS EINVAL fallback when target > 10240 retries with 10240.
+        let mac = Cell::new(NofileLimits {
+            soft: Some(256),
+            hard: None,
+        });
+        let mut mac_calls = Vec::new();
+        let mac_outcome = raise_nofile_with(
+            20_480,
+            true,
+            || mac.get(),
+            |soft, hard| {
+                mac_calls.push((soft, hard));
+                if soft > MACOS_OPEN_MAX_FALLBACK {
+                    return Err(rustix::io::Errno::INVAL);
+                }
+                mac.set(NofileLimits {
+                    soft: Some(soft),
+                    hard: mac.get().hard,
+                });
+                Ok(())
+            },
+        );
+        assert!(mac_outcome.raised);
+        assert!(mac_outcome.below_recommended);
+        assert_eq!(mac_outcome.after.soft, Some(MACOS_OPEN_MAX_FALLBACK));
+        assert_eq!(
+            mac_calls,
+            vec![(20_480, None), (MACOS_OPEN_MAX_FALLBACK, None)]
+        );
+    }
+
+    #[test]
+    fn check_nofile_limit_enforces_fail_advisory_and_pass_thresholds() {
+        let fail = check_nofile_limit(Some(512), 128, "daemon soft limit");
+        assert_eq!(fail.name, "nofile");
+        assert!(!fail.ok);
+        assert!(fail.detail.contains("512"));
+        assert!(fail.detail.contains("1024"));
+
+        let advisory = check_nofile_limit(Some(4_096), 128, "daemon soft limit");
+        assert!(advisory.ok);
+        assert!(advisory.detail.contains("advisory"));
+        assert!(advisory.detail.contains("8192"));
+        assert!(advisory.detail.contains("max_open_actors=128"));
+
+        let boundary_ok = check_nofile_limit(Some(1_024), 128, "environment hard limit");
+        assert!(boundary_ok.ok);
+        assert!(boundary_ok.detail.contains("advisory"));
+
+        let pass = check_nofile_limit(Some(8_192), 128, "daemon soft limit");
+        assert!(pass.ok);
+        assert!(!pass.detail.contains("advisory"));
+
+        let unlimited = check_nofile_limit(None, 128, "environment hard limit");
+        assert!(unlimited.ok);
+        assert!(unlimited.detail.contains("unlimited"));
+
+        // Higher max_open_actors raises recommended ceiling accordingly.
+        let scaled_advisory = check_nofile_limit(Some(8_192), 512, "daemon soft limit");
+        assert!(scaled_advisory.ok);
+        assert!(scaled_advisory.detail.contains("advisory"));
+        assert!(scaled_advisory.detail.contains("10240"));
+    }
+
+    #[test]
+    fn host_status_distinguishes_omitted_nofile_from_unlimited_null() {
+        let legacy_json = r#"{
+            "pid": 1234,
+            "version": "0.0.8",
+            "home_id": "00000000-0000-4000-8000-000000000001",
+            "uptime_ms": 10,
+            "open_trees": 0,
+            "open_lines": 0,
+            "active_ws_sockets": 0,
+            "state_dir": "/tmp/state",
+            "listen_addr": "127.0.0.1:8787"
+        }"#;
+        let legacy: HostStatus = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.nofile_soft, ReportedNofile::Unknown);
+        assert_eq!(legacy.nofile_hard, ReportedNofile::Unknown);
+
+        let unlimited_json = r#"{
+            "pid": 1234,
+            "version": "0.0.8",
+            "home_id": "00000000-0000-4000-8000-000000000001",
+            "uptime_ms": 10,
+            "open_trees": 0,
+            "open_lines": 0,
+            "active_ws_sockets": 0,
+            "state_dir": "/tmp/state",
+            "listen_addr": "127.0.0.1:8787",
+            "nofile_soft": 8192,
+            "nofile_hard": null
+        }"#;
+        let modern: HostStatus = serde_json::from_str(unlimited_json).unwrap();
+        assert_eq!(modern.nofile_soft, ReportedNofile::Limit(8_192));
+        assert_eq!(modern.nofile_hard, ReportedNofile::Unlimited);
+
+        let roundtrip = serde_json::to_value(&modern).unwrap();
+        assert_eq!(roundtrip["nofile_soft"], serde_json::json!(8_192));
+        assert_eq!(roundtrip["nofile_hard"], serde_json::Value::Null);
     }
 }

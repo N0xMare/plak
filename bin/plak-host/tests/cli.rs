@@ -200,7 +200,23 @@ fn private_init_dry_run_and_doctor() {
     );
     assert_eq!(status["listen"], home.addr.to_string());
     assert_eq!(status["web_origin"], format!("http://{}", home.addr));
-    assert_eq!(home.json(&["doctor", "--json"])["host_running"], false);
+    let stopped_doctor = home.json(&["doctor", "--json"]);
+    assert_eq!(stopped_doctor["host_running"], false);
+    assert_eq!(stopped_doctor["ok"], true);
+    let stopped_nofile = stopped_doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "nofile")
+        .unwrap();
+    assert_eq!(stopped_nofile["ok"], true);
+    assert!(
+        stopped_nofile["detail"]
+            .as_str()
+            .unwrap()
+            .contains("environment hard limit"),
+        "{stopped_nofile}"
+    );
     let cookie = config.join("cookie.key");
     fs::set_permissions(&cookie, fs::Permissions::from_mode(0o644)).unwrap();
     let failed = home.fails(&["doctor", "--json"]);
@@ -291,7 +307,32 @@ fn serve_live_tokens_backup_drain_and_restart() {
     ]);
     assert!(init.contains(&format!("/v1/test/<machine>/{HOME_ID}")));
     let daemon = home.start();
-    assert_eq!(home.json(&["doctor", "--json"])["host_running"], true);
+    let live_status = home.json(&["status", "--json"]);
+    assert!(
+        live_status.get("nofile_soft").is_some(),
+        "status must report nofile_soft: {live_status}"
+    );
+    assert!(
+        live_status.get("nofile_hard").is_some(),
+        "status must report nofile_hard: {live_status}"
+    );
+    let running_doctor = home.json(&["doctor", "--json"]);
+    assert_eq!(running_doctor["host_running"], true);
+    assert_eq!(running_doctor["ok"], true);
+    let running_nofile = running_doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "nofile")
+        .unwrap();
+    assert_eq!(running_nofile["ok"], true);
+    assert!(
+        running_nofile["detail"]
+            .as_str()
+            .unwrap()
+            .contains("daemon soft limit"),
+        "{running_nofile}"
+    );
     let token = home.run(&["token", "add", "--name", "live", "--principal", "alice"]);
     let body = serde_json::to_string(token.trim()).unwrap();
     let login = || home.http("POST /auth/login", "Content-Type: application/json", &body);

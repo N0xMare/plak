@@ -29,7 +29,7 @@ use crate::runners::LiveRunners;
 use crate::storage::ActorStoreManager;
 
 use super::bus::ActorBus;
-use super::home_platform::{NativeHomePlatform, RunnerConfigSlot};
+use super::home_platform::NativeHomePlatform;
 use super::socket::{NativeSocket, NativeSocketStreams};
 use super::{SupervisorCounters, SupervisorError};
 
@@ -205,7 +205,7 @@ pub(super) fn run_home_thread(
             runner_version: config.runner_version,
             live_runners: config.live_runners,
             home_id: OnceCell::new(),
-            runner_config: RunnerConfigSlot::new(),
+            runner_config: RefCell::new(None),
             next_socket_id: Cell::new(0),
             sockets: RefCell::new(BTreeMap::new()),
             pending_accept: RefCell::new(None),

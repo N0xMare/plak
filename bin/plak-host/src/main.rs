@@ -4,6 +4,7 @@ mod runners;
 mod settings;
 mod tokens;
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -22,6 +23,10 @@ use tokio::time::timeout;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const PROBE: Duration = Duration::from_secs(5);
+const MIN_SERVE_WORKER_THREADS: usize = 2;
+const MAX_SERVE_WORKER_THREADS: usize = 16;
+const FALLBACK_SERVE_WORKER_THREADS: usize = 4;
+const MAX_EXPLICIT_WORKER_THREADS: usize = 1_024;
 
 #[derive(Parser)]
 #[command(version, about = "Plak native actor host")]
@@ -371,9 +376,10 @@ async fn doctor(config: &HostConfig, json: bool) -> Result<()> {
         check("gateway", true, "not configured");
     }
     if report.host_running {
-        let ok = status(config)
-            .await
-            .is_ok_and(|s| Path::new(&s.state_dir) == config.state_dir);
+        let live = status(config).await.ok();
+        let ok = live
+            .as_ref()
+            .is_some_and(|s| Path::new(&s.state_dir) == config.state_dir);
         check(
             "daemon",
             ok,
@@ -383,6 +389,29 @@ async fn doctor(config: &HostConfig, json: bool) -> Result<()> {
                 "unreachable or wrong state directory"
             },
         );
+        if ok && let Some(live_status) = live {
+            let daemon_nofile = match live_status.nofile_soft {
+                ops::ReportedNofile::Unknown => None,
+                ops::ReportedNofile::Unlimited => Some(ops::check_nofile_limit(
+                    None,
+                    config.max_open_actors,
+                    "daemon soft limit",
+                )),
+                ops::ReportedNofile::Limit(limit) => Some(ops::check_nofile_limit(
+                    Some(limit),
+                    config.max_open_actors,
+                    "daemon soft limit",
+                )),
+            };
+            if let Some(daemon_nofile) = daemon_nofile {
+                if let Some(existing) = report.checks.iter_mut().find(|item| item.name == "nofile")
+                {
+                    *existing = daemon_nofile;
+                } else {
+                    report.checks.push(daemon_nofile);
+                }
+            }
+        }
     }
     report.ok = report.checks.iter().all(|item| item.ok);
     if json {
@@ -445,6 +474,7 @@ async fn run(command: Command) -> Result<()> {
                 .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
                 .try_init()?;
             let config = config.load()?;
+            let _ = ops::raise_nofile_for_serve(&config);
             let socket = tokens::socket(&config);
             let options = HostStartOptions {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -542,10 +572,67 @@ fn restore(config: &HostConfig, snapshot: PathBuf, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn resolve_serve_worker_threads(
+    env_val: Option<&str>,
+    parallelism: Option<usize>,
+) -> (usize, Option<String>) {
+    let default = parallelism.map_or(FALLBACK_SERVE_WORKER_THREADS, |n| {
+        n.clamp(MIN_SERVE_WORKER_THREADS, MAX_SERVE_WORKER_THREADS)
+    });
+    let Some(raw) = env_val else {
+        return (default, None);
+    };
+    match raw.trim().parse::<usize>() {
+        Ok(n) if n > 0 => {
+            if n > MAX_EXPLICIT_WORKER_THREADS {
+                (
+                    MAX_EXPLICIT_WORKER_THREADS,
+                    Some(format!(
+                        "clamping TOKIO_WORKER_THREADS={n} to {MAX_EXPLICIT_WORKER_THREADS}"
+                    )),
+                )
+            } else {
+                (n, None)
+            }
+        }
+        _ => (
+            default,
+            Some(format!(
+                "ignoring invalid TOKIO_WORKER_THREADS={raw:?}; using default {default}"
+            )),
+        ),
+    }
+}
+
+fn serve_worker_threads() -> usize {
+    let parallelism = std::thread::available_parallelism()
+        .ok()
+        .map(NonZeroUsize::get);
+    let (threads, warning) = match std::env::var("TOKIO_WORKER_THREADS") {
+        Ok(value) => resolve_serve_worker_threads(Some(&value), parallelism),
+        Err(std::env::VarError::NotPresent) => resolve_serve_worker_threads(None, parallelism),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            let (default, _) = resolve_serve_worker_threads(None, parallelism);
+            (
+                default,
+                Some(format!(
+                    "ignoring non-UTF-8 TOKIO_WORKER_THREADS; using default {default}"
+                )),
+            )
+        }
+    };
+    if let Some(warning) = warning {
+        eprintln!("plak-host: {warning}");
+    }
+    threads
+}
+
 fn execute(command: Command) -> Result<()> {
     use tokio::runtime::Builder;
     let mut runtime = if matches!(command, Command::Serve(_)) {
-        Builder::new_multi_thread()
+        let mut builder = Builder::new_multi_thread();
+        builder.worker_threads(serve_worker_threads());
+        builder
     } else {
         Builder::new_current_thread()
     };
@@ -559,5 +646,52 @@ fn main() -> ExitCode {
             eprintln!("plak-host: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_worker_threads_defaults_and_clamps_parallelism() {
+        assert_eq!(resolve_serve_worker_threads(None, None), (4, None));
+        assert_eq!(resolve_serve_worker_threads(None, Some(1)), (2, None));
+        assert_eq!(resolve_serve_worker_threads(None, Some(2)), (2, None));
+        assert_eq!(resolve_serve_worker_threads(None, Some(8)), (8, None));
+        assert_eq!(resolve_serve_worker_threads(None, Some(16)), (16, None));
+        assert_eq!(resolve_serve_worker_threads(None, Some(64)), (16, None));
+    }
+
+    #[test]
+    fn serve_worker_threads_honors_valid_env_and_rejects_invalid_or_zero() {
+        assert_eq!(resolve_serve_worker_threads(Some("1"), Some(8)), (1, None));
+        assert_eq!(resolve_serve_worker_threads(Some("6"), Some(64)), (6, None));
+        assert_eq!(
+            resolve_serve_worker_threads(Some(" 32 "), Some(4)),
+            (32, None)
+        );
+
+        let (clamped, clamp_warn) = resolve_serve_worker_threads(Some("99999"), Some(8));
+        assert_eq!(clamped, MAX_EXPLICIT_WORKER_THREADS);
+        assert!(clamp_warn.is_some());
+
+        for bad in ["0", "", "  ", "-1", "abc"] {
+            let (threads, warn) = resolve_serve_worker_threads(Some(bad), Some(12));
+            assert_eq!(threads, 12, "input={bad:?}");
+            assert!(warn.is_some(), "expected warning for input={bad:?}");
+        }
+    }
+
+    #[test]
+    fn serve_runtime_builds_with_resolved_worker_threads() {
+        let (threads, _) = resolve_serve_worker_threads(Some("2"), Some(64));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(async { 1 + 1 }), 2);
     }
 }

@@ -49,7 +49,9 @@ pub mod remote_vcs;
 mod runner_reader;
 mod workspace;
 
-pub use environment::{inherited_home, inherited_path, inherited_user, login_shell};
+pub use environment::{
+    inherited_home, inherited_path, inherited_user, login_shell, tokio_worker_threads,
+};
 pub use failure::{Failure, Result};
 pub use plakd_accounts::{
     application_state_home, private_read, product_home, resolve_product_home, user_home,

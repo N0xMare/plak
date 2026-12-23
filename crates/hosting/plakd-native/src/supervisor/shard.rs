@@ -1,6 +1,6 @@
 //! Worker shard event loop, actor slot cache, warm-line retention, and LRU eviction.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,9 +24,9 @@ use tokio::task::LocalSet;
 use crate::alarms::now_unix_ms;
 use crate::line_host::{LineRuntimeContext, NativeLineHost, SharedDatabase, spawn_history_server};
 
-use super::SupervisorCounters;
 use super::line::{LineMsg, LineSlot, LineSlotState, handle_line_msg, line_slot_evictable};
 use super::tree::{ActiveTreeCall, NativeTreePlatform, TreeMsg, TreeSlot, handle_tree_msg};
+use super::{SupervisorCounters, strip_actor_prefix};
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -44,6 +44,49 @@ pub(super) struct ShardState {
     pub(super) counters: Arc<SupervisorCounters>,
     line_warm_ms: u64,
     max_open_actors: usize,
+}
+
+fn line_is_settled(actor: &LineActor<NativeLineHost>) -> bool {
+    actor
+        .state()
+        .ok()
+        .flatten()
+        .is_none_or(|state| !state.unsettled())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum CapCandidate {
+    Tree(String),
+    Line(String),
+}
+
+fn pick_cap_eviction_candidate(
+    unpinned_trees: impl IntoIterator<Item = (String, i64)>,
+    evictable_lines: impl IntoIterator<Item = (String, i64)>,
+    pinned_trees: impl IntoIterator<Item = (String, i64)>,
+) -> Option<CapCandidate> {
+    let mut preferred: Option<(CapCandidate, i64)> = None;
+    for (id, ts) in unpinned_trees {
+        if preferred.as_ref().is_none_or(|(_, best)| ts < *best) {
+            preferred = Some((CapCandidate::Tree(id), ts));
+        }
+    }
+    for (id, ts) in evictable_lines {
+        if preferred.as_ref().is_none_or(|(_, best)| ts < *best) {
+            preferred = Some((CapCandidate::Line(id), ts));
+        }
+    }
+    if let Some((candidate, _)) = preferred {
+        return Some(candidate);
+    }
+
+    let mut fallback: Option<(String, i64)> = None;
+    for (id, ts) in pinned_trees {
+        if fallback.as_ref().is_none_or(|(_, best)| ts < *best) {
+            fallback = Some((id, ts));
+        }
+    }
+    fallback.map(|(id, _)| CapCandidate::Tree(id))
 }
 
 impl ShardState {
@@ -87,6 +130,7 @@ impl ShardState {
             .borrow_mut()
             .insert(tree_id.to_owned(), Rc::clone(&slot));
         self.counters.open_trees.fetch_add(1, Ordering::AcqRel);
+        self.counters.mark_tree_open(tree_id);
         Ok(slot)
     }
 
@@ -169,13 +213,25 @@ impl ShardState {
                 }
             }
         };
+        let initial_tree_id = match &state {
+            LineSlotState::Admitted(actor) => actor
+                .state()
+                .ok()
+                .flatten()
+                .map(|line_state| strip_actor_prefix(&line_state.tree, "tree:").to_owned()),
+            LineSlotState::RetryLater | LineSlotState::Refused => None,
+        };
         let slot = Rc::new(LineSlot {
             state,
             queue_tracker: Rc::new(RefCell::new(QueueTracker::new())),
             warm_deadline_ms: Cell::new(None),
             last_used_ms: Cell::new(now_unix_ms()),
             active_calls: Cell::new(0),
+            tree_lease: OnceCell::new(),
         });
+        if let Some(tree_id) = initial_tree_id {
+            slot.bind_tree(&self.counters, &tree_id);
+        }
         self.lines
             .borrow_mut()
             .insert(line_id.to_owned(), Rc::clone(&slot));
@@ -193,14 +249,23 @@ impl ShardState {
                 return;
             }
             match &slot.state {
-                LineSlotState::Admitted(actor) if ops::is_idle(actor) => {
-                    if self.line_warm_ms == 0 || !actor.warm() {
-                        true
+                LineSlotState::Admitted(actor)
+                    if Rc::strong_count(actor) == 1 && actor.runner_owner().is_none() =>
+                {
+                    let now = now_unix_ms();
+                    slot.last_used_ms.set(now);
+                    if ops::is_idle(actor) {
+                        if self.line_warm_ms == 0 || !actor.warm() {
+                            true
+                        } else {
+                            let deadline = now.saturating_add(
+                                i64::try_from(self.line_warm_ms).unwrap_or(i64::MAX),
+                            );
+                            slot.warm_deadline_ms.set(Some(deadline));
+                            false
+                        }
                     } else {
-                        let deadline = now_unix_ms()
-                            .saturating_add(i64::try_from(self.line_warm_ms).unwrap_or(i64::MAX));
-                        slot.warm_deadline_ms.set(Some(deadline));
-                        false
+                        self.line_warm_ms == 0 && line_is_settled(actor)
                     }
                 }
                 _ => false,
@@ -213,6 +278,7 @@ impl ShardState {
 
     fn sweep(&self) {
         let now = now_unix_ms();
+        let warm_ms = i64::try_from(self.line_warm_ms).unwrap_or(i64::MAX);
         let expired_lines: Vec<String> = self
             .lines
             .borrow()
@@ -223,25 +289,40 @@ impl ShardState {
                 }
                 match &slot.state {
                     LineSlotState::Admitted(actor) => {
-                        if !ops::is_idle(actor) {
+                        if Rc::strong_count(actor) > 1 || actor.runner_owner().is_some() {
                             return None;
                         }
-                        if self.line_warm_ms == 0 || !actor.warm() {
-                            return Some(id.clone());
-                        }
-                        match slot.warm_deadline_ms.get() {
-                            Some(deadline) if now >= deadline => Some(id.clone()),
-                            Some(_) => None,
-                            None => {
-                                let deadline = now.saturating_add(
-                                    i64::try_from(self.line_warm_ms).unwrap_or(i64::MAX),
-                                );
-                                slot.warm_deadline_ms.set(Some(deadline));
-                                None
+                        if ops::is_idle(actor) {
+                            if self.line_warm_ms == 0 || !actor.warm() {
+                                return Some(id.clone());
                             }
+                            match slot.warm_deadline_ms.get() {
+                                Some(deadline) if now >= deadline => Some(id.clone()),
+                                Some(_) => None,
+                                None => {
+                                    let deadline = now.saturating_add(warm_ms);
+                                    slot.warm_deadline_ms.set(Some(deadline));
+                                    None
+                                }
+                            }
+                        } else if line_is_settled(actor)
+                            && (self.line_warm_ms == 0
+                                || now.saturating_sub(slot.last_used_ms.get()) >= warm_ms)
+                        {
+                            Some(id.clone())
+                        } else {
+                            None
                         }
                     }
-                    LineSlotState::RetryLater | LineSlotState::Refused => None,
+                    LineSlotState::RetryLater | LineSlotState::Refused => {
+                        if self.line_warm_ms == 0
+                            || now.saturating_sub(slot.last_used_ms.get()) >= warm_ms
+                        {
+                            Some(id.clone())
+                        } else {
+                            None
+                        }
+                    }
                 }
             })
             .collect();
@@ -266,6 +347,38 @@ impl ShardState {
             self.remove_tree_slot(&tree_id, false);
         }
 
+        // Evict idle trees on the existing `line_warm_ms` window once all of
+        // their open lines have closed and the quiet window has elapsed.
+        let idle_trees: Vec<String> = self
+            .trees
+            .borrow()
+            .iter()
+            .filter_map(|(id, slot)| {
+                if slot.active_calls.get() > 0 || Rc::strong_count(&slot.actor) > 1 {
+                    return None;
+                }
+                let (open_lines, last_line_closed_ms) = self.counters.tree_line_activity(id);
+                if open_lines > 0 {
+                    return None;
+                }
+                let mut last_used = slot.last_used_ms.get();
+                if let Some(closed_ms) = last_line_closed_ms
+                    && closed_ms > last_used
+                {
+                    slot.last_used_ms.set(closed_ms);
+                    last_used = closed_ms;
+                }
+                if self.line_warm_ms == 0 || now.saturating_sub(last_used) >= warm_ms {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for tree_id in idle_trees {
+            self.remove_tree_slot(&tree_id, true);
+        }
+
         self.evict_if_over_cap(false);
     }
 
@@ -276,30 +389,40 @@ impl ShardState {
             self.max_open_actors
         };
         while self.counters.total_open_actors() > limit {
-            let mut candidate: Option<(bool, String, i64)> = None;
+            let mut unpinned_trees = Vec::new();
+            let mut pinned_trees = Vec::new();
             for (id, slot) in self.trees.borrow().iter() {
                 if slot.active_calls.get() == 0 && Rc::strong_count(&slot.actor) == 1 {
-                    let ts = slot.last_used_ms.get();
-                    if candidate.as_ref().is_none_or(|(_, _, best)| ts < *best) {
-                        candidate = Some((true, id.clone(), ts));
+                    let (open_lines, last_line_closed_ms) = self.counters.tree_line_activity(id);
+                    let mut ts = slot.last_used_ms.get();
+                    if let Some(closed_ms) = last_line_closed_ms
+                        && closed_ms > ts
+                    {
+                        slot.last_used_ms.set(closed_ms);
+                        ts = closed_ms;
+                    }
+                    if open_lines == 0 {
+                        unpinned_trees.push((id.clone(), ts));
+                    } else {
+                        pinned_trees.push((id.clone(), ts));
                     }
                 }
             }
-            for (id, slot) in self.lines.borrow().iter() {
-                if slot.active_calls.get() == 0 && line_slot_evictable(slot) {
-                    let ts = slot.last_used_ms.get();
-                    if candidate.as_ref().is_none_or(|(_, _, best)| ts < *best) {
-                        candidate = Some((false, id.clone(), ts));
-                    }
-                }
-            }
-            let Some((is_tree, id, _)) = candidate else {
+            let evictable_lines: Vec<(String, i64)> = self
+                .lines
+                .borrow()
+                .iter()
+                .filter(|(_, slot)| slot.active_calls.get() == 0 && line_slot_evictable(slot))
+                .map(|(id, slot)| (id.clone(), slot.last_used_ms.get()))
+                .collect();
+            let Some(candidate) =
+                pick_cap_eviction_candidate(unpinned_trees, evictable_lines, pinned_trees)
+            else {
                 break;
             };
-            if is_tree {
-                self.remove_tree_slot(&id, true);
-            } else {
-                self.evict_line(&id);
+            match candidate {
+                CapCandidate::Tree(id) => self.remove_tree_slot(&id, true),
+                CapCandidate::Line(id) => self.evict_line(&id),
             }
         }
     }
@@ -308,9 +431,14 @@ impl ShardState {
         let removed = self.trees.borrow_mut().remove(tree_id);
         if let Some(slot) = removed {
             self.counters.open_trees.fetch_sub(1, Ordering::AcqRel);
+            self.counters.mark_tree_closed(tree_id);
             drop(slot);
-            if close_store {
-                let _ = self.ctx.stores.close_tree(tree_id);
+            if close_store && let Err(error) = self.ctx.stores.close_tree(tree_id) {
+                tracing::warn!(
+                    target: "plakd_native::shard",
+                    tree = %tree_id,
+                    "failed to close evicted tree store: {error}"
+                );
             }
         }
     }
@@ -399,8 +527,12 @@ pub(super) fn run_worker_shard(
         }
 
         // Release all cached actor slots before exiting the LocalSet.
-        let tree_count = shard.trees.borrow().len();
+        let tree_ids: Vec<String> = shard.trees.borrow().keys().cloned().collect();
+        let tree_count = tree_ids.len();
         shard.trees.borrow_mut().clear();
+        for tree_id in tree_ids {
+            shard.counters.mark_tree_closed(&tree_id);
+        }
         shard
             .counters
             .open_trees
@@ -422,5 +554,50 @@ async fn handle_shard_msg(shard: &Rc<ShardState>, msg: ShardMsg) {
             let _ = reply.send(shard.is_quiescent());
         }
         ShardMsg::Shutdown => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_eviction_prefers_unpinned_actors_and_falls_back_to_pinned_trees() {
+        // Tier 1 prefers unpinned trees & evictable lines over pinned trees, even if a pinned tree is older.
+        let picked = pick_cap_eviction_candidate(
+            vec![("tree-unpinned".to_owned(), 200)],
+            vec![("line-idle".to_owned(), 150)],
+            vec![("tree-pinned".to_owned(), 50)],
+        );
+        assert_eq!(picked, Some(CapCandidate::Line("line-idle".to_owned())));
+
+        let picked_tree = pick_cap_eviction_candidate(
+            vec![("tree-unpinned".to_owned(), 100)],
+            vec![("line-idle".to_owned(), 150)],
+            vec![("tree-pinned".to_owned(), 50)],
+        );
+        assert_eq!(
+            picked_tree,
+            Some(CapCandidate::Tree("tree-unpinned".to_owned()))
+        );
+
+        // Tier 2 falls back to the oldest pinned quiescent tree when no unpinned candidate exists.
+        let fallback = pick_cap_eviction_candidate(
+            Vec::new(),
+            Vec::new(),
+            vec![
+                ("tree-pinned-newer".to_owned(), 300),
+                ("tree-pinned-older".to_owned(), 100),
+            ],
+        );
+        assert_eq!(
+            fallback,
+            Some(CapCandidate::Tree("tree-pinned-older".to_owned()))
+        );
+
+        assert_eq!(
+            pick_cap_eviction_candidate(Vec::new(), Vec::new(), Vec::new()),
+            None
+        );
     }
 }

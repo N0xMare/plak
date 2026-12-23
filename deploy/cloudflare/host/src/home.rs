@@ -1,6 +1,7 @@
 //! Durable Object ports for the portable Home actor.
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use js_sys::{Array, Function, JSON, Promise};
@@ -93,7 +94,7 @@ struct SocketHost {
     platform: Ports,
     deployment: Deployment,
     transport: ReadTransport,
-    runners: RunnerConfig,
+    runners: Option<Arc<RunnerConfig>>,
 }
 impl HomeHost for SocketHost {
     type Database = DoDatabase;
@@ -375,8 +376,8 @@ impl HomePlatform for SocketHost {
     fn gateway_transport(&self) -> Option<(&dyn HttpTransport, &str)> {
         (!self.deployment.gateway.is_empty()).then_some((&self.transport, &self.deployment.gateway))
     }
-    fn runner_config(&self) -> Option<&RunnerConfig> {
-        Some(&self.runners)
+    fn runner_config(&self) -> Option<Arc<RunnerConfig>> {
+        self.runners.clone()
     }
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {
         self.deployment
@@ -489,7 +490,11 @@ impl HomeActivation {
     #[wasm_bindgen(constructor)]
     pub fn new(host: Function, platform: Ports, config: &str, routes: &str) -> JsResult<Self> {
         let deployment: Deployment = serde_json::from_str(config)?;
-        let runners = RunnerConfig::parse(&deployment.home, &deployment.edge, routes);
+        let runners = Some(Arc::new(RunnerConfig::parse(
+            &deployment.home,
+            &deployment.edge,
+            routes,
+        )));
         let transport = ReadTransport(platform.gateway());
         let host = SocketHost {
             database: DoDatabase::new(host)?,

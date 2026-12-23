@@ -37,6 +37,12 @@ pub(crate) fn runner_edge_channels() -> Option<OsString> {
     std::env::var_os("PLAK_RUNNER_EDGE_CHANNELS")
 }
 
+/// Optional explicit Tokio worker-thread override (`TOKIO_WORKER_THREADS`), unparsed.
+#[must_use]
+pub fn tokio_worker_threads() -> Option<OsString> {
+    std::env::var_os("TOKIO_WORKER_THREADS")
+}
+
 /// Only the transport variables needed to reach the caller's user manager.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn user_manager_environment() -> Vec<(&'static str, OsString)> {

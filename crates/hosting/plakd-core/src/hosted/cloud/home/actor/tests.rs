@@ -230,7 +230,7 @@ impl HomePlatform for Mock {
     fn gateway_transport(&self) -> Option<(&dyn HttpTransport, &str)> {
         None
     }
-    fn runner_config(&self) -> Option<&RunnerConfig> {
+    fn runner_config(&self) -> Option<Arc<RunnerConfig>> {
         None
     }
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {

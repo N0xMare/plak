@@ -22,8 +22,9 @@ mod shard;
 mod socket;
 mod tree;
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use plakd_core::line::tools::LineTools;
@@ -76,12 +77,20 @@ pub enum SupervisorError {
     Runtime(String),
 }
 
-/// Shared lock-free observability counters exposed to `/_host/status` and LRU eviction.
+#[derive(Default)]
+struct TreeLineState {
+    tree_open: bool,
+    open_lines: usize,
+    last_line_closed_ms: Option<i64>,
+}
+
+/// Shared observability counters exposed to `/_host/status` and LRU/idle eviction.
 #[derive(Default)]
 pub struct SupervisorCounters {
     open_trees: AtomicUsize,
     open_lines: AtomicUsize,
     active_ws_sockets: AtomicUsize,
+    tree_lines: Mutex<HashMap<String, TreeLineState>>,
 }
 
 impl SupervisorCounters {
@@ -105,6 +114,88 @@ impl SupervisorCounters {
 
     fn total_open_actors(&self) -> usize {
         self.open_trees() + self.open_lines()
+    }
+
+    pub(super) fn mark_tree_open(&self, tree_id: &str) {
+        let mut guard = self
+            .tree_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.entry(tree_id.to_owned()).or_default().tree_open = true;
+    }
+
+    pub(super) fn mark_tree_closed(&self, tree_id: &str) {
+        let mut guard = self
+            .tree_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = guard.get_mut(tree_id) {
+            state.tree_open = false;
+            if state.open_lines == 0 {
+                guard.remove(tree_id);
+            }
+        }
+    }
+
+    pub(super) fn register_open_line(&self, tree_id: &str) {
+        let mut guard = self
+            .tree_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.entry(tree_id.to_owned()).or_default();
+        entry.open_lines = entry.open_lines.saturating_add(1);
+    }
+
+    pub(super) fn unregister_open_line(&self, tree_id: &str, closed_at_ms: i64) {
+        let mut guard = self
+            .tree_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = guard.get_mut(tree_id) {
+            state.open_lines = state.open_lines.saturating_sub(1);
+            if state.open_lines == 0 {
+                if state.tree_open {
+                    state.last_line_closed_ms = Some(
+                        state
+                            .last_line_closed_ms
+                            .map_or(closed_at_ms, |prev| prev.max(closed_at_ms)),
+                    );
+                } else {
+                    guard.remove(tree_id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn tree_line_activity(&self, tree_id: &str) -> (usize, Option<i64>) {
+        let guard = self
+            .tree_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.get(tree_id).map_or((0, None), |state| {
+            (state.open_lines, state.last_line_closed_ms)
+        })
+    }
+}
+
+/// RAII lease held by an open [`line::LineSlot`] pinning its owning `TreeActor`
+/// across worker shards until the line closes.
+pub(super) struct TreeLineLease {
+    tree_id: String,
+    counters: Arc<SupervisorCounters>,
+}
+
+impl TreeLineLease {
+    pub(super) fn acquire(counters: Arc<SupervisorCounters>, tree_id: String) -> Self {
+        counters.register_open_line(&tree_id);
+        Self { tree_id, counters }
+    }
+}
+
+impl Drop for TreeLineLease {
+    fn drop(&mut self) {
+        self.counters
+            .unregister_open_line(&self.tree_id, now_unix_ms());
     }
 }
 
@@ -354,5 +445,38 @@ fn random_u64() -> u64 {
         u64::from_le_bytes(bytes)
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_line_activity_tracks_cross_shard_leases_and_cleans_up() {
+        let counters = Arc::new(SupervisorCounters::default());
+        counters.mark_tree_open("tree-1");
+        assert_eq!(counters.tree_line_activity("tree-1"), (0, None));
+
+        counters.register_open_line("tree-1");
+        counters.register_open_line("tree-1");
+        assert_eq!(counters.tree_line_activity("tree-1"), (2, None));
+
+        counters.unregister_open_line("tree-1", 1_000);
+        assert_eq!(counters.tree_line_activity("tree-1"), (1, None));
+
+        counters.unregister_open_line("tree-1", 2_500);
+        assert_eq!(counters.tree_line_activity("tree-1"), (0, Some(2_500)));
+
+        // Closing the tree removes the idle tracker entry so the map never leaks.
+        counters.mark_tree_closed("tree-1");
+        assert_eq!(counters.tree_line_activity("tree-1"), (0, None));
+        assert!(counters.tree_lines.lock().unwrap().is_empty());
+
+        // A line opened and closed while its tree is not open also leaves no entry behind.
+        counters.register_open_line("tree-2");
+        assert_eq!(counters.tree_line_activity("tree-2"), (1, None));
+        counters.unregister_open_line("tree-2", 3_000);
+        assert!(counters.tree_lines.lock().unwrap().is_empty());
     }
 }

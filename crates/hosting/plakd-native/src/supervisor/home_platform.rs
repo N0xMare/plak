@@ -26,58 +26,6 @@ use super::bus::ActorBus;
 use super::socket::{NativeSocket, NativeSocketStreams};
 use super::{NATIVE_OWNER_PRINCIPAL, SupervisorCounters, random_u64};
 
-/// Safe, zero-`unsafe`, append-only slot allowing `HomePlatform::runner_config(&self)`
-/// to return a borrowed `&RunnerConfig` that immediately reflects live hot-reloads
-/// without recreating `HomeActor` (preserving active `/wire` sockets).
-pub(super) struct RunnerConfigSlot {
-    head: OnceCell<Box<RunnerConfigNode>>,
-}
-
-struct RunnerConfigNode {
-    config: RunnerConfig,
-    next: OnceCell<Box<RunnerConfigNode>>,
-}
-
-impl RunnerConfigSlot {
-    pub(super) const fn new() -> Self {
-        Self {
-            head: OnceCell::new(),
-        }
-    }
-
-    pub(super) fn push(&self, config: RunnerConfig) {
-        let new_node = Box::new(RunnerConfigNode {
-            config,
-            next: OnceCell::new(),
-        });
-        let Some(mut node) = self.head.get() else {
-            let _ = self.head.set(new_node);
-            return;
-        };
-        while let Some(next) = node.next.get() {
-            node = next;
-        }
-        let _ = node.next.set(new_node);
-    }
-
-    pub(super) fn current(&self) -> Option<&RunnerConfig> {
-        let mut node = self.head.get()?;
-        while let Some(next) = node.next.get() {
-            node = next;
-        }
-        Some(&node.config)
-    }
-}
-
-impl Drop for RunnerConfigSlot {
-    fn drop(&mut self) {
-        let mut current = self.head.take();
-        while let Some(mut node) = current {
-            current = node.next.take();
-        }
-    }
-}
-
 pub(super) struct NativeHomePlatform {
     pub(super) db: SharedDatabase,
     pub(super) bus: ActorBus,
@@ -92,7 +40,7 @@ pub(super) struct NativeHomePlatform {
     pub(super) runner_version: VersionTriple,
     pub(super) live_runners: Arc<LiveRunners>,
     pub(super) home_id: OnceCell<String>,
-    pub(super) runner_config: RunnerConfigSlot,
+    pub(super) runner_config: RefCell<Option<Arc<RunnerConfig>>>,
     pub(super) next_socket_id: Cell<u64>,
     pub(super) sockets: RefCell<BTreeMap<u64, NativeSocket>>,
     pub(super) pending_accept: RefCell<Option<NativeSocketStreams>>,
@@ -106,8 +54,7 @@ impl NativeHomePlatform {
     }
 
     pub(super) fn reload_runner_config(&self) {
-        let config = self.live_runners.snapshot_for_home();
-        self.runner_config.push(config);
+        *self.runner_config.borrow_mut() = Some(self.live_runners.runner_config());
     }
 
     pub(super) fn take_pending_accept(&self) -> Option<NativeSocketStreams> {
@@ -336,8 +283,8 @@ impl HomePlatform for NativeHomePlatform {
             .then_some((self.gateway_transport.as_ref(), self.gateway_key.as_str()))
     }
 
-    fn runner_config(&self) -> Option<&RunnerConfig> {
-        self.runner_config.current()
+    fn runner_config(&self) -> Option<Arc<RunnerConfig>> {
+        self.runner_config.borrow().clone()
     }
 
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {

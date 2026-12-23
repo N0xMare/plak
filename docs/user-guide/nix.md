@@ -370,6 +370,9 @@ Both the NixOS and Home Manager `plak-host` units set:
   `host.lock`, opening stores, and binding its TCP and Unix admin listeners,
   and emits `sd_notify("STOPPING=1")` at the start of drain).
 - `KillSignal=SIGTERM` and `TimeoutStopSec=90`.
+- `LimitNOFILE=8192` (and `plak-host serve` also raises its soft `RLIMIT_NOFILE`
+  up to `max(8192, max_open_actors * 20)` within the hard limit on startup;
+  `plak-host doctor` inspects the effective ceiling).
 
 When `nixos-rebuild switch` (or `systemctl restart plak-host`) restarts the
 service, `SIGTERM` triggers `plak-host`'s orderly drain sequence:

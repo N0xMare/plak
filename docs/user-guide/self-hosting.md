@@ -240,6 +240,7 @@ After=network-online.target
 Type=notify
 User=plakhost
 UMask=0077
+LimitNOFILE=8192:524288
 ExecStart=/usr/local/bin/plak-host serve --config /var/lib/plakhost/.plak/host/host.toml
 Restart=on-failure
 
@@ -248,7 +249,10 @@ WantedBy=multi-user.target
 ```
 
 Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now plak-host`.
-Check `systemctl status plak-host`; readiness comes from `sd_notify`.
+Check `systemctl status plak-host`; readiness comes from `sd_notify`. On
+startup `plak-host serve` also raises its soft `RLIMIT_NOFILE` up to
+`max(8192, max_open_actors * 20)` within the hard limit, and `plak-host doctor`
+checks the daemon's effective open-file ceiling.
 
 ### macOS: launchd
 

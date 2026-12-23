@@ -9,6 +9,7 @@ mod runners;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use futures_util::future::join_all;
 use futures_util::lock::Mutex;
@@ -48,7 +49,7 @@ pub trait HomePlatform: HomeHost {
     /// Deployment-bound private transport and key, never stored by Home.
     fn gateway_transport(&self) -> Option<(&dyn HttpTransport, &str)>;
     /// Routes configured by the deployment, independent of durable pins.
-    fn runner_config(&self) -> Option<&RunnerConfig>;
+    fn runner_config(&self) -> Option<Arc<RunnerConfig>>;
     /// Opens relay legs for this activation.
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>>;
     /// Build and protocol evidence for runner binds.

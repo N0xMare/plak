@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::io::Write as _;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -27,6 +28,11 @@ const FLAVOR: &str = if cfg!(debug_assertions) {
 } else {
     "release"
 };
+
+const MIN_DAEMON_WORKER_THREADS: usize = 2;
+const MAX_DAEMON_WORKER_THREADS: usize = 8;
+const FALLBACK_DAEMON_WORKER_THREADS: usize = 4;
+const MAX_EXPLICIT_WORKER_THREADS: usize = 1_024;
 
 #[derive(Debug, Parser)]
 #[command(name = "plak-runner", version, about = "Plak runner machine")]
@@ -236,12 +242,71 @@ fn run(command: Command) -> plakd_runner::Result<()> {
     writeln!(stdout, "{text}").map_err(|_| plakd_runner::Failure::new("stdout failed"))
 }
 
+fn resolve_daemon_worker_threads(
+    env_val: Option<&str>,
+    parallelism: Option<usize>,
+) -> (usize, Option<String>) {
+    let default = parallelism.map_or(FALLBACK_DAEMON_WORKER_THREADS, |n| {
+        n.clamp(MIN_DAEMON_WORKER_THREADS, MAX_DAEMON_WORKER_THREADS)
+    });
+    let Some(raw) = env_val else {
+        return (default, None);
+    };
+    match raw.trim().parse::<usize>() {
+        Ok(n) if n > 0 => {
+            if n > MAX_EXPLICIT_WORKER_THREADS {
+                (
+                    MAX_EXPLICIT_WORKER_THREADS,
+                    Some(format!(
+                        "clamping TOKIO_WORKER_THREADS={n} to {MAX_EXPLICIT_WORKER_THREADS}"
+                    )),
+                )
+            } else {
+                (n, None)
+            }
+        }
+        _ => (
+            default,
+            Some(format!(
+                "ignoring invalid TOKIO_WORKER_THREADS={raw:?}; using default {default}"
+            )),
+        ),
+    }
+}
+
+fn daemon_worker_threads() -> usize {
+    let parallelism = std::thread::available_parallelism()
+        .ok()
+        .map(NonZeroUsize::get);
+    let (threads, warning) = match plakd_runner::tokio_worker_threads() {
+        Some(value) => {
+            if let Ok(text) = value.into_string() {
+                resolve_daemon_worker_threads(Some(&text), parallelism)
+            } else {
+                let (default, _) = resolve_daemon_worker_threads(None, parallelism);
+                (
+                    default,
+                    Some(format!(
+                        "ignoring non-UTF-8 TOKIO_WORKER_THREADS; using default {default}"
+                    )),
+                )
+            }
+        }
+        None => resolve_daemon_worker_threads(None, parallelism),
+    };
+    if let Some(warning) = warning {
+        eprintln!("plak-runner: {warning}");
+    }
+    threads
+}
+
 fn run_daemon(
     command: &Command,
     machine: &Machine,
     mut stdout: std::io::Stdout,
 ) -> plakd_runner::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(daemon_worker_threads())
         .enable_all()
         .thread_name("plak-runner")
         .build()
@@ -424,5 +489,50 @@ mod tests {
             })
         ));
         assert!(machine.runner_home().root().starts_with("/plak/runner"));
+    }
+
+    #[test]
+    fn daemon_worker_threads_defaults_and_clamps_parallelism() {
+        assert_eq!(resolve_daemon_worker_threads(None, None), (4, None));
+        assert_eq!(resolve_daemon_worker_threads(None, Some(1)), (2, None));
+        assert_eq!(resolve_daemon_worker_threads(None, Some(2)), (2, None));
+        assert_eq!(resolve_daemon_worker_threads(None, Some(6)), (6, None));
+        assert_eq!(resolve_daemon_worker_threads(None, Some(8)), (8, None));
+        assert_eq!(resolve_daemon_worker_threads(None, Some(64)), (8, None));
+    }
+
+    #[test]
+    fn daemon_worker_threads_honors_valid_env_and_rejects_invalid_or_zero() {
+        assert_eq!(resolve_daemon_worker_threads(Some("1"), Some(8)), (1, None));
+        assert_eq!(
+            resolve_daemon_worker_threads(Some("12"), Some(64)),
+            (12, None)
+        );
+        assert_eq!(
+            resolve_daemon_worker_threads(Some(" 4 "), Some(2)),
+            (4, None)
+        );
+
+        let (clamped, clamp_warn) = resolve_daemon_worker_threads(Some("99999"), Some(8));
+        assert_eq!(clamped, MAX_EXPLICIT_WORKER_THREADS);
+        assert!(clamp_warn.is_some());
+
+        for bad in ["0", "", "  ", "-2", "not-a-number"] {
+            let (threads, warn) = resolve_daemon_worker_threads(Some(bad), Some(6));
+            assert_eq!(threads, 6, "input={bad:?}");
+            assert!(warn.is_some(), "expected warning for input={bad:?}");
+        }
+    }
+
+    #[test]
+    fn daemon_runtime_builds_with_resolved_worker_threads() {
+        let (threads, _) = resolve_daemon_worker_threads(Some("2"), Some(64));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .thread_name("plak-runner-test")
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(async { 2 + 2 }), 4);
     }
 }

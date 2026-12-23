@@ -121,12 +121,13 @@ impl<P: HomePlatform> HomeActor<P> {
 
     /// Map aliases still routed to their paired machine to that machine id.
     pub fn paired_runners(&self) -> Result<BTreeMap<String, String>> {
+        let config = self.host().runner_config();
         Ok(self
             .run(|tx| tx.runner_pins())?
             .into_iter()
             .filter(|(name, pin)| {
-                self.host()
-                    .runner_config()
+                config
+                    .as_ref()
                     .is_some_and(|c| c.paired(name, &pin.machine))
             })
             .map(|(name, pin)| (name, pin.machine))

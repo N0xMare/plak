@@ -32,7 +32,7 @@ use crate::auth::{AuthRole, TokenAuth};
 use crate::backup::{DEFAULT_BACKUP_RETENTION, create_backup_in};
 use crate::config::{RunnerEntry, validate_runner_alias};
 use crate::io_file::{ensure_private_dir, reject_unsafe_path};
-use crate::ops::{BackupReply, DrainReply, HostStatus};
+use crate::ops::{BackupReply, DrainReply, HostStatus, ReportedNofile, current_nofile_limits};
 use crate::runners::{
     RunnerListEntry, RunnerListReply, RunnerRemoveReply, RunnerStoreError, parse_runner_relay_route,
 };
@@ -182,6 +182,7 @@ async fn handle_unix_admin_request(
 fn handle_host_status(state: &ServerState) -> Response<Full<Bytes>> {
     let uptime_ms =
         u64::try_from(now_unix_ms().saturating_sub(state.started_at_ms).max(0)).unwrap_or(0);
+    let nofile = current_nofile_limits();
     let status = HostStatus {
         pid: std::process::id(),
         version: state.version.clone(),
@@ -192,6 +193,8 @@ fn handle_host_status(state: &ServerState) -> Response<Full<Bytes>> {
         active_ws_sockets: state.bus.counters().active_ws_sockets(),
         state_dir: state.config.state_dir.display().to_string(),
         listen_addr: state.listen_addr.to_string(),
+        nofile_soft: ReportedNofile::from_rlimit(nofile.soft),
+        nofile_hard: ReportedNofile::from_rlimit(nofile.hard),
     };
     json_response(StatusCode::OK, &status)
 }

@@ -706,7 +706,8 @@ impl ActorBus {
         .await
     }
 
-    pub(crate) async fn line_queue(&self, line_key: &str) -> CoreResult<Option<String>> {
+    /// Reads a Line actor's queue snapshot without waking its owning Tree actor.
+    pub async fn line_queue(&self, line_key: &str) -> CoreResult<Option<String>> {
         self.line_call(line_key, |line_id, reply| LineMsg::Queue { line_id, reply })
             .await
     }

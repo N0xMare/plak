@@ -39,11 +39,12 @@ use hyper_util::rt::TokioIo;
 use plakd_core::line::cell_heap::CellHeap;
 use plakd_core::runner::carrier::{generate_key, printed_public_key, private_key, public_key};
 use plakd_native::auth::{AuthRole, SESSION_COOKIE_NAME};
-use plakd_native::config::{HostConfig, RunnerEntry, WebOrigin};
+use plakd_native::config::{EndpointOrigin, HostConfig, RunnerEntry, WebOrigin};
 use plakd_native::holder::HostLock;
 use plakd_native::lifecycle::{HostStartOptions, NativeHost};
 use plakd_native::ops::{
-    BackupReply, DrainReply, HostStatus, InitHostOptions, init_host_dir, unix_admin_request,
+    BackupReply, DrainReply, HostStatus, InitHostOptions, ReportedNofile, current_nofile_limits,
+    init_host_dir, unix_admin_request,
 };
 use plakd_native::runner_link::{CHUNK_BYTES, RECEIPT_BYTES, RELAY_WINDOW, RunnerLink};
 use plakd_wire_types::hosted_settings::HostedLineTools;
@@ -258,6 +259,15 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     assert_eq!(status.pid, std::process::id());
     assert_eq!(status.home_id, host.home_id());
     assert_eq!(status.listen_addr, addr.to_string());
+    let expected_nofile = current_nofile_limits();
+    assert_eq!(
+        status.nofile_soft,
+        ReportedNofile::from_rlimit(expected_nofile.soft)
+    );
+    assert_eq!(
+        status.nofile_hard,
+        ReportedNofile::from_rlimit(expected_nofile.hard)
+    );
     assert_eq!(status.active_ws_sockets, 0);
 
     // 1b. PUT /admin/settings over Unix admin socket (no bearer token needed!).
@@ -1746,5 +1756,411 @@ async fn live_zero_restart_dynamic_runner_hot_reload_and_static_precedence() {
     runner_task.abort();
     // Restore writable mode on host.toml before TempDir cleanup.
     fs::set_permissions(&init.config_path, fs::Permissions::from_mode(0o600)).unwrap();
+    host.drain(Duration::from_secs(3), true).await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_tree_eviction_waits_for_open_line_truncates_wal_and_cold_reopens() {
+    let (_dir, root) = private_tempdir();
+    let listen = free_loopback_addr();
+    let web_origin = format!("http://{listen}");
+
+    let _init = init_host_dir(&InitHostOptions {
+        config_dir: root.join("config"),
+        state_dir: root.join("state"),
+        admin_socket: None,
+        listen: listen.to_string(),
+        web_origin: web_origin.clone(),
+        generate_relay_token: true,
+        overwrite_config: false,
+    })
+    .unwrap();
+    let runner_priv = generate_key().unwrap();
+    let runner_key = private_key(&runner_priv).unwrap();
+    let runner_pub = printed_public_key(&runner_key);
+    let mut runners = BTreeMap::new();
+    runners.insert(
+        "devbox".to_owned(),
+        RunnerEntry {
+            machine_id: "machine-devbox-1".to_owned(),
+            relay: format!("wss://{listen}/v1/default/devbox/placeholder"),
+            runner_key: runner_pub,
+            runner_id: "runner-devbox-1".to_owned(),
+            os: Some("linux".to_owned()),
+        },
+    );
+    let mut cfg = build_config(&root, listen, None, runners);
+    // Configure a loopback gateway endpoint + caller key so `NewSession`'s
+    // root Line settles cleanly (`created == true`, `!unsettled()`, warm).
+    let gw_key_path = cfg.config_dir.join("gateway.key");
+    fs::write(&gw_key_path, "test-gateway-key\n").unwrap();
+    fs::set_permissions(&gw_key_path, fs::Permissions::from_mode(0o600)).unwrap();
+    cfg.gateway_url = Some(EndpointOrigin::parse("http://127.0.0.1:1", false).unwrap());
+    cfg.gateway_key_file = Some(gw_key_path);
+    cfg.line_warm_ms = 400;
+    cfg.worker_shards = 4;
+
+    let host = NativeHost::start_with_options(
+        cfg.clone(),
+        HostStartOptions {
+            test_hooks: true,
+            ..HostStartOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let addr = host.listen_addr();
+    let user_token = host
+        .token_auth()
+        .add_token("alice", "alice@example.test", AuthRole::User, 1_700_000_000)
+        .unwrap();
+
+    let put_resp = unix_admin_request(
+        host.admin_socket(),
+        "PUT",
+        "/admin/settings",
+        &[("if-match", "\"0\""), ("content-type", "application/json")],
+        Some(sample_settings_json(&["alice@example.test"]).as_bytes()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put_resp.status, 204);
+
+    let pin_resp = unix_admin_request(
+        host.admin_socket(),
+        "PUT",
+        "/admin/test/runner-pins/devbox",
+        &[("content-type", "application/json")],
+        Some(
+            json!({
+                "machine": "machine-devbox-1",
+                "runner_key": "runner-pub-test",
+                "host_key": "host-pub-test"
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pin_resp.status, 204);
+
+    let mut ws = dial_wire_ws(
+        addr,
+        &web_origin,
+        ("authorization", &format!("Bearer {}", user_token.as_str())),
+    )
+    .await;
+    let hello = serde_json::to_string(&ClientFrame::Hello(Hello {
+        proto: WIRE_VERSION,
+        binary_id: "test-client".to_owned(),
+        caps: Vec::new(),
+    }))
+    .unwrap();
+    ws.send(Message::Text(hello.into())).await.unwrap();
+    let _welcome = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let new_req = serde_json::to_string(&ClientFrame::Request {
+        id: 1,
+        op: Op::NewSession {
+            runner: RunnerLabel {
+                name: "devbox".to_owned(),
+                runner_id: "machine-devbox-1".to_owned(),
+            },
+            workspace: "/tmp/evict-test-ws".to_owned(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            accounts: Vec::new(),
+        },
+    })
+    .unwrap();
+    ws.send(Message::Text(new_req.into())).await.unwrap();
+    let created_text = match tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(t) => t,
+        other => panic!("expected NewSession response, got {other:?}"),
+    };
+    let created_val: Value = serde_json::from_str(&created_text).unwrap();
+    assert_eq!(
+        created_val["outcome"]["ok"]["answer"], "created",
+        "{created_text}"
+    );
+    let session_id = created_val["outcome"]["ok"]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let root_node: wire::NodeAddress =
+        serde_json::from_value(created_val["outcome"]["ok"]["node"].clone()).unwrap();
+
+    // Wait for the root line to be created and opened alongside its tree.
+    let line_id = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let found = fs::read_dir(cfg.state_dir.join("lines"))
+                .ok()
+                .and_then(|mut it| it.next())
+                .and_then(Result::ok)
+                .and_then(|e| e.file_name().into_string().ok());
+            if let Some(id) = found
+                && host.bus().counters().open_lines() == 1
+                && host.bus().counters().open_trees() == 1
+            {
+                break id;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for root line and tree to open (open_trees={}, open_lines={})",
+                host.bus().counters().open_trees(),
+                host.bus().counters().open_lines()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+
+    // Keep ONLY the Line open for > (SWEEP_INTERVAL + line_warm_ms) without
+    // touching its Tree; the open Line must prevent Tree eviction across shards.
+    let keep_until = tokio::time::Instant::now() + Duration::from_millis(1_500);
+    while tokio::time::Instant::now() < keep_until {
+        let queue = host.bus().line_queue(&line_id).await.unwrap();
+        assert!(queue.is_some(), "root line should remain open while pinged");
+        assert_eq!(
+            host.bus().counters().open_trees(),
+            1,
+            "open line must prevent its TreeActor from being evicted"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    // Stop touching the line; both the line and then its tree must evict once
+    // `line_warm_ms` elapses.
+    let evict_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        if host.bus().counters().open_lines() == 0 && host.bus().counters().open_trees() == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < evict_deadline,
+            "expected idle line and tree to evict (open_trees={}, open_lines={})",
+            host.bus().counters().open_trees(),
+            host.bus().counters().open_lines()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let status_evicted: HostStatus = serde_json::from_slice(
+        &unix_admin_request(host.admin_socket(), "GET", "/_host/status", &[], None)
+            .await
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(status_evicted.open_lines, 0);
+    assert_eq!(status_evicted.open_trees, 0);
+
+    // Confirm the evicted tree SQLite WAL was checkpointed/truncated to 0 bytes.
+    let tree_wal = cfg
+        .state_dir
+        .join("trees")
+        .join(format!("{session_id}.sqlite3-wal"));
+    if let Ok(meta) = fs::metadata(&tree_wal) {
+        assert_eq!(
+            meta.len(),
+            0,
+            "evicted tree WAL should be truncated to 0 bytes"
+        );
+    }
+
+    // A subsequent query on the session cleanly cold-reopens the TreeActor.
+    let attach_req = serde_json::to_string(&ClientFrame::Request {
+        id: 2,
+        op: Op::Attach { node: root_node },
+    })
+    .unwrap();
+    ws.send(Message::Text(attach_req.into())).await.unwrap();
+    let attach_text = match tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(t) => t,
+        other => panic!("expected Attach response after cold reopen, got {other:?}"),
+    };
+    let attach_val: Value = serde_json::from_str(&attach_text).unwrap();
+    assert_eq!(
+        attach_val["outcome"]["ok"]["answer"], "attached",
+        "cold reopen Attach should succeed: {attach_text}"
+    );
+    assert_eq!(
+        host.bus().counters().open_trees(),
+        1,
+        "TreeActor should be reopened after cold query"
+    );
+
+    drop(ws);
+    host.drain(Duration::from_secs(3), true).await.unwrap();
+}
+
+#[tokio::test]
+async fn unsettled_parked_line_is_not_evicted_by_idle_sweep() {
+    let (_dir, root) = private_tempdir();
+    let listen = free_loopback_addr();
+    let web_origin = format!("http://{listen}");
+
+    let _init = init_host_dir(&InitHostOptions {
+        config_dir: root.join("config"),
+        state_dir: root.join("state"),
+        admin_socket: None,
+        listen: listen.to_string(),
+        web_origin: web_origin.clone(),
+        generate_relay_token: true,
+        overwrite_config: false,
+    })
+    .unwrap();
+    let runner_priv = generate_key().unwrap();
+    let runner_key = private_key(&runner_priv).unwrap();
+    let runner_pub = printed_public_key(&runner_key);
+    let mut runners = BTreeMap::new();
+    runners.insert(
+        "devbox".to_owned(),
+        RunnerEntry {
+            machine_id: "machine-devbox-1".to_owned(),
+            relay: format!("wss://{listen}/v1/default/devbox/placeholder"),
+            runner_key: runner_pub,
+            runner_id: "runner-devbox-1".to_owned(),
+            os: Some("linux".to_owned()),
+        },
+    );
+    // Leave `gateway_url = None` so the created root line stays unsettled
+    // (`created == false`) and parked on durable create-retry backoff.
+    let mut cfg = build_config(&root, listen, None, runners);
+    cfg.line_warm_ms = 100;
+    cfg.worker_shards = 4;
+
+    let host = NativeHost::start_with_options(
+        cfg.clone(),
+        HostStartOptions {
+            test_hooks: true,
+            ..HostStartOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let addr = host.listen_addr();
+    let user_token = host
+        .token_auth()
+        .add_token("alice", "alice@example.test", AuthRole::User, 1_700_000_000)
+        .unwrap();
+
+    let put_resp = unix_admin_request(
+        host.admin_socket(),
+        "PUT",
+        "/admin/settings",
+        &[("if-match", "\"0\""), ("content-type", "application/json")],
+        Some(sample_settings_json(&["alice@example.test"]).as_bytes()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put_resp.status, 204);
+
+    let pin_resp = unix_admin_request(
+        host.admin_socket(),
+        "PUT",
+        "/admin/test/runner-pins/devbox",
+        &[("content-type", "application/json")],
+        Some(
+            json!({
+                "machine": "machine-devbox-1",
+                "runner_key": "runner-pub-test",
+                "host_key": "host-pub-test"
+            })
+            .to_string()
+            .as_bytes(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pin_resp.status, 204);
+
+    let mut ws = dial_wire_ws(
+        addr,
+        &web_origin,
+        ("authorization", &format!("Bearer {}", user_token.as_str())),
+    )
+    .await;
+    let hello = serde_json::to_string(&ClientFrame::Hello(Hello {
+        proto: WIRE_VERSION,
+        binary_id: "test-client".to_owned(),
+        caps: Vec::new(),
+    }))
+    .unwrap();
+    ws.send(Message::Text(hello.into())).await.unwrap();
+    let _welcome = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let new_req = serde_json::to_string(&ClientFrame::Request {
+        id: 1,
+        op: Op::NewSession {
+            runner: RunnerLabel {
+                name: "devbox".to_owned(),
+                runner_id: "machine-devbox-1".to_owned(),
+            },
+            workspace: "/tmp/unsettled-backoff-ws".to_owned(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            accounts: Vec::new(),
+        },
+    })
+    .unwrap();
+    ws.send(Message::Text(new_req.into())).await.unwrap();
+    let _created = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let open_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if host.bus().counters().open_lines() == 1 && host.bus().counters().open_trees() == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < open_deadline,
+            "expected unsettled line and tree to open"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Wait across multiple 1s sweep ticks (> 15x `line_warm_ms`): the unsettled
+    // parked line must NOT be evicted by idle sweep (which would reset backoff),
+    // and its open lease keeps its TreeActor open too.
+    tokio::time::sleep(Duration::from_millis(1_600)).await;
+    assert_eq!(
+        host.bus().counters().open_lines(),
+        1,
+        "unsettled parked line must not be evicted by idle sweep"
+    );
+    assert_eq!(
+        host.bus().counters().open_trees(),
+        1,
+        "tree with unsettled open line must remain open"
+    );
+
+    drop(ws);
     host.drain(Duration::from_secs(3), true).await.unwrap();
 }
