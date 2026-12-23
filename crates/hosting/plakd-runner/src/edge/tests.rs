@@ -557,3 +557,91 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
     let _ = uplink.await;
     serve.await.unwrap();
 }
+
+#[test]
+fn onboarding_keeps_roots_settings_and_other_consents() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let machine = Machine {
+        home: root.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    let id = home.runner_id().unwrap();
+    let other = "00000000-0000-4000-8000-000000000002";
+    std::fs::write(
+        home.config_path(),
+        format!("# keep\nroots = ['/one']\nidle_exit_seconds = 42\nhosts = ['{other}']\n"),
+    )
+    .unwrap();
+    let token = root.join("token");
+    std::fs::write(&token, "offline-fixture").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut args = InitEdge {
+        home_id: HOME.into(),
+        host_key: keys::generate(&root.join("host.key"), false).unwrap(),
+        url: format!("ws://127.0.0.1:8788/v1/test/{{fingerprint}}/{HOME}"),
+        token_file: token,
+        key_file: Some(home.root().join("private.key")),
+        roots: vec!["/one".into(), "/two".into()],
+        name: "worker".into(),
+        force: false,
+        replace_key: false,
+    };
+    let machine_id = "11111111222233334444555555555555";
+    let fp = fingerprint(machine_id);
+    let init = |args: &InitEdge| onboarding::init_edge_for(&machine, args, &fp);
+    let report = init(&args).unwrap();
+    let identity = onboarding::identity_for(&machine, None, &fp).unwrap();
+    assert_eq!(identity["fingerprint"], fp);
+    assert_eq!(identity["runner_id"], id);
+    assert_eq!(identity["runner_key"], report["runner_key"]);
+    let endpoint = endpoint(&home).unwrap();
+    assert!(endpoint.relay.matches_machine(machine_id));
+    assert_eq!(endpoint.peer, args.host_key);
+    args.force = true;
+    args.url = args.url.replace("127.0.0.1", "[::1]");
+    assert_eq!(init(&args).unwrap()["runner_key"], report["runner_key"]);
+    let config = home.config().unwrap();
+    assert_eq!(config.roots, [PathBuf::from("/one"), PathBuf::from("/two")]);
+    assert_eq!(config.hosts, [other, HOME]);
+    assert_eq!(config.idle_exit_seconds, Some(42));
+    let before = std::fs::read_to_string(home.config_path()).unwrap();
+    assert!(before.contains("# keep"));
+    assert!(!before.contains("offline-fixture"));
+    args.url = args.url.replace(HOME, other);
+    assert!(init(&args).is_err());
+    assert_eq!(std::fs::read_to_string(home.config_path()).unwrap(), before);
+}
+
+#[test]
+fn bootstrap_never_creates_directories_through_a_link() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let machine = Machine {
+        home: root.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let token = root.join("token");
+    std::fs::write(&token, "offline-fixture").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    let args = InitEdge {
+        home_id: HOME.into(),
+        host_key: keys::generate(&root.join("host.key"), false).unwrap(),
+        url: format!("wss://relay.invalid/v1/test/{{fingerprint}}/{HOME}"),
+        token_file: token,
+        key_file: Some(root.join("link/missing/private.key")),
+        roots: vec![],
+        name: "worker".into(),
+        force: false,
+        replace_key: true,
+    };
+    assert!(onboarding::init_edge_for(&machine, &args, &fingerprint("fixture")).is_err());
+    assert_eq!(outside.read_dir().unwrap().count(), 0);
+    assert!(!machine.runner_home().root().exists());
+}

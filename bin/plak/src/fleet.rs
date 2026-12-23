@@ -1,0 +1,141 @@
+//! Fleet migration: verify offline and report only public IDs and counts.
+use crate::{Exit, Failure, Out};
+use clap::Args;
+use plak_client::fleet::{self, Archive};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Args)]
+#[allow(clippy::struct_excessive_bools, reason = "command line flags")]
+pub struct ExportArgs {
+    dir: PathBuf,
+    /// Include archived sessions (the default).
+    #[arg(long, conflicts_with = "active_only")]
+    include_archived: bool,
+    /// Exclude archived sessions.
+    #[arg(long)]
+    active_only: bool,
+    /// Record busy IDs instead of refusing the export.
+    #[arg(long)]
+    skip_busy: bool,
+    /// Allow replacement of archive files in a nonempty directory.
+    #[arg(long)]
+    force: bool,
+}
+#[derive(Args)]
+pub struct ImportArgs {
+    dir: PathBuf,
+    /// Keep the target's settings.
+    #[arg(long, conflicts_with = "overwrite_settings")]
+    skip_settings: bool,
+    /// Replace existing settings using the target's current `ETag`.
+    #[arg(long)]
+    overwrite_settings: bool,
+    /// Verify all checksums and print the plan without contacting a host.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+pub async fn export(out: &Out, host: Option<&str>, args: ExportArgs) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let manifest = fleet::export_all(
+        &mut connection,
+        &args.dir,
+        args.include_archived || !args.active_only,
+        args.skip_busy,
+        args.force,
+    )
+    .await
+    .map_err(|e| Failure::from_error("export fleet", &e))?;
+    let count = manifest.sessions.len();
+    if out.json {
+        out.object(&json!({"type":"exported_all","sessions":count,"settings_present":manifest.settings_present,"skipped_busy":manifest.skipped_busy}));
+    } else {
+        out.line(&format!(
+            "exported {count} sessions to {}",
+            args.dir.display()
+        ));
+        if !manifest.skipped_busy.is_empty() {
+            out.warn(&format!(
+                "skipped busy sessions: {}",
+                manifest.skipped_busy.join(", ")
+            ));
+        }
+    }
+    Ok(Exit::Completed)
+}
+
+pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<Exit, Failure> {
+    let archive = Archive::open(&args.dir).map_err(|e| Failure::from_error("verify fleet", &e))?;
+    let manifest = archive.manifest();
+    let settings = manifest.settings_present && !args.skip_settings;
+    let ids: Vec<_> = manifest.sessions.iter().map(|entry| &entry.id).collect();
+    let count = ids.len();
+    if args.dry_run {
+        if out.json {
+            out.object(&json!({"type":"import_plan","push_settings":settings,"overwrite_settings":args.overwrite_settings,"sessions":count,"ids":ids,"skipped_busy":manifest.skipped_busy}));
+        } else {
+            let action = if settings { "push" } else { "skip" };
+            out.line(&format!("{action} settings; import {count} sessions"));
+            for id in ids {
+                out.line(id);
+            }
+        }
+        return Ok(Exit::Completed);
+    }
+    let host = crate::host(host)?;
+    if settings {
+        archive
+            .push_settings(&host, args.overwrite_settings)
+            .await
+            .map_err(|e| Failure::after_send("push fleet settings", &e))?;
+    }
+    let mut connection = None;
+    let mut results: Vec<Value> = Vec::new();
+    for entry in &manifest.sessions {
+        let id = &entry.id;
+        let result = archive.import_session(&host, entry).await.map_err(|e| {
+            if out.json && !results.is_empty() {
+                out.object(&json!({"type":"partial_import","results":results}));
+            }
+            Failure::after_send(
+                &format!(
+                    "import {id} after {} imports; do not replay completed imports",
+                    results.len()
+                ),
+                &e,
+            )
+        })?;
+        let mut metadata_pending = entry.has_metadata();
+        if metadata_pending && let Some(session) = result.session.as_deref() {
+            if connection.is_none() {
+                connection = crate::connect(&host).await.ok();
+            }
+            if let Some(wire) = &mut connection {
+                metadata_pending = entry.restore_metadata(wire, session).await.is_err();
+                if metadata_pending {
+                    connection = None;
+                }
+            }
+        }
+        if !out.json {
+            out.line(&format!(
+                "{id}: {} tree {} session {}",
+                result.kind,
+                result.tree_id,
+                result.session.as_deref().unwrap_or("pending")
+            ));
+            if metadata_pending {
+                out.warn(&format!("{id}: directory metadata not confirmed; check title and archive state against manifest.json"));
+            }
+        }
+        results.push(json!({"id":id,"tree_id":result.tree_id,"session":result.session,"kind":result.kind,"metadata_pending":metadata_pending}));
+    }
+    if out.json {
+        out.object(&json!({"type":"imported_all","settings_pushed":settings,"sessions":count,"results":results,"skipped_busy":manifest.skipped_busy}));
+    } else {
+        out.line(&format!("submitted {count} sessions"));
+    }
+    Ok(Exit::Completed)
+}

@@ -143,7 +143,17 @@ pub(crate) async fn admin(
     path: &str,
     body: Option<Vec<u8>>,
 ) -> Result<Reply> {
-    send(host, method, path, host.admin_credentials()?, &[], body).await
+    admin_with_headers(host, method, path, &[], body).await
+}
+
+pub(crate) async fn admin_with_headers(
+    host: &Host,
+    method: &str,
+    path: &str,
+    extra: &[(&str, String)],
+    body: Option<Vec<u8>>,
+) -> Result<Reply> {
+    send(host, method, path, host.admin_credentials()?, extra, body).await
 }
 
 async fn send(

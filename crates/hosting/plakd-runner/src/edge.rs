@@ -1,5 +1,7 @@
 mod carrier;
 mod keys;
+mod onboarding;
+pub use onboarding::{InitEdge, identity, init_edge};
 mod load;
 mod policy;
 mod relay;
@@ -91,8 +93,12 @@ impl Relay {
     }
 
     fn matches_machine(&self, machine: &str) -> bool {
-        self.machine == hex_digest(&Sha256::digest(machine.as_bytes()))
+        self.machine == fingerprint(machine)
     }
+}
+
+fn fingerprint(machine: &str) -> String {
+    hex_digest(&Sha256::digest(machine.as_bytes()))
 }
 
 /// Lowercase hexadecimal of `bytes`.

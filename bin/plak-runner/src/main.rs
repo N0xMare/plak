@@ -6,6 +6,7 @@
 //! Every build of one runner protocol shares the runner home and one daemon.
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -56,6 +57,15 @@ enum Command {
         #[arg(long)]
         edge_key: Option<String>,
     },
+    /// Show public machine and edge identity without creating either.
+    Identity {
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Configure an outbound relay, create or reuse a key and pin the host.
+    InitEdge(EdgeArgs),
     /// Generate or display an endpoint's edge public key.
     EdgeKey {
         #[command(subcommand)]
@@ -67,6 +77,69 @@ enum Command {
     Stop,
     /// This runner home, its build, its edge uplink and its daemon.
     Status,
+}
+
+#[derive(Debug, clap::Args)]
+struct EdgeArgs {
+    #[arg(long)]
+    home_id: String,
+    #[arg(long)]
+    host_key: String,
+    /// Exact relay URL with this machine's fingerprint.
+    #[arg(
+        long,
+        conflicts_with = "url_template",
+        required_unless_present = "url_template"
+    )]
+    url: Option<String>,
+    /// Relay URL containing the literal {fingerprint} placeholder.
+    #[arg(long)]
+    url_template: Option<String>,
+    /// Existing private relay credential file (0600, parent 0700).
+    #[arg(long)]
+    token_file: PathBuf,
+    /// Defaults to `$PLAK_HOME/edge/runner.key`.
+    #[arg(long)]
+    key_file: Option<PathBuf>,
+    /// Rotate the key instead of reusing it.
+    #[arg(long)]
+    replace_key: bool,
+    /// Add an allowed workspace root (repeatable).
+    #[arg(long)]
+    root: Vec<PathBuf>,
+    /// Machine name for the pairing command.
+    #[arg(long, default_value = "runner")]
+    name: String,
+    /// Update an existing [edge] section.
+    #[arg(long)]
+    force: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+impl EdgeArgs {
+    fn options(self) -> plakd_runner::Result<plakd_runner::edge::InitEdge> {
+        let url = match (self.url, self.url_template) {
+            (Some(url), None) if !url.contains("{fingerprint}") => url,
+            (None, Some(template)) if template.contains("{fingerprint}") => template,
+            _ => {
+                return Err(plakd_runner::Failure::new(
+                    "use --url with an exact URL or --url-template with {fingerprint}",
+                ));
+            }
+        };
+        Ok(plakd_runner::edge::InitEdge {
+            home_id: self.home_id,
+            host_key: self.host_key,
+            url,
+            token_file: self.token_file,
+            key_file: self.key_file,
+            replace_key: self.replace_key,
+            roots: self.root,
+            name: self.name,
+            force: self.force,
+        })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -127,6 +200,47 @@ fn run(command: Command) -> plakd_runner::Result<()> {
     if let Command::Allow { host_id, edge_key } = &command {
         return machine::allow(&machine, host_id, edge_key.as_deref(), &mut stdout);
     }
+    let (json, report) = match command {
+        Command::Identity { key_file, json } => {
+            (json, plakd_runner::edge::identity(&machine, key_file)?)
+        }
+        Command::InitEdge(args) => (
+            args.json,
+            plakd_runner::edge::init_edge(&machine, &args.options()?)?,
+        ),
+        other => return run_daemon(&other, &machine, stdout),
+    };
+    let text = if json {
+        report.to_string()
+    } else {
+        let mut lines = Vec::new();
+        for field in [
+            "relay",
+            "fingerprint",
+            "runner_id",
+            "protocol",
+            "runner_key",
+        ] {
+            if let Some(value) = report.get(field) {
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                lines.push(format!("{field} {text}"));
+            }
+        }
+        if let Some(command) = report["pair_command"].as_str() {
+            lines.push(command.to_owned());
+        }
+        lines.join("\n")
+    };
+    writeln!(stdout, "{text}").map_err(|_| plakd_runner::Failure::new("stdout failed"))
+}
+
+fn run_daemon(
+    command: &Command,
+    machine: &Machine,
+    mut stdout: std::io::Stdout,
+) -> plakd_runner::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("plak-runner")
@@ -136,27 +250,30 @@ fn run(command: Command) -> plakd_runner::Result<()> {
         })?;
     match command {
         Command::Serve => {
-            let served = runtime.block_on(machine::serve(&machine));
+            let served = runtime.block_on(machine::serve(machine));
             // A stop's cleanup cut short at its bound may leave a job stop
             // in a blocking task; the daemon exits without it.
             runtime.shutdown_background();
             served
         }
         Command::Connect { edge: true, .. } => {
-            runtime.block_on(plakd_runner::edge::uplink(&machine))
+            runtime.block_on(plakd_runner::edge::uplink(machine))
         }
         Command::Connect { no_start, .. } => {
-            let bridged = runtime.block_on(machine::connect(&machine, no_start));
+            let bridged = runtime.block_on(machine::connect(machine, *no_start));
             // The bridge's stdin copy may still sit in a blocking read of the
             // host's input; waiting for it would keep stdout open after the
             // daemon closed, so the host would not see the link end.
             runtime.shutdown_background();
             bridged
         }
-        Command::Ps => runtime.block_on(machine::ps(&machine, &mut stdout)),
-        Command::Stop => machine::stop(&machine, &mut stdout),
-        Command::Status => runtime.block_on(status(&machine, &mut stdout)),
-        Command::Allow { .. } | Command::EdgeKey { .. } => Ok(()),
+        Command::Ps => runtime.block_on(machine::ps(machine, &mut stdout)),
+        Command::Stop => machine::stop(machine, &mut stdout),
+        Command::Status => runtime.block_on(status(machine, &mut stdout)),
+        Command::Allow { .. }
+        | Command::EdgeKey { .. }
+        | Command::Identity { .. }
+        | Command::InitEdge(_) => Ok(()),
     }
 }
 

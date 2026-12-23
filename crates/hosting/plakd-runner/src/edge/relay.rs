@@ -226,7 +226,7 @@ pub(super) async fn revoked(
     }
 }
 
-fn auth_headers(token: &[u8]) -> io::Result<Vec<(&'static str, HeaderValue)>> {
+pub(super) fn auth_headers(token: &[u8]) -> io::Result<Vec<(&'static str, HeaderValue)>> {
     let text = std::str::from_utf8(token).map_err(|_| failed())?;
     let trimmed = text
         .strip_suffix("\r\n")

@@ -14,6 +14,7 @@ mod admin;
 mod catalog;
 mod control;
 mod directory;
+mod fleet;
 mod mcp;
 mod turn;
 
@@ -138,6 +139,10 @@ enum Command {
                             Example: plak export 9f2c -o 9f2c.json"
     )]
     Export(admin::ExportArgs),
+    /// Save owner settings and settled sessions (including archived sessions).
+    ExportAll(fleet::ExportArgs),
+    /// Verify a fleet archive and restore its sessions as new sessions.
+    ImportAll(fleet::ImportArgs),
     /// Restore a backup as a new session and print its ID. Needs the
     /// host's owner credential.
     #[command(
@@ -498,6 +503,8 @@ fn main() -> ExitCode {
             Command::Status => directory::status(&out, host).await,
             Command::Diagnostics => admin::diagnostics(&out, host).await,
             Command::Export(args) => admin::export(&out, host, args).await,
+            Command::ExportAll(args) => fleet::export(&out, host, args).await,
+            Command::ImportAll(args) => fleet::import(&out, host, args).await,
             Command::Import(args) => admin::import(&out, host, args).await,
             Command::Host(command) => directory::host_command(&out, command),
             Command::Wire(catalog::WireCommand::Schema) => catalog::schema(&out),

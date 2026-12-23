@@ -218,6 +218,25 @@ impl RunnerHome {
     /// Adds `host_id` to the allowlist in `runner.toml`, keeping the rest of
     /// the file as written. Returns whether it was new.
     pub(crate) fn allow(&self, host_id: &str, edge_key: Option<&str>) -> crate::Result<bool> {
+        self.update_consent(host_id, edge_key, |_| Ok(false), |_| Ok(()))
+            .map(|(added, ())| added)
+    }
+
+    pub(crate) fn existing_runner_id(&self) -> crate::Result<Option<String>> {
+        match private_fs::open_directory(&self.root) {
+            Ok(dir) => read_id(&dir, "runner-id"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Failure::new(e.to_string())),
+        }
+    }
+
+    pub(crate) fn update_consent<T>(
+        &self,
+        host_id: &str,
+        edge_key: Option<&str>,
+        edit: impl FnOnce(&mut toml_edit::DocumentMut) -> crate::Result<bool>,
+        prepare: impl FnOnce(&File) -> crate::Result<T>,
+    ) -> crate::Result<(bool, T)> {
         validate_host_id(host_id)?;
         if let Some(key) = edge_key {
             crate::edge::public_key(key)
@@ -243,6 +262,7 @@ impl RunnerHome {
         let mut document: toml_edit::DocumentMut = text
             .parse()
             .map_err(|error: toml_edit::TomlError| invalid_config(&text, error.span()))?;
+        let edited = edit(&mut document)?;
         let hosts = document
             .entry("hosts")
             .or_insert_with(|| toml_edit::value(toml_edit::Array::new()))
@@ -271,14 +291,17 @@ impl RunnerHome {
                 changed = true;
             }
         }
-        if changed {
-            let updated = document.to_string();
+        let updated = document.to_string();
+        if changed || edited {
             parse_config(&updated)?;
+        }
+        let result = prepare(&directory)?;
+        if changed || edited {
             write_private(&directory, Path::new("runner.toml"), updated.as_bytes()).map_err(
                 |error| Failure::new(format!("{} could not be written: {error}", path.display())),
             )?;
         }
-        Ok(changed)
+        Ok((changed, result))
     }
 }
 

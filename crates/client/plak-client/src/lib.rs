@@ -14,6 +14,7 @@
 )]
 
 pub mod config;
+pub mod fleet;
 pub mod routes;
 pub mod session;
 mod transport;
