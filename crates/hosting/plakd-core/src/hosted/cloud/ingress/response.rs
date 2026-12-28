@@ -11,7 +11,7 @@ pub fn security_headers() -> Headers {
     Headers::from([
         (
             "content-security-policy",
-            "default-src 'self'; script-src 'self'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types svelte-trusted-html plak-service-worker; frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types svelte-trusted-html plak-service-worker; frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),

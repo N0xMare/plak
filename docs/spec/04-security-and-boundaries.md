@@ -322,11 +322,13 @@ Both host shells enforce the web ingress policy of §2.12 (chapter 02
 §4.5). Every response but the WebSocket upgrade carries an enforced
 content security policy:
 same-origin script and connect sources, required Trusted Types, and no
-framing, objects, base URL or form actions. There is no CORS, and ingress
-strips `Access-Control-*` and `Set-Cookie` from what objects and assets
-return. Browser writes and the `/wire` upgrade require the exact configured
-Origin; admin requests carry none and are refused with one. Origin, not
-SameSite, blocks other pages. The exact headers live in
+framing, objects, base URL or form actions. `'wasm-unsafe-eval'` lets a
+same-origin script compile WebAssembly and permits neither JavaScript
+`eval` nor inline script. There is no CORS, and ingress strips
+`Access-Control-*` and `Set-Cookie` from what objects and assets return.
+Browser writes and the `/wire` upgrade require the exact configured Origin;
+admin requests carry none and are refused with one. Origin, not SameSite,
+blocks other pages. The exact headers live in
 `plakd_core::ingress::security_headers`.
 
 Bound connections, tickets, message bytes and outbound output, dropping

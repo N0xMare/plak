@@ -438,7 +438,7 @@ fn asset_and_worker_headers_and_redirects() {
     assert_eq!(plan.security_headers, security_headers());
     assert_eq!(
         plan.security_headers["content-security-policy"],
-        "default-src 'self'; script-src 'self'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types svelte-trusted-html plak-service-worker; frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types svelte-trusted-html plak-service-worker; frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
     );
     assert_eq!(plan.security_headers["cache-control"], "private, no-store");
     assert_eq!(plan.security_headers["x-content-type-options"], "nosniff");
