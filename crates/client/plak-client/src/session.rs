@@ -8,13 +8,13 @@ use std::time::Duration;
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
 use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
-use plakd_wire_types::v14::{self, HostFrame, OpV14, SessionRow};
+use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, SessionRow};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::views::transcript::{NoticeTone, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
 
-use crate::view::{Effect, Seen, seen};
+use crate::view::Effect;
 pub use crate::view::{Row, View};
 use crate::wire::{Event, unexpected};
 use crate::{Answer, Connection, Error, Result};
@@ -39,6 +39,24 @@ async fn until(at: Option<Instant>) {
     }
 }
 
+/// The session observation that `frame` brings `attachment`.
+fn observed(frame: &HostFrame, attachment: u64) -> Option<&SessionObservation> {
+    let HostFrame::Draft(draft) = frame else {
+        return None;
+    };
+    match &**draft {
+        HostFrameV14::Event {
+            attachment: to,
+            observation,
+            ..
+        } if *to == attachment => match &**observation {
+            v14::Observation::Shared(shared) => Some(&shared.as_inner().0),
+            v14::Observation::Draft(_) => None,
+        },
+        _ => None,
+    }
+}
+
 /// The host sent `what` in a form this client cannot read.
 fn unreadable(what: &str) -> Error {
     Error::Decode(format!("{what} did not decode").into())
@@ -51,7 +69,7 @@ impl View {
     pub fn last_turn(&self) -> Finished {
         let start = self.last_prompt();
         Finished {
-            outcome: Outcome::read(&self.turn(start)),
+            outcome: Outcome::read(self, start),
             start,
             reconnected: false,
         }
@@ -152,9 +170,15 @@ impl Outcome {
         }
     }
 
-    fn read(rows: &[&Row]) -> Self {
+    /// What the rows of the turn from `start` show; nothing when the host
+    /// may have stored more than the view holds.
+    fn read(view: &View, start: Option<RowKey>) -> Self {
         Self::Ended {
-            phase: read_phase(rows),
+            phase: if view.outdated() {
+                TurnPhase::Unresolved
+            } else {
+                read_phase(&view.turn(start))
+            },
             model_error_kind: None,
             seen: false,
         }
@@ -348,12 +372,13 @@ impl Tracker {
     /// wait goes on while the queue drains: the next turn is about to start.
     fn idle(&self, view: &View) -> Option<Outcome> {
         match &self.sent {
-            None if self.busy_seen && !view.draining() => Some(self.last.as_ref().map_or_else(
-                || Outcome::read(&view.turn(view.last_prompt())),
-                Outcome::seen,
-            )),
+            None if self.busy_seen && !view.draining() => Some(
+                self.last
+                    .as_ref()
+                    .map_or_else(|| Outcome::read(view, view.last_prompt()), Outcome::seen),
+            ),
             // The prompt's turn ran: read how it ended from its rows.
-            Some(_) if self.row.is_some() => Some(Outcome::read(&view.turn(self.row))),
+            Some(_) if self.row.is_some() => Some(Outcome::read(view, self.row)),
             _ => None,
         }
     }
@@ -477,7 +502,7 @@ impl Connection {
                 // Early v14 hosts close on unknown operations. Retry only
                 // this read, once, using the original directory operation.
                 Err(Error::Closed(reason)) if reason == "1008 bad wire frame" => {
-                    *self = Self::open(self.host(), self.binary_id()).await?;
+                    *self = self.reopen().await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -639,18 +664,13 @@ impl Connection {
                 },
             };
             progress(view);
-            let observed = match seen(&frame) {
-                Some((attachment, Seen::Session(observed))) if attachment == view.attachment => {
-                    Some(observed)
-                }
-                _ => None,
-            };
+            let observed = observed(&frame, view.attachment);
             if let Some(mut finished) = tracker.step(view, observed, until) {
                 if tracker.sent.is_none() && finished.start.is_none() {
                     self.older(view, &|v| v.last_prompt().is_some()).await?;
                     finished.start = view.last_prompt();
                     if tracker.last.is_none() {
-                        finished.outcome = Outcome::read(&view.turn(finished.start));
+                        finished.outcome = Outcome::read(view, finished.start);
                     }
                 }
                 return Ok(finished);
@@ -692,10 +712,15 @@ impl Connection {
     /// whole. The turn has ended, so a failure here leaves its outcome
     /// known, only its answer unread.
     pub async fn settle(&mut self, view: &mut View, finished: &Finished) -> Settled {
-        let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+        let mut rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
         let mut unread = None;
         let mut text = None;
-        if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
+        if view.outdated() {
+            // The newest rows held may be an earlier turn's.
+            rows.clear();
+            let error = unreadable("the last snapshot");
+            unread = Some(format!("its answer could not be read: {error}"));
+        } else if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
             match self.whole(view, row).await {
                 Ok(Row {
                     row: TranscriptRow::Assistant { text: answer },
@@ -753,11 +778,10 @@ impl Connection {
     /// Opens a new connection to the same host and attaches `node`, with a
     /// growing pause between attempts.
     async fn reattach(&mut self, node: &NodeAddress) -> Result<View> {
-        let (host, binary_id) = (self.host().clone(), self.binary_id().to_owned());
         let mut pause = Duration::from_secs(1);
         let mut attempt = 1;
         loop {
-            let opened = match Connection::open(&host, &binary_id).await {
+            let opened = match self.reopen().await {
                 Ok(connection) => {
                     *self = connection;
                     self.attach(node).await
@@ -791,7 +815,7 @@ impl Connection {
                 .map(|pause| self.resync_at.unwrap_or_else(|| Instant::now() + pause));
             let answer = async {
                 match &mut self.resync {
-                    Some(pending) => pending.wait().await,
+                    Some(pending) => pending.answer().await,
                     None => std::future::pending().await,
                 }
             };
@@ -811,8 +835,13 @@ impl Connection {
                         let effect = view.apply(&frame);
                         (Some(frame), effect)
                     }
-                    Event::Skipped(skipped) if view.skipped(&skipped) => return Ok(None),
-                    Event::Skipped(_) => (None, Effect::Ignored),
+                    Event::Skipped(skipped) => {
+                        (self.report)(&skipped);
+                        if view.skipped(&skipped) {
+                            return Ok(None);
+                        }
+                        (None, Effect::Ignored)
+                    }
                 },
                 () = until(deadline) => return Err(Error::Timeout(what)),
             };
@@ -821,7 +850,11 @@ impl Connection {
                     return Err(Error::Closed(format!("the attachment ended: {why}")));
                 }
                 Effect::Resync => {
+                    // Failed until it is sent: the caller may stop waiting
+                    // before that.
+                    view.resync_answered(false);
                     self.resync = Some(self.requests.send(view.resync()?).await?);
+                    view.resync_again();
                 }
                 Effect::Ignored | Effect::Applied(_) => {}
             }
@@ -840,13 +873,18 @@ impl Connection {
                 let Some(op) = view.older() else {
                     break;
                 };
+                // Not loading until it is sent: the caller may stop waiting
+                // before that.
+                view.older_failed(None);
                 let pending = self.requests.send(op).await?;
-                self.older = Some((pending.id(), Some(pending)));
+                // The page of any earlier request comes too late now.
+                view.older_failed(Some(pending.id() - 1));
+                view.older();
+                self.older = Some(pending);
             }
             let page = self.older_page(view).await;
-            let asked = self.older.take();
             if page.is_err() {
-                view.older_failed(asked.map(|(id, _)| id));
+                view.older_failed(None);
             }
             page?;
         }
@@ -855,11 +893,9 @@ impl Connection {
 
     /// Waits for the older page asked for, first for the request's answer.
     async fn older_page(&mut self, view: &mut View) -> Result<()> {
-        if let Some((_, answer)) = &mut self.older
-            && let Some(pending) = answer
-        {
-            let answered = pending.wait().await;
-            *answer = None;
+        if let Some(pending) = &mut self.older {
+            let answered = pending.answer().await;
+            self.older = None;
             match answered? {
                 Answer::V14(v14::AnswerV14::HistoryStarted) => {}
                 other => return Err(unexpected("older_history", &other)),
@@ -901,8 +937,8 @@ impl Connection {
     ) -> Result<T> {
         loop {
             let frame = self.read_into(view, Some(deadline), what).await?;
-            if let Some((attachment, Seen::Session(observed))) = frame.as_ref().and_then(seen)
-                && attachment == view.attachment
+            if let Some(frame) = &frame
+                && let Some(observed) = observed(frame, view.attachment)
                 && let Some(value) = pick(observed)
             {
                 return Ok(value);

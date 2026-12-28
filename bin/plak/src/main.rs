@@ -5,10 +5,11 @@ use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Once;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use plak_client::{Config, Connection, Error, Host};
+use plak_client::{Config, Connection, Error, Host, Skipped};
 
 mod admin;
 mod catalog;
@@ -387,10 +388,23 @@ pub fn host(name: Option<&str>) -> Result<Host, Failure> {
         .map_err(|error| Failure::from_error("config", &error))
 }
 
+/// Says once that the host sent what this build cannot read.
+fn skipped(message: &Skipped) {
+    static SAID: Once = Once::new();
+    SAID.call_once(|| {
+        let kind = message.kind.as_deref().unwrap_or("unknown");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "plak: skipped a message this version cannot read ({kind}); plak may need an update"
+        );
+    });
+}
+
 /// An open connection to the host.
 pub async fn connect(host: &Host) -> Result<Connection, Failure> {
     Connection::open(host, BINARY_ID)
         .await
+        .map(|connection| connection.on_skipped(skipped))
         .map_err(|error| Failure::from_error(&format!("connect to {}", host.name), &error))
 }
 
