@@ -261,8 +261,8 @@ the exit code is still the turn's own.
 
 A host newer than `plak` may send a message that `plak` cannot read. It skips
 the message and says so once on stderr, because `plak` may need an update.
-When it was the latest snapshot of a turn's transcript, the answer counts as
-unread.
+When it was, or may have been, the latest snapshot of a turn's transcript, the
+answer counts as unread.
 
 A failure is one line on stderr: what failed, the host's refusal name when it
 refused, and the command to try next. With `--json` it is also a

@@ -78,7 +78,15 @@ impl Host {
 #[tokio::test]
 async fn a_turn_whose_last_snapshot_is_unreadable_has_no_answer_and_warns_once() {
     // Without the host's word, the rows held do not show how the turn ended.
-    for (end_told, outcome, exit) in [(true, "completed", 0), (false, "unresolved", 1)] {
+    let snapshot = r#"{"frame":"snapshot","attachment":1,"scope":"root","news":1}"#;
+    // A message cut off before its name may have been the snapshot.
+    let cut_off = r#"{"fram"#;
+    for (unreadable, end_told, outcome, exit) in [
+        (snapshot, true, "completed", 0),
+        (snapshot, false, "unresolved", 1),
+        (cut_off, true, "completed", 0),
+        (cut_off, false, "unresolved", 1),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -94,8 +102,7 @@ async fn a_turn_whose_last_snapshot_is_unreadable_has_no_answer_and_warns_once()
         // The command follows the session over a dropped connection.
         drop(Host::attach(&listener, true).await);
         let mut host = Host::attach(&listener, false).await;
-        host.send(json!({"frame":"snapshot","attachment":1,"scope":"root","news":1}))
-            .await;
+        host.0.send(Message::text(unreadable)).await.unwrap();
         host.send(json!({"frame":"news"})).await;
         // It says so before the turn ends: that message may be unreadable too.
         let mut errors = BufReader::new(plak.stderr.take().unwrap());

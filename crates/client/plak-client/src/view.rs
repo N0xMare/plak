@@ -258,6 +258,9 @@ pub struct View {
     /// The host's transcript revision held, once paged.
     revision: u64,
     resync: Resync,
+    /// Whether a snapshot was, or may have been, unreadable since the last
+    /// readable one.
+    outdated: bool,
     /// The latest `set_busy`.
     pub busy: Option<bool>,
     pub(crate) turn: Option<String>,
@@ -293,6 +296,7 @@ impl View {
             paged: false,
             revision: 0,
             resync: Resync::Idle,
+            outdated: false,
             busy: None,
             turn: None,
             queue: None,
@@ -376,6 +380,7 @@ impl View {
         let mut awaited = false;
         if kind.is_none_or(|kind| kind == "snapshot") {
             self.parts = None;
+            self.outdated = true;
             if kind.is_some() {
                 self.resync = Resync::Unreadable;
             } else {
@@ -393,11 +398,11 @@ impl View {
         awaited
     }
 
-    /// Whether the rows held may be out of date: the latest snapshot was
-    /// unreadable. True until a readable one arrives or the node is attached
-    /// again.
+    /// Whether the rows held may be out of date: an unreadable message was, or
+    /// may have been, a newer snapshot. True until a readable one arrives or
+    /// the node is attached again.
     pub fn outdated(&self) -> bool {
-        self.resync == Resync::Unreadable
+        self.outdated
     }
 
     /// The request [`Effect::Resync`] asks for.
@@ -522,6 +527,7 @@ impl View {
         self.rows
             .extend(parts.rows.into_iter().map(|row| (row.key, row)));
         self.paged = true;
+        self.outdated = false;
         self.revision = page.revision.revision;
         self.resync = match self.resync {
             Resync::Asked | Resync::Snapshot => Resync::Snapshot,
@@ -1338,6 +1344,11 @@ pub(crate) mod tests {
             // One that may have been the snapshot costs only the wait.
             view.skipped(&skipped(None, None, None));
             assert_eq!(view.resync_pause(), Some(RESYNC_PAUSE));
+            assert!(view.outdated());
+            assert_eq!(view.resync_again(), Effect::Resync);
+            assert!(view.outdated());
+            view.apply(&sent(newest(7, 0, &[(1, "one")])));
+            assert!(!view.outdated());
         }
 
         // The rest of a page in parts is passed over, not asked for again.
@@ -1557,6 +1568,7 @@ pub(crate) mod tests {
             view.apply(&history(7, 0, false, 2, &[(3, "three")]));
             view.apply(&page(1, 0, false, &[(5, "half")]));
             view.resync = resync;
+            view.outdated = true;
 
             view.attached_again(1);
             assert!(!view.loading_older() && !view.outdated());
