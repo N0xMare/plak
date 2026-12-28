@@ -84,7 +84,8 @@ Securely transfer **only** the caller key to the host user's
 Review `~/.plak/host/host.toml`. It uses absolute paths; keep configuration
 and state private, outside checkout roots and any web assets directory.
 There is no bundled web UI. To serve your own build set `assets_dir` to its
-absolute path.
+absolute path; the host then shows a sign-in page to a browser that is not
+signed in.
 
 Create one token per device. Pass `--out PATH` to write each raw bearer
 atomically to an `0600` private file (`O_NOFOLLOW`, owner-only `0700` parent,
@@ -150,11 +151,13 @@ tailnet. Option 2b authentication works as follows:
   each, store it in Keychain or Keystore-backed storage, and use bearer
   authentication for API calls and the `/wire` upgrade. Send the exact web
   Origin on the upgrade and writes. Never put tokens in URLs.
-- **Web:** from the configured origin, `POST /auth/login` with
-  `Content-Type: application/json` and a JSON object whose `token` field
-  contains the user bearer. Discard the input after login. The browser sends
-  the HMAC-signed `HttpOnly; SameSite=Strict` cookie, including on `/wire`.
-  `POST /auth/logout` clears it. Owner tokens cannot sign in to the web UI.
+- **Web:** open the configured origin and enter the device's `user` token on
+  the sign-in page. Owner tokens cannot sign in. The page sends it to
+  `POST /auth/login`, which takes `Content-Type: application/json` and a
+  JSON object whose `token` field contains the user bearer. The browser then
+  sends the HMAC-signed `HttpOnly; SameSite=Strict` cookie, including on
+  `/wire`. `POST /auth/logout` clears it. After that, or once the token is
+  revoked, the sign-in page returns.
 
 `tokens.toml` stores hashes. Use `plak-host token list` and, for a lost
 laptop, `plak-host token revoke laptop`. This invalidates its cookies and

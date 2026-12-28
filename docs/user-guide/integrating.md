@@ -25,7 +25,7 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/sessions/<session>/changes/status` | `POST` | The workspace's version-control status. |
 | `/api/sessions/<session>/changes/diff` | `POST` | The workspace's diff. |
 | `/api/sessions/<session>/processes` | `POST` | The session's running processes. |
-| `/auth/login` | `POST` | Native `plak-host` only: exchanges a `user`-role bearer token (`{"token":"..."}`, `Content-Type: application/json`) for an `HttpOnly; SameSite=Strict` (`; Secure` on HTTPS) `plak_session` cookie (`200 {"ok":true,"exp":...}`). Returns `401` for an unknown token, `403` for an `owner` token or non-`same-origin` `Sec-Fetch-Site`, `415` for non-JSON, and `405 Allow: POST` for other methods. |
+| `/auth/login` | `POST` | Native `plak-host` only: exchanges a `user`-role bearer token (`{"token":"..."}`, `Content-Type: application/json`) for an `HttpOnly; SameSite=Strict` (`; Secure` on HTTPS) `plak_session` cookie (`200 {"ok":true,"exp":...}`). Returns `401` for an unknown token, `403` for an `owner` token or non-`same-origin` `Sec-Fetch-Site`, `415` for non-JSON, and `405 Allow: POST` for other methods. With a web build (`assets_dir`), a signed-out browser gets a built-in sign-in page for this call at `/`. |
 | `/auth/logout` | `POST` | Native `plak-host` only: clears the `plak_session` cookie (`204`). |
 | any other path | `GET`, `HEAD` | The web client build, if the deployment serves one. |
 

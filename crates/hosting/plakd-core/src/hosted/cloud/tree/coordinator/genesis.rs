@@ -337,6 +337,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let session = rows::root_session(tx, tree)?;
             let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
             let context = genesis_context(tree)?;
+            let attention = rows::view_state(tx, &session.id)?
+                .map(|(_, state)| {
+                    let intents = rows::host_intents(tx, &session.id)?;
+                    Ok::<_, TreeStoreError>(state.attention(
+                        &intents,
+                        &root.account,
+                        session.updated_at,
+                    ))
+                })
+                .transpose()?
+                .unwrap_or_default();
             let projection = TreeProjection {
                 proto: 1,
                 stream: Stream {
@@ -356,6 +367,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     // runner cannot be unpaired under it, nor can any other
                     // runner an open child was placed on.
                     "busy": tree.nodes().values().any(|node| node.active_turn),
+                    "attention": attention,
+                    "working_children": tree.hosted_working_children(),
                     "remote_runners": tree.hosted_remote_runner_ids(),
                     "archived": session.archived,
                     "created_at": session.created_at,

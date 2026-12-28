@@ -121,6 +121,11 @@ pub enum IngressDecision {
     AuthLogin,
     /// Clear the cookie through its provider.
     AuthLogout,
+    /// Show a signed-out browser the cookie provider's sign-in page.
+    SignIn {
+        /// Send the page's script instead of the page.
+        script: bool,
+    },
     /// Authenticated and authorized for dispatch.
     Admitted {
         /// Verified identity for the private RPC only.
@@ -143,6 +148,10 @@ pub enum IngressRoute {
     /// Call an owner-scoped Home operation.
     Admin(AdminRoute),
 }
+
+/// Where the sign-in page loads its script from while signed out. A signed-in
+/// browser gets the web build's own file there, if it has one.
+const SIGN_IN_SCRIPT: &str = "/auth/sign-in.js";
 
 type Verdict<T> = Result<T, IngressDecision>;
 
@@ -280,6 +289,16 @@ fn evaluate(
         (_, None) => return Ok(IngressDecision::Authenticate { role }),
         (AuthRole::Owner, Some(AuthOutcome::Owner(identity)))
         | (AuthRole::User, Some(AuthOutcome::User(identity))) => identity,
+        (AuthRole::User, Some(AuthOutcome::Unauthenticated))
+            if config.cookie_auth
+                && config.assets
+                && req.service_worker.is_none()
+                && matches!(req.path.as_str(), "/" | SIGN_IN_SCRIPT) =>
+        {
+            return Ok(IngressDecision::SignIn {
+                script: req.path == SIGN_IN_SCRIPT,
+            });
+        }
         _ => return Err(reject(403, "assertion")),
     };
     let route = if admin {

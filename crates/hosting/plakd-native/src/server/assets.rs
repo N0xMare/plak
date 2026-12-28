@@ -207,6 +207,7 @@ fn guess_content_type(path: &Path) -> &'static str {
         Some("ico") => "image/x-icon",
         Some("wasm") => "application/wasm",
         Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }

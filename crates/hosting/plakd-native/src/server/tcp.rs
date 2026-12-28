@@ -172,6 +172,7 @@ async fn handle_tcp_request(
         IngressDecision::Authenticate { .. } => empty_response(StatusCode::FORBIDDEN),
         IngressDecision::AuthLogin => handle_auth_login(&state, req).await,
         IngressDecision::AuthLogout => handle_auth_logout(&state),
+        IngressDecision::SignIn { script } => sign_in(script, is_head),
         IngressDecision::Admitted { identity, route } => {
             // Strict CSRF defense for cookie-authenticated /api/* requests:
             // writes and upgrades already require an exact Origin in
@@ -227,8 +228,8 @@ fn authenticate_tcp(
             if let Some(header) = auth_header {
                 return match token_auth.verify_bearer(header, now_ms) {
                     Some((AuthRole::User, identity)) => AuthOutcome::User(identity),
-                    Some((AuthRole::Owner, _)) => AuthOutcome::Forbidden,
-                    None => AuthOutcome::Unauthenticated,
+                    // A bearer's sender is a client, not a browser to sign in.
+                    Some((AuthRole::Owner, _)) | None => AuthOutcome::Forbidden,
                 };
             }
             if let Some(cookie) = cookie_header {
@@ -308,6 +309,19 @@ fn handle_runner_link_upgrade(
 enum LoginPayload {
     Object { token: String },
     Bare(String),
+}
+
+/// The built-in sign-in page or its script, never a file of the web build.
+fn sign_in(script: bool, is_head: bool) -> Response<Full<Bytes>> {
+    let (content_type, body) = if script {
+        ("text/javascript; charset=utf-8", include_str!("sign-in.js"))
+    } else {
+        ("text/html; charset=utf-8", include_str!("sign-in.html"))
+    };
+    let body = if is_head { "" } else { body };
+    with_security_headers(Response::builder().header(CONTENT_TYPE, content_type))
+        .body(Full::new(Bytes::from_static(body.as_bytes())))
+        .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 async fn handle_auth_login(state: &ServerState, req: Request<Incoming>) -> Response<Full<Bytes>> {

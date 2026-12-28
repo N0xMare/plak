@@ -174,7 +174,7 @@ export async function testIngress() {
     const page = await expect(route("/", browser, get), 200, "valid string-audience JWT with spoofed headers");
     check(await page.text() === "fixture", "body from asset binding");
     const csp = page.headers.get("content-security-policy")?.split("; ");
-    for (const rule of ["script-src 'self'", "connect-src 'self'", "require-trusted-types-for 'script'",
+    for (const rule of ["script-src 'self' 'wasm-unsafe-eval'", "connect-src 'self'", "require-trusted-types-for 'script'",
         "trusted-types svelte-trusted-html plak-service-worker", "frame-ancestors 'none'",
         "form-action 'none'", "object-src 'none'", "base-uri 'none'"]) {
         check(csp?.includes(rule), "enforced CSP: " + rule);

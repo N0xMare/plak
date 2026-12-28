@@ -327,6 +327,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 );
             }
         }
+        let turn = |fact: &FeedFact| {
+            matches!(
+                fact,
+                FeedFact::TurnTerminal { .. }
+                    | FeedFact::CommandAccepted {
+                        turn_id: Some(_),
+                        kind: FeedCommandKind::Root { .. },
+                        ..
+                    }
+            )
+        };
+        // The last turn boundary, by the line's own clock: a page delivered
+        // late still says when its turns ran.
+        if let Some(record) = records
+            .iter()
+            .rfind(|record| record.facts().iter().any(turn))
+        {
+            rows::active_at(tx, tree, record.header().committed_at_ms)?;
+        }
         for abandoned in &projection.abandonments {
             self.finalize_topology_receipts(
                 tx,
@@ -340,6 +359,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 now,
             )?;
         }
+        // The cursor's move raises the tree's revision, without which Home
+        // keeps the row it has, even when these facts change nothing else.
         tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());
         // Staged once the batch moved the node's head, which the corrective
         // round's effect expects.

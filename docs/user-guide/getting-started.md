@@ -113,6 +113,8 @@ just dev-host --smoke   # bring up loopback gateway, host, runner and CLI, verif
 just dev-host           # keep the disposable native sandbox running until Ctrl-C
 ```
 
+Add `--assets-dir PATH` to serve a web build from the sandbox's host.
+
 From the checkout root in each terminal, run
 `export PATH="$PWD/target/release:$PATH"` to use the release binaries.
 

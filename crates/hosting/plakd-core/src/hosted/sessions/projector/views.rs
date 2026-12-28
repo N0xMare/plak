@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use plakd_wire_types::v14::AttentionReason;
 use plakous::sessions::feed::{FeedLocator, FeedSeq};
 use serde::{Deserialize, Serialize};
 
@@ -351,13 +352,86 @@ const fn is_zero(value: &u64) -> bool {
 pub struct DirectoryAttention {
     /// Host commit time of a context-capacity or recovery pause and its anchor.
     pub pause_at_ms: Option<Anchored<u64>>,
-    /// Branch and host commit time of an active quota refusal.
+    /// Branch and host commit time of the first quota refusal since a turn
+    /// completed or the operator prompted.
     pub quota_at_ms: Option<(plakous::model::BranchId, u64)>,
 }
 
 impl SessionViewState {
     pub(super) fn directory_attention_mut(&mut self) -> &mut DirectoryAttention {
         self.directory_attention.get_or_insert_with(Box::default)
+    }
+
+    /// Why the directory says the session needs its operator: the queue's
+    /// joined pause cause, then a usage limit of `account`. A pause stored
+    /// without its time dates from `updated_at_ms`.
+    #[must_use]
+    pub fn attention(
+        &self,
+        intents: &ProductIntents,
+        account: &str,
+        updated_at_ms: u64,
+    ) -> Vec<AttentionReason> {
+        let times = self.directory_attention.as_deref();
+        let paused_at = times.and_then(|times| times.pause_at_ms.as_ref());
+        let since = paused_at.map_or(updated_at_ms, |at| at.value) / 1000;
+        let pause = match self.pause_cause(intents) {
+            Some(PauseCause::ContextCapacity { .. }) => {
+                Some(AttentionReason::ContextCapacity { since })
+            }
+            Some(PauseCause::RecoveryRequired { .. }) => {
+                Some(AttentionReason::RecoveryRequired { since })
+            }
+            _ => None,
+        };
+        let limit =
+            times
+                .and_then(|times| times.quota_at_ms)
+                .map(|(_, at)| AttentionReason::UsageLimit {
+                    account: account.to_owned(),
+                    since: at / 1000,
+                });
+        pause.into_iter().chain(limit).collect()
+    }
+
+    /// The newest pause cause, by anchor, from facts and host intents.
+    #[must_use]
+    pub fn pause_cause(&self, intents: &ProductIntents) -> Option<PauseCause> {
+        let fact = self
+            .pause
+            .as_ref()
+            .map(|pause| ((pause.anchor, 0_u8, 0_u32), pause.value.clone()));
+        let intent = intents
+            .pause_causes
+            .iter()
+            .filter(|intent| self.active_host_pause(intents, &intent.value))
+            .map(|intent| {
+                (
+                    (intent.anchor, 1_u8, intent.ordinal),
+                    Some(PauseCause::Host(intent.value.clone())),
+                )
+            })
+            .max_by_key(|(key, _)| *key);
+        fact.into_iter()
+            .chain(intent)
+            .max_by_key(|(key, _)| *key)
+            .and_then(|(_, cause)| cause)
+    }
+
+    pub(super) fn active_host_pause(
+        &self,
+        intents: &ProductIntents,
+        cause: &HostPauseCause,
+    ) -> bool {
+        cause
+            .root_preparation_refusal_command()
+            .is_none_or(|command| {
+                !self.deliveries.contains_key(command)
+                    && intents
+                        .latest_root_interrupt()
+                        .and_then(|interrupt| intents.loss_continuation(&interrupt.value))
+                        == Some(command)
+            })
     }
 
     /// Settles historical intents without inventing feed facts.
@@ -500,46 +574,5 @@ impl SessionViews {
             .chain(intent)
             .max_by_key(|(anchor, lane, _)| (*anchor, *lane))
             .is_some_and(|(_, _, suppressed)| suppressed)
-    }
-
-    /// The newest pause cause, by anchor, from facts and host intents.
-    #[must_use]
-    pub fn pause_cause(&self, intents: &ProductIntents) -> Option<PauseCause> {
-        let fact = self
-            .state
-            .pause
-            .as_ref()
-            .map(|pause| ((pause.anchor, 0_u8, 0_u32), pause.value.clone()));
-        let intent = intents
-            .pause_causes
-            .iter()
-            .filter(|intent| self.active_host_pause(intents, &intent.value))
-            .map(|intent| {
-                (
-                    (intent.anchor, 1_u8, intent.ordinal),
-                    Some(PauseCause::Host(intent.value.clone())),
-                )
-            })
-            .max_by_key(|(key, _)| *key);
-        fact.into_iter()
-            .chain(intent)
-            .max_by_key(|(key, _)| *key)
-            .and_then(|(_, cause)| cause)
-    }
-
-    pub(super) fn active_host_pause(
-        &self,
-        intents: &ProductIntents,
-        cause: &HostPauseCause,
-    ) -> bool {
-        cause
-            .root_preparation_refusal_command()
-            .is_none_or(|command| {
-                !self.state.deliveries.contains_key(command)
-                    && intents
-                        .latest_root_interrupt()
-                        .and_then(|interrupt| intents.loss_continuation(&interrupt.value))
-                        == Some(command)
-            })
     }
 }

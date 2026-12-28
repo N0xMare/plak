@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Sign in</title>
+<form>
+    <h1>Sign in</h1>
+    <label for="token">Device token</label>
+    <!-- Unnamed, so no form submission can put the token in a URL. -->
+    <input id="token" type="password" autocomplete="off" required autofocus>
+    <button>Sign in</button>
+    <p role="alert"></p>
+</form>
+<script src="/auth/sign-in.js"></script>

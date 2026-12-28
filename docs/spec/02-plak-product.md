@@ -949,6 +949,19 @@ attachment loss accounting.
   creation named; else the named profile the default was, also under a root
   model override. Home's creation record decides a template; a row that
   neither it nor the tree names carries no `profile`, rather than a guess.
+  A row's `updated_at` is the session's last activity: the time any agent's
+  turn in its tree started or ended, or its root line was refused. It never
+  goes back, and a rename, an archive, an attach or streamed text does not
+  move it.
+  A row's `attention` follows its root. `usage_limit` names the root's
+  account and its first quota failure; a prompt or a completed turn ends it,
+  and a wake that starts or fails again leaves it as it was.
+  `context_capacity` and `recovery_required` are the joined pause cause
+  (section 2.6) at the time of the pause. A refused root line is also
+  `recovery_required`, at the row's `updated_at`, and a row carries at most
+  one: the pause's time wins while both hold. `live_work.children` counts
+  pending, running and sealing descendants; the tree has no held children
+  and does not know its runner's processes, so both stay 0.
   Directory reads never open a tree or a line.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
@@ -1030,7 +1043,9 @@ return `404`, never the asset fallback.
 against SHA-256 hashes in `tokens.toml`. A `user` authenticates for the
 allowlisted principal; an `owner` authenticates only for admin routes.
 `POST /auth/login` exchanges only a user token for an HMAC-authenticated
-`HttpOnly; SameSite=Strict` cookie; owner tokens are refused.
+`HttpOnly; SameSite=Strict` cookie; owner tokens are refused. A host with a
+web build shows a signed-out browser a sign-in page for it (chapter 04
+section 2.10).
 `POST /auth/logout` clears the cookie. Live revocation invalidates the token
 and derived cookies and closes the principal's `/wire` sockets with `1008`.
 Local administration uses a `0600` Unix socket with peer UID verification.
@@ -1351,6 +1366,9 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  A baseline that replaces an attached root's transcript during a reply, for
+  a commit or a resync, carries the reply streamed so far, and later text
+  goes on from there.
 - **Revisions.** On Cloudflare the object protocol and each store change
   revision in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver

@@ -322,12 +322,24 @@ Both host shells enforce the web ingress policy of §2.12 (chapter 02
 §4.5). Every response but the WebSocket upgrade carries an enforced
 content security policy:
 same-origin script and connect sources, required Trusted Types, and no
-framing, objects, base URL or form actions. There is no CORS, and ingress
-strips `Access-Control-*` and `Set-Cookie` from what objects and assets
-return. Browser writes and the `/wire` upgrade require the exact configured
-Origin; admin requests carry none and are refused with one. Origin, not
-SameSite, blocks other pages. The exact headers live in
+framing, objects, base URL or form actions. `'wasm-unsafe-eval'` lets a
+same-origin script compile WebAssembly and permits neither JavaScript
+`eval` nor inline script. There is no CORS, and ingress strips
+`Access-Control-*` and `Set-Cookie` from what objects and assets return.
+Browser writes and the `/wire` upgrade require the exact configured Origin;
+admin requests carry none and are refused with one. Origin, not SameSite,
+blocks other pages. The exact headers live in
 `plakd_core::ingress::security_headers`.
+
+Assets are served only after authentication, with one exception. A native
+host with a web build answers a signed-out browser at `/` and
+`/auth/sign-in.js` with its built-in sign-in page and that page's script,
+under the same headers. They name nothing about the host, are never read
+from the web build, and give way to its files once the browser is signed
+in. The page sends the token only in the body of `POST /auth/login`, never
+in a URL, storage or a log. Every other path stays refused, and so does
+every request with a refused bearer, to a host without a web build or to a
+Cloudflare host.
 
 Bound connections, tickets, message bytes and outbound output, dropping
 slow peers. Auth refusals are bare and uniform except an unsupported
