@@ -4,6 +4,7 @@
 //! time and redraws what the returned [`Change`]s name.
 
 use plakd_wire_types::v14::{HostFrame, HostFrameV14};
+use plakd_wire_types::views::transcript::RowKey;
 
 mod link;
 mod sessions;
@@ -11,7 +12,9 @@ mod transcript;
 
 pub use link::{Link, LinkEvent};
 pub use sessions::{GroupBy, GroupKey, INACTIVE_AFTER, Session, SessionGroup, Sessions, Status};
-pub use transcript::{Entry, GroupId, Row, RowId, Splice, ToolGroup, Transcript};
+pub use transcript::{
+    Cut, Entry, GroupId, ReadState, Row, RowId, Shown, Splice, ToolGroup, Transcript,
+};
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -27,6 +30,16 @@ pub enum Action {
     Open(String),
     /// Show no transcript.
     Close,
+    /// Read the whole body of a cut row of the open transcript.
+    ReadRow(RowKey),
+    /// The answer to [`Change::ReadRow`]: the whole body, or why it cannot be
+    /// read. Every read needs one, also when the connection drops.
+    RowRead {
+        /// The session that was open when the read was sent.
+        session: String,
+        key: RowKey,
+        text: Result<String, String>,
+    },
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -42,6 +55,8 @@ pub enum Change {
     Open,
     /// These entries of the open transcript.
     Transcript(Splice),
+    /// Nothing to redraw: send a read of this row's whole body to the host.
+    ReadRow(RowKey),
 }
 
 /// The open session.
@@ -80,6 +95,18 @@ impl Client {
                 })
             }
             Action::Close => self.open.take().map(|_| Change::Open),
+            Action::ReadRow(key) => {
+                let splice = self.transcript_mut().and_then(|open| open.ask(key));
+                return splice.map_or_else(Vec::new, |splice| {
+                    vec![Change::ReadRow(key), Change::Transcript(splice)]
+                });
+            }
+            Action::RowRead { session, key, text } => self
+                .open
+                .as_mut()
+                .filter(|open| open.session == session)
+                .and_then(|open| open.transcript.answer(key, text))
+                .map(Change::Transcript),
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
         change.into_iter().collect()

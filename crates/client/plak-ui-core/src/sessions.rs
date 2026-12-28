@@ -62,8 +62,8 @@ impl Session {
         self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
     }
 
-    /// Its place in a group. A working session's last activity moves with
-    /// every commit, so two of them would keep swapping places by it.
+    /// Its place in a group. A working session's last activity moves with each
+    /// of its agents' turns, so two of them would keep swapping places by it.
     fn order(&self) -> (Status, Reverse<u64>) {
         let at = if self.status == Status::Working {
             self.row.created_at

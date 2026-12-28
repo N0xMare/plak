@@ -1,4 +1,5 @@
 use plakd_wire_types::v14::{AttentionReason, SessionRow};
+use plakd_wire_types::views::transcript::{Lane, TranscriptRow};
 use serde_json::{Value, json};
 
 use super::*;
@@ -198,7 +199,7 @@ fn a_directory_update_changes_only_its_rows_and_a_snapshot_replaces_all() {
 }
 
 #[test]
-fn working_sessions_do_not_swap_places_with_every_commit() {
+fn working_sessions_do_not_swap_places_with_each_turn() {
     let mut client = Client::default();
     let busy = |session, created: u64, updated: u64| {
         let changes = json!({"activity": "busy", "created_at": created, "updated_at": updated});
@@ -268,4 +269,47 @@ fn opening_the_open_session_again_keeps_its_transcript() {
     assert!(client.open().unwrap().transcript.entries().is_none());
     assert_eq!(client.apply(Action::Close, NOW), [Change::Open]);
     assert_eq!(client.apply(Action::Close, NOW), []);
+}
+
+#[test]
+fn a_read_of_a_cut_row_is_sent_once_and_answered_in_its_own_session() {
+    let key = RowKey::new(1, Lane::Runtime, 0);
+    let row = TranscriptRow::assistant("All");
+    let mut client = Client::default();
+    let ask = Action::ReadRow(key);
+    let answer = |session: &str| Action::RowRead {
+        session: session.into(),
+        key,
+        text: Ok("All of it".into()),
+    };
+    assert_eq!(client.apply(ask.clone(), NOW), [], "nothing is open");
+    client.apply(Action::Open("a".into()), NOW);
+    let rows = [Row {
+        key,
+        row: &row,
+        truncated: Some(6),
+        changed: true,
+    }];
+    client.transcript_mut().unwrap().update(rows, None);
+    let redraw = Change::Transcript(Splice {
+        start: 0,
+        removed: 1,
+        inserted: 1,
+    });
+    assert_eq!(
+        client.apply(ask.clone(), NOW),
+        [Change::ReadRow(key), redraw]
+    );
+    assert_eq!(client.apply(ask, NOW), []);
+    assert_eq!(client.apply(answer("b"), NOW), []);
+    assert_eq!(client.apply(answer("a"), NOW), [redraw]);
+    let shown = client.open().unwrap().transcript.show(key, Some(&row));
+    let whole = &TranscriptRow::assistant("All of it");
+    assert_eq!(
+        shown,
+        Some(Shown {
+            row: whole,
+            cut: None
+        })
+    );
 }

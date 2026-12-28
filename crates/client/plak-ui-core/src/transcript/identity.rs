@@ -10,6 +10,7 @@ use std::mem::discriminant;
 
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 
+use super::bodies::body_mut;
 use super::{Row, RowId};
 
 /// Rows at or past this anchor are streaming, not stored.
@@ -24,8 +25,9 @@ pub(super) struct Live {
     pub(super) row: TranscriptRow,
     /// The stored row it follows.
     pub(super) after: Option<RowKey>,
-    /// Whether the host's text still starts where `row` does. After a resync
-    /// the host sends the rest of the reply without its start.
+    /// Whether the view's text starts with that of `row`. After a resync the
+    /// host can send the rest of the reply without its start; `row` shows until
+    /// the view has all of it again.
     whole: bool,
     /// The turn that ran when the view last had it.
     turn: Option<String>,
@@ -39,19 +41,23 @@ pub(super) struct Live {
 
 impl Live {
     fn see(&mut self, row: &TranscriptRow) {
-        let text = streamed(row).unwrap_or_default();
         self.missing = false;
-        self.whole = text.starts_with(streamed(&self.row).unwrap_or_default());
-        self.grow(text);
+        self.whole = false;
+        self.grow(streamed(row).unwrap_or_default());
     }
 
-    fn grow(&mut self, text: &str) {
+    /// Takes the view's whole text; answers whether it shows.
+    fn grow(&mut self, text: &str) -> bool {
+        let Some(held) = body_mut(&mut self.row) else {
+            return false;
+        };
+        self.whole = self.whole || text.starts_with(held.as_str());
         if self.whole
-            && let Some(held) = streamed_mut(&mut self.row)
             && let Some(rest) = text.get(held.len()..)
         {
             held.push_str(rest);
         }
+        self.whole
     }
 
     /// Whether `stored` is this reply: it has text, and the stored text starts
@@ -92,21 +98,36 @@ impl Identities {
             .unwrap_or(RowId { key, reuse: 0 })
     }
 
-    /// The replies to show that the view does not have.
+    /// The replies to list that the view does not have.
     pub(super) fn held(&self) -> impl Iterator<Item = &Live> {
         self.live
             .iter()
-            .filter(|live| live.missing && live.whole && !live.doubtful)
+            .filter(|live| live.missing && !live.doubtful)
     }
 
-    pub(super) fn grow(&mut self, key: RowKey, text: &str) {
-        if let Some(live) = self.live.iter_mut().find(|live| live.key == key) {
-            live.grow(text);
-        }
+    /// The reply under `key` when the view does not have it from its start.
+    pub(super) fn shown(&self, key: RowKey) -> Option<&TranscriptRow> {
+        self.live
+            .iter()
+            .find(|live| live.key == key && (live.missing || !live.whole))
+            .map(|live| &live.row)
+    }
+
+    /// Answers whether the reply shows the new text.
+    pub(super) fn grow(&mut self, key: RowKey, text: &str) -> bool {
+        self.live
+            .iter_mut()
+            .find(|live| live.key == key)
+            .is_some_and(|live| live.grow(text))
     }
 
     /// Takes every row the view holds, in order, and the turn that runs.
-    pub(super) fn update(&mut self, rows: &[Row<'_>], turn: Option<&str>) {
+    /// Answers with the text of each reply that is stored now, by its new key.
+    pub(super) fn update(
+        &mut self,
+        rows: &[Row<'_>],
+        turn: Option<&str>,
+    ) -> BTreeMap<RowKey, String> {
         let (stored, live) =
             rows.split_at(rows.partition_point(|row| row.key.anchor < LIVE_ANCHOR));
         for held in &mut self.live {
@@ -119,7 +140,7 @@ impl Identities {
                 None => started.push(row),
             }
         }
-        self.settle(stored);
+        let settled = self.settle(stored);
         self.live.retain(|live| {
             !live.missing || started.is_empty() && turn.is_some() && live.turn.as_deref() == turn
         });
@@ -142,13 +163,15 @@ impl Identities {
         }
         self.stored.clear();
         self.stored.extend(stored.iter().map(|row| row.key));
+        settled
     }
 
     /// Hands the identity of each reply that went missing to the next newly
     /// stored row that is that reply.
-    fn settle(&mut self, stored: &[Row<'_>]) {
+    fn settle(&mut self, stored: &[Row<'_>]) -> BTreeMap<RowKey, String> {
+        let mut settled = BTreeMap::new();
         if self.live.is_empty() {
-            return;
+            return settled;
         }
         // An older page adds rows before the first one held. A reply is stored
         // ahead of its tool rows, so it is not always the last row.
@@ -162,12 +185,13 @@ impl Identities {
             })
             .collect();
         let inherited = &mut self.inherited;
-        self.live.retain(|live| {
+        self.live.retain_mut(|live| {
             let mut matches = fresh.iter().filter(|row| live.missing && live.is(row));
             let Some(key) = matches.next().map(|row| row.key) else {
                 return true;
             };
             inherited.insert(key, live.id);
+            settled.extend(body_mut(&mut live.row).map(|text| (key, std::mem::take(text))));
             fresh.retain(|row| row.key > key || !live.same_kind(row));
             false
         });
@@ -176,6 +200,7 @@ impl Identities {
                 .iter()
                 .any(|row| live.is(row) || live.missing && live.same_kind(row));
         }
+        settled
     }
 
     /// The identity of a reply that starts under `key`, which an earlier reply
@@ -194,14 +219,6 @@ fn streamed(row: &TranscriptRow) -> Option<&str> {
     match row {
         TranscriptRow::Assistant { text } => Some(text),
         TranscriptRow::Thinking(thinking) => Some(&thinking.text),
-        _ => None,
-    }
-}
-
-fn streamed_mut(row: &mut TranscriptRow) -> Option<&mut String> {
-    match row {
-        TranscriptRow::Assistant { text } => Some(text),
-        TranscriptRow::Thinking(thinking) => Some(&mut thinking.text),
         _ => None,
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::views::presentation::ActivityKind;
 use plakd_wire_types::views::transcript::{
@@ -71,6 +71,23 @@ fn text(row: &TranscriptRow) -> String {
     }
 }
 
+/// `row` as a page carries it.
+fn page(row: &TranscriptRow) -> (TranscriptRow, Option<u64>) {
+    let mut row = row.clone();
+    let body = bodies::body_mut(&mut row);
+    let omitted = body.map_or(0, |body| body.split_off(body.len().min(24 << 10)).len());
+    (row, (omitted > 0).then_some(omitted as u64))
+}
+
+/// `kib` KiB of text that repeats nowhere.
+fn long(kib: usize) -> String {
+    let words: Vec<_> = (0..kib * 300).map(|n| n.to_string()).collect();
+    let mut text = words.join(" ");
+    text.truncate(kib << 10);
+    assert_eq!(text.len(), kib << 10);
+    text
+}
+
 /// One UI over one view. It redraws only what a splice names, and every
 /// update checks that this drew the whole list right.
 #[derive(Default)]
@@ -110,11 +127,20 @@ impl Screen {
         splice
     }
 
+    fn ask(&mut self, key: RowKey) -> Option<Splice> {
+        let splice = self.transcript.ask(key);
+        self.draw(splice);
+        splice
+    }
+
+    fn answer(&mut self, key: RowKey, text: Result<String, String>) -> Option<Splice> {
+        let splice = self.transcript.answer(key, text);
+        self.draw(splice);
+        splice
+    }
+
     fn draw(&mut self, splice: Option<Splice>) {
-        let content = |key: &RowKey| {
-            let row = self.rows.get(key).map(|(row, _)| row);
-            text(row.or_else(|| self.transcript.held(*key)).unwrap())
-        };
+        let content = |key: &RowKey| text(self.show(*key).unwrap().row);
         let now: Vec<(Entry, String)> = self
             .transcript
             .entries()
@@ -142,12 +168,17 @@ impl Screen {
             let new = now[start..start + inserted].to_vec();
             self.drawn.splice(start..start + removed, new);
         }
-        assert_eq!(self.drawn, now);
+        assert!(self.drawn == now, "{splice:?} left out a change");
         let mut names = HashSet::new();
         assert!(now.iter().all(|(entry, _)| match entry {
             Entry::Row { id, .. } => names.insert((Some(*id), None)),
             Entry::Group(group) => names.insert((None, Some(group.id))),
         }));
+    }
+
+    fn show(&self, key: RowKey) -> Option<Shown<'_>> {
+        let row = self.rows.get(&key).map(|(row, _)| row);
+        self.transcript.show(key, row)
     }
 
     /// Each row on its own with its identity, and each group as its steps.
@@ -183,7 +214,7 @@ impl Screen {
 enum Step {
     Begin(&'static str),
     /// Text of the reply that streams, or of a new one.
-    Say(&'static str),
+    Say(String),
     /// The reply is complete: no later snapshot carries it as live.
     Settle,
     Store(Vec<(RowKey, TranscriptRow)>),
@@ -191,9 +222,16 @@ enum Step {
     End(Vec<(RowKey, TranscriptRow)>),
 }
 
+fn say(text: &str) -> Step {
+    Step::Say(text.into())
+}
+
+/// The most of a live reply the host keeps.
+const LIVE: usize = 64 << 10;
+
 /// The host as `home/socket/refresh.rs` behaves: a commit sends a snapshot
-/// with the reply that streams; an attach or a resync sends one without it,
-/// and the next text brings it back.
+/// with the reply that streams; an attach sends one without it, and the next
+/// text brings it back.
 #[derive(Default)]
 struct Host {
     stored: Rows,
@@ -227,6 +265,7 @@ impl Host {
                 }
                 let key = live_key(self.segment);
                 let text = self.live.as_mut().unwrap();
+                let more = &more[..more.len().min(LIVE - text.len())];
                 text.push_str(more);
                 let Some(screen) = screen else { return };
                 if screen.rows.contains_key(&key) {
@@ -261,42 +300,70 @@ impl Host {
     }
 
     fn store(&mut self, rows: &[(RowKey, TranscriptRow)]) {
-        let rows = rows.iter().map(|(key, row)| (*key, (row.clone(), None)));
-        self.stored.extend(rows);
+        self.stored
+            .extend(rows.iter().map(|(key, row)| (*key, page(row))));
     }
 
     fn attach(&self, screen: &mut Screen) {
         screen.update(self.snapshot(false), self.turn);
     }
+
+    /// Answers a resync with the whole reply, or as older hosts do: without
+    /// it, and later only with the text that follows.
+    fn resync(&mut self, screen: &mut Screen, whole: bool) {
+        if !whole {
+            self.from = self.live.as_ref().map_or(0, String::len);
+        }
+        screen.update(self.snapshot(whole), self.turn);
+    }
 }
 
-/// A turn with a tool round, whose prose is stored late and ahead of its tool
-/// row, a commit while the second reply streams, and an interrupted turn.
+/// A turn with two tool rounds, whose prose is stored late and ahead of its
+/// tool rows, the second below thinking that never streamed; a commit while the
+/// last reply streams; a turn interrupted in a reply, and one in a tool.
 fn script() -> Vec<Step> {
-    let prose = RowKey::new(2, Lane::Runtime, 1 << 31);
+    let above = |anchor, slot| RowKey::new(anchor, Lane::Runtime, (1_u32 << 31) + slot);
     vec![
         Step::Begin("t1"),
         Step::Store(vec![(key(1), TranscriptRow::user("look"))]),
-        Step::Say("Look"),
-        Step::Say("ing around."),
+        say("Look"),
+        say("ing around."),
         Step::Settle,
         Step::Store(vec![(key(3), tool("read", "running"))]),
         Step::Store(vec![
+            (above(2, 0), assistant("Looking around.")),
             (key(3), tool("read", "done")),
-            (prose, assistant("Looking around.")),
         ]),
-        Step::Say("Found"),
+        say("Look"),
+        say("ing closer."),
+        Step::Settle,
+        Step::Store(vec![(key(5), tool("grep", "running"))]),
+        Step::Store(vec![
+            (above(4, 0), thinking("Where is it?")),
+            (above(4, 1), assistant("Looking closer.")),
+            (key(5), tool("grep", "done")),
+        ]),
+        say("Found"),
         Step::Store(vec![(
-            key(5),
+            key(6),
             TranscriptRow::info(NoticeScope::Host, "note"),
         )]),
-        Step::Say(" it."),
+        say(" it."),
         Step::Settle,
-        Step::End(vec![(key(6), assistant("Found it."))]),
+        Step::End(vec![(key(7), assistant("Found it."))]),
         Step::Begin("t2"),
-        Step::Store(vec![(key(7), TranscriptRow::user("more"))]),
-        Step::Say("Let me"),
-        Step::End(vec![(key(8), TranscriptRow::Interrupted)]),
+        Step::Store(vec![(key(8), TranscriptRow::user("more"))]),
+        say("Let me"),
+        Step::End(vec![(key(9), TranscriptRow::Interrupted)]),
+        Step::Begin("t3"),
+        Step::Store(vec![(key(10), TranscriptRow::user("again"))]),
+        say("Trying."),
+        Step::Settle,
+        Step::Store(vec![(key(11), tool("write", "running"))]),
+        Step::End(vec![
+            (key(11), tool("write", "interrupted")),
+            (key(12), TranscriptRow::Interrupted),
+        ]),
     ]
 }
 
@@ -315,29 +382,38 @@ fn uninterrupted(script: &[Step]) -> Vec<Vec<(Option<RowId>, String)>> {
 fn a_reply_keeps_its_identity_and_its_place_from_its_first_text_to_its_stored_row() {
     let trace = uninterrupted(&script());
     let row = |id, text: &str| (Some(id), text.to_owned());
-    let look = row(plain(1), "look");
-    let around = row(streaming(1), "Looking around.");
+    let step = |text: &str| (None, text.to_owned());
+    let mut shown = vec![row(plain(1), "look"), row(streaming(1), "Looking around.")];
+    let and = |shown: &[_], more: &[_]| [shown, more].concat();
     // While its tool runs the host has the reply in neither place.
+    assert_eq!(trace[5], and(&shown, &[step("read running")]));
+    shown.push(step("read done"));
+    assert_eq!(trace[6], shown);
+    let closer = row(streaming(2), "Looking closer.");
     assert_eq!(
-        trace[5],
-        [look.clone(), around.clone(), (None, "read running".into())]
+        trace[10],
+        and(&shown, &[closer.clone(), step("grep running")])
     );
-    assert_eq!(
-        trace[6],
-        [look.clone(), around.clone(), (None, "read done".into())]
-    );
-    let end = [
-        look,
-        around,
-        (None, "read done".into()),
-        row(plain(5), "note"),
-        row(streaming(2), "Found it."),
-    ];
-    assert_eq!(trace[11], end);
-    // The interrupted reply was never stored, so it goes with its turn.
-    assert_eq!(trace[14].last(), Some(&row(streaming(3), "Let me")));
-    let after = [row(plain(7), "more"), row(plain(8), "-")];
-    assert_eq!(trace[15], [end.as_slice(), &after].concat());
+    // Thinking that never streamed is stored above the reply.
+    let thought = RowKey::new(4, Lane::Runtime, 1 << 31);
+    let thought = RowId {
+        key: thought,
+        reuse: 0,
+    };
+    shown.extend([row(thought, "Where is it?"), closer, step("grep done")]);
+    assert_eq!(trace[11], shown);
+    shown.extend([row(plain(6), "note"), row(streaming(3), "Found it.")]);
+    assert_eq!(trace[16], shown);
+    // An interrupted reply is never stored, so it goes with its turn, in the
+    // middle of its text or while it waits for a tool.
+    assert_eq!(trace[19].last(), Some(&row(streaming(4), "Let me")));
+    shown.extend([row(plain(8), "more"), row(plain(9), "-")]);
+    assert_eq!(trace[20], shown);
+    shown.push(row(plain(10), "again"));
+    let waiting = [row(streaming(5), "Trying."), step("write running")];
+    assert_eq!(trace[25], and(&shown, &waiting));
+    shown.extend([step("write interrupted"), row(plain(12), "-")]);
+    assert_eq!(trace[26], shown);
 }
 
 #[test]
@@ -385,6 +461,117 @@ fn a_reconnect_that_missed_messages_keeps_every_identity_already_shown() {
             }
         }
     }
+}
+
+#[test]
+fn a_resync_after_any_message_shows_what_an_uninterrupted_run_shows() {
+    let script = script();
+    let expected = uninterrupted(&script);
+    for cut in 0..script.len() {
+        let (mut host, mut screen) = (Host::default(), Screen::default());
+        host.attach(&mut screen);
+        for (at, step) in script.iter().enumerate() {
+            host.run(step, Some(&mut screen));
+            if at == cut {
+                host.resync(&mut screen, true);
+            }
+            assert_eq!(screen.shown(), expected[at], "cut {cut}, step {at}");
+        }
+    }
+}
+
+#[test]
+fn a_resync_with_an_older_host_takes_no_text_back_and_ends_the_same() {
+    let script = script();
+    let expected = uninterrupted(&script);
+    for cut in 0..script.len() {
+        let (mut host, mut screen) = (Host::default(), Screen::default());
+        let mut read: HashMap<RowId, String> = HashMap::new();
+        host.attach(&mut screen);
+        for (at, step) in script.iter().enumerate() {
+            host.run(step, Some(&mut screen));
+            if at == cut {
+                host.resync(&mut screen, false);
+            }
+            let shown = screen.shown();
+            assert_eq!(shown.len(), expected[at].len(), "cut {cut}, step {at}");
+            for ((id, text), (same, whole)) in shown.into_iter().zip(&expected[at]) {
+                assert_eq!(id, *same, "cut {cut}, step {at}");
+                assert!(whole.starts_with(&text), "cut {cut}, step {at}: {text}");
+                let before = id.and_then(|id| read.insert(id, text.clone()));
+                let before = before.unwrap_or_default();
+                assert!(text.starts_with(&before), "cut {cut}, step {at}: {text}");
+            }
+        }
+        assert_eq!(&screen.shown(), expected.last().unwrap(), "cut {cut}");
+    }
+}
+
+#[test]
+fn a_reply_longer_than_a_page_never_loses_text_already_shown() {
+    for kib in [25, 64, 80] {
+        let reply = long(kib);
+        let chunk = |n: usize| &reply[reply.len() * n / 5..reply.len() * (n + 1) / 5];
+        let mut script = vec![
+            Step::Begin("t"),
+            Step::Store(vec![(key(1), TranscriptRow::user("go"))]),
+        ];
+        script.extend((0..5).map(|n| say(chunk(n))));
+        script.extend([
+            Step::Settle,
+            Step::Store(vec![(key(3), tool("read", "running"))]),
+            Step::Store(vec![
+                (key(2), assistant(&reply)),
+                (key(3), tool("read", "done")),
+            ]),
+            Step::End(vec![]),
+        ]);
+        // The connection drops after step `cut` and is back after step `back`;
+        // where they are the same, no message is lost.
+        for cut in 0..script.len() {
+            for back in cut..script.len() {
+                let (mut host, mut screen) = (Host::default(), Screen::default());
+                let mut read = 0;
+                host.attach(&mut screen);
+                for (at, step) in script.iter().enumerate() {
+                    let attached = at <= cut || at > back;
+                    host.run(step, attached.then_some(&mut screen));
+                    if at == back {
+                        host.attach(&mut screen);
+                    }
+                    let texts = screen.texts();
+                    let shown = texts.get(1).filter(|text| !text.starts_with("read"));
+                    let shown = shown.map_or("", String::as_str);
+                    let case = format!("{kib} KiB, cut {cut}, back {back}, step {at}");
+                    assert!(reply.starts_with(shown), "{case}");
+                    assert!(shown.len() >= read, "{case}: {} of {read}", shown.len());
+                    read = shown.len();
+                }
+                // What streamed while away is only in the stored row, whose
+                // page carries 24 KiB.
+                let streamed = (2..7).filter(|at| *at <= cut || *at > back);
+                let held = streamed.max().map_or(0, |at| reply.len() * (at - 1) / 5);
+                let whole = held.clamp(24 << 10, LIVE);
+                let shown = screen.show(key(2)).unwrap();
+                assert_eq!(shown.row, &assistant(&reply[..whole]));
+                let missing = shown.cut.map_or(0, |cut| cut.missing);
+                assert_eq!(missing, (reply.len() - whole) as u64);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_view_that_catches_up_with_the_held_reply_shows_its_text_again() {
+    let mut screen = Screen::default();
+    let live = |text: &str| [(live_key(1), assistant(text))];
+    screen.set(&live("One two"), Some("t"));
+    // It has less than was shown, from the start, then the same, then more.
+    screen.set(&live("One"), Some("t"));
+    assert_eq!(screen.texts(), ["One two"]);
+    assert_eq!(screen.grow(live_key(1), " tw"), None);
+    screen.grow(live_key(1), "o three");
+    assert_eq!(screen.texts(), ["One two three"]);
 }
 
 /// A user row, then `text` streaming, then a snapshot without it.
@@ -492,8 +679,16 @@ fn a_stored_reply_the_page_cut_is_compared_as_far_as_it_goes() {
             (key(11), (assistant(stored), Some(omitted))),
         ];
         screen.update(rows.into(), Some("t"));
-        let id = if same { streaming(1) } else { plain(11) };
-        assert_eq!(screen.id_of(stored), id, "{stored} and {omitted} more");
+        // The text that streamed stays when it is longer than the page's.
+        let (id, text) = if same {
+            (streaming(1), "A long reply")
+        } else {
+            (plain(11), stored)
+        };
+        assert_eq!(screen.id_of(text), id, "{stored} and {omitted} more");
+        let cut = screen.show(key(11)).unwrap().cut;
+        let missing = cut.map_or(0, |cut| cut.missing);
+        assert_eq!(missing, stored.len() as u64 + omitted - text.len() as u64);
     }
 }
 
@@ -504,7 +699,7 @@ fn a_missing_reply_goes_when_its_turn_ends_or_another_reply_starts() {
         let mut screen = waiting("Hm");
         screen.set(std::slice::from_ref(&user), turn);
         assert_eq!(screen.texts(), ["go"]);
-        assert!(screen.transcript.held(live_key(1)).is_none());
+        assert!(screen.show(live_key(1)).is_none());
     }
     let mut screen = waiting("Hm");
     screen.set(&[user, (live_key(2), assistant("So"))], Some("t"));
@@ -711,4 +906,132 @@ fn a_splice_names_only_the_entries_that_changed() {
     // The stored reply replaces the live one in place.
     rows[4] = (key(5), assistant("All done"));
     assert_eq!(screen.set(&rows, Some("t")), splice(4, 1, 1));
+}
+
+/// Rows of every kind that has a body, with `body` in it.
+fn bodied(body: &str) -> Vec<TranscriptRow> {
+    let mut rows = vec![
+        TranscriptRow::user(body),
+        TranscriptRow::Steer {
+            text: body.into(),
+            sent_at_ms: None,
+        },
+        assistant(body),
+        thinking(body),
+        TranscriptRow::info(NoticeScope::Host, body),
+        tool("a", "done"),
+        TranscriptRow::Process(ProcessNotice {
+            job_id: "p".into(),
+            outcome: ProcessOutcome::Stopped,
+            duration_ms: None,
+            subject: Some(body.into()),
+        }),
+        TranscriptRow::Retry(RetryItem {
+            attempt: 1,
+            max_attempts: 2,
+            cause: body.into(),
+        }),
+    ];
+    if let TranscriptRow::Tool(tool) = &mut rows[5] {
+        tool.detail = Some(body.into());
+    }
+    rows
+}
+
+/// A screen with `rows` as a page carries them, at anchors 1, 2, ….
+fn paged(rows: &[TranscriptRow]) -> Screen {
+    let mut screen = Screen::default();
+    let rows = (1..).map(key).zip(rows.iter().map(page));
+    screen.update(rows.collect(), None);
+    screen
+}
+
+#[test]
+fn a_cut_row_of_any_kind_is_read_in_full() {
+    let rows = bodied(&long(30));
+    let mut screen = paged(&rows);
+    for (key, row) in (1..).map(key).zip(&rows) {
+        let entry = screen.transcript.redraw(key).unwrap();
+        let cut = |screen: &Screen| {
+            let cut = screen.show(key).unwrap().cut;
+            cut.map(|cut| (cut.missing, cut.read.clone()))
+        };
+        assert_eq!(cut(&screen), Some((6 << 10, ReadState::Unread)));
+        assert_eq!(screen.ask(key), Some(entry));
+        assert_eq!(cut(&screen), Some((6 << 10, ReadState::Reading)));
+        assert_eq!(screen.ask(key), None, "one read at a time");
+
+        let failed = Err("cut".to_owned());
+        assert_eq!(screen.answer(key, failed.clone()), Some(entry));
+        let reason = "cut".to_owned();
+        let state = ReadState::Failed { reason };
+        assert_eq!(cut(&screen), Some((6 << 10, state)));
+        assert_eq!(screen.answer(key, failed), None, "none runs");
+
+        assert_eq!(screen.ask(key), Some(entry));
+        assert_eq!(screen.answer(key, Ok(long(30))), Some(entry));
+        assert_eq!(screen.show(key), Some(Shown { row, cut: None }));
+        assert_eq!(screen.ask(key), None, "it is whole");
+        // The next page has less of it, which changes nothing.
+        let rows = screen.rows.clone();
+        assert_eq!(screen.update(rows, None), None);
+        assert_eq!(screen.show(key), Some(Shown { row, cut: None }));
+    }
+}
+
+#[test]
+fn text_that_cannot_be_the_whole_body_is_not_shown() {
+    let whole = long(30);
+    for (text, shown) in [
+        (long(30).replacen('1', "x", 1), 24),
+        (long(31), 24),
+        (long(23), 24),
+        (long(28), 28),
+    ] {
+        let mut screen = paged(&[assistant(&whole)]);
+        screen.ask(key(1));
+        screen.answer(key(1), Ok(text));
+        let cut = Cut {
+            missing: (30 - shown as u64) << 10,
+            read: &ReadState::Unread,
+        };
+        let row = &assistant(&whole[..shown << 10]);
+        assert_eq!(
+            screen.show(key(1)),
+            Some(Shown {
+                row,
+                cut: Some(cut)
+            })
+        );
+    }
+}
+
+#[test]
+fn a_cut_row_that_changes_keeps_only_text_it_still_starts() {
+    let mut row = bodied(&long(30))[5].clone();
+    let mut screen = paged(std::slice::from_ref(&row));
+    screen.ask(key(1));
+    screen.answer(key(1), Ok(long(30)));
+    // The tool's state changes and its detail does not.
+    if let TranscriptRow::Tool(tool) = &mut row {
+        tool.state = "error".into();
+    }
+    screen.update([(key(1), page(&row))].into(), None);
+    let shown = screen.show(key(1)).unwrap();
+    assert_eq!(
+        shown,
+        Shown {
+            row: &row,
+            cut: None
+        }
+    );
+    // Now the detail is another text.
+    let other = long(30).replace('1', "x");
+    if let TranscriptRow::Tool(tool) = &mut row {
+        tool.detail = Some(other);
+    }
+    screen.update([(key(1), page(&row))].into(), None);
+    let shown = screen.show(key(1)).unwrap();
+    assert_eq!(shown.row, &page(&row).0);
+    assert_eq!(shown.cut.unwrap().missing, 6 << 10);
 }
