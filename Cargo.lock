@@ -1756,6 +1756,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "plak-client",
+ "plak-ui-core",
  "plakd-core",
  "plakd-runner",
  "plakd-wire-types",
