@@ -180,9 +180,11 @@ impl App {
         self.client.open().unwrap()
     }
 
-    fn state(&self) -> Option<(Load, Older, bool)> {
+    /// What [`Change::Load`] tells of.
+    fn state(&self) -> Option<(Load, Older, bool, bool)> {
         let open = self.client.open()?;
-        Some((open.load().clone(), open.older(), open.outdated()))
+        let (older, outdated) = (open.older(), open.outdated());
+        Some((open.load().clone(), older, outdated, open.running()))
     }
 
     /// Does what the changes say and returns the others.
@@ -327,7 +329,7 @@ fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     assert_eq!(app.open().entries(), None);
     assert_eq!(app.act(page(1, 1, 0, &[user(1, "go")])), [Change::Load]);
     assert_eq!(app.texts(), ["go"]);
-    assert_eq!(app.state(), Some((Load::Live, Older::None, false)));
+    assert_eq!(app.state(), Some((Load::Live, Older::None, false, false)));
     // The next connection attaches it again, also when the list dropped it.
     app.act(lost());
     app.act(directory(false, vec![row("a", json!({"archived": true}))]));
@@ -464,6 +466,26 @@ fn a_row_the_host_changed_is_drawn_again_alone() {
     ));
     assert_eq!(app.texts(), ["one", "two!", "four"]);
     assert_eq!(app.redrawn, redrawn + 2);
+}
+
+#[test]
+fn a_turn_that_starts_or_ends_is_told_also_when_no_row_changes() {
+    let mut app = App::live(0, &[user(1, "go")]);
+    assert!(!app.open().running());
+    for runs in [true, false, true] {
+        let redrawn = app.redrawn;
+        app.turn(1, "t", runs);
+        assert_eq!(app.open().running(), runs);
+        assert_eq!(app.redrawn, redrawn);
+    }
+    // It goes on until the host says otherwise.
+    app.act(connected());
+    let attach = app.asked();
+    app.answer(attach, Ok(attached(1)));
+    app.act(page(1, 1, 0, &[user(1, "go")]));
+    assert!(app.open().running());
+    app.turn(1, "t", false);
+    assert!(!app.open().running());
 }
 
 #[test]
@@ -700,7 +722,7 @@ fn an_unreadable_snapshot_fails_a_load_and_marks_an_open_transcript_outdated() {
 
     let mut app = App::live(0, &[user(1, "go")]);
     app.act(skipped(Some("snapshot"), Some(1), None));
-    assert_eq!(app.state(), Some((Load::Live, Older::None, true)));
+    assert_eq!(app.state(), Some((Load::Live, Older::None, true, false)));
     // The next would be as unreadable, so none is asked for.
     app.act(stream(1, 90, "x"));
     app.quiet();
@@ -719,7 +741,7 @@ fn a_message_the_client_does_not_know_is_told_once_until_a_new_connection() {
     assert!(!app.client.skipped());
     assert_eq!(app.act(unknown()), [Change::Skipped]);
     assert_eq!(app.act(unknown()), []);
-    assert_eq!(app.state(), Some((Load::Live, Older::None, false)));
+    assert_eq!(app.state(), Some((Load::Live, Older::None, false, false)));
     app.act(lost());
     assert!(app.client.skipped());
     assert!(app.act(connected()).contains(&Change::Skipped));

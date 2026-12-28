@@ -117,6 +117,14 @@ impl Open {
                 .is_some_and(|view| view.outdated() || view.resync_pause().is_some())
     }
 
+    /// Whether its own turn runs, as the host last said. [`Status::Working`]
+    /// also counts its sub-agents and processes.
+    ///
+    /// [`Status::Working`]: crate::Status::Working
+    pub const fn running(&self) -> bool {
+        self.turn.is_some()
+    }
+
     /// The transcript's list in order; `None` until its first page.
     pub fn entries(&self) -> Option<&[Entry]> {
         self.transcript.entries()

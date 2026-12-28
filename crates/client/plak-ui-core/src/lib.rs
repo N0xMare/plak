@@ -77,7 +77,8 @@ pub enum Change {
     Skipped,
     /// Another session, or none, is open.
     Open,
-    /// [`Open::load`], [`Open::older`] or [`Open::outdated`].
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
+    /// [`Open::running`].
     Load,
     /// These entries of the open transcript.
     Transcript(Splice),
@@ -135,7 +136,10 @@ pub struct Client {
 impl Client {
     /// Applies `action` at `now`, in Unix seconds.
     pub fn apply(&mut self, action: Action, now: u64) -> Vec<Change> {
-        let load = |open: &Open| (open.load().clone(), open.older(), open.outdated());
+        let load = |open: &Open| {
+            let (older, outdated) = (open.older(), open.outdated());
+            (open.load().clone(), older, outdated, open.running())
+        };
         let before = self.open.as_ref().map(load);
         self.act(action, now);
         if let Some(open) = &mut self.open {
