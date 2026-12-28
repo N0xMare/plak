@@ -1,25 +1,22 @@
-//! Sessions over a [`Connection`]: the directory, a transcript view built
-//! from snapshot pages and patches, prompts, and waiting for a prompt's turn
-//! to end.
+//! Sessions over a [`Connection`]: the directory, attaching a [`View`],
+//! prompts, and waiting for a prompt's turn to end.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
-use plakd_wire_types::observation::{QueueDrainState, QueueItem, TurnLifecycle, TurnPhase};
-use plakd_wire_types::v14::{
-    self, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14, SessionRow,
-    TranscriptStream,
-};
+use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
+use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, SessionRow};
 use plakd_wire_types::views::TreeView;
-use plakd_wire_types::views::transcript::{
-    Lane, NoticeTone, RowKey, TranscriptRow, TranscriptScope,
-};
+use plakd_wire_types::views::transcript::{NoticeTone, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
 
+use crate::view::Effect;
+pub use crate::view::{Row, View};
+use crate::wire::{Event, unexpected};
 use crate::{Answer, Connection, Error, Result};
 
 /// How long an attach may take to deliver its first page.
@@ -29,326 +26,62 @@ const ATTACH_WAIT: Duration = Duration::from_secs(45);
 const RECONNECT_ATTEMPTS: u32 = 8;
 /// The longest pause between two reconnect attempts.
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
-/// Rows at or past this anchor are the host's live row, never committed.
-const LIVE_ANCHOR: u64 = 1 << 63;
 /// The lead of the host's notice for a prompt the session refused.
 const NOT_ADMITTED: &str = "prompt was not admitted";
 /// The lead of the host's notice for a prompt withdrawn before it started.
 const WITHDRAWN: &str = "prompt was withdrawn before it started";
 
-/// What an event frame observed, by attachment.
-pub(crate) enum Seen<'a> {
-    /// A common session observation.
-    Session(&'a SessionObservation),
-    /// Live text for a row.
-    Stream(&'a TranscriptStream),
-    /// The attachment's recorded usage.
-    Usage(&'a v14::SessionUsageView),
-    /// Another protocol 14 observation.
-    Other,
+/// Waits until `at`, or forever.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
-/// The attachment and observation of an event frame.
-pub(crate) fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
+/// The session observation that `frame` brings `attachment`.
+fn observed(frame: &HostFrame, attachment: u64) -> Option<&SessionObservation> {
     let HostFrame::Draft(draft) = frame else {
         return None;
     };
-    let HostFrameV14::Event {
-        attachment,
-        observation,
-        ..
-    } = &**draft
-    else {
-        return None;
-    };
-    Some((
-        *attachment,
-        match &**observation {
-            v14::Observation::Shared(shared) => Seen::Session(&shared.as_inner().0),
-            v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
-                Seen::Stream(stream)
-            }
-            v14::Observation::Draft(ObservationV14::SessionUsage(usage)) => Seen::Usage(usage),
-            v14::Observation::Draft(_) => Seen::Other,
+    match &**draft {
+        HostFrameV14::Event {
+            attachment: to,
+            observation,
+            ..
+        } if *to == attachment => match &**observation {
+            v14::Observation::Shared(shared) => Some(&shared.as_inner().0),
+            v14::Observation::Draft(_) => None,
         },
-    ))
-}
-
-/// The attachment a frame ended, and why: `detached`, `moved` or
-/// `resync_required`.
-fn ended(frame: &HostFrame) -> Option<(u64, &'static str)> {
-    let HostFrame::Shared(shared) = frame else {
-        return None;
-    };
-    match shared.as_inner() {
-        wire::HostFrame::Detached { attachment } => Some((*attachment, "detached")),
-        wire::HostFrame::Moved { attachment, .. } => Some((*attachment, "moved")),
-        wire::HostFrame::ResyncRequired { attachment } => Some((*attachment, "resync_required")),
         _ => None,
     }
 }
 
-/// One transcript row in a view.
-#[derive(Clone, Debug)]
-pub struct Row {
-    pub key: RowKey,
-    pub row: TranscriptRow,
-    /// Body bytes the page omitted; [`Connection::whole`] reads them.
-    pub truncated: Option<u64>,
-}
-
-impl Row {
-    /// The row with `text` as its body.
-    fn with_body(mut self, text: String) -> Self {
-        match &mut self.row {
-            TranscriptRow::User { text: body, .. }
-            | TranscriptRow::Steer { text: body, .. }
-            | TranscriptRow::Assistant { text: body } => *body = text,
-            TranscriptRow::Thinking(thinking) => thinking.text = text,
-            TranscriptRow::Notice(notice) => notice.text = text,
-            TranscriptRow::Tool(tool) => tool.detail = Some(text),
-            TranscriptRow::Process(process) => process.subject = Some(text),
-            TranscriptRow::Retry(retry) => retry.cause = text,
-            TranscriptRow::Milestone(milestone) => milestone.text = Some(text),
-            _ => {}
-        }
-        self.truncated = None;
-        self
-    }
-}
-
-/// One attachment's transcript and state, as its frames left them.
-#[derive(Debug)]
-pub struct View {
-    pub attachment: u64,
-    /// The node attached.
-    pub node: NodeAddress,
-    scope: TranscriptScope,
-    rows: BTreeMap<RowKey, Row>,
-    parts: Option<Vec<Row>>,
-    has_older: bool,
-    older_cursor: Option<HistoryCursor>,
-    /// Whether a first page has been assembled.
-    paged: bool,
-    /// The latest `set_busy`.
-    pub busy: Option<bool>,
-    /// The turn the host last reported admitted and not yet ended.
-    turn: Option<String>,
-    /// The latest queue snapshot.
-    pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
-    /// The recorded usage of the attached agent and those below it.
-    pub session_usage: Option<v14::SessionUsageView>,
-    /// While the turn's model request waits for a slot in its account's
-    /// request budget: the budget's label, empty when the host names none.
-    pub queued: Option<String>,
+/// The host sent `what` in a form this client cannot read.
+fn unreadable(what: &str) -> Error {
+    Error::Decode(format!("{what} did not decode").into())
 }
 
 impl View {
-    fn new(attachment: u64, node: NodeAddress) -> Self {
-        Self {
-            attachment,
-            node,
-            scope: TranscriptScope::Root,
-            rows: BTreeMap::new(),
-            parts: None,
-            has_older: false,
-            older_cursor: None,
-            paged: false,
-            busy: None,
-            turn: None,
-            queue: None,
-            session_usage: None,
-            queued: None,
-        }
-    }
-
-    /// Applies one frame of this attachment; other frames are ignored.
-    #[cfg(test)]
-    fn apply(&mut self, frame: &HostFrame) {
-        self.apply_mode(frame, false);
-    }
-
-    fn apply_mode(&mut self, frame: &HostFrame, preserve: bool) {
-        if let HostFrame::Draft(draft) = frame
-            && let HostFrameV14::Snapshot(page) = &**draft
-        {
-            if page.attachment != self.attachment {
-                return;
-            }
-            // A child attachment pages its agent scope; the first part names it.
-            if page.part == 0 {
-                self.scope = page.scope.clone();
-                self.parts = Some(Vec::new());
-            } else if page.scope != self.scope {
-                return;
-            }
-            if let Some(parts) = &mut self.parts {
-                parts.extend(page.items.iter().map(|item| Row {
-                    key: item.key,
-                    row: item.row.0.clone(),
-                    truncated: item.truncated_bytes,
-                }));
-            }
-            if page.last
-                && let Some(parts) = self.parts.take()
-            {
-                if preserve {
-                    let first = parts
-                        .first()
-                        .map_or_else(|| RowKey::new(LIVE_ANCHOR, Lane::Runtime, 0), |row| row.key);
-                    self.rows.split_off(&first);
-                } else {
-                    self.rows.clear();
-                }
-                self.rows
-                    .extend(parts.into_iter().map(|row| (row.key, row)));
-                self.has_older = page.has_older;
-                self.older_cursor.clone_from(&page.older_cursor);
-                self.paged = true;
-            }
-            return;
-        }
-        let Some((attachment, observed)) = seen(frame) else {
-            return;
-        };
-        if attachment != self.attachment {
-            return;
-        }
-        match observed {
-            Seen::Session(SessionObservation::TranscriptPatch(patch))
-                if patch.scope == self.scope =>
-            {
-                for key in &patch.deletes {
-                    self.rows.remove(key);
-                }
-                for item in &patch.upserts {
-                    self.rows.insert(
-                        item.key,
-                        Row {
-                            key: item.key,
-                            row: item.row.clone(),
-                            truncated: None,
-                        },
-                    );
-                }
-            }
-            Seen::Stream(stream) => {
-                self.queued = None;
-                self.append(stream);
-            }
-            Seen::Usage(usage) => self.session_usage = Some(usage.clone()),
-            Seen::Session(SessionObservation::SetBusy(busy)) => {
-                self.busy = Some(*busy);
-                if !busy {
-                    self.queued = None;
-                }
-            }
-            Seen::Session(SessionObservation::ModelRequestQueued { slots }) => {
-                self.queued = Some(slots.clone());
-            }
-            Seen::Session(SessionObservation::ModelRequestStarted) => self.queued = None,
-            Seen::Session(SessionObservation::TurnLifecycle(lifecycle)) => {
-                if lifecycle.phase == TurnPhase::Admitted {
-                    self.turn = Some(lifecycle.turn_id.clone());
-                } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {
-                    self.turn = None;
-                    self.queued = None;
-                }
-            }
-            Seen::Session(SessionObservation::QueueSnapshot { items, drain }) => {
-                self.queue = Some((items.clone(), *drain));
-            }
-            _ => {}
-        }
-    }
-
-    /// Live text: only the suffix past the bytes already held is appended.
-    fn append(&mut self, stream: &TranscriptStream) {
-        let Some(row) = self.rows.get_mut(&stream.row) else {
-            return;
-        };
-        let text = match &mut row.row {
-            TranscriptRow::Assistant { text } => text,
-            TranscriptRow::Thinking(thinking) => &mut thinking.text,
-            _ => return,
-        };
-        let have = text.len() as u64;
-        if stream.offset <= have && stream.end > have {
-            let skip = usize::try_from(have - stream.offset).unwrap_or(usize::MAX);
-            if let Some(suffix) = stream.text.get(skip..) {
-                text.push_str(suffix);
-            }
-        }
-    }
-
-    /// Every row, in transcript order.
-    pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.values()
-    }
-
-    /// Whether the queue holds prompts the session starts on its own: a
-    /// drain held after an interrupt, failure or recovery waits instead,
-    /// and so does a prompt the host refused.
-    pub fn draining(&self) -> bool {
-        self.queue.as_ref().is_some_and(|(items, drain)| {
-            *drain == QueueDrainState::LiveAutoDrain && items.iter().any(|item| !item.rejected)
-        })
-    }
-
-    /// Whether the session is idle with nothing it will start on its own.
-    pub fn idle(&self) -> bool {
-        self.busy == Some(false) && !self.draining()
-    }
-
     /// How an idle session's last turn ended. An attach never replays the
     /// last terminal: the rows tell how the last turn ended, where they show
     /// it.
     pub fn last_turn(&self) -> Finished {
         let start = self.last_prompt();
         Finished {
-            outcome: Outcome::read(&self.turn(start)),
+            outcome: Outcome::read(self, start),
             start,
             reconnected: false,
         }
     }
 
-    /// The key of the latest prompt or automatic wake.
-    pub fn last_prompt(&self) -> Option<RowKey> {
-        self.rows
-            .values()
-            .rev()
-            .find(|row| {
-                matches!(
-                    row.row,
-                    TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
-                )
-            })
-            .map(|row| row.key)
-    }
-
-    /// The rows of the turn whose prompt row is `start`, up to the next
-    /// prompt or host wake; no rows when `start` is `None`.
-    pub fn turn(&self, start: Option<RowKey>) -> Vec<&Row> {
-        let Some(start) = start else {
-            return Vec::new();
-        };
-        let mut rows = self.rows.range(start..).map(|(_, row)| row);
-        let mut turn: Vec<&Row> = rows.next().into_iter().collect();
-        turn.extend(rows.take_while(|row| {
-            !matches!(
-                row.row,
-                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
-            )
-        }));
-        turn
-    }
-
     /// The newest committed key: what a later row is compared against.
     fn committed_end(&self) -> Option<RowKey> {
         self.rows
-            .range(..RowKey::new(LIVE_ANCHOR, Lane::Runtime, 0))
-            .next_back()
-            .map(|(key, _)| *key)
+            .values()
+            .rev()
+            .find(|row| !row.live())
+            .map(|row| row.key)
     }
 
     /// Committed rows after `end`.
@@ -357,9 +90,7 @@ impl View {
             Some(end) => self.rows.range((Excluded(end), Unbounded)),
             None => self.rows.range(..),
         };
-        range
-            .map(|(_, row)| row)
-            .filter(|row| row.key.anchor < LIVE_ANCHOR)
+        range.map(|(_, row)| row).filter(|row| !row.live())
     }
 }
 
@@ -439,9 +170,15 @@ impl Outcome {
         }
     }
 
-    fn read(rows: &[&Row]) -> Self {
+    /// What the rows of the turn from `start` show; nothing when the host
+    /// may have stored more than the view holds.
+    fn read(view: &View, start: Option<RowKey>) -> Self {
         Self::Ended {
-            phase: read_phase(rows),
+            phase: if view.outdated() {
+                TurnPhase::Unresolved
+            } else {
+                read_phase(&view.turn(start))
+            },
             model_error_kind: None,
             seen: false,
         }
@@ -635,12 +372,13 @@ impl Tracker {
     /// wait goes on while the queue drains: the next turn is about to start.
     fn idle(&self, view: &View) -> Option<Outcome> {
         match &self.sent {
-            None if self.busy_seen && !view.draining() => Some(self.last.as_ref().map_or_else(
-                || Outcome::read(&view.turn(view.last_prompt())),
-                Outcome::seen,
-            )),
+            None if self.busy_seen && !view.draining() => Some(
+                self.last
+                    .as_ref()
+                    .map_or_else(|| Outcome::read(view, view.last_prompt()), Outcome::seen),
+            ),
             // The prompt's turn ran: read how it ended from its rows.
-            Some(_) if self.row.is_some() => Some(Outcome::read(&view.turn(self.row))),
+            Some(_) if self.row.is_some() => Some(Outcome::read(view, self.row)),
             _ => None,
         }
     }
@@ -764,7 +502,7 @@ impl Connection {
                 // Early v14 hosts close on unknown operations. Retry only
                 // this read, once, using the original directory operation.
                 Err(Error::Closed(reason)) if reason == "1008 bad wire frame" => {
-                    *self = Self::open(self.host(), self.binary_id()).await?;
+                    *self = self.reopen().await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -846,10 +584,12 @@ impl Connection {
             other => return Err(unexpected("attach", &other)),
         };
         let mut view = View::new(attachment, node.clone());
+        (self.resync, self.resync_at, self.older) = (None, None, None);
         let deadline = Instant::now() + ATTACH_WAIT;
         while !view.paged || view.busy.is_none() {
             self.read_into(&mut view, Some(deadline), "the first page")
-                .await?;
+                .await?
+                .ok_or_else(|| unreadable("the first page"))?;
         }
         Ok(view)
     }
@@ -862,15 +602,13 @@ impl Connection {
         client_id: Option<ClientDraftId>,
         blobs: Vec<String>,
     ) -> Result<Answer> {
-        let id = self
-            .send_request(crate::wire::op(wire::Op::Intent {
-                attachment: view.attachment,
-                intent,
-                client_id,
-                blobs,
-            })?)
-            .await?;
-        self.answer(id).await
+        self.call(wire::Op::Intent {
+            attachment: view.attachment,
+            intent,
+            client_id,
+            blobs,
+        })
+        .await
     }
 
     /// Submits a draft once. A connection that fails once the draft may
@@ -901,7 +639,7 @@ impl Connection {
         let taken = wire::take_images(&mut intent, &client_id.to_string());
         // Blobs alone start nothing: a failure here sent no draft.
         for chunk in taken.chunks {
-            self.send_blob(chunk).await?;
+            self.requests.blob(chunk).await?;
         }
         submission(self.intent(view, intent, Some(client_id), taken.ids).await)?;
         Ok(sent)
@@ -920,21 +658,19 @@ impl Connection {
         loop {
             let frame = match self.read_into(view, deadline, "the turn").await {
                 Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
-                other => other?,
+                other => match other? {
+                    Some(frame) => frame,
+                    None => continue,
+                },
             };
             progress(view);
-            let observed = match seen(&frame) {
-                Some((attachment, Seen::Session(observed))) if attachment == view.attachment => {
-                    Some(observed)
-                }
-                _ => None,
-            };
+            let observed = observed(&frame, view.attachment);
             if let Some(mut finished) = tracker.step(view, observed, until) {
-                if tracker.sent.is_none() && finished.start.is_none() && view.has_older {
+                if tracker.sent.is_none() && finished.start.is_none() {
                     self.older(view, &|v| v.last_prompt().is_some()).await?;
                     finished.start = view.last_prompt();
                     if tracker.last.is_none() {
-                        finished.outcome = Outcome::read(&view.turn(finished.start));
+                        finished.outcome = Outcome::read(view, finished.start);
                     }
                 }
                 return Ok(finished);
@@ -976,10 +712,15 @@ impl Connection {
     /// whole. The turn has ended, so a failure here leaves its outcome
     /// known, only its answer unread.
     pub async fn settle(&mut self, view: &mut View, finished: &Finished) -> Settled {
-        let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+        let mut rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
         let mut unread = None;
         let mut text = None;
-        if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
+        if view.outdated() {
+            // The newest rows held may be an earlier turn's.
+            rows.clear();
+            let error = unreadable("the last snapshot");
+            unread = Some(format!("its answer could not be read: {error}"));
+        } else if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
             match self.whole(view, row).await {
                 Ok(Row {
                     row: TranscriptRow::Assistant { text: answer },
@@ -1037,11 +778,10 @@ impl Connection {
     /// Opens a new connection to the same host and attaches `node`, with a
     /// growing pause between attempts.
     async fn reattach(&mut self, node: &NodeAddress) -> Result<View> {
-        let (host, binary_id) = (self.host().clone(), self.binary_id().to_owned());
         let mut pause = Duration::from_secs(1);
         let mut attempt = 1;
         loop {
-            let opened = match Connection::open(&host, &binary_id).await {
+            let opened = match self.reopen().await {
                 Ok(connection) => {
                     *self = connection;
                     self.attach(node).await
@@ -1059,85 +799,113 @@ impl Connection {
         }
     }
 
-    /// Reads one frame into `view` by `deadline`, if any. A frame that ends
-    /// the view's attachment is an error.
+    /// Reads one frame into `view` by `deadline`, if any; `None` when a page
+    /// the view waits for was unreadable. Other unreadable messages are passed
+    /// over. A frame that ends the view's attachment is an error. Meanwhile it
+    /// sees the view's resync through, whether or not a message arrives.
     async fn read_into(
         &mut self,
         view: &mut View,
         deadline: Option<Instant>,
         what: &'static str,
-    ) -> Result<HostFrame> {
-        self.read_into_mode(view, deadline, what, false).await
-    }
-    async fn read_into_mode(
-        &mut self,
-        view: &mut View,
-        deadline: Option<Instant>,
-        what: &'static str,
-        preserve: bool,
-    ) -> Result<HostFrame> {
-        let frame = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, self.next())
-                .await
-                .map_err(|_| Error::Timeout(what))??,
-            None => self.next().await?,
-        };
-        if let Some((attachment, why)) = ended(&frame)
-            && attachment == view.attachment
-        {
-            return Err(Error::Closed(format!("the attachment ended: {why}")));
+    ) -> Result<Option<HostFrame>> {
+        loop {
+            // The wait runs from the failure until a snapshot ends it.
+            self.resync_at = (view.resync_pause())
+                .map(|pause| self.resync_at.unwrap_or_else(|| Instant::now() + pause));
+            let answer = async {
+                match &mut self.resync {
+                    Some(pending) => pending.answer().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let (frame, effect) = tokio::select! {
+                biased;
+                answer = answer => {
+                    self.resync = None;
+                    view.resync_answered(answer.is_ok());
+                    (None, Effect::Ignored)
+                }
+                () = until(self.resync_at) => {
+                    self.resync_at = None;
+                    (None, view.resync_again())
+                }
+                event = self.events.next() => match event? {
+                    Event::Frame(frame) => {
+                        let effect = view.apply(&frame);
+                        (Some(frame), effect)
+                    }
+                    Event::Skipped(skipped) => {
+                        (self.report)(&skipped);
+                        if view.skipped(&skipped) {
+                            return Ok(None);
+                        }
+                        (None, Effect::Ignored)
+                    }
+                },
+                () = until(deadline) => return Err(Error::Timeout(what)),
+            };
+            match effect {
+                Effect::Ended(why) => {
+                    return Err(Error::Closed(format!("the attachment ended: {why}")));
+                }
+                Effect::Resync => {
+                    // Failed until it is sent: the caller may stop waiting
+                    // before that.
+                    view.resync_answered(false);
+                    self.resync = Some(self.requests.send(view.resync()?).await?);
+                    view.resync_again();
+                }
+                Effect::Ignored | Effect::Applied(_) => {}
+            }
+            if frame.is_some() {
+                return Ok(frame);
+            }
         }
-        view.apply_mode(&frame, preserve);
-        Ok(frame)
     }
 
     /// Prepends older pages until `enough` holds or none is left. A
     /// baseline that lands meanwhile keeps the rows already read.
     pub async fn older(&mut self, view: &mut View, enough: &dyn Fn(&View) -> bool) -> Result<()> {
-        while view.has_older && !enough(view) {
-            let Some(cursor) = view.older_cursor.clone() else {
-                break;
-            };
-            let id = self
-                .send_request(v14::Op::Draft(OpV14::OlderHistory {
-                    attachment: view.attachment,
-                    cursor,
-                }))
-                .await?;
-            match self.answer(id).await? {
+        while !enough(view) {
+            // A page an earlier call stopped waiting for is still to come.
+            if !view.loading_older() {
+                let Some(op) = view.older() else {
+                    break;
+                };
+                // Not loading until it is sent: the caller may stop waiting
+                // before that.
+                view.older_failed(None);
+                let pending = self.requests.send(op).await?;
+                // The page of any earlier request comes too late now.
+                view.older_failed(Some(pending.id() - 1));
+                view.older();
+                self.older = Some(pending);
+            }
+            let page = self.older_page(view).await;
+            if page.is_err() {
+                view.older_failed(None);
+            }
+            page?;
+        }
+        Ok(())
+    }
+
+    /// Waits for the older page asked for, first for the request's answer.
+    async fn older_page(&mut self, view: &mut View) -> Result<()> {
+        if let Some(pending) = &mut self.older {
+            let answered = pending.answer().await;
+            self.older = None;
+            match answered? {
                 Answer::V14(v14::AnswerV14::HistoryStarted) => {}
                 other => return Err(unexpected("older_history", &other)),
             }
-            let deadline = Instant::now() + ATTACH_WAIT;
-            loop {
-                let frame = self
-                    .read_into_mode(view, Some(deadline), "an older page", true)
-                    .await?;
-                if let HostFrame::Draft(draft) = &frame
-                    && let HostFrameV14::HistoryPage {
-                        id: page_id,
-                        last,
-                        items: page,
-                        has_older,
-                        older_cursor,
-                        ..
-                    } = &**draft
-                    && *page_id == id
-                {
-                    for item in page {
-                        view.rows.entry(item.key).or_insert_with(|| Row {
-                            key: item.key,
-                            row: item.row.0.clone(),
-                            truncated: item.truncated_bytes,
-                        });
-                    }
-                    if *last {
-                        view.has_older = *has_older;
-                        view.older_cursor.clone_from(older_cursor);
-                        break;
-                    }
-                }
-            }
+        }
+        let deadline = Instant::now() + ATTACH_WAIT;
+        while view.loading_older() {
+            self.read_into(view, Some(deadline), "an older page")
+                .await?
+                .ok_or_else(|| unreadable("an older page"))?;
         }
         Ok(())
     }
@@ -1146,46 +914,14 @@ impl Connection {
     /// A dropped connection is replaced, `view` attached again and the row
     /// read again, within the reconnect budget.
     pub async fn whole(&mut self, view: &mut View, row: &Row) -> Result<Row> {
-        if row.truncated.is_none() {
-            return Ok(row.clone());
-        }
         let mut attempt = 1;
         loop {
-            match self.read_row(view.attachment, row).await {
+            match self.requests.whole(view.attachment, row).await {
                 Err(error) if error.disconnected() && attempt < RECONNECT_ATTEMPTS => {
                     *view = self.reattach(&view.node.clone()).await?;
                     attempt += 1;
                 }
                 other => return other,
-            }
-        }
-    }
-
-    async fn read_row(&mut self, attachment: u64, row: &Row) -> Result<Row> {
-        let mut text = String::new();
-        let mut offset = 0;
-        loop {
-            match self
-                .request(v14::Op::Draft(OpV14::ReadTranscriptRow {
-                    attachment,
-                    row: row.key,
-                    offset,
-                }))
-                .await?
-            {
-                Answer::V14(v14::AnswerV14::TranscriptRow {
-                    text: slice,
-                    end,
-                    last,
-                    ..
-                }) => {
-                    text.push_str(&slice);
-                    if last || end <= offset {
-                        return Ok(row.clone().with_body(text));
-                    }
-                    offset = end;
-                }
-                other => return Err(unexpected("read_transcript_row", &other)),
             }
         }
     }
@@ -1201,8 +937,8 @@ impl Connection {
     ) -> Result<T> {
         loop {
             let frame = self.read_into(view, Some(deadline), what).await?;
-            if let Some((attachment, Seen::Session(observed))) = seen(&frame)
-                && attachment == view.attachment
+            if let Some(frame) = &frame
+                && let Some(observed) = observed(frame, view.attachment)
                 && let Some(value) = pick(observed)
             {
                 return Ok(value);
@@ -1296,15 +1032,10 @@ fn submission(result: Result<Answer>) -> Result<()> {
     Err(Error::OutcomeUnknown(Box::new(error)))
 }
 
-fn unexpected(operation: &str, answer: &Answer) -> Error {
-    Error::Protocol(format!("unexpected answer to {operation}: {answer:?}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use plakd_wire_types::observation::ObservationClass;
-    use plakd_wire_types::views::transcript::NoticeScope;
-    use plakd_wire_types::wire::FramedTranscriptRow;
+    use plakd_wire_types::observation::QueueItem;
+    use plakd_wire_types::views::transcript::{Lane, NoticeScope};
 
     use super::*;
 
@@ -1434,104 +1165,6 @@ mod tests {
         RowKey::new(anchor, Lane::Runtime, 0)
     }
 
-    fn page(attachment: u64, part: u32, last: bool, rows: &[(u64, &str)]) -> HostFrame {
-        HostFrame::Draft(Box::new(HostFrameV14::Snapshot(v14::Baseline {
-            attachment,
-            scope: TranscriptScope::Root,
-            revision: v14::RetainedRevision {
-                host_generation: 1,
-                revision: 1,
-                token: "token".into(),
-            },
-            part,
-            last,
-            items: rows
-                .iter()
-                .map(|(anchor, text)| v14::PageItem {
-                    key: key(*anchor),
-                    row: FramedTranscriptRow(TranscriptRow::Assistant {
-                        text: (*text).into(),
-                    }),
-                    truncated_bytes: None,
-                })
-                .collect(),
-            has_older: false,
-            older_rows: 0,
-            older_bytes: 0,
-            older_cursor: None,
-            live_rows: Vec::new(),
-        })))
-    }
-
-    fn stream(anchor: u64, offset: u64, text: &str) -> HostFrame {
-        HostFrame::Draft(Box::new(HostFrameV14::Event {
-            attachment: 1,
-            seq: 1,
-            class: ObservationClass::State,
-            observation: Box::new(v14::Observation::Draft(ObservationV14::TranscriptStream(
-                TranscriptStream {
-                    row: key(anchor),
-                    offset,
-                    end: offset + text.len() as u64,
-                    text: text.into(),
-                },
-            ))),
-            client_id: None,
-            blobs: Vec::new(),
-        }))
-    }
-
-    fn texts(view: &View) -> Vec<String> {
-        view.rows()
-            .map(|row| match &row.row {
-                TranscriptRow::Assistant { text } => text.clone(),
-                other => panic!("unexpected row {other:?}"),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_baseline_replaces_the_rows_only_with_its_last_part() {
-        let mut view = View::new(
-            1,
-            NodeAddress {
-                tree_id: "t".into(),
-                agent_id: "t".into(),
-            },
-        );
-        view.apply(&page(1, 0, false, &[(1, "one")]));
-        assert!(!view.paged && texts(&view).is_empty());
-        // Another attachment's page is not this view's.
-        view.apply(&page(2, 1, true, &[(9, "other")]));
-        assert!(!view.paged);
-        view.apply(&page(1, 1, true, &[(2, "two")]));
-        assert!(view.paged);
-        assert_eq!(texts(&view), ["one", "two"]);
-        // A later single-part baseline replaces every row.
-        view.apply(&page(1, 0, true, &[(3, "three")]));
-        assert_eq!(texts(&view), ["three"]);
-    }
-
-    #[test]
-    fn live_text_appends_only_the_unseen_suffix() {
-        let mut view = View::new(
-            1,
-            NodeAddress {
-                tree_id: "t".into(),
-                agent_id: "t".into(),
-            },
-        );
-        view.apply(&page(1, 0, true, &[(1, "hel")]));
-        view.apply(&stream(1, 0, "hello"));
-        assert_eq!(texts(&view), ["hello"]);
-        // A repeat, and a delta past a gap, add nothing.
-        view.apply(&stream(1, 3, "lo"));
-        view.apply(&stream(1, 7, "x"));
-        assert_eq!(texts(&view), ["hello"]);
-        view.apply(&stream(1, 5, " world"));
-        assert_eq!(texts(&view), ["hello world"]);
-    }
-
     fn node() -> NodeAddress {
         NodeAddress {
             tree_id: "t".into(),
@@ -1649,6 +1282,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "a turn's rows, not a value")]
     fn a_prompt_the_session_refused_ends_the_wait_with_its_notice() {
         let mut view = view_of(vec![user("old"), assistant("echo old")]);
         let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));

@@ -1,0 +1,1219 @@
+//! One authenticated protocol 14 connection over a WebSocket.
+//!
+//! A task owns the socket and runs the [`Exchange`] over it: it sends for
+//! [`Requests`], hands each its answer, and passes every other frame to
+//! [`Events`]. [`Connection`] is both halves together. While the task reads,
+//! a ping goes out every 20 seconds, as the web client sends it; when nothing
+//! at all arrives between two, the connection closes. A message the client
+//! cannot read and a request that gets no answer do not close it. Either half
+//! works without the other; the socket closes when both are gone.
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
+use plakd_wire_types::v14::{self, HostFrame};
+use plakd_wire_types::wire::{self, BlobChunk, Welcome};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout_at};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+use crate::transport::{self, Stream};
+use crate::view::Row;
+use crate::wire::{
+    Answer, Event, Exchange, PING_INTERVAL, REQUEST_WAIT, Received, Skipped, WELCOME_WAIT,
+};
+use crate::{Error, Host, Result};
+
+/// Unread frames past which the task stops reading, unless a request waits:
+/// the host then holds back and coalesces what a slow reader would miss.
+const UNREAD: usize = 64;
+/// Messages queued for the task; a caller past them waits.
+const QUEUED: usize = 16;
+/// The longest one message takes to write before the host counts as gone.
+const WRITE_WAIT: Duration = Duration::from_secs(60);
+
+/// What the task sends for a [`Requests`].
+enum Command {
+    /// A request, and where its answer goes.
+    Request(v14::Op, oneshot::Sender<Result<Answer>>),
+    /// One blob part.
+    Blob(BlobChunk),
+}
+
+/// Told a message's request number once it is written, 0 for a blob part, or
+/// why it could not be sent.
+type Written = oneshot::Sender<Result<u64>>;
+
+/// Why the connection ended, for whoever asks once it has.
+#[derive(Clone, Default)]
+struct End(Arc<OnceLock<Error>>);
+
+impl End {
+    fn error(&self) -> Error {
+        self.0
+            .get()
+            .map_or_else(|| Error::Closed("the connection ended".into()), Error::copy)
+    }
+}
+
+/// The half that sends requests. Clones share the connection, and any
+/// number of requests can wait at once.
+#[derive(Clone)]
+pub struct Requests {
+    commands: mpsc::Sender<(Command, Written)>,
+    /// Closes with the last clone, which the task sees even while it takes
+    /// no command.
+    _open: mpsc::Sender<Infallible>,
+    end: End,
+}
+
+impl Requests {
+    /// Sends a request and returns once it is written, before its answer.
+    pub async fn send(&self, op: v14::Op) -> Result<Pending> {
+        let (answered, answer) = oneshot::channel();
+        let id = self.write(Command::Request(op, answered)).await?;
+        Ok(Pending {
+            id,
+            until: Instant::now() + REQUEST_WAIT,
+            answer,
+            requests: self.clone(),
+        })
+    }
+
+    /// Sends a request and waits for its answer.
+    pub async fn request(&self, op: v14::Op) -> Result<Answer> {
+        self.send(op).await?.answer().await
+    }
+
+    /// [`Requests::request`] for a common wire operation.
+    pub async fn call(&self, op: wire::Op) -> Result<Answer> {
+        self.request(crate::wire::op(op)?).await
+    }
+
+    /// `row` of `attachment` with its whole body, as [`crate::view::whole`]
+    /// reads it.
+    pub async fn whole(&self, attachment: u64, row: &Row) -> Result<Row> {
+        crate::view::whole(attachment, row, |op| self.request(op)).await
+    }
+
+    /// Sends one blob part, before the request that names it.
+    pub(crate) async fn blob(&self, chunk: BlobChunk) -> Result<()> {
+        self.write(Command::Blob(chunk)).await.map(drop)
+    }
+
+    async fn write(&self, command: Command) -> Result<u64> {
+        let (written, done) = oneshot::channel();
+        // `written` is dropped once the connection has ended, and only then.
+        let _ = self.commands.send((command, written)).await;
+        done.await.unwrap_or_else(|_| Err(self.end.error()))
+    }
+}
+
+/// A request on its way to its answer. Dropping it gives the request up: an
+/// answer that still comes is ignored.
+pub struct Pending {
+    id: u64,
+    /// When the request has waited long enough.
+    until: Instant,
+    answer: oneshot::Receiver<Result<Answer>>,
+    requests: Requests,
+}
+
+impl Pending {
+    /// The request's number, which [`crate::View::older_failed`] takes.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Waits until [`REQUEST_WAIT`] after the request was written. After
+    /// that only the request is given up; the connection goes on. A call can
+    /// be dropped and made again until one returned.
+    pub async fn answer(&mut self) -> Result<Answer> {
+        match timeout_at(self.until, &mut self.answer).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(self.requests.end.error()),
+            Err(_) => Err(Error::Timeout("the host's answer")),
+        }
+    }
+}
+
+/// The half that receives everything that answers no request.
+pub struct Events {
+    events: mpsc::Receiver<Event>,
+    end: End,
+}
+
+impl Events {
+    /// The next event, or why the connection ended once every event that
+    /// came before is read.
+    pub async fn next(&mut self) -> Result<Event> {
+        self.events.recv().await.ok_or_else(|| self.end.error())
+    }
+}
+
+/// One open connection.
+pub struct Connection {
+    pub(crate) requests: Requests,
+    pub(crate) events: Events,
+    welcome: Welcome,
+    host: Host,
+    binary_id: String,
+    /// Told of every unreadable message read here.
+    pub(crate) report: fn(&Skipped),
+    /// The attached view's resync the host has not answered.
+    pub(crate) resync: Option<Pending>,
+    /// When its failed resync is asked for again.
+    pub(crate) resync_at: Option<Instant>,
+    /// The request for an older page the host has not answered.
+    pub(crate) older: Option<Pending>,
+}
+
+impl Connection {
+    /// Opens `/wire`, sends Hello and waits for Welcome.
+    pub async fn open(host: &Host, binary_id: &str) -> Result<Self> {
+        Self::over(transport::websocket(host).await?, host, binary_id).await
+    }
+
+    async fn over(socket: WebSocketStream<Stream>, host: &Host, binary_id: &str) -> Result<Self> {
+        let (exchange, hello) = Exchange::open(binary_id)?;
+        let (sink, stream) = socket.split();
+        let mut link = Link {
+            sink,
+            stream,
+            exchange,
+            unread: VecDeque::new(),
+        };
+        let welcome = tokio::time::timeout(WELCOME_WAIT, link.welcome(hello))
+            .await
+            .map_err(|_| Error::Handshake("no welcome within 10 seconds".into()))??;
+        let (commands, queue) = mpsc::channel(QUEUED);
+        let (held, open) = mpsc::channel(1);
+        let (sender, events) = mpsc::channel(1);
+        let end = End::default();
+        tokio::spawn(link.run(queue, open, sender, end.clone()));
+        Ok(Self {
+            requests: Requests {
+                commands,
+                _open: held,
+                end: end.clone(),
+            },
+            events: Events { events, end },
+            welcome,
+            host: host.clone(),
+            binary_id: binary_id.to_owned(),
+            report: |_| {},
+            resync: None,
+            resync_at: None,
+            older: None,
+        })
+    }
+
+    /// Calls `report` for each message the client cannot read, as soon as a
+    /// call reads it, and also after a reconnect. [`Connection::split`]
+    /// leaves the reports to [`Events`].
+    #[must_use]
+    pub fn on_skipped(mut self, report: fn(&Skipped)) -> Self {
+        self.report = report;
+        self
+    }
+
+    /// A new connection to the same host.
+    pub(crate) async fn reopen(&self) -> Result<Self> {
+        let connection = Self::open(&self.host, &self.binary_id).await?;
+        Ok(connection.on_skipped(self.report))
+    }
+
+    /// The half that sends requests and the half that receives everything
+    /// but their answers, for a client that does both at once.
+    pub fn split(self) -> (Requests, Events) {
+        (self.requests, self.events)
+    }
+
+    /// The host's Welcome.
+    pub fn welcome(&self) -> &Welcome {
+        &self.welcome
+    }
+
+    /// The host this connection reached.
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// Sends a request and waits for its answer, keeping other frames for
+    /// [`Connection::next`].
+    pub async fn request(&mut self, op: v14::Op) -> Result<Answer> {
+        self.requests.request(op).await
+    }
+
+    /// [`Connection::request`] for a common wire operation.
+    pub async fn call(&mut self, operation: wire::Op) -> Result<Answer> {
+        self.requests.call(operation).await
+    }
+
+    /// The next frame that answers no request. A message the client cannot
+    /// read is passed over once [`Connection::on_skipped`] reported it.
+    pub async fn next(&mut self) -> Result<HostFrame> {
+        loop {
+            match self.events.next().await? {
+                Event::Frame(frame) => return Ok(frame),
+                Event::Skipped(skipped) => (self.report)(&skipped),
+            }
+        }
+    }
+}
+
+/// The socket and the exchange over it, as the task owns them.
+struct Link {
+    sink: SplitSink<WebSocketStream<Stream>, Message>,
+    stream: SplitStream<WebSocketStream<Stream>>,
+    exchange: Exchange<oneshot::Sender<Result<Answer>>>,
+    /// What [`Events`] has not taken yet.
+    unread: VecDeque<Event>,
+}
+
+/// Reads one message; `None` when it holds no text. Dropping the future
+/// loses nothing.
+async fn read(stream: &mut SplitStream<WebSocketStream<Stream>>) -> Result<Option<Utf8Bytes>> {
+    match stream.next().await {
+        None => Err(Error::Closed("the host closed the socket".into())),
+        Some(Err(error)) => Err(Error::Socket(error.into())),
+        Some(Ok(Message::Text(text))) => Ok(Some(text)),
+        Some(Ok(Message::Close(frame))) => Err(Error::Closed(frame.map_or_else(
+            || "the host closed the socket".into(),
+            |frame| format!("{} {}", u16::from(frame.code), frame.reason),
+        ))),
+        Some(Ok(_)) => Ok(None),
+    }
+}
+
+impl Link {
+    /// Sends `hello` and waits for the Welcome.
+    async fn welcome(&mut self, hello: String) -> Result<Welcome> {
+        let sent = self.sink.send(Message::text(hello)).await;
+        sent.map_err(|error| Error::Socket(error.into()))?;
+        loop {
+            if let Some(text) = read(&mut self.stream).await?
+                && let Some(Received::Welcome(welcome)) = self.exchange.receive(&text)?
+            {
+                return Ok(welcome);
+            }
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut commands: mpsc::Receiver<(Command, Written)>,
+        open: mpsc::Receiver<Infallible>,
+        events: mpsc::Sender<Event>,
+        end: End,
+    ) {
+        let mut writing = None;
+        let served = self.serve(&mut commands, open, &mut writing, &events);
+        if let Err(error) = served.await {
+            let _ = end.0.set(error);
+        }
+        // Requests learn the end now, `Events` after what came before it.
+        drop((writing, commands, self.exchange, self.sink, self.stream));
+        for event in self.unread {
+            if events.send(event).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Serves both halves until the connection fails or both are gone.
+    /// `writing` is whom to tell the number of the message on its way out;
+    /// nobody asks for a ping's.
+    async fn serve(
+        &mut self,
+        commands: &mut mpsc::Receiver<(Command, Written)>,
+        mut open: mpsc::Receiver<Infallible>,
+        writing: &mut Option<(u64, Written)>,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<()> {
+        let mut keepalive = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // When the message on its way out has taken too long.
+        let mut stalled: Option<Instant> = None;
+        let mut requesting = true;
+        loop {
+            self.exchange.cancel(|_, waiter| waiter.is_closed());
+            let reading = self.unread.len() < UNREAD || self.exchange.waiting();
+            let message = tokio::select! {
+                biased;
+                Some((command, written)) = commands.recv(), if stalled.is_none() => {
+                    if written.is_closed() {
+                        // Its caller stopped waiting before it was sent.
+                        continue;
+                    }
+                    let message = match command {
+                        Command::Request(op, answer) => self.exchange.request(op, answer),
+                        Command::Blob(chunk) => crate::wire::blob(chunk).map(|part| (0, part)),
+                    };
+                    match message {
+                        Ok((id, message)) => {
+                            *writing = Some((id, written));
+                            message
+                        }
+                        Err(error) => {
+                            let _ = written.send(Err(error));
+                            continue;
+                        }
+                    }
+                }
+                // Reading goes on meanwhile: a host that is itself stuck
+                // sending would otherwise never take the message.
+                flushed = timeout_at(stalled.unwrap_or_else(Instant::now), self.sink.flush()), if stalled.is_some() => {
+                    flushed
+                        .map_err(|_| Error::Closed("the host stopped reading".into()))?
+                        .map_err(|error| Error::Socket(error.into()))?;
+                    stalled = None;
+                    if let Some((id, written)) = writing.take() {
+                        let _ = written.send(Ok(id));
+                    }
+                    continue;
+                }
+                _ = open.recv(), if requesting => {
+                    requesting = false;
+                    continue;
+                }
+                () = events.closed(), if !requesting => return Ok(()),
+                room = events.reserve(), if !self.unread.is_empty() => {
+                    match room {
+                        Ok(room) => if let Some(event) = self.unread.pop_front() {
+                            room.send(event);
+                        },
+                        Err(_) => self.unread.clear(),
+                    }
+                    continue;
+                }
+                text = read(&mut self.stream), if reading => {
+                    let Some(text) = text? else { continue };
+                    match self.exchange.receive(&text)? {
+                        Some(Received::Answer(waiter, answer)) => drop(waiter.send(answer)),
+                        Some(Received::Event(event)) if !events.is_closed() => {
+                            self.unread.push_back(event);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                _ = keepalive.tick(), if reading && stalled.is_none() => self.exchange.ping()?,
+            };
+            stalled = Some(Instant::now() + WRITE_WAIT);
+            let started = self.sink.feed(Message::text(message)).await;
+            started.map_err(|error| Error::Socket(error.into()))?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
+    use plakd_wire_types::wire::NodeAddress;
+    use serde_json::{Value, json};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    use super::*;
+    use crate::View;
+    use crate::view::tests::{event, history, newest, sent, stream};
+    use plakd_wire_types::SessionObservation;
+
+    /// The host's end of a connection.
+    struct Peer(WebSocketStream<tokio::io::DuplexStream>);
+
+    impl Peer {
+        async fn send(&mut self, frame: Value) {
+            self.0.send(Message::text(frame.to_string())).await.unwrap();
+        }
+
+        async fn answer(&mut self, request: &Value, answer: Value) {
+            self.send(json!({"frame":"response","id":request["id"],"outcome":{"ok":answer}}))
+                .await;
+        }
+
+        /// The client's next message; `None` once it closed the socket.
+        async fn read(&mut self) -> Option<Value> {
+            let message = self.0.next().await?.ok()?;
+            Some(serde_json::from_slice(&message.into_data()).unwrap())
+        }
+
+        async fn attached(&mut self) {
+            let attach = self.read().await.unwrap();
+            let mode = json!({"mode":"first_page"});
+            self.answer(
+                &attach,
+                json!({"answer":"attached","attachment":1,"transcript":mode}),
+            )
+            .await;
+        }
+
+        async fn frame(&mut self, frame: &HostFrame) {
+            self.send(serde_json::to_value(frame).unwrap()).await;
+        }
+
+        async fn detached(&mut self, attachment: u64) {
+            self.send(json!({"frame":"detached","attachment":attachment}))
+                .await;
+        }
+    }
+
+    async fn connect() -> (Connection, Peer) {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        connect_over(Box::new(near), far).await
+    }
+
+    async fn connect_over(near: Stream, far: tokio::io::DuplexStream) -> (Connection, Peer) {
+        let welcome = json!({"frame":"welcome","proto":14,"binary_id":"host","extension":null,
+            "host_generation":1,"state_key":"k","caps":[]});
+        let (connection, peer) = open_over(near, far, welcome).await;
+        (connection.unwrap(), peer)
+    }
+
+    async fn open_over(
+        near: Stream,
+        far: tokio::io::DuplexStream,
+        welcome: Value,
+    ) -> (Result<Connection>, Peer) {
+        let host = Host::new(
+            "test".into(),
+            serde_json::from_value(json!({"url":"http://127.0.0.1:1"})).unwrap(),
+        )
+        .unwrap();
+        let mut peer = Peer(WebSocketStream::from_raw_socket(far, Role::Server, None).await);
+        let near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let open = Connection::over(near, &host, "me");
+        let welcome = async {
+            assert_eq!(peer.read().await.unwrap()["frame"], "hello");
+            peer.send(welcome).await;
+        };
+        let (connection, ()) = tokio::join!(open, welcome);
+        (connection, peer)
+    }
+
+    fn attachment(event: &Event) -> u64 {
+        let Event::Frame(frame) = event else {
+            panic!("unexpected {event:?}");
+        };
+        match frame {
+            HostFrame::Shared(shared) => match shared.as_inner() {
+                wire::HostFrame::Detached { attachment } => *attachment,
+                other => panic!("unexpected frame {other:?}"),
+            },
+            HostFrame::Draft(other) => panic!("unexpected frame {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_wait_together_while_updates_arrive() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let watch = || wire::Op::WatchSessions {
+            include_archived: false,
+        };
+        let host = async {
+            let first = peer.read().await.unwrap();
+            let second = peer.read().await.unwrap();
+            // More than the task keeps for a reader when nothing waits.
+            for attachment in 0..2 * UNREAD as u64 {
+                peer.detached(attachment).await;
+            }
+            peer.answer(&second, json!({"answer":"watching","attachment":2}))
+                .await;
+            peer.answer(&first, json!({"answer":"watching","attachment":1}))
+                .await;
+        };
+        let (first, second, ()) =
+            tokio::join!(requests.call(watch()), requests.call(watch()), host);
+        for (answer, expected) in [(first, 1), (second, 2)] {
+            assert!(
+                matches!(answer, Ok(Answer::Wire(wire::Answer::Watching { attachment }))
+                if attachment == expected)
+            );
+        }
+        for expected in 0..2 * UNREAD as u64 {
+            assert_eq!(attachment(&events.next().await.unwrap()), expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_row_is_read_whole_while_updates_arrive() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let key = RowKey::new(3, Lane::Runtime, 0);
+        let mut row = Row {
+            key,
+            row: TranscriptRow::assistant("é"),
+            truncated: Some(3),
+        };
+        let cut = row.clone();
+        let read = tokio::spawn(async move {
+            let whole = requests.whole(4, &cut).await.unwrap();
+            // A row held whole is not read.
+            assert_eq!(requests.whole(4, &whole).await.unwrap(), whole);
+            whole
+        });
+        for (offset, text, last) in [(0, "éa", false), (3, "bc", true)] {
+            let request = peer.read().await.unwrap();
+            assert_eq!(
+                request["op"],
+                json!({"op":"read_transcript_row","attachment":4,
+                "row":key,"offset":offset})
+            );
+            peer.detached(offset).await;
+            let end = offset + text.len() as u64;
+            peer.answer(
+                &request,
+                json!({"answer":"transcript_row","row":key,
+                "offset":offset,"end":end,"text":text,"last":last}),
+            )
+            .await;
+            assert_eq!(attachment(&events.next().await.unwrap()), offset);
+        }
+        row.row = TranscriptRow::assistant("éabc");
+        row.truncated = None;
+        assert_eq!(read.await.unwrap(), row);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missed_ping_ends_both_halves_and_an_answered_one_does_not() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let start = Instant::now();
+        let host = async {
+            let first = peer.read().await.unwrap();
+            assert_eq!(
+                (first["op"]["op"].as_str(), start.elapsed()),
+                (Some("ping"), PING_INTERVAL)
+            );
+            peer.answer(&first, json!({"answer":"pong"})).await;
+            assert_eq!(peer.read().await.unwrap()["op"]["op"], "ping");
+            assert!(peer.read().await.is_none());
+        };
+        let (ended, ()) = tokio::join!(events.next(), host);
+        assert!(matches!(ended, Err(Error::Closed(why)) if why.contains("pings")));
+        assert_eq!(start.elapsed(), 3 * PING_INTERVAL);
+        assert!(matches!(requests.call(wire::Op::Ping).await,
+            Err(Error::Closed(why)) if why.contains("pings")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn either_half_works_alone_and_the_socket_closes_with_the_last() {
+        let (connection, mut peer) = connect().await;
+        let (requests, events) = connection.split();
+        for attachment in 0..3 {
+            peer.detached(attachment).await;
+        }
+        // The task holds these unread when their reader goes.
+        tokio::time::sleep(PING_INTERVAL / 2).await;
+        drop(events);
+        let host = async {
+            for attachment in 0..2 * UNREAD as u64 {
+                peer.detached(attachment).await;
+            }
+            let request = peer.read().await.unwrap();
+            peer.answer(&request, json!({"answer":"pong"})).await;
+        };
+        let (answer, ()) = tokio::join!(requests.call(wire::Op::Ping), host);
+        assert!(matches!(answer, Ok(Answer::Wire(wire::Answer::Pong))));
+        drop(requests);
+        assert!(peer.read().await.is_none());
+
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        drop(requests);
+        let host = async {
+            let ping = peer.read().await.unwrap();
+            peer.answer(&ping, json!({"answer":"pong"})).await;
+            peer.detached(7).await;
+        };
+        let (frame, ()) = tokio::join!(events.next(), host);
+        assert_eq!(attachment(&frame.unwrap()), 7);
+        drop(events);
+        assert!(peer.read().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_reaches_every_waiter_and_the_reader_after_its_frames() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let host = async {
+            peer.read().await.unwrap();
+            peer.read().await.unwrap();
+            for attachment in 0..3 {
+                peer.detached(attachment).await;
+            }
+            peer.send(json!({"frame":"bye"})).await;
+        };
+        let (first, second, ()) = tokio::join!(
+            requests.call(wire::Op::Ping),
+            requests.call(wire::Op::Ping),
+            host
+        );
+        for ended in [first, second, requests.call(wire::Op::Ping).await] {
+            assert!(matches!(ended, Err(Error::Closed(why)) if why == "the host said bye"));
+        }
+        for expected in 0..3 {
+            assert_eq!(attachment(&events.next().await.unwrap()), expected);
+        }
+        assert!(
+            matches!(events.next().await, Err(Error::Closed(why)) if why == "the host said bye")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_request_fails_alone_and_its_late_answer_is_ignored() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let start = Instant::now();
+        let request = || requests.call(wire::Op::SessionOptions { workspace: None });
+        let host = async {
+            let first = peer.read().await.unwrap();
+            let second = loop {
+                let request = peer.read().await.unwrap();
+                if request["op"]["op"] != "ping" {
+                    break request;
+                }
+                peer.answer(&request, json!({"answer":"pong"})).await;
+            };
+            for request in [first, second] {
+                peer.answer(&request, json!({"answer":"pong"})).await;
+            }
+            peer.detached(1).await;
+        };
+        let client = async {
+            let error = request().await.unwrap_err();
+            assert!(matches!(error, Error::Timeout(_)) && !error.disconnected());
+            assert_eq!(start.elapsed(), REQUEST_WAIT);
+            assert!(matches!(
+                request().await,
+                Ok(Answer::Wire(wire::Answer::Pong))
+            ));
+            assert_eq!(attachment(&events.next().await.unwrap()), 1);
+        };
+        tokio::join!(host, client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_message_or_answer_leaves_the_connection_open() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let host = async {
+            let request = peer.read().await.unwrap();
+            peer.send(json!({"frame":"news","attachment":3})).await;
+            peer.answer(&request, json!({"answer":"news"})).await;
+            let request = peer.read().await.unwrap();
+            peer.answer(&request, json!({"answer":"pong"})).await;
+            peer.detached(1).await;
+        };
+        let client = async {
+            let unreadable = requests.call(wire::Op::Ping).await;
+            assert!(matches!(unreadable, Err(Error::Decode(_))));
+            assert!(requests.call(wire::Op::Ping).await.is_ok());
+            let Event::Skipped(skipped) = events.next().await.unwrap() else {
+                panic!("the message was not reported");
+            };
+            assert_eq!(skipped.kind.as_deref(), Some("news"));
+            assert_eq!(attachment(&events.next().await.unwrap()), 1);
+        };
+        tokio::join!(host, client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_given_up_no_longer_lets_unread_frames_pile_up() {
+        let (connection, mut peer) = connect().await;
+        let (requests, _events) = connection.split();
+        let (sent, taken) = tokio::sync::watch::channel(0);
+        tokio::spawn(async move {
+            peer.read().await.unwrap();
+            for attachment in 0..10_000 {
+                peer.detached(attachment).await;
+                sent.send_replace(attachment);
+            }
+        });
+        drop(
+            requests
+                .send(crate::wire::op(wire::Op::Ping).unwrap())
+                .await,
+        );
+        tokio::time::sleep(PING_INTERVAL).await;
+        // The socket buffers what the task leaves unread.
+        assert!(*taken.borrow() < 5_000, "{} frames unread", *taken.borrow());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_write_ends_the_connection_and_does_not_stop_reading() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let start = Instant::now();
+        let blob = tokio::spawn(async move {
+            requests
+                .blob(BlobChunk {
+                    id: "b".into(),
+                    offset: 0,
+                    last: true,
+                    data: "A".repeat(1 << 20),
+                })
+                .await
+        });
+        // The host takes nothing, and sends more than the socket buffers.
+        for expected in 0..5_000 {
+            let read = async {
+                peer.detached(expected).await;
+                assert_eq!(attachment(&events.next().await.unwrap()), expected);
+            };
+            let read = tokio::time::timeout(PING_INTERVAL, read).await;
+            read.expect("reading goes on during a write");
+        }
+        let ended = tokio::time::timeout(3 * WRITE_WAIT, events.next()).await;
+        let blob = blob.await.unwrap();
+        for ended in [ended.expect("the connection ends").map(drop), blob] {
+            assert!(matches!(ended, Err(Error::Closed(why)) if why.contains("stopped reading")));
+        }
+        assert_eq!(start.elapsed(), WRITE_WAIT);
+    }
+
+    /// A socket that fails every write once told to, and still reads.
+    struct Unwritable(tokio::io::DuplexStream, Arc<std::sync::atomic::AtomicBool>);
+
+    impl tokio::io::AsyncRead for Unwritable {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(context, buffer)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for Unwritable {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+                return Poll::Ready(Err(std::io::Error::other("no route")));
+            }
+            Pin::new(&mut self.0).poll_write(context, bytes)
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(context)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(context)
+        }
+    }
+
+    /// Notes, at the moment a caller is woken, whether the reason is there: a
+    /// caller on another thread can read it that soon.
+    struct Woken(End, OnceLock<bool>);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            let _ = self.1.set(self.0.0.get().is_some());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_tells_its_caller_why() {
+        let broken = Arc::default();
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let (connection, _peer) =
+            connect_over(Box::new(Unwritable(near, Arc::clone(&broken))), far).await;
+        broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let requests = connection.requests;
+        let woken = Arc::new(Woken(requests.end.clone(), OnceLock::new()));
+        let mut call = std::pin::pin!(requests.call(wire::Op::Ping));
+        let waker = Arc::clone(&woken).into();
+        let polled = call.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(woken.1.get(), Some(&true));
+        let failed = call.await;
+        assert!(matches!(failed, Err(Error::Socket(_))), "{failed:?}");
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// Starts a message larger than the socket takes while the host does not
+    /// read. A second has passed.
+    async fn stall(requests: &Requests) {
+        let part = BlobChunk {
+            id: "b".into(),
+            offset: 0,
+            last: true,
+            data: "A".repeat(1 << 20),
+        };
+        let blob = tokio::time::timeout(SECOND, requests.blob(part)).await;
+        assert!(blob.is_err(), "the write did not stall");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_socket_closes_with_the_last_half_during_a_stalled_write() {
+        let (connection, mut peer) = connect().await;
+        let (requests, events) = connection.split();
+        stall(&requests).await;
+        drop(requests);
+        tokio::time::sleep(SECOND).await;
+        let detached = || Message::text(r#"{"frame":"detached","attachment":1}"#);
+        assert!(peer.0.send(detached()).await.is_ok());
+        drop(events);
+        tokio::time::sleep(SECOND).await;
+        assert!(peer.0.send(detached()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_given_up_before_it_is_sent_is_not_sent() {
+        let (connection, mut peer) = connect().await;
+        let (requests, _events) = connection.split();
+        stall(&requests).await;
+        let interrupt = wire::Op::WatchSessions {
+            include_archived: true,
+        };
+        let given_up = tokio::time::timeout(SECOND, requests.call(interrupt)).await;
+        assert!(given_up.is_err());
+        let host = async {
+            assert_eq!(peer.read().await.unwrap()["frame"], "blob");
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["op"], "session_options");
+            peer.answer(&request, json!({"answer":"pong"})).await;
+        };
+        let options = requests.call(wire::Op::SessionOptions { workspace: None });
+        let (answer, ()) = tokio::join!(options, host);
+        assert!(answer.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_connection_holds_the_host_back_and_survives() {
+        let (mut connection, mut peer) = connect().await;
+        let sent = std::cell::Cell::new(0);
+        let host = async {
+            // The task pauses with this ping's answer behind the flood.
+            let ping = peer.read().await.unwrap();
+            for attachment in 0..10_000 {
+                peer.detached(attachment).await;
+                sent.set(attachment + 1);
+                if attachment % 1_000 == 0 {
+                    // The network: the task finds nothing to read for a while.
+                    tokio::time::sleep(PING_INTERVAL / 1_000).await;
+                }
+            }
+            peer.answer(&ping, json!({"answer":"pong"})).await;
+        };
+        let reader = async {
+            // Well past two pings: an idle reader is not a dead host.
+            tokio::time::sleep(5 * PING_INTERVAL).await;
+            // The socket buffers what the task leaves unread.
+            assert!(sent.get() < 5_000, "{} frames taken unread", sent.get());
+            for expected in 0..10_000 {
+                assert_eq!(
+                    attachment(&Event::Frame(connection.next().await.unwrap())),
+                    expected
+                );
+            }
+            tokio::time::sleep(PING_INTERVAL).await;
+        };
+        tokio::join!(host, reader);
+        assert!(!connection.events.events.is_closed());
+    }
+
+    fn snapshot(anchor: u64, text: &str, older: u64) -> HostFrame {
+        sent(newest(1, older, &[(anchor, text)]))
+    }
+
+    fn busy(seq: u64, busy: bool) -> HostFrame {
+        let busy = SessionObservation::SetBusy(busy);
+        event(seq, v14::Observation::unchanged(busy).unwrap())
+    }
+
+    fn node() -> NodeAddress {
+        NodeAddress {
+            tree_id: "t".into(),
+            agent_id: "t".into(),
+        }
+    }
+
+    async fn attach(connection: &mut Connection, peer: &mut Peer, first: HostFrame) -> View {
+        let host = async {
+            peer.attached().await;
+            peer.frame(&first).await;
+            peer.frame(&busy(1, true)).await;
+        };
+        let node = node();
+        let (view, ()) = tokio::join!(connection.attach(&node), host);
+        view.unwrap()
+    }
+
+    fn texts(view: &View) -> Vec<&str> {
+        view.rows().filter_map(|row| row.row.text()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_page_a_call_gave_up_on_serves_the_next_call() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(5, "five", 1);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let older = connection.older(&mut view, &|_| false);
+        assert!(
+            tokio::time::timeout(PING_INTERVAL / 2, older)
+                .await
+                .is_err()
+        );
+        let host = async {
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 5");
+            peer.answer(&request, json!({"answer":"history_started"}))
+                .await;
+            let id = request["id"].as_u64().unwrap();
+            let page = history(id, 0, true, 1, &[(4, "four")]);
+            let mut page = serde_json::to_value(page).unwrap();
+            page["older_cursor"] = json!("before 4");
+            peer.send(page).await;
+            // The page is not asked for again; the next one can be refused.
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 4");
+            peer.send(json!({"frame":"response","id":request["id"],
+                "outcome":{"refused":{"refusal":"cursor_expired"}}}))
+                .await;
+        };
+        let (read, ()) = tokio::join!(connection.older(&mut view, &|_| false), host);
+        assert!(matches!(read, Err(Error::Refused(_))));
+        assert_eq!(texts(&view), ["four", "five"]);
+        assert!(!view.loading_older());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_command_line_resyncs_a_gap_once_on_the_same_connection() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(1, "ab", 0);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let host = async {
+            // Two deltas past a gap ask once, and once it is answered the
+            // next gap may ask again.
+            for deltas in [vec![5, 6], vec![9]] {
+                for offset in deltas {
+                    peer.frame(&stream(1, offset, "x")).await;
+                }
+                let resync = peer.read().await.unwrap();
+                assert_eq!(resync["op"]["intent"]["kind"], "resync_transcript");
+                let accepted = json!({"answer":"accepted","duplicate":false});
+                peer.answer(&resync, accepted).await;
+                peer.frame(&snapshot(1, "abcdefg", 0)).await;
+            }
+            peer.frame(&busy(6, false)).await;
+            assert!(peer.read().await.is_none(), "a third request");
+        };
+        let client = async {
+            let ended = connection.wait(&mut view, None, None, &mut |_| {}).await;
+            assert!(ended.is_ok());
+            drop(connection);
+            assert_eq!(texts(&view), ["abcdefg"]);
+        };
+        tokio::join!(host, client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_dropped_while_its_request_waits_to_go_out_blocks_no_later_one() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(5, "five", 1);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        stall(&connection.requests).await;
+        let older = connection.older(&mut view, &|_| false);
+        assert!(tokio::time::timeout(SECOND, older).await.is_err());
+        peer.frame(&stream(5, 9, "x")).await;
+        let soon = Some(Instant::now() + SECOND);
+        let ended = connection.wait(&mut view, None, soon, &mut |_| {}).await;
+        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+
+        let host = async {
+            assert_eq!(peer.read().await.unwrap()["frame"], "blob");
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["op"], "older_history");
+            peer.answer(&request, json!({"answer":"history_started"}))
+                .await;
+            let id = request["id"].as_u64().unwrap();
+            peer.frame(&history(id, 0, true, 0, &[(4, "four")])).await;
+            let resync = peer.read().await.unwrap();
+            assert_eq!(resync["op"]["intent"]["kind"], "resync_transcript");
+            peer.frame(&busy(6, false)).await;
+        };
+        let client = async {
+            connection.older(&mut view, &|_| false).await.unwrap();
+            assert_eq!(texts(&view), ["four", "five"]);
+            let later = Some(Instant::now() + 15 * SECOND);
+            let ended = connection.wait(&mut view, None, later, &mut |_| {}).await;
+            assert_ne!(ended.unwrap().outcome, crate::Outcome::Deadline);
+        };
+        let both = async { tokio::join!(host, client) };
+        tokio::time::timeout(PING_INTERVAL, both).await.unwrap();
+    }
+
+    /// Plays the host after a gap until `asked` resyncs came, `respond`
+    /// answering each, then ends the wait after `rest`. When each was asked.
+    async fn resyncs(
+        asked: usize,
+        rest: Duration,
+        respond: impl AsyncFn(&mut Peer, usize, &Value),
+    ) -> Vec<u64> {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(1, "ab", 0);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let start = Instant::now();
+        let mut times = Vec::new();
+        let host = async {
+            // The only message of the host's own: from here on it is silent.
+            peer.frame(&stream(1, 9, "x")).await;
+            let mut end = start + Duration::from_secs(1_000);
+            while let Ok(message) = timeout_at(end, peer.read()).await {
+                let message = message.unwrap();
+                if message["op"]["op"] == "ping" {
+                    peer.answer(&message, json!({"answer":"pong"})).await;
+                    continue;
+                }
+                assert_eq!(message["op"]["intent"]["kind"], "resync_transcript");
+                times.push(start.elapsed().as_secs());
+                respond(&mut peer, times.len(), &message).await;
+                if times.len() == asked {
+                    end = Instant::now() + rest;
+                }
+            }
+            peer.frame(&busy(6, false)).await;
+        };
+        let progress = &mut |_: &View| {};
+        let wait = connection.wait(&mut view, None, None, progress);
+        let (ended, ()) = tokio::join!(wait, host);
+        assert!(ended.is_ok());
+        times
+    }
+
+    const REST: Duration = Duration::from_secs(300);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_resync_is_asked_for_again_after_ten_silent_seconds() {
+        // Messages during the wait do not put the next one off either.
+        for messages in [0, 9] {
+            let times = resyncs(4, REST, async |peer, count, message| {
+                if count == 4 {
+                    let accepted = json!({"answer":"accepted","duplicate":false});
+                    peer.answer(message, accepted).await;
+                    peer.frame(&snapshot(1, "abcdefghi", 0)).await;
+                    return;
+                }
+                let refused = json!({"refused":{"refusal":"unknown_node"}});
+                peer.send(json!({"frame":"response","id":message["id"],"outcome":refused}))
+                    .await;
+                for _ in 0..messages {
+                    tokio::time::sleep(SECOND).await;
+                    peer.frame(&stream(1, 9, "x")).await;
+                }
+            })
+            .await;
+            assert_eq!(times, [0, 10, 20, 30]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_resync_runs_out_and_is_asked_for_again_in_silence() {
+        let times = resyncs(3, Duration::from_secs(1), async |_, _, _| {}).await;
+        assert_eq!(times, [0, 70, 140]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resync_with_an_unreadable_snapshot_is_the_last_until_a_readable_one() {
+        let times = resyncs(1, REST, async |peer, _, message| {
+            let accepted = json!({"answer":"accepted","duplicate":false});
+            peer.answer(message, accepted).await;
+            peer.send(json!({"frame":"snapshot","attachment":1})).await;
+            for _ in 0..20 {
+                peer.frame(&stream(1, 9, "x")).await;
+            }
+        })
+        .await;
+        assert_eq!(times, [0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_welcome_fails_the_open_at_once() {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let start = Instant::now();
+        let news = json!({"frame":"welcome","proto":14,"news":1});
+        let (connection, _peer) = open_over(Box::new(near), far, news).await;
+        assert!(matches!(connection, Err(Error::Decode(_))));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_first_page_fails_the_attach_at_once() {
+        let (mut connection, mut peer) = connect().await;
+        let start = Instant::now();
+        let host = async {
+            peer.attached().await;
+            peer.send(json!({"frame":"news"})).await;
+            peer.send(json!({"frame":"snapshot","attachment":1})).await;
+        };
+        let node = node();
+        let (view, ()) = tokio::join!(connection.attach(&node), host);
+        assert!(matches!(view, Err(Error::Decode(_))));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_page_that_fails_is_asked_for_again_and_not_mistaken() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(20, "twenty", 19);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let start = Instant::now();
+        let host = async {
+            let mut ids = Vec::new();
+            while ids.len() < 3 {
+                let request = peer.read().await.unwrap();
+                if request["op"]["op"] == "ping" {
+                    peer.answer(&request, json!({"answer":"pong"})).await;
+                    continue;
+                }
+                assert_eq!(request["op"]["cursor"], "before 20");
+                let id = request["id"].as_u64().unwrap();
+                peer.answer(&request, json!({"answer":"history_started"}))
+                    .await;
+                if ids.is_empty() {
+                    let page = json!({"frame":"history_page","attachment":1,"id":id});
+                    peer.send(page).await;
+                }
+                ids.push(id);
+            }
+            // The page of the second request comes after the third.
+            for (id, row) in [(ids[1], (9, "nine")), (ids[2], (19, "nineteen"))] {
+                peer.frame(&history(id, 0, true, 0, &[row])).await;
+            }
+        };
+        let client = async {
+            let unreadable = connection.older(&mut view, &|_| false).await;
+            assert!(matches!(unreadable, Err(Error::Decode(_))));
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            // A caller that stops waiting for the page keeps its request.
+            let older = connection.older(&mut view, &|_| false);
+            assert!(tokio::time::timeout(PING_INTERVAL, older).await.is_err());
+            let missing = connection.older(&mut view, &|_| false).await;
+            assert!(matches!(missing, Err(Error::Timeout(_))));
+            connection.older(&mut view, &|_| false).await.unwrap();
+        };
+        tokio::join!(client, host);
+        assert_eq!(texts(&view), ["nineteen", "twenty"]);
+    }
+}

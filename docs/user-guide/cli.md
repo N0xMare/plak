@@ -259,6 +259,11 @@ When the turn ended but its answer could not be read, `text` is null,
 `answer_error` says why, stderr has one line naming `plak log SESSION`, and
 the exit code is still the turn's own.
 
+A host newer than `plak` may send a message that `plak` cannot read. It skips
+the message and says so once on stderr, because `plak` may need an update.
+When it was the latest snapshot of a turn's transcript, the answer counts as
+unread.
+
 A failure is one line on stderr: what failed, the host's refusal name when it
 refused, and the command to try next. With `--json` it is also a
 `{"type": "error", "exit", "refusal", "message", "hint"}` object on stdout.
@@ -270,6 +275,6 @@ refused, and the command to try next. With `--json` it is also a
 | 2 | Bad arguments, or no such session |
 | 3 | The host refused the request |
 | 4 | The turn was interrupted or stopped |
-| 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; the session keeps running and its ID is printed |
+| 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; the session keeps running and its ID is printed. Also when the host did not answer a request within 60 seconds |
 | 6 | Could not connect or authenticate; nothing was sent |
 | 7 | Outcome unknown: the prompt may have been delivered; do not resend it, read `plak log SESSION` |

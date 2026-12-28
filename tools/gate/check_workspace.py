@@ -175,6 +175,7 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 )
 
 PORTABLE_CRATES = (
+    "plak-client",
     "plak-ui-core",
     "plakd-cloudflare",
     "plakd-core",
