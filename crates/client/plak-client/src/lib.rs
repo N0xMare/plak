@@ -3,6 +3,10 @@
 //! ([`Connection`]), the host's JSON routes ([`routes`]) and a session API
 //! that attaches, prompts and waits ([`session`]).
 //!
+//! The protocol's bookkeeping ([`wire`]) and the transcript ([`view`]) hold
+//! no socket, timer or file, and are all of the crate a browser builds: a
+//! client there brings its own socket.
+//!
 //! The client follows the integrating guide's contract: Hello first, answers
 //! correlated by request id, integers kept as `u64`, attach then assemble
 //! snapshot pages, and a reconnect is a new attach that never resends a
@@ -13,17 +17,26 @@
     allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fleet;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod routes;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
 pub mod view;
 pub mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use config::{Config, Host};
+#[cfg(not(target_arch = "wasm32"))]
 pub use connection::{Connection, Events, Pending, Requests};
+#[cfg(not(target_arch = "wasm32"))]
 pub use session::Outcome;
 pub use view::View;
 pub use wire::{Answer, Refusal};
