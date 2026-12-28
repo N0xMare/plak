@@ -54,8 +54,19 @@ struct Asked {
     resync: Option<Ticket>,
     /// The wait before the next resync.
     pause: Option<Ticket>,
-    /// The request for an older page, with its number once known.
-    older: Option<(Ticket, v14::Op, Option<u64>)>,
+    older: Option<OlderPage>,
+}
+
+/// The latest request for an older page.
+#[derive(Debug)]
+struct OlderPage {
+    ticket: Ticket,
+    op: v14::Op,
+    /// Its number, once its answer told.
+    id: Option<u64>,
+    /// Whether it was given up before that. Its page can still come, and
+    /// nothing would tell it from the page of a later request.
+    lost: bool,
 }
 
 /// The open session.
@@ -101,12 +112,19 @@ impl Open {
             return Older::None;
         };
         match &self.older_error {
-            _ if self.load == Load::Live && view.loading_older() => Older::Loading,
+            _ if self.load == Load::Live && (view.loading_older() || self.lost_older()) => {
+                Older::Loading
+            }
             Some(reason) => Older::Failed {
                 reason: reason.clone(),
             },
             None => Older::More,
         }
+    }
+
+    /// Whether an older page was given up whose number is still to come.
+    fn lost_older(&self) -> bool {
+        self.asked.older.as_ref().is_some_and(|older| older.lost)
     }
 
     /// Whether the transcript may miss something although it is live: the host
@@ -245,7 +263,7 @@ impl Open {
             view::Change::Text(key) => {
                 let text = view.row(key).and_then(|row| row.row.text());
                 let splice = text.and_then(|text| self.transcript.grow(key, text));
-                out.changes.extend(splice.map(Change::Transcript));
+                out.redraw(splice);
                 return;
             }
             view::Change::Rows { before, written } => {
@@ -276,7 +294,7 @@ impl Open {
         }
         let changed = changed.unwrap_or_default();
         let splice = self.transcript.update(view.rows(), &changed, turn);
-        out.changes.extend(splice.map(Change::Transcript));
+        out.redraw(splice);
         self.turn = turn.map(str::to_owned);
         if more {
             self.load_older(out);
@@ -284,8 +302,7 @@ impl Open {
     }
 
     fn skipped(&mut self, skipped: &Skipped) {
-        let asked = self.asked.older.as_ref().and_then(|(.., id)| *id);
-        let Some(view) = self.attached() else {
+        let Some(view) = self.view.as_mut().filter(|_| self.attached) else {
             return;
         };
         if view.skipped(skipped) {
@@ -293,9 +310,10 @@ impl Open {
                 self.fail(UNREADABLE);
                 return;
             }
-            // The message did not say which request it was for.
-            if skipped.id.is_none() && asked.is_some() {
-                view.older_failed(asked);
+            // What the message says of the request is not certain.
+            if let Some(older) = &mut self.asked.older {
+                older.lost = older.id.is_none();
+                view.older_failed(older.id);
             }
             self.older_error = Some(UNREADABLE.into());
         }
@@ -330,13 +348,13 @@ impl Open {
             if let Some(view) = self.attached() {
                 view.resync_answered(answer.is_ok());
             }
-        } else if let Some((_, op, _)) = asked.older.take_if(|(asked, ..)| *asked == ticket)
+        } else if let Some(older) = asked.older.take_if(|older| older.ticket == ticket)
             && let Some(view) = self.attached()
         {
             let loading = view.loading_older();
             let error = match answer {
                 Ok(Answer::V14(AnswerV14::HistoryStarted)) if loading => {
-                    self.asked.older = Some((ticket, op, id));
+                    self.asked.older = Some(OlderPage { id, ..older });
                     return;
                 }
                 Ok(_) => UNEXPECTED.into(),
@@ -349,7 +367,7 @@ impl Open {
             }
             // A host that restarted refuses the place from before. The view
             // then has another one to read from.
-            if let Some(next) = view.older().filter(|next| *next != op) {
+            if let Some(next) = view.older().filter(|next| *next != older.op) {
                 self.ask_older(next, out);
             } else {
                 view.older_failed(None);
@@ -378,6 +396,7 @@ impl Open {
 
     pub(crate) fn load_older(&mut self, out: &mut Out) {
         if self.load == Load::Live
+            && !self.lost_older()
             && let Some(op) = self.attached().and_then(View::older)
         {
             self.ask_older(op, out);
@@ -385,22 +404,27 @@ impl Open {
     }
 
     fn ask_older(&mut self, op: v14::Op, out: &mut Out) {
-        self.asked.older = Some((out.request(op.clone()), op, None));
+        self.asked.older = Some(OlderPage {
+            ticket: out.request(op.clone()),
+            op,
+            id: None,
+            lost: false,
+        });
         self.older_error = None;
     }
 
     pub(crate) fn read(&mut self, key: RowKey, out: &mut Out) {
-        let Some(view) = &self.view else {
-            return;
-        };
-        if let Some(row) = view.row(key)
+        // Attachment numbers start over with each connection.
+        if self.load == Load::Live
+            && let Some(view) = &self.view
+            && let Some(row) = view.row(key)
             && let Some(splice) = self.transcript.ask(key)
         {
             out.changes.push(Change::ReadRow {
                 attachment: view.attachment,
                 row: Box::new(row.clone()),
             });
-            out.changes.push(Change::Transcript(splice));
+            out.redraw(Some(splice));
         }
     }
 
@@ -408,7 +432,7 @@ impl Open {
         let page = self.view.as_ref().and_then(|view| view.row(key));
         let row = row.map(|row| row.row);
         let splice = page.and_then(|page| self.transcript.answer(key, &page.row, row));
-        out.changes.extend(splice.map(Change::Transcript));
+        out.redraw(splice);
     }
 }
 

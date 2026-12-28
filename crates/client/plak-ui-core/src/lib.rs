@@ -50,7 +50,8 @@ pub enum Action {
     Open(String),
     /// Load the rows before the first one of the open transcript.
     LoadOlder,
-    /// Read the whole body of a cut row of the open transcript.
+    /// Read the whole body of a cut row of the open transcript, while it is
+    /// [`Load::Live`].
     ReadRow(RowKey),
     /// The answer to [`Change::ReadRow`]: the whole row, or why it cannot be
     /// read. Every read needs one, also when the connection drops.
@@ -78,7 +79,7 @@ pub enum Change {
     /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
     /// [`Open::running`].
     Load,
-    /// These entries of the open transcript.
+    /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
     /// Send this request and pass its answer to [`Action::Answered`].
     Request { ticket: Ticket, op: v14::Op },
@@ -112,6 +113,23 @@ impl Out {
         let ticket = self.ticket();
         self.changes.push(Change::Request { ticket, op });
         ticket
+    }
+
+    /// Notes that entries were replaced. The caller sees only the last ones, so
+    /// all that was replaced becomes one splice.
+    fn redraw(&mut self, splice: Option<Splice>) {
+        let Some(splice) = splice else {
+            return;
+        };
+        let mut changes = self.changes.iter_mut();
+        let held = changes.find_map(|change| match change {
+            Change::Transcript(held) => Some(held),
+            _ => None,
+        });
+        match held {
+            Some(held) => *held = held.then(splice),
+            None => self.changes.push(Change::Transcript(splice)),
+        }
     }
 
     fn wait(&mut self, time: Duration) -> Ticket {

@@ -63,6 +63,20 @@ pub struct Splice {
     pub inserted: usize,
 }
 
+impl Splice {
+    /// This one and then `next`, as one.
+    pub(crate) fn then(self, next: Self) -> Self {
+        // In the entries between the two.
+        let start = self.start.min(next.start);
+        let end = (self.start + self.inserted).max(next.start + next.removed);
+        Self {
+            start,
+            removed: end - start - self.inserted + self.removed,
+            inserted: end - start - next.removed + next.inserted,
+        }
+    }
+}
+
 /// What to draw for one key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shown<'a> {

@@ -191,6 +191,7 @@ impl App {
     fn act(&mut self, action: Action) -> Vec<Change> {
         let before = self.state();
         let mut rest = Vec::new();
+        let mut splices = 0;
         for change in self.client.apply(action, NOW) {
             match change {
                 Change::Request { ticket, op } => {
@@ -202,6 +203,7 @@ impl App {
                     removed,
                     inserted,
                 }) => {
+                    splices += 1;
                     self.redrawn += inserted;
                     let new = self.held()[start..start + inserted].to_vec();
                     self.drawn.splice(start..start + removed, new);
@@ -213,6 +215,7 @@ impl App {
                 change => rest.push(change),
             }
         }
+        assert!(splices < 2, "only the last entries can be read");
         assert_eq!(self.drawn, self.held(), "a change was left out");
         if !rest.contains(&Change::Open) {
             let told = rest.contains(&Change::Load);
@@ -350,6 +353,27 @@ fn what_the_host_sends_before_the_attach_answer_is_kept_for_it() {
     assert_eq!(app.open().entries(), None);
     app.answer(attach, Ok(attached(1)));
     assert_eq!(app.texts(), ["go", "Hello"]);
+    assert_eq!(app.redrawn, 2);
+
+    // Each may replace what the one before it brought.
+    app.act(connected());
+    let attach = app.asked();
+    let rows = ["go", "so", "on", "and"];
+    let rows: Vec<_> = (1..).zip(rows).map(|(at, text)| user(at, text)).collect();
+    app.act(page(3, 3, 0, &rows));
+    app.act(page(3, 4, 0, &rows[..2]));
+    app.act(page(3, 5, 0, &[&[user(0, "first")], &rows[..2]].concat()));
+    app.answer(attach, Ok(attached(3)));
+    assert_eq!(app.texts(), ["first", "go", "so"]);
+    // Or change entries that come after.
+    app.act(connected());
+    let attach = app.asked();
+    let mut rows = [&[user(0, "1st")], &rows[..2]].concat();
+    app.act(page(4, 6, 0, &rows));
+    rows.push(user(3, "last"));
+    app.act(page(4, 7, 0, &rows));
+    app.answer(attach, Ok(attached(4)));
+    assert_eq!(app.texts(), ["1st", "go", "so", "last"]);
 
     // Its first page may be among it, and be unreadable.
     app.act(lost());
@@ -564,6 +588,11 @@ fn a_resync_is_over_after_its_answer_and_its_snapshot_in_either_order() {
 
 #[test]
 fn what_is_asked_for_ends_with_its_connection() {
+    let mut app = App::live(1, &[user(2, "go")]);
+    app.act(Action::LoadOlder);
+    app.act(lost());
+    assert_eq!(app.open().older(), Older::More);
+
     let mut app = App::live(0, &[user(1, "go")]);
     app.act(stream(1, 90, "x"));
     let resync = app.asked();
@@ -689,6 +718,46 @@ fn an_older_page_that_does_not_come_says_why_and_can_be_asked_for_again() {
 }
 
 #[test]
+fn the_page_of_a_request_given_up_before_its_number_is_known_never_joins() {
+    let unnamed = |id| skipped(None, None, id);
+    let answer = |ticket, id| Action::Answered {
+        ticket,
+        id: Some(id),
+        answer: Ok(STARTED),
+    };
+    // The message names no request, or another one.
+    for named in [None, Some(3)] {
+        for page_first in [false, true] {
+            let mut app = App::live(4, &[user(5, "five")]);
+            app.act(Action::LoadOlder);
+            let first = app.asked();
+            app.act(unnamed(named));
+            app.act(page(1, 2, 19, &[user(20, "twenty")]));
+            // Until its number is known, its page could be taken for the next.
+            assert_eq!(app.open().older(), Older::Loading);
+            app.act(Action::LoadOlder);
+            app.quiet();
+            let late = || history(1, 7, 0, &[user(4, "four")]);
+            if page_first {
+                app.act(late());
+            }
+            app.act(answer(first, 7));
+            assert!(matches!(app.open().older(), Older::Failed { .. }));
+            app.act(Action::LoadOlder);
+            let second = app.asked();
+            if !page_first {
+                app.act(late());
+            }
+            assert_eq!(app.texts(), ["twenty"]);
+            app.act(history(1, 8, 18, &[user(19, "nineteen")]));
+            app.act(answer(second, 8));
+            assert_eq!(app.texts(), ["nineteen", "twenty"]);
+            assert_eq!(app.open().older(), Older::More);
+        }
+    }
+}
+
+#[test]
 fn an_attach_that_fails_says_why_and_waits_for_the_user_or_a_new_connection() {
     let mut app = App::default();
     app.act(connected());
@@ -729,6 +798,12 @@ fn an_unreadable_snapshot_fails_a_load_and_marks_an_open_transcript_outdated() {
     app.act(page(1, 2, 0, &[user(1, "go"), reply(2, "Hi")]));
     assert!(!app.open().outdated());
     assert_eq!(app.texts(), ["go", "Hi"]);
+    // A message without a name may have been one.
+    app.act(skipped(None, None, None));
+    assert!(app.open().outdated());
+    app.quiet();
+    app.act(page(1, 3, 0, &[user(1, "go"), reply(2, "Hi")]));
+    assert!(!app.open().outdated());
     // Another attachment's says nothing of this one.
     app.act(skipped(Some("snapshot"), Some(9), None));
     assert!(!app.open().outdated());
@@ -828,6 +903,38 @@ fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
     assert_eq!(app.texts(), ["go", "All"]);
     app.act(answer("a"));
     assert_eq!((app.texts(), read(&app)), (vec!["go", "All of it"], None));
+}
+
+#[test]
+fn a_cut_row_is_read_only_from_an_attachment_the_host_sends_to() {
+    let rows = |text: &str| {
+        let cut = PageItem {
+            truncated_bytes: Some(6),
+            ..reply(2, text)
+        };
+        [user(1, "go"), cut]
+    };
+    let mut app = App::live(0, &rows("All"));
+    let ask = || Action::ReadRow(key(2));
+    app.act(lost());
+    assert_eq!(app.act(ask()), []);
+    app.act(connected());
+    assert_eq!(app.act(ask()), []);
+    let attach = app.asked();
+    app.answer(attach, Ok(attached(4)));
+    assert_eq!(app.act(ask()), []);
+    app.act(page(4, 1, 0, &rows("All")));
+    assert!(matches!(
+        app.act(ask())[..],
+        [Change::ReadRow { attachment: 4, .. }]
+    ));
+    app.act(shared(json!({"frame": "detached", "attachment": 4})));
+    app.act(Action::RowRead {
+        session: "a".into(),
+        key: key(2),
+        row: Box::new(Err("cut".into())),
+    });
+    assert_eq!(app.act(ask()), []);
 }
 
 #[test]
