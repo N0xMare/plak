@@ -98,6 +98,9 @@ in
         );
         ExecStart = execCommand;
 
+        # In `serve` mode every session's jobs run in this unit. One job the
+        # kernel kills for memory must not stop the others.
+        OOMPolicy = "continue";
         KillSignal = "SIGTERM";
         TimeoutStopSec = 30;
 

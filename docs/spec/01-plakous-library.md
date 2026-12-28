@@ -3070,7 +3070,9 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   second signal delivered after the first ends it at once. A job stopped so
   leaves no terminal: to its host it is a job of an earlier instance, of
   unknown outcome. The uplink's transient systemd unit uses
-  `KillMode=mixed`, so a unit stop signals only the daemon. The daemon
+  `KillMode=mixed`, so a unit stop signals only the daemon, and
+  `OOMPolicy=continue`, so the kernel killing one job for memory leaves the
+  daemon and the other jobs running. The daemon
   records its PID in the lock file as soon as it holds the lock.
   `plak-runner stop` walks every protocol's build directory; for each lock
   another process holds it sends SIGTERM to the recorded PID and waits for

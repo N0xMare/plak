@@ -259,6 +259,7 @@ lib.optionalAttrs isLinux {
     assert !(gwUnit ? ConfigurationDirectory);
     assert runnerUnit.Type == "simple";
     assert runnerUnit.UMask == "0077";
+    assert runnerUnit.OOMPolicy == "continue";
     assert runnerUnit.User == "plakrunner";
     assert runnerUnit.NoNewPrivileges == true;
     assert runnerUnit.ProtectSystem == "strict";
@@ -305,6 +306,7 @@ lib.optionalAttrs isLinux {
     assert gwSvc.UMask == "0077";
     assert runnerSvc.Type == "simple";
     assert runnerSvc.UMask == "0077";
+    assert runnerSvc.OOMPolicy == "continue";
     assert hmRunnerRendered ? path;
     pkgs.runCommand "check-home-manager-modules" { } ''
       ${lib.getExe packages.plak-host} status --dry-run --config ${hmHostToml} >/dev/null

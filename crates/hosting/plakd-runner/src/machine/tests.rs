@@ -60,19 +60,20 @@ fn managed_edge_daemon_is_a_separate_user_service_with_a_clean_environment() {
     let manager = managed_edge_command(&home, &daemon);
     let args: Vec<_> = manager.as_std().get_args().collect();
     assert_eq!(
-        args[..6],
+        args[..7],
         [
             "--user",
             "--collect",
             "--property=Type=exec",
             "--property=KillMode=mixed",
+            "--property=OOMPolicy=continue",
             "--expand-environment=no",
             "--unit"
         ]
     );
-    assert!(args[6].to_str().unwrap().starts_with("plak-edge-runner-"));
+    assert!(args[7].to_str().unwrap().starts_with("plak-edge-runner-"));
     assert_eq!(
-        args[7..],
+        args[8..],
         [
             "--",
             "/usr/bin/env",
