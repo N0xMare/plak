@@ -28,6 +28,9 @@ pub enum Link {
 pub enum LinkEvent {
     /// An attempt started.
     Connecting,
+    /// The host took the client. The caller watches the session list on each
+    /// new connection; the open session is asked for in changes. Nothing the
+    /// connection before still brings may follow, because numbers start over.
     Connected,
     /// The connection dropped or an attempt did not reach the host.
     Lost(String),

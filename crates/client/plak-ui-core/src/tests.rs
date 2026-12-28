@@ -1,14 +1,13 @@
 use plakd_wire_types::v14::{AttentionReason, SessionRow};
-use plakd_wire_types::views::transcript::{Lane, TranscriptRow};
 use serde_json::{Value, json};
 
 use super::*;
 
 /// Noon, in Unix seconds, on a day the tests agree on.
-const NOW: u64 = 1_800_000_000;
+pub(crate) const NOW: u64 = 1_800_000_000;
 
 /// An idle session last active a minute ago, with `changes`.
-fn row(session: &str, changes: Value) -> SessionRow {
+pub(crate) fn row(session: &str, changes: Value) -> SessionRow {
     let mut row = json!({"session": session, "node": {"tree_id": session, "agent_id": session},
         "workspace": "/work/plak", "runner": {"name": "mac", "runner_id": "m"},
         "runner_status": {"status": "unknown"}, "attention": [],
@@ -25,7 +24,7 @@ fn row(session: &str, changes: Value) -> SessionRow {
     serde_json::from_value(row).unwrap()
 }
 
-fn directory(snapshot: bool, rows: Vec<SessionRow>) -> Action {
+pub(crate) fn directory(snapshot: bool, rows: Vec<SessionRow>) -> Action {
     Action::Frame(HostFrame::Draft(Box::new(HostFrameV14::Directory {
         attachment: 1,
         seq: 1,
@@ -274,59 +273,14 @@ fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
 }
 
 #[test]
-fn opening_the_open_session_again_keeps_its_transcript() {
+fn opening_another_session_or_none_replaces_the_open_one() {
     let mut client = Client::default();
     let open = |session: &str| Action::Open(session.into());
-    assert_eq!(client.apply(open("a"), NOW), [Change::Open]);
-    client.transcript_mut().unwrap().update([], None);
-    client.apply(Action::Link(LinkEvent::Lost("cut".into())), NOW);
-    assert_eq!(client.apply(open("a"), NOW), []);
-    assert!(client.open().unwrap().transcript.entries().is_some());
-    assert_eq!(client.apply(open("b"), NOW), [Change::Open]);
-    assert!(client.open().unwrap().transcript.entries().is_none());
-    assert_eq!(client.apply(Action::Close, NOW), [Change::Open]);
-    assert_eq!(client.apply(Action::Close, NOW), []);
-}
-
-#[test]
-fn a_read_of_a_cut_row_is_sent_once_and_answered_in_its_own_session() {
-    let key = RowKey::new(1, Lane::Runtime, 0);
-    let row = TranscriptRow::assistant("All");
-    let mut client = Client::default();
-    let ask = Action::ReadRow(key);
-    let answer = |session: &str| Action::RowRead {
-        session: session.into(),
-        key,
-        text: Ok("All of it".into()),
-    };
-    assert_eq!(client.apply(ask.clone(), NOW), [], "nothing is open");
-    client.apply(Action::Open("a".into()), NOW);
-    let rows = [Row {
-        key,
-        row: &row,
-        truncated: Some(6),
-        changed: true,
-    }];
-    client.transcript_mut().unwrap().update(rows, None);
-    let redraw = Change::Transcript(Splice {
-        start: 0,
-        removed: 1,
-        inserted: 1,
-    });
-    assert_eq!(
-        client.apply(ask.clone(), NOW),
-        [Change::ReadRow(key), redraw]
-    );
-    assert_eq!(client.apply(ask, NOW), []);
-    assert_eq!(client.apply(answer("b"), NOW), []);
-    assert_eq!(client.apply(answer("a"), NOW), [redraw]);
-    let shown = client.open().unwrap().transcript.show(key, Some(&row));
-    let whole = &TranscriptRow::assistant("All of it");
-    assert_eq!(
-        shown,
-        Some(Shown {
-            row: whole,
-            cut: None
-        })
-    );
+    let mut apply = |action| client.apply(action, NOW);
+    assert_eq!(apply(open("a")), [Change::Open]);
+    assert_eq!(apply(open("a")), []);
+    assert_eq!(apply(open("b")), [Change::Open]);
+    assert_eq!(apply(Action::Close), [Change::Open]);
+    assert_eq!(apply(Action::Close), []);
+    assert!(client.open().is_none());
 }

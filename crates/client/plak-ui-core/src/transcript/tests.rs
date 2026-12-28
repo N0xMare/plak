@@ -105,13 +105,16 @@ impl Screen {
     /// The view holds `rows` now.
     fn update(&mut self, rows: Rows, turn: Option<&str>) -> Option<Splice> {
         let before = std::mem::replace(&mut self.rows, rows);
-        let rows = self.rows.iter().map(|(key, held)| Row {
+        let rows = self.rows.iter().map(|(key, (row, truncated))| Row {
             key: *key,
-            row: &held.0,
-            truncated: held.1,
-            changed: before.get(key) != Some(held),
+            row: row.clone(),
+            truncated: *truncated,
         });
-        let splice = self.transcript.update(rows, turn);
+        let changed = self.rows.iter();
+        let changed = changed.filter(|(key, held)| before.get(key) != Some(held));
+        let changed: Vec<_> = changed.map(|(key, _)| *key).collect();
+        let rows: Vec<_> = rows.collect();
+        let splice = self.transcript.update(&rows, &changed, turn);
         self.draw(splice);
         splice
     }
@@ -138,7 +141,13 @@ impl Screen {
     }
 
     fn answer(&mut self, key: RowKey, text: Result<String, String>) -> Option<Splice> {
-        let splice = self.transcript.answer(key, text);
+        let page = &self.rows[&key].0;
+        let whole = text.map(|text| {
+            let mut whole = page.clone();
+            *bodies::body_mut(&mut whole).unwrap() = text;
+            whole
+        });
+        let splice = self.transcript.answer(key, page, whole);
         self.draw(splice);
         splice
     }
@@ -1067,6 +1076,9 @@ fn a_cut_row_of_any_kind_is_read_in_full() {
             cut.map(|cut| (cut.missing, cut.read.clone()))
         };
         assert_eq!(cut(&screen), Some((6 << 10, ReadState::Unread)));
+        // Until it is read there is no copy of it.
+        let shown = screen.show(key).unwrap().row;
+        assert!(std::ptr::eq(shown, &raw const screen.rows[&key].0));
         assert_eq!(screen.ask(key), Some(entry));
         assert_eq!(cut(&screen), Some((6 << 10, ReadState::Reading)));
         assert_eq!(screen.ask(key), None, "one read at a time");

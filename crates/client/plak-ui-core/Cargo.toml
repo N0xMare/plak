@@ -18,6 +18,7 @@ class = "repository-only"
 neutral = false
 
 [dependencies]
+plak-client.workspace = true
 plakd-wire-types.workspace = true
 
 [dev-dependencies]

@@ -1,0 +1,403 @@
+//! The open session: its attachment, and what is asked of the host for it.
+
+use plak_client::view::{self, Effect, Ended, Row};
+use plak_client::{Answer, Event, Skipped, View};
+use plakd_wire_types::v14::{self, AnswerV14, OpV14};
+use plakd_wire_types::views::transcript::RowKey;
+use plakd_wire_types::wire::NodeAddress;
+
+use crate::transcript::{Entry, Shown, Transcript};
+use crate::{Change, Out, Ticket};
+
+/// How far following the open session has come. Rows shown before stay in
+/// every state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Load {
+    /// It waits for the connection, for the session list to name the session,
+    /// or for its first page.
+    Loading,
+    /// The transcript follows the host.
+    Live,
+    /// The host ended it, as when the session was released. [`Action::Open`]
+    /// starts it again.
+    ///
+    /// [`Action::Open`]: crate::Action::Open
+    Ended,
+    /// It could not be loaded. [`Action::Open`] and a new connection try again.
+    ///
+    /// [`Action::Open`]: crate::Action::Open
+    Failed { reason: String },
+}
+
+/// The rows before the first one shown.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Older {
+    /// There are none.
+    None,
+    /// [`Action::LoadOlder`] loads the next page of them.
+    ///
+    /// [`Action::LoadOlder`]: crate::Action::LoadOlder
+    More,
+    Loading,
+    /// The last page did not come; it can be asked for again.
+    Failed {
+        reason: String,
+    },
+}
+
+/// What was asked of the host on this connection and is not over.
+#[derive(Debug, Default)]
+struct Asked {
+    /// With the node, and the events since: the host can send the first page
+    /// before the caller passes the answer on.
+    attach: Option<(Ticket, NodeAddress, Vec<Event>)>,
+    resync: Option<Ticket>,
+    /// The wait before the next resync.
+    pause: Option<Ticket>,
+    /// The request for an older page, with its number once known.
+    older: Option<(Ticket, v14::Op, Option<u64>)>,
+}
+
+/// The open session.
+#[derive(Debug)]
+pub struct Open {
+    session: String,
+    load: Load,
+    /// The rows shown. It outlives its attachment.
+    view: Option<View>,
+    /// Whether the host sends to the view's attachment.
+    attached: bool,
+    transcript: Transcript,
+    /// The turn that ran when the host last said.
+    turn: Option<String>,
+    asked: Asked,
+    older_error: Option<String>,
+}
+
+impl Open {
+    pub(crate) fn new(session: String) -> Self {
+        Self {
+            session,
+            load: Load::Loading,
+            view: None,
+            attached: false,
+            transcript: Transcript::default(),
+            turn: None,
+            asked: Asked::default(),
+            older_error: None,
+        }
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub const fn load(&self) -> &Load {
+        &self.load
+    }
+
+    pub fn older(&self) -> Older {
+        let Some(view) = self.view.as_ref().filter(|view| view.has_older()) else {
+            return Older::None;
+        };
+        match &self.older_error {
+            _ if self.load == Load::Live && view.loading_older() => Older::Loading,
+            Some(reason) => Older::Failed {
+                reason: reason.clone(),
+            },
+            None => Older::More,
+        }
+    }
+
+    /// Whether the transcript may miss something although it is live: the host
+    /// sent rows this client cannot read, or refused to send them again.
+    pub fn outdated(&self) -> bool {
+        self.load == Load::Live
+            && (self.view.as_ref())
+                .is_some_and(|view| view.outdated() || view.resync_pause().is_some())
+    }
+
+    /// The transcript's list in order; `None` until its first page.
+    pub fn entries(&self) -> Option<&[Entry]> {
+        self.transcript.entries()
+    }
+
+    /// What to draw for a key of [`Open::entries`].
+    pub fn show(&self, key: RowKey) -> Option<Shown<'_>> {
+        self.transcript.show(key, self.row(key).map(|row| &row.row))
+    }
+
+    fn row(&self, key: RowKey) -> Option<&Row> {
+        self.view.as_ref()?.row(key)
+    }
+
+    /// Forgets everything asked on a connection or attachment that is over.
+    pub(crate) fn detach(&mut self) {
+        self.asked = Asked::default();
+        self.attached = false;
+        self.older_error = None;
+        if self.load != Load::Ended {
+            self.load = Load::Loading;
+        }
+    }
+
+    /// Lets a session that ended or failed load again.
+    pub(crate) fn retry(&mut self) {
+        if matches!(self.load, Load::Ended | Load::Failed { .. }) {
+            self.load = Load::Loading;
+        }
+    }
+
+    fn fail(&mut self, reason: impl Into<String>) {
+        self.detach();
+        self.load = Load::Failed {
+            reason: reason.into(),
+        };
+    }
+
+    /// Attaches the session unless it is or is about to be. `node` looks its
+    /// address up in the session list.
+    pub(crate) fn attach(&mut self, node: impl Fn(&str) -> Option<NodeAddress>, out: &mut Out) {
+        if self.load != Load::Loading || self.attached || self.asked.attach.is_some() {
+            return;
+        }
+        let held = self.view.as_ref().map(|view| view.node.clone());
+        if let Some(node) = held.or_else(|| node(&self.session)) {
+            let ticket = out.request(v14::Op::Draft(OpV14::Attach {
+                node: node.clone(),
+                retained: None,
+            }));
+            self.asked.attach = Some((ticket, node, Vec::new()));
+        }
+    }
+
+    /// The view, while the host sends to it.
+    fn attached(&mut self) -> Option<&mut View> {
+        self.view.as_mut().filter(|_| self.attached)
+    }
+
+    /// Takes what the host sent outside an answer.
+    pub(crate) fn event(&mut self, event: Event, out: &mut Out) {
+        if let Some((.., early)) = &mut self.asked.attach {
+            early.push(event);
+            return;
+        }
+        let Some(view) = self.attached() else {
+            return;
+        };
+        match event {
+            Event::Frame(frame) => {
+                let effect = view.apply(&frame);
+                self.act(effect, out);
+            }
+            Event::Skipped(skipped) => self.skipped(&skipped),
+        }
+    }
+
+    fn act(&mut self, effect: Effect, out: &mut Out) {
+        match effect {
+            Effect::Ignored => {}
+            Effect::Applied(change) => self.applied(change, out),
+            Effect::Resync => {
+                let Some(view) = self.attached() else {
+                    return;
+                };
+                match view.resync() {
+                    Ok(op) => self.asked.resync = Some(out.request(op)),
+                    Err(_) => view.resync_answered(false),
+                }
+            }
+            // The next step of the client attaches it again.
+            Effect::Ended(Ended::ResyncRequired) => self.detach(),
+            Effect::Ended(Ended::Detached | Ended::Moved(_)) => {
+                self.detach();
+                self.load = Load::Ended;
+            }
+        }
+    }
+
+    fn applied(&mut self, change: view::Change, out: &mut Out) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        // The keys whose rows differ from what the transcript has, in order.
+        let mut changed = None;
+        let mut more = false;
+        match change {
+            view::Change::State => {}
+            view::Change::Text(key) => {
+                let text = view.row(key).and_then(|row| row.row.text());
+                let splice = text.and_then(|text| self.transcript.grow(key, text));
+                out.changes.extend(splice.map(Change::Transcript));
+                return;
+            }
+            view::Change::Rows { before, written } => {
+                let differs = |key: &RowKey| {
+                    let was = before.binary_search_by_key(key, |row| row.key);
+                    was.ok().map(|at| &before[at]) != view.row(*key)
+                };
+                // After a reconnect an older page can hold only known rows.
+                more = before.is_empty() && written.is_empty();
+                changed = Some(written.into_iter().filter(differs).collect::<Vec<_>>());
+                self.load = Load::Live;
+            }
+        }
+        // Until its first page, what the host says of the turn fits rows that
+        // are still to come.
+        if !view.paged {
+            return;
+        }
+        // The host sends a first page before it says which turn runs. Until
+        // then it is the one before, which a waiting reply depends on.
+        let turn = match view.busy {
+            None => self.turn.as_deref(),
+            Some(true) => view.running_turn(),
+            Some(false) => None,
+        };
+        if changed.is_none() && turn == self.turn.as_deref() {
+            return;
+        }
+        let changed = changed.unwrap_or_default();
+        let splice = self.transcript.update(view.rows(), &changed, turn);
+        out.changes.extend(splice.map(Change::Transcript));
+        self.turn = turn.map(str::to_owned);
+        if more {
+            self.load_older(out);
+        }
+    }
+
+    fn skipped(&mut self, skipped: &Skipped) {
+        let asked = self.asked.older.as_ref().and_then(|(.., id)| *id);
+        let Some(view) = self.attached() else {
+            return;
+        };
+        if view.skipped(skipped) {
+            if !view.paged {
+                self.fail(UNREADABLE);
+                return;
+            }
+            // The message did not say which request it was for.
+            if skipped.id.is_none() && asked.is_some() {
+                view.older_failed(asked);
+            }
+            self.older_error = Some(UNREADABLE.into());
+        }
+    }
+
+    /// Takes the answer to a request, or why there is none; `id` is the
+    /// request's number, when it went out.
+    pub(crate) fn answered(
+        &mut self,
+        ticket: Ticket,
+        id: Option<u64>,
+        answer: Result<Answer, String>,
+        out: &mut Out,
+    ) {
+        let asked = &mut self.asked;
+        if let Some((_, node, early)) = asked.attach.take_if(|(asked, ..)| *asked == ticket) {
+            match answer {
+                Ok(Answer::V14(AnswerV14::Attached { attachment, .. })) => {
+                    match &mut self.view {
+                        Some(view) => view.attached_again(attachment),
+                        view => *view = Some(View::new(attachment, node)),
+                    }
+                    self.attached = true;
+                    for event in early {
+                        self.event(event, out);
+                    }
+                }
+                Ok(_) => self.fail(UNEXPECTED),
+                Err(reason) => self.fail(reason),
+            }
+        } else if asked.resync.take_if(|asked| *asked == ticket).is_some() {
+            if let Some(view) = self.attached() {
+                view.resync_answered(answer.is_ok());
+            }
+        } else if let Some((_, op, _)) = asked.older.take_if(|(asked, ..)| *asked == ticket)
+            && let Some(view) = self.attached()
+        {
+            let loading = view.loading_older();
+            let error = match answer {
+                Ok(Answer::V14(AnswerV14::HistoryStarted)) if loading => {
+                    self.asked.older = Some((ticket, op, id));
+                    return;
+                }
+                Ok(_) => UNEXPECTED.into(),
+                Err(reason) => reason,
+            };
+            // Its page came already, or never will.
+            view.older_failed(id);
+            if !loading {
+                return;
+            }
+            // A host that restarted refuses the place from before. The view
+            // then has another one to read from.
+            if let Some(next) = view.older().filter(|next| *next != op) {
+                self.ask_older(next, out);
+            } else {
+                view.older_failed(None);
+                self.older_error = Some(error);
+            }
+        }
+    }
+
+    /// Keeps the wait before the next resync going while the view needs it.
+    pub(crate) fn pause(&mut self, out: &mut Out) {
+        let pause = self.attached().and_then(|view| view.resync_pause());
+        self.asked.pause = pause.map(|time| {
+            let running = self.asked.pause.take();
+            running.unwrap_or_else(|| out.wait(time))
+        });
+    }
+
+    pub(crate) fn waited(&mut self, ticket: Ticket, out: &mut Out) {
+        if self.asked.pause.take_if(|asked| *asked == ticket).is_some()
+            && let Some(view) = self.attached()
+        {
+            let effect = view.resync_again();
+            self.act(effect, out);
+        }
+    }
+
+    pub(crate) fn load_older(&mut self, out: &mut Out) {
+        if self.load == Load::Live
+            && let Some(op) = self.attached().and_then(View::older)
+        {
+            self.ask_older(op, out);
+        }
+    }
+
+    fn ask_older(&mut self, op: v14::Op, out: &mut Out) {
+        self.asked.older = Some((out.request(op.clone()), op, None));
+        self.older_error = None;
+    }
+
+    pub(crate) fn read(&mut self, key: RowKey, out: &mut Out) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        if let Some(row) = view.row(key)
+            && let Some(splice) = self.transcript.ask(key)
+        {
+            out.changes.push(Change::ReadRow {
+                attachment: view.attachment,
+                row: Box::new(row.clone()),
+            });
+            out.changes.push(Change::Transcript(splice));
+        }
+    }
+
+    pub(crate) fn row_read(&mut self, key: RowKey, row: Result<Row, String>, out: &mut Out) {
+        let page = self.view.as_ref().and_then(|view| view.row(key));
+        let row = row.map(|row| row.row);
+        let splice = page.and_then(|page| self.transcript.answer(key, &page.row, row));
+        out.changes.extend(splice.map(Change::Transcript));
+    }
+}
+
+const UNREADABLE: &str = "the host sent rows this app cannot read";
+const UNEXPECTED: &str = "the host answered something else";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests;

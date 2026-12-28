@@ -3,6 +3,7 @@
 
 use std::iter::Peekable;
 
+use plak_client::view::Row;
 use plakd_wire_types::views::presentation::ActivityState;
 use plakd_wire_types::views::transcript::{NoticePlacement, NoticeTone, RowKey, TranscriptRow};
 
@@ -11,17 +12,6 @@ mod identity;
 use bodies::Bodies;
 pub use bodies::ReadState;
 use identity::Identities;
-
-/// One row as the view of the host's transcript holds it.
-#[derive(Clone, Copy, Debug)]
-pub struct Row<'a> {
-    pub key: RowKey,
-    pub row: &'a TranscriptRow,
-    /// Body bytes the page omitted.
-    pub truncated: Option<u64>,
-    /// Whether it differs from what the view held under this key before.
-    pub changed: bool,
-}
 
 /// What a UI keys a row by. It outlives the row's key: a reply keeps it from
 /// its first live text to its stored row.
@@ -89,7 +79,7 @@ pub struct Cut<'a> {
 
 /// The list of one session, fed by the view that holds its rows.
 #[derive(Debug, Default)]
-pub struct Transcript {
+pub(crate) struct Transcript {
     entries: Option<Vec<Entry>>,
     identities: Identities,
     bodies: Bodies,
@@ -97,45 +87,47 @@ pub struct Transcript {
 
 impl Transcript {
     /// The list in order; `None` until the first [`Transcript::update`].
-    pub fn entries(&self) -> Option<&[Entry]> {
+    pub(crate) fn entries(&self) -> Option<&[Entry]> {
         self.entries.as_deref()
     }
 
     /// What to draw for `key`, given what the view holds under it. The view
     /// has nothing for a reply that is not stored yet, and it can have less of
     /// a row than was already shown.
-    pub fn show<'a>(&'a self, key: RowKey, row: Option<&'a TranscriptRow>) -> Option<Shown<'a>> {
+    pub(crate) fn show<'a>(
+        &'a self,
+        key: RowKey,
+        row: Option<&'a TranscriptRow>,
+    ) -> Option<Shown<'a>> {
         if let Some(row) = self.identities.shown(key) {
             return Some(Shown { row, cut: None });
         }
+        let row = row?;
         let Some(body) = self.bodies.get(key) else {
-            return Some(Shown {
-                row: row?,
-                cut: None,
-            });
+            return Some(Shown { row, cut: None });
         };
-        Some(Shown {
-            row: &body.row,
-            cut: (body.missing > 0).then_some(Cut {
-                missing: body.missing,
-                read: &body.read,
-            }),
-        })
+        let (row, missing) = body.show(row);
+        let read = &body.read;
+        let cut = (missing > 0).then_some(Cut { missing, read });
+        Some(Shown { row, cut })
     }
 
-    /// Takes every row the view holds, in order, and the turn that runs: none
+    /// Takes every row the view holds, the keys of those that differ from what
+    /// it held under them before, both in order, and the turn that runs: none
     /// while the session is not busy. Call it after the view applied anything
     /// but live text, once an attach has reported the running turn, and when a
     /// turn starts or ends. The first call always returns a splice, an empty
     /// one for no rows.
-    pub fn update<'a>(
+    pub(crate) fn update<'a>(
         &mut self,
-        rows: impl IntoIterator<Item = Row<'a>>,
+        rows: impl IntoIterator<Item = &'a Row>,
+        changed: &[RowKey],
         turn: Option<&str>,
     ) -> Option<Splice> {
-        let rows: Vec<Row<'a>> = rows.into_iter().collect();
+        let rows: Vec<&Row> = rows.into_iter().collect();
         let streamed = self.identities.update(&rows, turn);
-        self.bodies.update(&rows, streamed);
+        let changed = |key: RowKey| changed.binary_search(&key).is_ok();
+        self.bodies.update(&rows, changed, streamed);
         let old = self.entries.take();
         let first = old.is_none();
         let old = old.unwrap_or_default();
@@ -150,8 +142,8 @@ impl Transcript {
             if let Some(live) = held.take_if(|live| live.after.is_none_or(|key| key < row.key)) {
                 list.push(live.key, &live.row, live.id, false);
             }
-            let changed = row.changed && self.identities.shown(row.key).is_none();
-            list.push(row.key, row.row, self.identities.id(row.key), changed);
+            let changed = changed(row.key) && self.identities.shown(row.key).is_none();
+            list.push(row.key, &row.row, self.identities.id(row.key), changed);
         }
         if let Some(live) = held {
             list.push(live.key, &live.row, live.id, false);
@@ -168,7 +160,7 @@ impl Transcript {
 
     /// Takes the whole text of live row `key` after the view appended to it.
     /// Costs what was appended, not the transcript.
-    pub fn grow(&mut self, key: RowKey, text: &str) -> Option<Splice> {
+    pub(crate) fn grow(&mut self, key: RowKey, text: &str) -> Option<Splice> {
         self.identities.grow(key, text).then(|| self.redraw(key))?
     }
 
@@ -179,9 +171,16 @@ impl Transcript {
         self.bodies.ask(key).then_some(splice)
     }
 
-    /// Takes the answer to a read.
-    pub(crate) fn answer(&mut self, key: RowKey, text: Result<String, String>) -> Option<Splice> {
-        self.bodies.answer(key, text).then(|| self.redraw(key))?
+    /// Takes the whole row read for `page`, or why there is none.
+    pub(crate) fn answer(
+        &mut self,
+        key: RowKey,
+        page: &TranscriptRow,
+        row: Result<TranscriptRow, String>,
+    ) -> Option<Splice> {
+        self.bodies
+            .answer(key, page, row)
+            .then(|| self.redraw(key))?
     }
 
     /// The entry that shows the row under `key`, newest first.
