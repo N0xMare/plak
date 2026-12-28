@@ -9,9 +9,11 @@ use plakd_wire_types::views::transcript::{NoticePlacement, NoticeTone, RowKey, T
 
 mod bodies;
 mod identity;
+mod work;
 use bodies::Bodies;
 pub use bodies::ReadState;
 use identity::Identities;
+pub use work::{Done, StepKind, Work};
 
 /// What a UI keys a row by. It outlives the row's key: a reply keeps it from
 /// its first live text to its stored row.

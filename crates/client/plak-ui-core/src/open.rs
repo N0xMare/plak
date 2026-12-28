@@ -6,7 +6,7 @@ use plakd_wire_types::v14::{self, AnswerV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::NodeAddress;
 
-use crate::transcript::{Entry, Shown, Transcript};
+use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work};
 use crate::{Change, Out, Ticket};
 
 /// How far following the open session has come. Rows shown before stay in
@@ -125,6 +125,15 @@ impl Open {
     /// What to draw for a key of [`Open::entries`].
     pub fn show(&self, key: RowKey) -> Option<Shown<'_>> {
         self.transcript.show(key, self.row(key).map(|row| &row.row))
+    }
+
+    /// What the steps of `group` did. It looks at each step, so a UI that
+    /// draws often keeps the answer until a [`Splice`] names the group.
+    ///
+    /// [`Splice`]: crate::Splice
+    pub fn work(&self, group: &ToolGroup) -> Work {
+        let steps = group.steps.iter().filter_map(|key| self.show(*key));
+        Work::of(steps.map(|shown| shown.row))
     }
 
     fn row(&self, key: RowKey) -> Option<&Row> {

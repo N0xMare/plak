@@ -17,8 +17,12 @@ mod transcript;
 
 pub use link::{Link, LinkEvent};
 pub use open::{Load, Older, Open};
-pub use sessions::{GroupBy, GroupKey, INACTIVE_AFTER, Session, SessionGroup, Sessions, Status};
-pub use transcript::{Cut, Entry, GroupId, ReadState, RowId, Shown, Splice, ToolGroup};
+pub use sessions::{
+    GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
+};
+pub use transcript::{
+    Cut, Done, Entry, GroupId, ReadState, RowId, Shown, Splice, StepKind, ToolGroup, Work,
+};
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]

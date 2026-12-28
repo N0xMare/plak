@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::tests::{NOW, directory, row};
-use crate::{Action, Client, LinkEvent, ReadState, RowId, Splice};
+use crate::{Action, Client, LinkEvent, ReadState, RowId, Splice, StepKind};
 
 const LIVE: u64 = 1 << 63;
 
@@ -271,7 +271,14 @@ impl App {
         let Some(open) = self.client.open() else {
             return Vec::new();
         };
-        let text = |key: &RowKey| open.show(*key).unwrap().row.text().unwrap().to_owned();
+        let text = |key: &RowKey| {
+            open.show(*key)
+                .unwrap()
+                .row
+                .text()
+                .unwrap_or("-")
+                .to_owned()
+        };
         let entries = open.entries().unwrap_or_default().iter();
         entries
             .map(|entry| match entry {
@@ -799,4 +806,86 @@ fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
     assert_eq!(app.texts(), ["go", "All"]);
     app.act(answer("a"));
     assert_eq!((app.texts(), read(&app)), (vec!["go", "All of it"], None));
+}
+
+#[test]
+fn a_group_says_what_its_steps_did() {
+    use StepKind::{
+        Command, Edit, List, Other, Plan, Read, Search, StartAgent, WaitForAgents, Web,
+    };
+    let tool = |name: &str, state: &str, subject: Option<&str>| {
+        json!({"kind": "tool", "call_id": "c", "name": name, "activity_kind": "tool",
+            "state": state, "subject": subject})
+    };
+    let process = |outcome: Value| json!({"kind": "process", "job_id": "p", "outcome": outcome});
+    let exited = |code: Option<i32>| process(json!({"exited": {"code": code}}));
+    let work = |rows: Vec<Value>| {
+        let rows = (1..).zip(rows);
+        let rows: Vec<_> = rows
+            .map(|(anchor, row)| item(anchor, serde_json::from_value(row).unwrap()))
+            .collect();
+        let app = App::live(0, &rows);
+        let [Entry::Group(group)] = app.open().entries().unwrap() else {
+            panic!("one group");
+        };
+        let work = app.open().work(group);
+        let done = work.done.iter();
+        let done: Vec<_> = done
+            .map(|done| (done.kind, done.times, done.subjects))
+            .collect();
+        (done, work.failed)
+    };
+    // By kind in the order they first came. A file read twice is one file, and
+    // the same name counts for each kind.
+    assert_eq!(
+        work(vec![
+            tool("bash", "done", Some("ls")),
+            tool("read", "done", Some("a.rs")),
+            tool("edit", "failed:no match", Some("a.rs")),
+            tool("read", "done:2s", Some("b.rs")),
+            tool("write", "done", Some("a.rs")),
+            tool("read", "interrupted", Some("a.rs")),
+            tool("bash", "done", Some("ls")),
+        ]),
+        (vec![(Command, 2, 1), (Read, 3, 2), (Edit, 2, 1)], 1)
+    );
+    assert_eq!(
+        work(vec![
+            tool("grep", "done", None),
+            tool("ls", "done", None),
+            tool("web_search", "done", Some("a")),
+            tool("web_fetch", "done", Some("b")),
+            tool("spawn_agent", "done", None),
+            tool("wait_agents", "done", None),
+            tool("update_plan", "done", None),
+            tool("mcp__linear__get_issue", "overflow", None),
+            tool("grep", "rejected", None),
+        ]),
+        (
+            vec![
+                (Search, 2, 1),
+                (List, 1, 1),
+                (Web, 2, 2),
+                (StartAgent, 1, 1),
+                (WaitForAgents, 1, 1),
+                (Plan, 1, 1),
+                (Other, 1, 1),
+            ],
+            2
+        )
+    );
+    // Only a process that is known to have gone wrong did.
+    for (row, failed) in [
+        (exited(Some(1)), 1),
+        (exited(Some(-1)), 1),
+        (exited(Some(0)), 0),
+        (exited(None), 0),
+        (process(json!("stopped")), 0),
+    ] {
+        assert_eq!(
+            work(vec![row.clone()]),
+            (vec![(Other, 1, 1)], failed),
+            "{row}"
+        );
+    }
 }

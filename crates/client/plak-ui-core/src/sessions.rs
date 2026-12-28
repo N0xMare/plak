@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use plakd_wire_types::v14::{AttentionReason, SessionRow};
+use plakd_wire_types::v14::{AttentionReason, SessionPreview, SessionRow};
 use plakd_wire_types::wire::SessionActivity;
 
 /// Seconds without activity after which a quiet session is inactive.
@@ -32,10 +32,7 @@ pub struct Session {
 impl Session {
     fn new(row: SessionRow) -> Self {
         let live = row.live_work;
-        let status = if reason(&row).is_some()
-            || live.held_children > 0
-            || row.activity == SessionActivity::HeldAfterLoss
-        {
+        let status = if need(&row).is_some() {
             Status::NeedsYou
         } else if matches!(
             row.activity,
@@ -52,9 +49,16 @@ impl Session {
         Self { row, status }
     }
 
-    /// Why it needs the user, when the host says: the reason waiting longest.
-    pub fn reason(&self) -> Option<&AttentionReason> {
-        reason(&self.row)
+    /// Why it needs the user: set exactly when its status is
+    /// [`Status::NeedsYou`].
+    pub fn need(&self) -> Option<Need<'_>> {
+        need(&self.row)
+    }
+
+    /// Its title, else the start of what was last said in it, else nothing.
+    pub fn title(&self) -> Option<&str> {
+        let preview = self.row.preview.as_ref();
+        (self.row.title.as_deref()).or_else(|| preview.map(SessionPreview::as_str))
     }
 
     /// The name of its project: the last folder in its workspace's path, or the
@@ -85,23 +89,50 @@ impl Session {
     }
 }
 
-/// The longest-waiting reason that asks for the user. An interruption by an
-/// upgrade is only a note.
-fn reason(row: &SessionRow) -> Option<&AttentionReason> {
-    row.attention
-        .iter()
-        .filter_map(|reason| match reason {
-            AttentionReason::InterruptedByUpgrade { .. } => None,
-            AttentionReason::ApprovalNeeded { since }
-            | AttentionReason::CredentialWait { since }
-            | AttentionReason::ContextCapacity { since }
-            | AttentionReason::RecoveryRequired { since }
-            | AttentionReason::RunnerUnavailable { since }
-            | AttentionReason::ChildNeedsOperator { since }
-            | AttentionReason::UsageLimit { since, .. } => Some((since, reason)),
+/// Why a session needs the user.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Need<'a> {
+    /// It asks for an approval.
+    Approval,
+    /// An account must sign in.
+    SignIn,
+    /// Its context is full.
+    ContextFull,
+    /// It must be recovered.
+    Recovery,
+    /// Its machine, [`SessionRow::runner`], is offline.
+    MachineOffline,
+    /// This account reached its limit.
+    UsageLimit { account: &'a str },
+    /// One of its sub-agents waits for the user.
+    SubAgent,
+    /// It stopped when its host was lost.
+    HostLost,
+}
+
+/// The host's reason that waits longest, or else what the row shows itself. An
+/// interruption by an upgrade is only a note.
+fn need(row: &SessionRow) -> Option<Need<'_>> {
+    let reasons = row.attention.iter().filter_map(|reason| {
+        Some(match reason {
+            AttentionReason::ApprovalNeeded { since } => (since, Need::Approval),
+            AttentionReason::CredentialWait { since } => (since, Need::SignIn),
+            AttentionReason::ContextCapacity { since } => (since, Need::ContextFull),
+            AttentionReason::RecoveryRequired { since } => (since, Need::Recovery),
+            AttentionReason::RunnerUnavailable { since } => (since, Need::MachineOffline),
+            AttentionReason::ChildNeedsOperator { since } => (since, Need::SubAgent),
+            AttentionReason::UsageLimit { account, since } => (since, Need::UsageLimit { account }),
+            AttentionReason::InterruptedByUpgrade { .. } => return None,
         })
-        .min_by_key(|(since, _)| **since)
-        .map(|(_, reason)| reason)
+    });
+    let longest = reasons.min_by_key(|(since, _)| **since);
+    longest.map(|(_, need)| need).or_else(|| {
+        if row.live_work.held_children > 0 {
+            Some(Need::SubAgent)
+        } else {
+            (row.activity == SessionActivity::HeldAfterLoss).then_some(Need::HostLost)
+        }
+    })
 }
 
 /// How the list groups the sessions that are not inactive.

@@ -1,4 +1,4 @@
-use plakd_wire_types::v14::{AttentionReason, SessionRow};
+use plakd_wire_types::v14::SessionRow;
 use serde_json::{Value, json};
 
 use super::*;
@@ -81,19 +81,68 @@ fn a_session_needs_you_before_it_works_and_works_while_anything_in_it_runs() {
 }
 
 #[test]
-fn the_reason_waiting_longest_is_shown() {
-    let attention = json!({"attention": [
-        {"reason": "interrupted_by_upgrade", "since": 1},
-        {"reason": "recovery_required", "since": 9},
-        {"reason": "usage_limit", "account": "claude/one", "since": 5},
-        {"reason": "context_capacity", "since": 7}]});
+fn a_session_that_needs_you_says_why() {
+    let limit = json!({"reason": "usage_limit", "account": "claude/one", "since": 5});
+    let because = |reason: &str| json!({"attention": [{"reason": reason, "since": 7}]});
     let mut client = Client::default();
-    client.apply(directory(true, vec![row("a", attention)]), NOW);
-    let limit = AttentionReason::UsageLimit {
-        account: "claude/one".into(),
-        since: 5,
-    };
-    assert_eq!(client.sessions().get("a").unwrap().reason(), Some(&limit));
+    for (changes, need) in [
+        (json!({}), None),
+        (because("interrupted_by_upgrade"), None),
+        (because("approval_needed"), Some(Need::Approval)),
+        (because("credential_wait"), Some(Need::SignIn)),
+        (because("context_capacity"), Some(Need::ContextFull)),
+        (because("recovery_required"), Some(Need::Recovery)),
+        (because("runner_unavailable"), Some(Need::MachineOffline)),
+        (because("child_needs_operator"), Some(Need::SubAgent)),
+        // The one that waits longest, and a note does not wait.
+        (
+            json!({"attention": [
+                {"reason": "interrupted_by_upgrade", "since": 1},
+                {"reason": "recovery_required", "since": 9},
+                limit,
+                {"reason": "context_capacity", "since": 7}]}),
+            Some(Need::UsageLimit {
+                account: "claude/one",
+            }),
+        ),
+        // Without a reason from the host the row itself tells, and with a note
+        // too.
+        (
+            json!({"attention": [{"reason": "interrupted_by_upgrade", "since": 1}],
+                "live_work": {"children": 1, "processes": 0, "held_children": 1},
+                "activity": "held_after_loss"}),
+            Some(Need::SubAgent),
+        ),
+        (json!({"activity": "held_after_loss"}), Some(Need::HostLost)),
+        (
+            json!({"attention": [limit], "activity": "held_after_loss",
+                "live_work": {"children": 1, "processes": 0, "held_children": 1}}),
+            Some(Need::UsageLimit {
+                account: "claude/one",
+            }),
+        ),
+    ] {
+        client.apply(directory(true, vec![row("a", changes.clone())]), NOW);
+        let session = client.sessions().get("a").unwrap();
+        assert_eq!(session.need(), need, "{changes}");
+        assert_eq!(session.status == Status::NeedsYou, need.is_some());
+    }
+}
+
+#[test]
+fn a_session_is_called_by_its_title_or_what_was_last_said() {
+    let mut client = Client::default();
+    for (changes, title) in [
+        (json!({}), None),
+        (json!({"preview": "Done."}), Some("Done.")),
+        (
+            json!({"title": "Fix it", "preview": "Done."}),
+            Some("Fix it"),
+        ),
+    ] {
+        client.apply(directory(true, vec![row("a", changes)]), NOW);
+        assert_eq!(client.sessions().get("a").unwrap().title(), title);
+    }
 }
 
 #[test]
