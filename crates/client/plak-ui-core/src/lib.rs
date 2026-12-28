@@ -48,8 +48,6 @@ pub enum Action {
     /// Show this session's transcript. Opening the one already open changes
     /// nothing, except that it tries again after it ended or failed.
     Open(String),
-    /// Show no transcript.
-    Close,
     /// Load the rows before the first one of the open transcript.
     LoadOlder,
     /// Read the whole body of a cut row of the open transcript.
@@ -75,7 +73,7 @@ pub enum Change {
     Sessions,
     /// [`Client::skipped`].
     Skipped,
-    /// Another session, or none, is open.
+    /// Another session is open.
     Open,
     /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
     /// [`Open::running`].
@@ -216,7 +214,6 @@ impl Client {
                     Some(Change::Open)
                 }
             },
-            Action::Close => self.open.take().map(|_| Change::Open),
             Action::LoadOlder => {
                 if let Some(open) = &mut self.open {
                     open.load_older(out);

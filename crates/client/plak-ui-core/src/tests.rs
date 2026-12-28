@@ -322,14 +322,11 @@ fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
 }
 
 #[test]
-fn opening_another_session_or_none_replaces_the_open_one() {
+fn opening_another_session_replaces_the_open_one() {
     let mut client = Client::default();
-    let open = |session: &str| Action::Open(session.into());
-    let mut apply = |action| client.apply(action, NOW);
-    assert_eq!(apply(open("a")), [Change::Open]);
-    assert_eq!(apply(open("a")), []);
-    assert_eq!(apply(open("b")), [Change::Open]);
-    assert_eq!(apply(Action::Close), [Change::Open]);
-    assert_eq!(apply(Action::Close), []);
-    assert!(client.open().is_none());
+    let mut open = |session: &str| client.apply(Action::Open(session.into()), NOW);
+    assert_eq!(open("a"), [Change::Open]);
+    assert_eq!(open("a"), []);
+    assert_eq!(open("b"), [Change::Open]);
+    assert_eq!(client.open().unwrap().session(), "b");
 }
