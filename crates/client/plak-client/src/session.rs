@@ -718,7 +718,7 @@ impl Connection {
         if view.outdated() {
             // The newest rows held may be an earlier turn's.
             rows.clear();
-            let error = unreadable("the last snapshot");
+            let error = unreadable("a message that may hold it");
             unread = Some(format!("its answer could not be read: {error}"));
         } else if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
             match self.whole(view, row).await {
@@ -877,14 +877,16 @@ impl Connection {
                 // before that.
                 view.older_failed(None);
                 let pending = self.requests.send(op).await?;
-                // The page of any earlier request comes too late now.
+                // The page of a request whose caller left during its write
+                // comes too late now.
                 view.older_failed(Some(pending.id() - 1));
                 view.older();
-                self.older = Some(pending);
+                self.older = Some((pending.id(), Some(pending)));
             }
             let page = self.older_page(view).await;
+            let asked = self.older.take();
             if page.is_err() {
-                view.older_failed(None);
+                view.older_failed(asked.map(|(id, _)| id));
             }
             page?;
         }
@@ -893,9 +895,11 @@ impl Connection {
 
     /// Waits for the older page asked for, first for the request's answer.
     async fn older_page(&mut self, view: &mut View) -> Result<()> {
-        if let Some(pending) = &mut self.older {
+        if let Some((_, answer)) = &mut self.older
+            && let Some(pending) = answer
+        {
             let answered = pending.answer().await;
-            self.older = None;
+            *answer = None;
             match answered? {
                 Answer::V14(v14::AnswerV14::HistoryStarted) => {}
                 other => return Err(unexpected("older_history", &other)),

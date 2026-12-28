@@ -169,8 +169,9 @@ pub struct Connection {
     pub(crate) resync: Option<Pending>,
     /// When its failed resync is asked for again.
     pub(crate) resync_at: Option<Instant>,
-    /// The request for an older page the host has not answered.
-    pub(crate) older: Option<Pending>,
+    /// The request for the older page a view waits for, and its answer while
+    /// that is still to come.
+    pub(crate) older: Option<(u64, Option<Pending>)>,
 }
 
 impl Connection {
@@ -1062,6 +1063,78 @@ mod tests {
         };
         let both = async { tokio::join!(host, client) };
         tokio::time::timeout(PING_INTERVAL, both).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_page_of_a_call_dropped_during_its_write_is_not_taken_for_the_next() {
+        // The request itself stalls: the socket takes only its first bytes.
+        let (near, far) = tokio::io::duplex(16);
+        let (mut connection, mut peer) = connect_over(Box::new(near), far).await;
+        let first = snapshot(5, "five", 4);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let older = connection.older(&mut view, &|_| false);
+        assert!(tokio::time::timeout(SECOND, older).await.is_err());
+
+        // Meanwhile the view moves on to rows that page does not join.
+        let soon = Some(Instant::now() + SECOND);
+        let moved = snapshot(20, "twenty", 19);
+        let mut ignore = |_: &View| {};
+        let wait = connection.wait(&mut view, None, soon, &mut ignore);
+        let (ended, ()) = tokio::join!(wait, peer.frame(&moved));
+        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+        assert_eq!(texts(&view), ["twenty"]);
+
+        let host = async {
+            let mut ids = Vec::new();
+            for cursor in ["before 5", "before 20"] {
+                let request = peer.read().await.unwrap();
+                assert_eq!(request["op"]["cursor"], cursor);
+                peer.answer(&request, json!({"answer":"history_started"}))
+                    .await;
+                ids.push(request["id"].as_u64().unwrap());
+            }
+            for (id, row) in [(ids[0], (4, "four")), (ids[1], (19, "nineteen"))] {
+                peer.frame(&history(id, 0, true, 0, &[row])).await;
+            }
+        };
+        let (read, ()) = tokio::join!(connection.older(&mut view, &|_| false), host);
+        read.unwrap();
+        assert_eq!(texts(&view), ["nineteen", "twenty"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_cursor_of_an_earlier_attachment_is_not_sent_again() {
+        let (mut connection, mut peer) = connect().await;
+        let first = sent(newest(1, 4, &[(5, "five"), (6, "six")]));
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        view.attached_again(1);
+        peer.frame(&sent(newest(2, 5, &[(6, "six"), (7, "seven")])))
+            .await;
+        let soon = Some(Instant::now() + SECOND);
+        let ended = connection.wait(&mut view, None, soon, &mut |_| {}).await;
+        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+
+        let host = async {
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 5");
+            peer.send(json!({"frame":"response","id":request["id"],
+                "outcome":{"refused":{"refusal":"cursor_expired"}}}))
+                .await;
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 6");
+            peer.answer(&request, json!({"answer":"history_started"}))
+                .await;
+            let id = request["id"].as_u64().unwrap();
+            peer.frame(&history(id, 0, true, 0, &[(4, "four"), (5, "five")]))
+                .await;
+        };
+        let client = async {
+            let refused = connection.older(&mut view, &|_| false).await;
+            assert!(matches!(refused, Err(Error::Refused(_))));
+            connection.older(&mut view, &|_| false).await.unwrap();
+        };
+        tokio::join!(client, host);
+        assert_eq!(texts(&view), ["four", "five", "six", "seven"]);
     }
 
     /// Plays the host after a gap until `asked` resyncs came, `respond`
