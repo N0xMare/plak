@@ -36,6 +36,8 @@
 //! 8. Real `jj` VCS workspace detection (`is_jj: true` for colocated and
 //!    non-colocated repos), workspace read/diff APIs (`files/list`, `files/read`,
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
+//! 9. A usage limit in the watched session list until the next prompt, and a
+//!    resync during a held reply.
 
 #![allow(
     clippy::expect_used,
@@ -81,7 +83,8 @@ use plakd_runner::machine::Machine;
 use plakd_wire_types::hosted_settings::HostedLineTools;
 use plakd_wire_types::observation::TurnPhase;
 use plakd_wire_types::topology::WorkspaceMode;
-use plakd_wire_types::views::transcript::TranscriptRow;
+use plakd_wire_types::v14::{AttentionReason, HostFrame, HostFrameV14, SessionRow};
+use plakd_wire_types::views::transcript::{TranscriptRow, TranscriptScope};
 use plakd_wire_types::wire;
 use plakous::runner::protocol::VersionTriple;
 use rustix::process::{Pid, test_kill_process};
@@ -670,12 +673,14 @@ enum ScriptStep {
         name: String,
         input: String,
     },
+    /// The account's usage limit is reached.
+    Quota,
 }
 
 impl ScriptStep {
     fn tool_name(&self) -> Option<&str> {
         match self {
-            Self::Text(_) => None,
+            Self::Text(_) | Self::Quota => None,
             Self::ToolCall { name, .. } | Self::CustomToolCall { name, .. } => Some(name.as_str()),
         }
     }
@@ -1098,6 +1103,10 @@ fn script_step(body: &Value) -> ScriptStep {
         return ScriptStep::Text(format!("history: {prior}"));
     }
 
+    if prompt.starts_with("quota") {
+        return ScriptStep::Quota;
+    }
+
     // Default: multi-chunk streamed echo.
     ScriptStep::Text(format!("echo {prompt}"))
 }
@@ -1115,6 +1124,7 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
         ScriptStep::ToolCall { text, .. } | ScriptStep::CustomToolCall { text, .. } => {
             text.as_deref()
         }
+        ScriptStep::Quota => None,
     };
     if let Some(text) = text_opt {
         let part = json!({ "type": "output_text", "text": text, "annotations": [] });
@@ -1270,21 +1280,35 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
         output.push(item);
     }
 
-    stream.push(json!({
-        "type": "response.completed",
-        "response": {
-            "id": id,
-            "object": "response",
-            "status": "completed",
-            "model": model,
-            "output": output,
-            "usage": {
-                "input_tokens": 24,
-                "output_tokens": 12,
-                "total_tokens": 36
+    stream.push(if matches!(step, ScriptStep::Quota) {
+        json!({
+            "type": "response.failed",
+            "response": {
+                "id": id,
+                "object": "response",
+                "status": "failed",
+                "model": model,
+                "output": output,
+                "error": { "code": "insufficient_quota", "message": "fixture quota" }
             }
-        }
-    }));
+        })
+    } else {
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": id,
+                "object": "response",
+                "status": "completed",
+                "model": model,
+                "output": output,
+                "usage": {
+                    "input_tokens": 24,
+                    "output_tokens": 12,
+                    "total_tokens": 36
+                }
+            }
+        })
+    });
 
     stream
         .into_iter()
@@ -3405,6 +3429,133 @@ async fn e2e_jj_vcs_workspace_detection_reads_diffs_and_fork_adopt() {
         "landed from jj forked subagent\n",
         "adopted file must survive session deletion"
     );
+
+    assert_eq!(stack.gateway.state.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
+}
+
+// ============================================================================
+// Scenario 9: Usage Limit in the Watched List, and a Resync During a Reply
+// ============================================================================
+
+/// The next v14 frame `pick` takes from `conn`.
+async fn next_frame<T>(
+    conn: &mut Connection,
+    what: &str,
+    mut pick: impl FnMut(HostFrameV14) -> Option<T>,
+) -> T {
+    let read = async {
+        loop {
+            if let HostFrame::Draft(frame) = conn.next().await.unwrap()
+                && let Some(value) = pick(*frame)
+            {
+                return value;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), read)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+/// The next row the watched list sends that satisfies `wanted`.
+async fn watched(
+    conn: &mut Connection,
+    what: &str,
+    wanted: impl Fn(&SessionRow) -> bool,
+) -> SessionRow {
+    next_frame(conn, what, |frame| match frame {
+        HostFrameV14::Directory { rows, .. } => rows.into_iter().find(&wanted),
+        _ => None,
+    })
+    .await
+}
+
+/// The live reply in the next baseline, if it carries one.
+async fn live_reply(conn: &mut Connection) -> Option<String> {
+    let page = next_frame(conn, "a baseline", |frame| match frame {
+        HostFrameV14::Snapshot(page) => Some(page),
+        _ => None,
+    })
+    .await;
+    let live = page.live_rows.first()?.row;
+    page.items.into_iter().find_map(|item| match item.row.0 {
+        TranscriptRow::Assistant { text } if item.key == live => Some(text),
+        _ => None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_the_reply() {
+    let stack = E2eStack::start().await;
+    let mut conn = Connection::open(&stack.client_host, "e2e-client")
+        .await
+        .unwrap();
+    let runner = conn.runner("devbox").await.unwrap();
+    let (_, node) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner,
+            workspace: stack.workspace.display().to_string(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let view = conn.attach(&node).await.unwrap();
+    let mut list = Connection::open(&stack.client_host, "e2e-list")
+        .await
+        .unwrap();
+    list.watch(false).await.unwrap();
+
+    let asked = gw_now_ms() / 1000;
+    conn.submit(&view, Mode::Prompt, "quota".to_owned(), Vec::new())
+        .await
+        .unwrap();
+    let limited = watched(&mut list, "the usage limit", |row| {
+        !row.attention.is_empty()
+    })
+    .await;
+    assert_eq!(
+        limited.attention,
+        [AttentionReason::UsageLimit {
+            account: GATEWAY_ACCOUNT.to_owned(),
+            since: limited.updated_at,
+        }]
+    );
+    assert!((asked..=gw_now_ms() / 1000).contains(&limited.updated_at));
+
+    // The next reply stops after its first text; the prompt alone ended the limit.
+    stack.gateway.state.hold.arm();
+    conn.submit(&view, Mode::Prompt, "again".to_owned(), Vec::new())
+        .await
+        .unwrap();
+    let row = watched(&mut list, "the running turn", |row| {
+        row.activity == wire::SessionActivity::Busy
+    })
+    .await;
+    assert_eq!(row.attention, []);
+
+    // No text follows while the reply is held, so once the connection is
+    // quiet the resync's own baseline has to carry what it streamed.
+    while live_reply(&mut conn).await.as_deref() != Some("echo ") {}
+    while tokio::time::timeout(Duration::from_millis(500), conn.next())
+        .await
+        .is_ok()
+    {}
+    let resync = plakd_wire_types::SessionIntent::ResyncTranscript {
+        scope: TranscriptScope::Root,
+    };
+    conn.control(&view, resync).await.unwrap();
+    assert_eq!(live_reply(&mut conn).await.as_deref(), Some("echo "));
+    stack.gateway.state.hold.release_now();
+    let row = watched(&mut list, "the ended turn", |row| {
+        row.activity == wire::SessionActivity::Idle
+    })
+    .await;
+    assert_eq!(row.attention, []);
 
     assert_eq!(stack.gateway.state.invalid.load(Ordering::Relaxed), 0);
     stack.shutdown().await;

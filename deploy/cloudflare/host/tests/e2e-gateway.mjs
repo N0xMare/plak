@@ -57,8 +57,8 @@ function facts() {
 let responses = 0;
 
 // One Responses stream: optional text, then an optional function call or
-// custom tool call (`custom`: a name and raw input).
-function events(model, { text, call, custom }) {
+// custom tool call (`custom`: a name and raw input); or a failure (`error`).
+function events(model, { text, call, custom, error }) {
     const id = "resp_e2e_" + ++responses;
     const output = [];
     const stream = [{ type: "response.created", response: { id, object: "response", status: "in_progress", model } }];
@@ -102,8 +102,9 @@ function events(model, { text, call, custom }) {
         );
         output.push(item);
     }
-    stream.push({ type: "response.completed", response: { id, object: "response", status: "completed", model, output,
-        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
+    stream.push(error ? { type: "response.failed", response: { id, object: "response", status: "failed", model, output, error } }
+        : { type: "response.completed", response: { id, object: "response", status: "completed", model, output,
+            usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
     return stream.map((event, sequence_number) => "data: " + JSON.stringify({ ...event, sequence_number }) + "\n\n");
 }
 
@@ -111,7 +112,8 @@ const textOf = item => typeof item.content === "string" ? item.content
     : (item.content ?? []).map(part => part.text ?? "").join("");
 
 // The scripted model. A root asked to "spawn" runs spawn, mail and wait; a
-// child submits its assignment; "stall" streams and never ends.
+// child submits its assignment; "stall" streams and never ends; "quota"
+// fails as an exhausted account.
 function script(input) {
     const users = input.filter(item => item.role === "user").map(textOf);
     const prompt = users.at(-1) ?? "";
@@ -202,6 +204,7 @@ function script(input) {
         }
         return { text: "all tools done" };
     }
+    if (prompt.startsWith("quota")) return { error: { code: "insufficient_quota", message: "fixture quota" } };
     if (prompt.startsWith("history")) {
         // The user turns this request carries before its own, as received.
         return { text: "history: " + users.slice(0, -1).join(" | ") };

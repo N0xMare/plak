@@ -1022,10 +1022,37 @@ export const e2e = {
         await client.read(frame => frame.observation?.body?.phase === "admitted", "stalled turn admitted");
         await client.read(frame => frame.observation?.kind === "transcript_stream"
             || (frame.frame === "snapshot" && (frame.live_rows ?? []).some(row => row.len > 0)), "live stream before stop");
+        // The stalled reply sends no more text, so the resync's own baseline
+        // must carry what it streamed.
+        client.frames.splice(0, client.frames.length);
+        intent(36, { kind: "resync_transcript", body: { scope: "root" } });
+        check((await answer(36, "resync"))?.ok?.answer === "accepted", "resync accepted");
+        const resynced = await client.read(frame => frame.frame === "snapshot", "resync baseline");
+        check(resynced.live_rows[0]?.len === 3 && resynced.items.at(-1)?.row.text === "str",
+            "a resync during a reply carries the reply", resynced);
         client.req(5, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
         check((await client.read(frame => frame.id === 5, "stop receipt")).outcome.ok?.answer === "accepted", "stop accepted");
         await client.read(frame => frame.observation?.body?.phase === "cancelled", "cancelled terminal");
         console.log("e2e: stopped mid-turn");
+
+        // The watched list shows a usage limit until the next prompt starts.
+        client.req(37, { op: "watch_sessions", include_archived: false });
+        check((await answer(37, "watch"))?.ok?.answer === "watching", "watching the list");
+        const watched = async (what, predicate) => {
+            const mine = row => row.session === created.session && predicate(row);
+            return (await client.read(frame => frame.frame === "directory" && frame.rows.some(mine), what)).rows.find(mine);
+        };
+        const promptedAt = Math.floor(Date.now() / 1000);
+        prompt(38, "quota please");
+        const { attention, updated_at } = await watched("usage limit", row => row.attention.length > 0);
+        check(JSON.stringify(attention) === JSON.stringify([{ reason: "usage_limit", account: "openai", since: updated_at }])
+            && updated_at >= promptedAt, "the list names the account and when its limit began", { attention, updated_at });
+        client.frames.splice(0, client.frames.length);
+        prompt(39, "after the limit");
+        await watched("limit cleared", row => row.attention.length === 0 && row.activity === "busy");
+        await client.read(hasText("echo after the limit"), "answer after the limit");
+        await watched("idle after the limit", row => row.attention.length === 0 && row.activity === "idle");
+        console.log("e2e: listed and cleared a usage limit");
 
         const again = wireClient(await openSocket(home));
         again.hello();
