@@ -18,6 +18,7 @@ members = [
     "crates/hosting/plakd-native",
     "crates/hosting/plakd-runner",
     "crates/client/plak-client",
+    "crates/client/plak-ui-core",
     "crates/plakous",
     "crates/core/agent",
     "crates/providers/plakous-providers",

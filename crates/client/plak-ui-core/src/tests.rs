@@ -1,0 +1,271 @@
+use plakd_wire_types::v14::{AttentionReason, SessionRow};
+use serde_json::{Value, json};
+
+use super::*;
+
+/// Noon, in Unix seconds, on a day the tests agree on.
+const NOW: u64 = 1_800_000_000;
+
+/// An idle session last active a minute ago, with `changes`.
+fn row(session: &str, changes: Value) -> SessionRow {
+    let mut row = json!({"session": session, "node": {"tree_id": session, "agent_id": session},
+        "workspace": "/work/plak", "runner": {"name": "mac", "runner_id": "m"},
+        "runner_status": {"status": "unknown"}, "attention": [],
+        "cost_root": {"status": "unknown"},
+        "cost_tree": {"cost": {"status": "unknown"}, "complete": false}, "activity_seq": 1,
+        "archived": false, "superseded_by": null, "differences": [],
+        "created_at": NOW - 90, "updated_at": NOW - 60, "residency": "resident",
+        "activity": "idle", "live_work": {"children": 0, "processes": 0, "held_children": 0},
+        "environment": "host"});
+    let Value::Object(changes) = changes else {
+        panic!("changes are an object");
+    };
+    row.as_object_mut().unwrap().extend(changes);
+    serde_json::from_value(row).unwrap()
+}
+
+fn directory(snapshot: bool, rows: Vec<SessionRow>) -> Action {
+    Action::Frame(HostFrame::Draft(Box::new(HostFrameV14::Directory {
+        attachment: 1,
+        seq: 1,
+        snapshot,
+        rows,
+    })))
+}
+
+/// The list as each group's key and its session IDs.
+fn listed(client: &Client) -> Vec<(GroupKey, Vec<&str>)> {
+    let groups = client.sessions().groups().unwrap().iter();
+    groups
+        .map(|group| {
+            let ids = group.sessions.iter().map(|session| &*session.row.session);
+            (group.key.clone(), ids.collect())
+        })
+        .collect()
+}
+
+fn project(name: &str) -> GroupKey {
+    GroupKey::Project(name.into())
+}
+
+#[test]
+fn a_session_needs_you_before_it_works_and_works_while_anything_in_it_runs() {
+    let work = |children, processes, held| {
+        json!({"live_work": {"children": children, "processes": processes,
+            "held_children": held}})
+    };
+    let mut client = Client::default();
+    for (changes, status) in [
+        (json!({}), Status::Idle),
+        (json!({"activity": "stopped"}), Status::Stopped),
+        (json!({"activity": "busy"}), Status::Working),
+        (json!({"activity": "continuing"}), Status::Working),
+        (work(2, 0, 0), Status::Working),
+        (work(0, 1, 0), Status::Working),
+        (work(1, 0, 1), Status::NeedsYou),
+        (json!({"activity": "held_after_loss"}), Status::NeedsYou),
+        (
+            json!({"activity": "busy", "attention": [{"reason": "context_capacity", "since": 1}]}),
+            Status::NeedsYou,
+        ),
+        // A note, not a request.
+        (
+            json!({"attention": [{"reason": "interrupted_by_upgrade", "since": 1}]}),
+            Status::Idle,
+        ),
+    ] {
+        client.apply(directory(true, vec![row("a", changes.clone())]), NOW);
+        let session = client.sessions().get("a").unwrap();
+        assert_eq!(session.status, status, "{changes}");
+    }
+}
+
+#[test]
+fn the_reason_waiting_longest_is_shown() {
+    let attention = json!({"attention": [
+        {"reason": "interrupted_by_upgrade", "since": 1},
+        {"reason": "recovery_required", "since": 9},
+        {"reason": "usage_limit", "account": "claude/one", "since": 5},
+        {"reason": "context_capacity", "since": 7}]});
+    let mut client = Client::default();
+    client.apply(directory(true, vec![row("a", attention)]), NOW);
+    let limit = AttentionReason::UsageLimit {
+        account: "claude/one".into(),
+        since: 5,
+    };
+    assert_eq!(client.sessions().get("a").unwrap().reason(), Some(&limit));
+}
+
+#[test]
+fn the_list_groups_by_folder_or_by_status_with_inactive_last() {
+    let mut client = Client::default();
+    let old = NOW - INACTIVE_AFTER;
+    let rows = vec![
+        row("idle", json!({"updated_at": NOW - 5})),
+        // The same project in another place on another machine.
+        row(
+            "busy",
+            json!({"workspace": "/Users/me/dev/plak/", "activity": "busy"}),
+        ),
+        row("web", json!({"workspace": "/work/clients"})),
+        row("root", json!({"workspace": "/"})),
+        row("old", json!({"updated_at": old})),
+    ];
+    assert_eq!(client.apply(directory(true, rows), NOW), [Change::Sessions]);
+    assert_eq!(
+        listed(&client),
+        [
+            (project("/"), vec!["root"]),
+            (project("clients"), vec!["web"]),
+            (project("plak"), vec!["busy", "idle"]),
+            (GroupKey::Inactive, vec!["old"]),
+        ]
+    );
+    let by_status = Action::GroupBy(GroupBy::Status);
+    assert_eq!(client.apply(by_status.clone(), NOW), [Change::Sessions]);
+    assert_eq!(client.apply(by_status, NOW), []);
+    assert_eq!(
+        listed(&client),
+        [
+            (GroupKey::Status(Status::Working), vec!["busy"]),
+            (GroupKey::Status(Status::Idle), vec!["idle", "root", "web"]),
+            (GroupKey::Inactive, vec!["old"]),
+        ]
+    );
+}
+
+#[test]
+fn only_a_quiet_session_becomes_inactive_and_only_after_a_day() {
+    let since = |changes: Value| {
+        let mut changes = changes;
+        changes["updated_at"] = json!(NOW);
+        changes
+    };
+    let mut client = Client::default();
+    let rows = vec![
+        row("idle", since(json!({}))),
+        row("stopped", since(json!({"activity": "stopped"}))),
+        row("busy", since(json!({"activity": "busy"}))),
+        row(
+            "needs",
+            since(json!({"attention": [{"reason": "recovery_required", "since": 1}]})),
+        ),
+    ];
+    assert_eq!(client.apply(Action::Tick, NOW), [], "nothing is loaded");
+    assert!(client.sessions().groups().is_none());
+    client.apply(directory(true, rows), NOW);
+    assert_eq!(client.apply(Action::Tick, NOW + INACTIVE_AFTER - 1), []);
+    // The host's clock can be ahead of this one.
+    assert_eq!(client.apply(Action::Tick, NOW - 5), []);
+    assert_eq!(
+        client.apply(Action::Tick, NOW + INACTIVE_AFTER),
+        [Change::Sessions]
+    );
+    assert_eq!(
+        listed(&client),
+        [
+            (project("plak"), vec!["needs", "busy"]),
+            (GroupKey::Inactive, vec!["stopped", "idle"]),
+        ]
+    );
+}
+
+#[test]
+fn a_directory_update_changes_only_its_rows_and_a_snapshot_replaces_all() {
+    let mut client = Client::default();
+    client.apply(
+        directory(true, vec![row("a", json!({})), row("b", json!({}))]),
+        NOW,
+    );
+    assert_eq!(
+        client.apply(directory(false, vec![row("b", json!({}))]), NOW),
+        []
+    );
+    let titled = row("b", json!({"title": "New"}));
+    assert_eq!(
+        client.apply(directory(false, vec![titled]), NOW),
+        [Change::Sessions]
+    );
+    assert_eq!(
+        client.sessions().get("b").unwrap().row.title.as_deref(),
+        Some("New")
+    );
+    let archived = row("a", json!({"archived": true}));
+    client.apply(directory(false, vec![archived]), NOW);
+    assert_eq!(listed(&client), [(project("plak"), vec!["b"])]);
+    client.apply(directory(true, vec![]), NOW);
+    assert_eq!(listed(&client), []);
+}
+
+#[test]
+fn working_sessions_do_not_swap_places_with_every_commit() {
+    let mut client = Client::default();
+    let busy = |session, created: u64, updated: u64| {
+        let changes = json!({"activity": "busy", "created_at": created, "updated_at": updated});
+        row(session, changes)
+    };
+    client.apply(
+        directory(true, vec![busy("old", 1, 50), busy("new", 2, 40)]),
+        NOW,
+    );
+    assert_eq!(listed(&client), [(project("plak"), vec!["new", "old"])]);
+    client.apply(directory(false, vec![busy("old", 1, 60)]), NOW);
+    assert_eq!(listed(&client), [(project("plak"), vec!["new", "old"])]);
+}
+
+#[test]
+fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
+    let mut client = Client::default();
+    let mut link = |event, now| {
+        let changed = client.apply(Action::Link(event), now) == [Change::Link];
+        (changed, client.link().clone())
+    };
+    let offline = |since, reason: &str| Link::Offline {
+        since,
+        reason: reason.into(),
+    };
+    assert_eq!(link(LinkEvent::Connecting, 1), (false, Link::Connecting));
+    assert_eq!(link(LinkEvent::Connected, 2), (true, Link::Connected));
+    assert_eq!(
+        link(LinkEvent::Lost("cut".into()), 3),
+        (true, offline(3, "cut"))
+    );
+    assert_eq!(link(LinkEvent::Connecting, 4), (false, offline(3, "cut")));
+    assert_eq!(
+        link(LinkEvent::Lost("no route".into()), 5),
+        (true, offline(3, "no route"))
+    );
+    assert_eq!(
+        link(LinkEvent::Lost("no route".into()), 6),
+        (false, offline(3, "no route"))
+    );
+    assert_eq!(link(LinkEvent::SignInNeeded, 7), (true, Link::SignInNeeded));
+    assert_eq!(link(LinkEvent::Connecting, 8), (true, Link::Connecting));
+    assert_eq!(
+        link(LinkEvent::Lost("cut".into()), 9),
+        (true, offline(9, "cut"))
+    );
+    assert_eq!(link(LinkEvent::Connected, 10), (true, Link::Connected));
+    let failed = Link::Failed {
+        reason: "version".into(),
+    };
+    assert_eq!(
+        link(LinkEvent::Failed("version".into()), 11),
+        (true, failed)
+    );
+}
+
+#[test]
+fn opening_the_open_session_again_keeps_its_transcript() {
+    let mut client = Client::default();
+    let open = |session: &str| Action::Open(session.into());
+    assert_eq!(client.apply(open("a"), NOW), [Change::Open]);
+    client.transcript_mut().unwrap().update([], None);
+    client.apply(Action::Link(LinkEvent::Lost("cut".into())), NOW);
+    assert_eq!(client.apply(open("a"), NOW), []);
+    assert!(client.open().unwrap().transcript.entries().is_some());
+    assert_eq!(client.apply(open("b"), NOW), [Change::Open]);
+    assert!(client.open().unwrap().transcript.entries().is_none());
+    assert_eq!(client.apply(Action::Close, NOW), [Change::Open]);
+    assert_eq!(client.apply(Action::Close, NOW), []);
+}

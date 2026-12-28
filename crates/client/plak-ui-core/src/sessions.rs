@@ -1,0 +1,206 @@
+//! The session list: what each session is doing, and how the list groups.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use plakd_wire_types::v14::{AttentionReason, SessionRow};
+use plakd_wire_types::wire::SessionActivity;
+
+/// Seconds without activity after which a quiet session is inactive.
+pub const INACTIVE_AFTER: u64 = 24 * 60 * 60;
+
+/// What a session is doing, most urgent first.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Status {
+    /// It waits for the user, even while something else in it runs.
+    NeedsYou,
+    /// Its turn, a sub-agent or a background process runs.
+    Working,
+    /// Its last turn was stopped.
+    Stopped,
+    Idle,
+}
+
+/// One session of the list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Session {
+    pub row: SessionRow,
+    pub status: Status,
+}
+
+impl Session {
+    fn new(row: SessionRow) -> Self {
+        let live = row.live_work;
+        let status = if reason(&row).is_some()
+            || live.held_children > 0
+            || row.activity == SessionActivity::HeldAfterLoss
+        {
+            Status::NeedsYou
+        } else if matches!(
+            row.activity,
+            SessionActivity::Busy | SessionActivity::Continuing
+        ) || live.children > 0
+            || live.processes > 0
+        {
+            Status::Working
+        } else if row.activity == SessionActivity::Stopped {
+            Status::Stopped
+        } else {
+            Status::Idle
+        };
+        Self { row, status }
+    }
+
+    /// Why it needs the user, when the host says: the reason waiting longest.
+    pub fn reason(&self) -> Option<&AttentionReason> {
+        reason(&self.row)
+    }
+
+    /// Whether it did nothing for [`INACTIVE_AFTER`] and waits for nobody.
+    fn inactive(&self, now: u64) -> bool {
+        self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
+    }
+
+    /// Its place in a group. A working session's last activity moves with
+    /// every commit, so two of them would keep swapping places by it.
+    fn order(&self) -> (Status, Reverse<u64>) {
+        let at = if self.status == Status::Working {
+            self.row.created_at
+        } else {
+            self.row.updated_at
+        };
+        (self.status, Reverse(at))
+    }
+}
+
+/// The longest-waiting reason that asks for the user. An interruption by an
+/// upgrade is only a note.
+fn reason(row: &SessionRow) -> Option<&AttentionReason> {
+    row.attention
+        .iter()
+        .filter_map(|reason| match reason {
+            AttentionReason::InterruptedByUpgrade { .. } => None,
+            AttentionReason::ApprovalNeeded { since }
+            | AttentionReason::CredentialWait { since }
+            | AttentionReason::ContextCapacity { since }
+            | AttentionReason::RecoveryRequired { since }
+            | AttentionReason::RunnerUnavailable { since }
+            | AttentionReason::ChildNeedsOperator { since }
+            | AttentionReason::UsageLimit { since, .. } => Some((since, reason)),
+        })
+        .min_by_key(|(since, _)| **since)
+        .map(|(_, reason)| reason)
+}
+
+/// How the list groups the sessions that are not inactive.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GroupBy {
+    #[default]
+    Project,
+    Status,
+}
+
+/// What a group of sessions shares. Groups list in this order.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GroupKey {
+    /// The name of their folder, on any machine.
+    Project(String),
+    Status(Status),
+    /// Quiet for [`INACTIVE_AFTER`]; always last.
+    Inactive,
+}
+
+/// Sessions listed together.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionGroup {
+    pub key: GroupKey,
+    pub sessions: Vec<Arc<Session>>,
+}
+
+/// The unarchived sessions of a host.
+#[derive(Debug, Default)]
+pub struct Sessions {
+    by: GroupBy,
+    held: BTreeMap<String, Arc<Session>>,
+    groups: Option<Vec<SessionGroup>>,
+}
+
+impl Sessions {
+    /// The list in order, without empty groups; `None` until the host sent it.
+    pub fn groups(&self) -> Option<&[SessionGroup]> {
+        self.groups.as_deref()
+    }
+
+    pub const fn grouped_by(&self) -> GroupBy {
+        self.by
+    }
+
+    /// The listed session with this ID.
+    pub fn get(&self, session: &str) -> Option<&Session> {
+        self.held.get(session).map(AsRef::as_ref)
+    }
+
+    /// Takes the whole directory, or the rows of it that changed.
+    pub(crate) fn receive(&mut self, snapshot: bool, rows: Vec<SessionRow>, now: u64) -> bool {
+        if snapshot {
+            self.held.clear();
+        }
+        for row in rows {
+            if row.archived {
+                self.held.remove(&row.session);
+            } else {
+                self.held
+                    .insert(row.session.clone(), Arc::new(Session::new(row)));
+            }
+        }
+        self.arrange(now)
+    }
+
+    pub(crate) fn group_by(&mut self, by: GroupBy, now: u64) -> bool {
+        let changed = self.by != by;
+        self.by = by;
+        self.tick(now) || changed
+    }
+
+    /// Moves the sessions that became inactive by `now`.
+    pub(crate) fn tick(&mut self, now: u64) -> bool {
+        self.groups.is_some() && self.arrange(now)
+    }
+
+    fn arrange(&mut self, now: u64) -> bool {
+        let mut groups: BTreeMap<GroupKey, Vec<Arc<Session>>> = BTreeMap::new();
+        for session in self.held.values() {
+            let key = if session.inactive(now) {
+                GroupKey::Inactive
+            } else {
+                match self.by {
+                    GroupBy::Project => GroupKey::Project(folder(&session.row.workspace).into()),
+                    GroupBy::Status => GroupKey::Status(session.status),
+                }
+            };
+            groups.entry(key).or_default().push(Arc::clone(session));
+        }
+        let groups = Some(
+            groups
+                .into_iter()
+                .map(|(key, mut sessions)| {
+                    sessions.sort_by_key(|session| session.order());
+                    SessionGroup { key, sessions }
+                })
+                .collect(),
+        );
+        let changed = self.groups != groups;
+        self.groups = groups;
+        changed
+    }
+}
+
+/// The last name in `path`; the path itself when it has none.
+fn folder(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}

@@ -1654,6 +1654,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "plak-ui-core"
+version = "0.0.8"
+dependencies = [
+ "plakd-wire-types",
+ "serde_json",
+]
+
+[[package]]
 name = "plakd-accounts"
 version = "0.0.8"
 dependencies = [

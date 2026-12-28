@@ -26,7 +26,7 @@ runtime, and multi-agent composition does not enter L0 without a change to this
 chapter.
 
 Except for the product-owned host libraries under `crates/hosting` and the
-client library under `crates/client`, every other `crates/**` package is a
+client libraries under `crates/client`, every other `crates/**` package is a
 Plakous library **below the facade**, composed behind it. Direct
 package nameability does not confer a support promise. The facade is the
 only L0 complete-workflow surface.
@@ -48,7 +48,9 @@ serves; `plakd-gateway` owns the credential gateway service;
 `plakd-accounts` owns account identity and the home's secret files, shared
 by all of them. The repository-only `plak-client` owns the client side of
 the wire for the `plak` command line and depends on `plakd-wire-types` alone
-among workspace crates. The core consumes the facade and `plakd-wire-types`
+among workspace crates. The repository-only `plak-ui-core` owns the client
+rules every UI shares, with no drawing, socket or clock, and depends on
+`plakd-wire-types` alone among workspace crates. The core consumes the facade and `plakd-wire-types`
 (the host wire and the hosted settings document) and never depends on an
 executable package. None of these libraries supplies a supported Rust API.
 
@@ -135,6 +137,7 @@ classes and directory policy.
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Shared Home, Tree and Line actors, tree store, session directory, settings admission, projections and wire handlers, ingress, gateway readiness and runner carrier, channel and pairing |
 | `plakd-native` | `crates/hosting/plakd-native` | `host` | Native shell over `plakd-core`: actor scheduling, SQLite files, listeners, token authentication, relay and lifecycle |
 | `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
+| `plak-ui-core` | `crates/client/plak-ui-core` | `host` | The rules every UI shares, with nothing to draw: the session list and its groups, session and connection status, and one open transcript with its tool groups and display identities; depends on `plakd-wire-types` alone among workspace crates |
 | `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
 | `plak-host` | `bin/plak-host` | `bin` | The standalone host binary over `plakd-native`: `init`, `serve`, `status`, `doctor`, `drain`, `backup`, `restore`, `token`, `settings` and `runner` |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `identity`, `init-edge`, `edge-key`, `ps`, `status`, `stop`; links no provider or Code Mode crate |

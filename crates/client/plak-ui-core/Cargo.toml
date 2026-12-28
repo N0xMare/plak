@@ -1,0 +1,27 @@
+[package]
+name = "plak-ui-core"
+publish = false
+description = "Internal Plak client rules without a UI: session list, connection status and one open transcript"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["agent", "client", "ui"]
+categories = ["development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "host"
+class = "repository-only"
+neutral = false
+
+[dependencies]
+plakd-wire-types.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
