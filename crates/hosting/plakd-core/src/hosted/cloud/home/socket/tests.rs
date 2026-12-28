@@ -3145,6 +3145,49 @@ async fn a_resync_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it() 
     assert_eq!(sockets.host().object_reads.take(), []);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn an_attach_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it() {
+    let sockets = sockets(json!({"generation": "1", "checked": "1"}));
+    project_listed(&sockets);
+    reply_text(&sockets, 1, Some(0), "Hello ");
+    reply_text(&sockets, 2, Some(0), "wor");
+    let host = sockets.host();
+    let page = |seq, live_bytes, name: &str| {
+        let mut view = baseline(seq, live_bytes);
+        view["frames"] = json!([json!({"frame": name}).to_string()]);
+        Some(view)
+    };
+    host.answers(
+        "wire_attach",
+        vec![page(1, None, "without"), page(2, Some(9), "with")],
+    );
+    let retained = json!({"host_generation": 1, "revision": 4, "token": "k"});
+    let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE},
+        "retained": retained});
+    sockets
+        .route(&0, &request(1, &attach), false, false)
+        .await
+        .unwrap();
+    let reads = host.object_reads.take();
+    assert_eq!(reads[0].1[2]["seed"], Value::Null);
+    assert_eq!(reads[0].1[2]["retained"], retained);
+    assert_eq!(reads[1].1[2]["seed"]["text"], "Hello wor");
+    // Older text the client retained must not stand in for the page.
+    assert_eq!(reads[1].1[2]["retained"], Value::Null);
+    assert_eq!(sent(&sockets), [[json!({"frame": "with"})]]);
+    // The refresh for text the page already carried sends nothing.
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    assert_eq!(sent(&sockets), NOTHING);
+    reply_text(&sockets, 3, Some(0), "ld");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets);
+    let text = &frames[0][0]["observation"]["body"];
+    assert_eq!(
+        (&text["offset"], &text["end"], &text["text"]),
+        (&json!(9), &json!(11), &json!("ld"))
+    );
+}
+
 /// A baseline that could not carry the reply leaves no live row, so the next
 /// text starts one: with the whole reply, except from a line that predates
 /// segments, whose earlier text a commit may have absorbed.

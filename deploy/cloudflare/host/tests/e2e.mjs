@@ -1030,6 +1030,14 @@ export const e2e = {
         const resynced = await client.read(frame => frame.frame === "snapshot", "resync baseline");
         check(resynced.live_rows[0]?.len === 3 && resynced.items.at(-1)?.row.text === "str",
             "a resync during a reply carries the reply", resynced);
+        const late = wireClient(await openSocket(home));
+        late.hello();
+        await late.read(frame => frame.frame === "welcome", "late welcome");
+        late.req(1, { op: "attach", node });
+        const opened = await late.read(frame => frame.frame === "snapshot", "late first page");
+        check(opened.live_rows[0]?.len === 3 && opened.items.at(-1)?.row.text === "str",
+            "an attach during a reply carries the reply", opened);
+        late.socket.close(1000);
         client.req(5, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
         check((await client.read(frame => frame.id === 5, "stop receipt")).outcome.ok?.answer === "accepted", "stop accepted");
         await client.read(frame => frame.observation?.body?.phase === "cancelled", "cancelled terminal");

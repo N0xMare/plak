@@ -1066,14 +1066,29 @@ where
             self.refused()?;
             return Ok(());
         };
-        let Some(view) = view else {
+        let Some(mut view) = view else {
             self.refuse(RequestRefusal::UnknownNode)?;
             return Ok(());
         };
+        // Only that read names the running turn. While its reply streams, a
+        // second one carries the reply so far, always as a page: what the
+        // client retained of it may be shorter.
+        node.line.clone_from(&view.line);
+        node.turn.clone_from(&view.turn);
+        let open = self.streaming(&node);
+        if let Some((prefix, _)) = &open {
+            request.seed = Some(seed(prefix, &prefix.text));
+            request.retained = None;
+            if let Ok(Some(seeded)) = self.view(&node, &request).await {
+                view = seeded;
+            }
+        }
+        let live_bytes = view.live_bytes;
         if !self.apply_view(&mut node, view)? {
             self.connection.node = None;
             return Ok(());
         }
+        node.seeded(open, live_bytes);
         self.publish_wait(&mut node)?;
         // The client asked for this session, so its queue may be read from
         // the line when Home holds none; the attachment is saved first, as

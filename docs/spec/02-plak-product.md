@@ -1366,9 +1366,9 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
-  A baseline that replaces an attached root's transcript during a reply, for
-  a commit or a resync, carries the reply streamed so far, and later text
-  goes on from there.
+  A baseline sent to a root's attachment during a reply, for the attach, a
+  commit or a resync, carries the reply streamed so far, and later text goes
+  on from there.
 - **Revisions.** On Cloudflare the object protocol and each store change
   revision in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver

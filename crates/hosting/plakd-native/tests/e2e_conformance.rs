@@ -37,7 +37,7 @@
 //!    non-colocated repos), workspace read/diff APIs (`files/list`, `files/read`,
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 //! 9. A usage limit in the watched session list until the next prompt, and a
-//!    resync during a held reply.
+//!    resync and an attach during a held reply.
 
 #![allow(
     clippy::expect_used,
@@ -3557,6 +3557,16 @@ async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_
     };
     conn.control(&view, resync).await.unwrap();
     assert_eq!(live_reply(&mut conn).await.as_deref(), Some("echo "));
+    // So does the first page of a client that attaches now.
+    let mut late = Connection::open(&stack.client_host, "e2e-late")
+        .await
+        .unwrap();
+    let page = late.attach(&node).await.unwrap();
+    let shown = &page.rows().last().unwrap().row;
+    assert!(
+        matches!(shown, TranscriptRow::Assistant { text } if text == "echo "),
+        "{shown:?}"
+    );
     stack.gateway.state.hold.release_now();
     let row = watched(&mut list, "the ended turn", |row| {
         row.activity == wire::SessionActivity::Idle
