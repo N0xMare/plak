@@ -14,6 +14,8 @@
 //!    real RFC 7250 Ed25519 TLS 1.3 carrier (`POST /admin/runners/<name>/pair`)
 //!    and reports online presence to `HomeActor` (`GET /api/runners/status`).
 //! 7. Static assets (`O_NOFOLLOW`, symlink refusal, CSP headers) & `/_host/backup`.
+//! 8. The sign-in page of a host with a web build, its script run against the
+//!    real `/auth/login`.
 
 #![allow(
     clippy::expect_used,
@@ -50,6 +52,10 @@ use plakd_native::runner_link::{CHUNK_BYTES, RECEIPT_BYTES, RELAY_WINDOW, Runner
 use plakd_wire_types::hosted_settings::HostedLineTools;
 use plakd_wire_types::v14::WIRE_VERSION;
 use plakd_wire_types::wire::{self, ClientFrame, Hello, HostFrame, Op, RunnerLabel};
+use plakous::codemode::{
+    JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind, Limits, OutputItem,
+    Request as CellRequest, Settings, Status,
+};
 use plakous::runner::protocol::{
     Hello as RunnerHello, HostFrame as RunnerHostFrame, RunnerFrame, VersionTriple, frame,
 };
@@ -553,6 +559,180 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
             .contains("Max-Age=0")
     );
 
+    host.drain(Duration::from_secs(5), false).await.unwrap();
+}
+
+/// Submits each of `tokens` on the sign-in page with `script` and answers
+/// its requests from the host at `addr`, as a browser sends them. Returns
+/// what the page showed after each and the last session cookie.
+async fn submit_sign_in(addr: SocketAddr, script: &str, tokens: &[&str]) -> (Vec<String>, String) {
+    const PAGE: &str = r#"
+        const parts = { input: { value: "", focus() {} }, button: {}, p: { textContent: "" } };
+        let submit;
+        const form = { querySelector: name => parts[name], addEventListener: (_, run) => { submit = run; } };
+        const document = { querySelector: () => form, adoptedStyleSheets: [] };
+        class CSSStyleSheet { replaceSync() {} }
+        let reloads = 0;
+        const location = { reload() { reloads++; } };
+        const fetch = (url, init) => tools.fetch({ url, ...init });
+    "#;
+    const SUBMIT: &str = r#"
+        for (const token of input) {
+            parts.input.value = token;
+            await submit({ preventDefault() {} });
+            text(reloads ? "reloaded" : parts.p.textContent);
+            if (parts.input.value !== "") text("the page kept the token");
+        }
+    "#;
+    let setup = JavaScriptSetup {
+        tools: vec![JavaScriptTool {
+            name: "fetch".to_owned(),
+            tool: "fetch".to_owned(),
+            kind: JavaScriptToolKind::Function,
+            description: String::new(),
+            input_schema: json!({}),
+        }],
+        input: json!(tokens),
+        ..JavaScriptSetup::default()
+    };
+    let source = format!("{PAGE} {{ {script} }} {SUBMIT}");
+    let mut cell =
+        JavaScriptCell::start(&source, &setup, Settings::new(Limits::JAVASCRIPT)).unwrap();
+    let origin = format!("http://{addr}");
+    let mut cookie = String::new();
+    loop {
+        let status = cell.run();
+        for request in cell.take_requests() {
+            let CellRequest::Tool { call, input, .. } = request else {
+                panic!("the page set a timer");
+            };
+            assert_eq!(input["url"], "/auth/login");
+            let headers = [
+                ("origin", origin.as_str()),
+                ("sec-fetch-site", "same-origin"),
+                (
+                    "content-type",
+                    input["headers"]["content-type"].as_str().unwrap(),
+                ),
+            ];
+            let reply = http_request(
+                addr,
+                input["method"].as_str().unwrap(),
+                input["url"].as_str().unwrap(),
+                &headers,
+                input["body"].as_str(),
+            )
+            .await;
+            if let Some(set) = reply.header(SET_COOKIE.as_str()) {
+                set.split(';').next().unwrap().clone_into(&mut cookie);
+            }
+            let answer = json!({"ok": reply.status == 200, "status": reply.status});
+            cell.resolve(call, Ok(answer.into())).unwrap();
+        }
+        if let Status::Done(end) = status {
+            assert_eq!(end.error, None);
+            break;
+        }
+    }
+    let shown = cell.take_output().into_iter().map(|item| match item {
+        OutputItem::Text { text } => text,
+        other => panic!("{other:?}"),
+    });
+    (shown.collect(), cookie)
+}
+
+#[tokio::test]
+async fn a_signed_out_browser_gets_only_the_sign_in_page_until_a_device_token_opens_the_app() {
+    const SCRIPT: &str = "/auth/sign-in.js";
+    let (_dir, root) = private_tempdir();
+    let assets_dir = root.join("assets");
+    fs::create_dir_all(assets_dir.join("auth")).unwrap();
+    fs::write(assets_dir.join("index.html"), "the app").unwrap();
+    fs::write(assets_dir.join("app.js"), "app code").unwrap();
+    fs::write(assets_dir.join("auth/sign-in.js"), "the app's own file").unwrap();
+    let cfg = build_config(
+        &root,
+        free_loopback_addr(),
+        Some(assets_dir),
+        BTreeMap::new(),
+    );
+    let host = NativeHost::start(cfg).await.unwrap();
+    let addr = host.listen_addr();
+    let tokens = host.token_auth();
+    let device = tokens
+        .add_token("laptop", "alice@example.test", AuthRole::User, 1)
+        .unwrap();
+    let owner = tokens
+        .add_token("ops", "ops@example.test", AuthRole::Owner, 1)
+        .unwrap();
+    let get = async |path: &str, headers: &[(&str, &str)]| {
+        http_request(addr, "GET", path, headers, None).await
+    };
+
+    let page = get("/", &[]).await;
+    assert_eq!(page.status, 200);
+    assert_eq!(
+        page.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(page.body.contains(&format!("<script src=\"{SCRIPT}\">")));
+    let script = get(SCRIPT, &[]).await;
+    assert_eq!(script.status, 200);
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_ne!(script.body, "the app's own file");
+    for reply in [&page, &script] {
+        for (name, value) in plakd_core::ingress::security_headers() {
+            assert_eq!(reply.header(name), Some(value));
+        }
+        for fact in [
+            host.home_id(),
+            env!("CARGO_PKG_VERSION"),
+            "alice",
+            "the app",
+        ] {
+            assert!(!reply.body.contains(fact), "{fact}");
+        }
+    }
+    let head = http_request(addr, "HEAD", "/", &[], None).await;
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+
+    let bearer = |token: &str| format!("Bearer {token}");
+    let (wrong_bearer, owner_bearer) = (bearer("wrong"), bearer(owner.as_str()));
+    for (path, headers) in [
+        ("/index.html", &[][..]),
+        ("/app.js", &[]),
+        ("/auth/", &[]),
+        ("/api/settings", &[]),
+        ("/admin/settings", &[]),
+        (SCRIPT, &[("service-worker", "script")]),
+        ("/", &[("origin", "https://evil.example")]),
+        ("/", &[("authorization", &wrong_bearer)]),
+        ("/", &[("authorization", &owner_bearer)]),
+    ] {
+        let refused = get(path, headers).await;
+        assert_eq!((refused.status, refused.body.as_str()), (403, ""), "{path}");
+    }
+
+    let typed = ["wrong", owner.as_str(), &format!(" {}\n", device.as_str())];
+    let (shown, cookie) = submit_sign_in(addr, &script.body, &typed).await;
+    assert_eq!(
+        shown,
+        [
+            "That token is not valid.",
+            "That token cannot sign in. Use a device token.",
+            "reloaded"
+        ]
+    );
+    let signed_in = [(COOKIE.as_str(), cookie.as_str())];
+    assert_eq!(get("/", &signed_in).await.body, "the app");
+    assert_eq!(get(SCRIPT, &signed_in).await.body, "the app's own file");
+
+    tokens.revoke_token("laptop").unwrap();
+    assert_eq!(get("/", &signed_in).await.body, page.body);
+    assert_eq!(get("/app.js", &signed_in).await.status, 403);
     host.drain(Duration::from_secs(5), false).await.unwrap();
 }
 

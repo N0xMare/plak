@@ -422,6 +422,53 @@ fn cookie_endpoints_are_opt_in_and_same_origin_only() {
 }
 
 #[test]
+fn only_a_signed_out_browser_of_a_cookie_host_with_assets_gets_the_sign_in_page() {
+    let signed_out = |_| Some(AuthOutcome::Unauthenticated);
+    let mut cfg = config();
+    cfg.cookie_auth = true;
+    for (path, page) in [("/", false), ("/auth/sign-in.js", true)] {
+        for verb in ["GET", "HEAD"] {
+            assert!(matches!(
+                decide(&request(verb, path), &cfg, signed_out),
+                Decision::SignIn { script } if script == page
+            ));
+        }
+        let forbidden = |_| Some(AuthOutcome::Forbidden);
+        denied(decide(&request("GET", path), &cfg, forbidden), 403);
+        let mut worker = request("GET", path);
+        worker.service_worker = Some("script".into());
+        denied(decide(&worker, &cfg, signed_out), 403);
+        let mut foreign = request("GET", path);
+        foreign.origin = Some("https://other.test".into());
+        denied(decide(&foreign, &cfg, signed_out), 403);
+        // Signed in, both paths are the web build's.
+        assert!(matches!(
+            decide(&request("GET", path), &cfg, USER),
+            Decision::Admitted { route: IngressRoute::StaticAsset(plan), .. } if plan.path == path
+        ));
+        // A host without a web build, and Cloudflare, which has no cookies.
+        for (cookie_auth, assets) in [(true, false), (false, true)] {
+            let cfg = IngressConfig {
+                cookie_auth,
+                assets,
+                ..config()
+            };
+            denied(decide(&request("GET", path), &cfg, signed_out), 403);
+        }
+    }
+    for path in [
+        "/index.html",
+        "/auth",
+        "/auth/",
+        "/auth/sign-in",
+        "/api/settings",
+        "/admin/settings",
+    ] {
+        denied(decide(&request("GET", path), &cfg, signed_out), 403);
+    }
+}
+
+#[test]
 fn asset_and_worker_headers_and_redirects() {
     let mut req = request("GET", "/app/file%20name");
     req.query = true;

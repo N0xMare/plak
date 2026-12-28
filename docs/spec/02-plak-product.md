@@ -1043,7 +1043,9 @@ return `404`, never the asset fallback.
 against SHA-256 hashes in `tokens.toml`. A `user` authenticates for the
 allowlisted principal; an `owner` authenticates only for admin routes.
 `POST /auth/login` exchanges only a user token for an HMAC-authenticated
-`HttpOnly; SameSite=Strict` cookie; owner tokens are refused.
+`HttpOnly; SameSite=Strict` cookie; owner tokens are refused. A host with a
+web build shows a signed-out browser a sign-in page for it (chapter 04
+section 2.10).
 `POST /auth/logout` clears the cookie. Live revocation invalidates the token
 and derived cookies and closes the principal's `/wire` sockets with `1008`.
 Local administration uses a `0600` Unix socket with peer UID verification.
