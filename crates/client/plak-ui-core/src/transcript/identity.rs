@@ -175,8 +175,9 @@ impl Identities {
             // On the first page every stored row is new, so none tells.
             if first.is_some() && !live.is_stored(stored) {
                 let settled = settled.as_ref().map(|(key, _)| *key);
+                // It is the newest reply, so of two it is the later one.
                 live.stored = fresh
-                    .find(|row| Some(row.key) != settled && live.is(row))
+                    .rfind(|row| Some(row.key) != settled && live.is(row))
                     .map(|row| row.key);
             }
             live.after = stored.last().map(|row| row.key);

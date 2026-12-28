@@ -772,6 +772,15 @@ fn a_reply_first_seen_with_its_stored_row_is_not_shown_after_it_stops() {
     screen.set(&[&rows[..], &live].concat(), Some("t"));
     screen.set(&rows, Some("t"));
     assert_eq!(screen.texts(), ["go", "Done early.", "Done late."]);
+
+    // Both come in the snapshot that brings it.
+    let mut screen = Screen::default();
+    screen.set(&rows[..1], Some("t"));
+    let live = [(live_key(1), assistant("Done"))];
+    screen.set(&[&rows[..], &live].concat(), Some("t"));
+    screen.grow(live_key(1), " late");
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), ["go", "Done early.", "Done late."]);
 }
 
 #[test]
