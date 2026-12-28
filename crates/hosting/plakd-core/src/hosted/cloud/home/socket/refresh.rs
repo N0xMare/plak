@@ -692,13 +692,7 @@ where
                 return Ok(false);
             }
             baseline = view_baseline;
-            if let Some((prefix, revision)) = open
-                && live_bytes.is_some_and(|bytes| bytes <= MAX_SAFE)
-            {
-                node.live_start = Some(prefix.start);
-                node.live_offset = prefix.text.len() as u64;
-                node.live = revision;
-            }
+            node.seeded(open, live_bytes);
             unread = self
                 .publish_queue(node, woke || view_baseline, read)
                 .await?;
@@ -769,7 +763,9 @@ where
         if prefix.settled && reseed {
             return Ok(());
         }
-        let offset = if same_segment && !woke {
+        // A new row shows its whole segment. A commit absorbs what a line
+        // without segments sent before, so its row goes on from there.
+        let offset = if !reseed || same_segment && !woke && prefix.segment.is_none() {
             node.live_offset
         } else {
             0
@@ -1199,8 +1195,8 @@ where
         Ok(())
     }
 
-    /// Sends a replacement baseline of the root, or of the open child
-    /// transcript `agent`.
+    /// Sends a replacement baseline of the root, with the reply still
+    /// streaming, or of the open child transcript `agent`.
     pub(super) async fn resync(
         &mut self,
         attachment: AttachmentId,
@@ -1223,10 +1219,15 @@ where
         }
         let mut request = self.read(&node);
         request.cursor = None;
+        let open = self.streaming(&node);
+        request.seed = open.as_ref().map(|(prefix, _)| seed(prefix, &prefix.text));
         let view = self.view(&node, &request).await?;
         self.ok(wire::Answer::Accepted { duplicate: false })?;
         if let Some(view) = view {
-            self.apply_view(&mut node, view)?;
+            let live_bytes = view.live_bytes;
+            if self.apply_view(&mut node, view)? {
+                node.seeded(open, live_bytes);
+            }
             self.connection.node = Some(node);
         }
         Ok(())
@@ -1312,6 +1313,18 @@ impl Attached {
             topology_rev: None,
             agent: None,
             rest: serde_json::Map::new(),
+        }
+    }
+
+    /// Records that a sent baseline carried `open`, the segment streaming at
+    /// that live revision, as a live row of `live_bytes`; none when it did not.
+    fn seeded(&mut self, open: Option<(Rc<Prefix>, u64)>, live_bytes: Option<u64>) {
+        if let Some((prefix, revision)) = open
+            && live_bytes.is_some_and(|bytes| bytes <= MAX_SAFE)
+        {
+            self.live_start = Some(prefix.start);
+            self.live_offset = prefix.text.len() as u64;
+            self.live = revision;
         }
     }
 }

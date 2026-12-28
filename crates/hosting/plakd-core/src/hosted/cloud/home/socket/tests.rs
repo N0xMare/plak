@@ -3083,6 +3083,84 @@ async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
     assert_eq!(host.object_reads.take()[0].1[2]["seed"], Value::Null);
 }
 
+/// A client shown `revision` 1, "Hello ", of a reply that is now
+/// "Hello wor", which resyncs. Answers the text the baseline carries.
+async fn resynced(segment: Option<u64>, live_bytes: Option<u64>) -> (Rc<HomeSockets<Host>>, Value) {
+    let sockets = sockets(
+        json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1",
+        "live": 1, "liveBytes": 6, "liveStart": 1, "liveOffset": 6}}),
+    );
+    reply_text(&sockets, 1, segment, "Hello ");
+    reply_text(&sockets, 2, segment, "wor");
+    let host = sockets.host();
+    host.answer("wire_attach", Some(baseline(6, live_bytes)));
+    let resync = json!({"kind": "resync_transcript", "body": {"scope": "root"}});
+    sockets
+        .route(&0, &intent(1, &resync, &[]), false, false)
+        .await
+        .unwrap();
+    let (_, read) = host.object_reads.take().remove(0);
+    assert_eq!(read[2]["cursor"], Value::Null);
+    sent(&sockets);
+    (sockets, read[2]["seed"].clone())
+}
+
+fn reply_text(sockets: &HomeSockets<Host>, revision: u64, segment: Option<u64>, text: &str) {
+    let chunk = json!([{"kind": "text", "turn": TURN, "segment": segment, "text": text}]);
+    sockets
+        .keep_deltas(&format!("tree:{TREE}"), "l1", revision, &chunk.to_string())
+        .unwrap();
+}
+
+fn baseline(seq: u64, live_bytes: Option<u64>) -> Value {
+    json!({"cursor": "4", "seq": seq, "line": "l1", "turn": TURN, "baseline": true,
+        "live_bytes": live_bytes, "frames": []})
+}
+
+const LIVE: Noted = Noted {
+    committed: false,
+    live: true,
+    queue: false,
+    changed: None,
+    released: false,
+};
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resync_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it() {
+    let (sockets, seed) = resynced(Some(0), Some(9)).await;
+    assert_eq!(seed["text"], "Hello wor");
+    // The refresh for text the baseline already carried sends nothing.
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    assert_eq!(sent(&sockets), NOTHING);
+    reply_text(&sockets, 3, Some(0), "ld");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["event"]]);
+    let text = &frames[0][0]["observation"]["body"];
+    assert_eq!(
+        (&text["offset"], &text["end"], &text["text"]),
+        (&json!(9), &json!(11), &json!("ld"))
+    );
+    assert_eq!(sockets.host().object_reads.take(), []);
+}
+
+/// A baseline that could not carry the reply leaves no live row, so the next
+/// text starts one: with the whole reply, except from a line that predates
+/// segments, whose earlier text a commit may have absorbed.
+#[tokio::test(flavor = "current_thread")]
+async fn text_after_a_baseline_without_the_reply_starts_a_whole_row() {
+    for (segment, whole) in [(Some(0), "Hello world"), (None, "world")] {
+        let (sockets, _) = resynced(segment, None).await;
+        reply_text(&sockets, 3, segment, "ld");
+        let host = sockets.host();
+        host.answer("wire_attach", Some(baseline(7, Some(whole.len() as u64))));
+        sockets.refreshed(&0, LIVE).await.unwrap();
+        let (_, read) = host.object_reads.take().remove(0);
+        assert_eq!(read[2]["seed"]["text"], whole);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_model_request_wait_is_shown_once_per_change_of_its_turn() {
     let sockets = sockets(
