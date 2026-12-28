@@ -13,9 +13,6 @@ use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use super::RowId;
 use super::bodies::body_mut;
 
-/// Rows at or past this anchor are streaming, not stored.
-const LIVE_ANCHOR: u64 = 1 << 63;
-
 /// A reply that streams, or did and is not stored yet.
 #[derive(Debug)]
 pub(super) struct Live {
@@ -118,8 +115,7 @@ impl Identities {
     /// Takes every row the view holds, in order, and the turn that runs.
     /// Answers with the new key and the text of a reply that is stored now.
     pub(super) fn update(&mut self, rows: &[&Row], turn: Option<&str>) -> Option<(RowKey, String)> {
-        let (stored, live) =
-            rows.split_at(rows.partition_point(|row| row.key.anchor < LIVE_ANCHOR));
+        let (stored, live) = rows.split_at(rows.partition_point(|row| !row.live()));
         let live = live
             .iter()
             .find_map(|row| Some((row.key, &row.row, reply(&row.row)?)));

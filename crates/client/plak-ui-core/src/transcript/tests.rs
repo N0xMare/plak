@@ -1112,6 +1112,18 @@ fn a_row_that_is_not_listed_is_not_read() {
 }
 
 #[test]
+fn a_reply_that_still_streams_is_not_read() {
+    let live = |omitted| (live_key(1), (assistant("Al"), omitted));
+    let mut screen = Screen::default();
+    screen.update([live(Some(7))].into(), Some("t"));
+    assert_eq!(screen.show(live_key(1)).unwrap().cut, None);
+    assert_eq!(screen.ask(live_key(1)), None);
+    // Once it is stored it is.
+    screen.update([(key(1), (assistant("Al"), Some(7)))].into(), Some("t"));
+    assert!(screen.ask(key(1)).is_some());
+}
+
+#[test]
 fn a_read_shows_only_text_that_can_be_the_body_and_takes_none_back() {
     let whole = long(30);
     for (texts, shown) in [

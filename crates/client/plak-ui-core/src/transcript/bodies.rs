@@ -96,7 +96,9 @@ impl Bodies {
     ) {
         let mut old = std::mem::take(&mut self.0);
         for row in rows {
-            let Some(omitted) = row.truncated.filter(|omitted| *omitted > 0) else {
+            // The host does not read a row that is still being written.
+            let omitted = row.truncated.filter(|omitted| *omitted > 0);
+            let Some(omitted) = omitted.filter(|_| !row.live()) else {
                 continue;
             };
             let held = old.remove(&row.key);
