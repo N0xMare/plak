@@ -339,10 +339,10 @@ fn serve_live_tokens_backup_drain_and_restart() {
     let (code, cookie) = login();
     assert_eq!(code, 200);
     let session = format!("Cookie: {}", cookie.unwrap());
-    assert_eq!(home.http("GET /", &session, "").0, 200);
+    assert_eq!(home.http("GET /index.html", &session, "").0, 200);
     home.run(&["token", "revoke", "live"]);
     assert_eq!(login().0, 401);
-    assert_eq!(home.http("GET /", &session, "").0, 403);
+    assert_eq!(home.http("GET /index.html", &session, "").0, 403);
     home.fails(&["backup", "--offline"]);
     let dest = home.root.join("snapshots");
     let receipt = home.run(&[
