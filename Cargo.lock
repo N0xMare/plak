@@ -1659,6 +1659,7 @@ dependencies = [
 name = "plak-ui-core"
 version = "0.0.8"
 dependencies = [
+ "plak-client",
  "plakd-wire-types",
  "serde_json",
 ]
@@ -1755,6 +1756,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "plak-client",
+ "plak-ui-core",
  "plakd-core",
  "plakd-runner",
  "plakd-wire-types",

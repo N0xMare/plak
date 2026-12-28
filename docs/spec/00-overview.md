@@ -47,12 +47,13 @@ channel and pairing. Two deployment shells share that actor engine:
 serves; `plakd-gateway` owns the credential gateway service;
 `plakd-accounts` owns account identity and the home's secret files, shared
 by all of them. The repository-only `plak-client` owns the client side of
-the wire for the `plak` command line and depends on `plakd-wire-types` alone
-among workspace crates. The repository-only `plak-ui-core` owns the client
-rules every UI shares, with no drawing, socket or clock, and depends on
-`plakd-wire-types` alone among workspace crates. The core consumes the facade and `plakd-wire-types`
-(the host wire and the hosted settings document) and never depends on an
-executable package. None of these libraries supplies a supported Rust API.
+the wire for the `plak` command line and every UI, and depends on
+`plakd-wire-types` alone among workspace crates. It also builds for browsers,
+without its sockets, files and TLS. The repository-only `plak-ui-core` owns
+the client rules every UI shares, with no drawing, socket or clock, and
+depends on `plak-client` and `plakd-wire-types` alone among workspace crates.
+The core consumes the facade and `plakd-wire-types` (the host wire and the
+hosted settings document) and never depends on an executable package. None of these libraries supplies a supported Rust API.
 
 The repository-only `plakd-cloudflare` package under
 `deploy/cloudflare/host` is the composition root of the preview hosted
@@ -136,8 +137,8 @@ classes and directory policy.
 | `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Shared Home, Tree and Line actors, tree store, session directory, settings admission, projections and wire handlers, ingress, gateway readiness and runner carrier, channel and pairing |
 | `plakd-native` | `crates/hosting/plakd-native` | `host` | Native shell over `plakd-core`: actor scheduling, SQLite files, listeners, token authentication, relay and lifecycle |
-| `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
-| `plak-ui-core` | `crates/client/plak-ui-core` | `host` | The rules every UI shares, with nothing to draw: the session list and its groups, session and connection status, and one open transcript with its tool groups and display identities; depends on `plakd-wire-types` alone among workspace crates |
+| `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections, one attached transcript and the session API; without sockets, files and TLS it also builds for browsers; depends on `plakd-wire-types` alone among workspace crates |
+| `plak-ui-core` | `crates/client/plak-ui-core` | `host` | The rules every UI shares, with nothing to draw: the session list and its groups, session and connection status, and one open transcript that it attaches, loads and resyncs, with its tool groups and display identities; depends on `plak-client` and `plakd-wire-types` alone among workspace crates |
 | `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
 | `plak-host` | `bin/plak-host` | `bin` | The standalone host binary over `plakd-native`: `init`, `serve`, `status`, `doctor`, `drain`, `backup`, `restore`, `token`, `settings` and `runner` |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `identity`, `init-edge`, `edge-key`, `ps`, `status`, `stop`; links no provider or Code Mode crate |

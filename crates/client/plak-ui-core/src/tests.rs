@@ -1,14 +1,13 @@
-use plakd_wire_types::v14::{AttentionReason, SessionRow};
-use plakd_wire_types::views::transcript::{Lane, TranscriptRow};
+use plakd_wire_types::v14::SessionRow;
 use serde_json::{Value, json};
 
 use super::*;
 
 /// Noon, in Unix seconds, on a day the tests agree on.
-const NOW: u64 = 1_800_000_000;
+pub(crate) const NOW: u64 = 1_800_000_000;
 
 /// An idle session last active a minute ago, with `changes`.
-fn row(session: &str, changes: Value) -> SessionRow {
+pub(crate) fn row(session: &str, changes: Value) -> SessionRow {
     let mut row = json!({"session": session, "node": {"tree_id": session, "agent_id": session},
         "workspace": "/work/plak", "runner": {"name": "mac", "runner_id": "m"},
         "runner_status": {"status": "unknown"}, "attention": [],
@@ -25,7 +24,7 @@ fn row(session: &str, changes: Value) -> SessionRow {
     serde_json::from_value(row).unwrap()
 }
 
-fn directory(snapshot: bool, rows: Vec<SessionRow>) -> Action {
+pub(crate) fn directory(snapshot: bool, rows: Vec<SessionRow>) -> Action {
     Action::Frame(HostFrame::Draft(Box::new(HostFrameV14::Directory {
         attachment: 1,
         seq: 1,
@@ -82,19 +81,68 @@ fn a_session_needs_you_before_it_works_and_works_while_anything_in_it_runs() {
 }
 
 #[test]
-fn the_reason_waiting_longest_is_shown() {
-    let attention = json!({"attention": [
-        {"reason": "interrupted_by_upgrade", "since": 1},
-        {"reason": "recovery_required", "since": 9},
-        {"reason": "usage_limit", "account": "claude/one", "since": 5},
-        {"reason": "context_capacity", "since": 7}]});
+fn a_session_that_needs_you_says_why() {
+    let limit = json!({"reason": "usage_limit", "account": "claude/one", "since": 5});
+    let because = |reason: &str| json!({"attention": [{"reason": reason, "since": 7}]});
     let mut client = Client::default();
-    client.apply(directory(true, vec![row("a", attention)]), NOW);
-    let limit = AttentionReason::UsageLimit {
-        account: "claude/one".into(),
-        since: 5,
-    };
-    assert_eq!(client.sessions().get("a").unwrap().reason(), Some(&limit));
+    for (changes, need) in [
+        (json!({}), None),
+        (because("interrupted_by_upgrade"), None),
+        (because("approval_needed"), Some(Need::Approval)),
+        (because("credential_wait"), Some(Need::SignIn)),
+        (because("context_capacity"), Some(Need::ContextFull)),
+        (because("recovery_required"), Some(Need::Recovery)),
+        (because("runner_unavailable"), Some(Need::MachineOffline)),
+        (because("child_needs_operator"), Some(Need::SubAgent)),
+        // The one that waits longest, and a note does not wait.
+        (
+            json!({"attention": [
+                {"reason": "interrupted_by_upgrade", "since": 1},
+                {"reason": "recovery_required", "since": 9},
+                limit,
+                {"reason": "context_capacity", "since": 7}]}),
+            Some(Need::UsageLimit {
+                account: "claude/one",
+            }),
+        ),
+        // Without a reason from the host the row itself tells, and with a note
+        // too.
+        (
+            json!({"attention": [{"reason": "interrupted_by_upgrade", "since": 1}],
+                "live_work": {"children": 1, "processes": 0, "held_children": 1},
+                "activity": "held_after_loss"}),
+            Some(Need::SubAgent),
+        ),
+        (json!({"activity": "held_after_loss"}), Some(Need::HostLost)),
+        (
+            json!({"attention": [limit], "activity": "held_after_loss",
+                "live_work": {"children": 1, "processes": 0, "held_children": 1}}),
+            Some(Need::UsageLimit {
+                account: "claude/one",
+            }),
+        ),
+    ] {
+        client.apply(directory(true, vec![row("a", changes.clone())]), NOW);
+        let session = client.sessions().get("a").unwrap();
+        assert_eq!(session.need(), need, "{changes}");
+        assert_eq!(session.status == Status::NeedsYou, need.is_some());
+    }
+}
+
+#[test]
+fn a_session_is_called_by_its_title_or_what_was_last_said() {
+    let mut client = Client::default();
+    for (changes, title) in [
+        (json!({}), None),
+        (json!({"preview": "Done."}), Some("Done.")),
+        (
+            json!({"title": "Fix it", "preview": "Done."}),
+            Some("Fix it"),
+        ),
+    ] {
+        client.apply(directory(true, vec![row("a", changes)]), NOW);
+        assert_eq!(client.sessions().get("a").unwrap().title(), title);
+    }
 }
 
 #[test]
@@ -274,59 +322,11 @@ fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
 }
 
 #[test]
-fn opening_the_open_session_again_keeps_its_transcript() {
+fn opening_another_session_replaces_the_open_one() {
     let mut client = Client::default();
-    let open = |session: &str| Action::Open(session.into());
-    assert_eq!(client.apply(open("a"), NOW), [Change::Open]);
-    client.transcript_mut().unwrap().update([], None);
-    client.apply(Action::Link(LinkEvent::Lost("cut".into())), NOW);
-    assert_eq!(client.apply(open("a"), NOW), []);
-    assert!(client.open().unwrap().transcript.entries().is_some());
-    assert_eq!(client.apply(open("b"), NOW), [Change::Open]);
-    assert!(client.open().unwrap().transcript.entries().is_none());
-    assert_eq!(client.apply(Action::Close, NOW), [Change::Open]);
-    assert_eq!(client.apply(Action::Close, NOW), []);
-}
-
-#[test]
-fn a_read_of_a_cut_row_is_sent_once_and_answered_in_its_own_session() {
-    let key = RowKey::new(1, Lane::Runtime, 0);
-    let row = TranscriptRow::assistant("All");
-    let mut client = Client::default();
-    let ask = Action::ReadRow(key);
-    let answer = |session: &str| Action::RowRead {
-        session: session.into(),
-        key,
-        text: Ok("All of it".into()),
-    };
-    assert_eq!(client.apply(ask.clone(), NOW), [], "nothing is open");
-    client.apply(Action::Open("a".into()), NOW);
-    let rows = [Row {
-        key,
-        row: &row,
-        truncated: Some(6),
-        changed: true,
-    }];
-    client.transcript_mut().unwrap().update(rows, None);
-    let redraw = Change::Transcript(Splice {
-        start: 0,
-        removed: 1,
-        inserted: 1,
-    });
-    assert_eq!(
-        client.apply(ask.clone(), NOW),
-        [Change::ReadRow(key), redraw]
-    );
-    assert_eq!(client.apply(ask, NOW), []);
-    assert_eq!(client.apply(answer("b"), NOW), []);
-    assert_eq!(client.apply(answer("a"), NOW), [redraw]);
-    let shown = client.open().unwrap().transcript.show(key, Some(&row));
-    let whole = &TranscriptRow::assistant("All of it");
-    assert_eq!(
-        shown,
-        Some(Shown {
-            row: whole,
-            cut: None
-        })
-    );
+    let mut open = |session: &str| client.apply(Action::Open(session.into()), NOW);
+    assert_eq!(open("a"), [Change::Open]);
+    assert_eq!(open("a"), []);
+    assert_eq!(open("b"), [Change::Open]);
+    assert_eq!(client.open().unwrap().session(), "b");
 }

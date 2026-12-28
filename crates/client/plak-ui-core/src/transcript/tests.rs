@@ -105,13 +105,16 @@ impl Screen {
     /// The view holds `rows` now.
     fn update(&mut self, rows: Rows, turn: Option<&str>) -> Option<Splice> {
         let before = std::mem::replace(&mut self.rows, rows);
-        let rows = self.rows.iter().map(|(key, held)| Row {
+        let rows = self.rows.iter().map(|(key, (row, truncated))| Row {
             key: *key,
-            row: &held.0,
-            truncated: held.1,
-            changed: before.get(key) != Some(held),
+            row: row.clone(),
+            truncated: *truncated,
         });
-        let splice = self.transcript.update(rows, turn);
+        let changed = self.rows.iter();
+        let changed = changed.filter(|(key, held)| before.get(key) != Some(held));
+        let changed: Vec<_> = changed.map(|(key, _)| *key).collect();
+        let rows: Vec<_> = rows.collect();
+        let splice = self.transcript.update(&rows, &changed, turn);
         self.draw(splice);
         splice
     }
@@ -138,7 +141,13 @@ impl Screen {
     }
 
     fn answer(&mut self, key: RowKey, text: Result<String, String>) -> Option<Splice> {
-        let splice = self.transcript.answer(key, text);
+        let page = &self.rows[&key].0;
+        let whole = text.map(|text| {
+            let mut whole = page.clone();
+            *bodies::body_mut(&mut whole).unwrap() = text;
+            whole
+        });
+        let splice = self.transcript.answer(key, page, whole);
         self.draw(splice);
         splice
     }
@@ -772,6 +781,15 @@ fn a_reply_first_seen_with_its_stored_row_is_not_shown_after_it_stops() {
     screen.set(&[&rows[..], &live].concat(), Some("t"));
     screen.set(&rows, Some("t"));
     assert_eq!(screen.texts(), ["go", "Done early.", "Done late."]);
+
+    // Both come in the snapshot that brings it.
+    let mut screen = Screen::default();
+    screen.set(&rows[..1], Some("t"));
+    let live = [(live_key(1), assistant("Done"))];
+    screen.set(&[&rows[..], &live].concat(), Some("t"));
+    screen.grow(live_key(1), " late");
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), ["go", "Done early.", "Done late."]);
 }
 
 #[test]
@@ -1058,6 +1076,9 @@ fn a_cut_row_of_any_kind_is_read_in_full() {
             cut.map(|cut| (cut.missing, cut.read.clone()))
         };
         assert_eq!(cut(&screen), Some((6 << 10, ReadState::Unread)));
+        // Until it is read there is no copy of it.
+        let shown = screen.show(key).unwrap().row;
+        assert!(std::ptr::eq(shown, &raw const screen.rows[&key].0));
         assert_eq!(screen.ask(key), Some(entry));
         assert_eq!(cut(&screen), Some((6 << 10, ReadState::Reading)));
         assert_eq!(screen.ask(key), None, "one read at a time");
@@ -1088,6 +1109,18 @@ fn a_row_that_is_not_listed_is_not_read() {
     assert_eq!(screen.ask(key(1)), None);
     let read = screen.show(key(1)).unwrap().cut.unwrap().read;
     assert_eq!(read, &ReadState::Unread);
+}
+
+#[test]
+fn a_reply_that_still_streams_is_not_read() {
+    let live = |omitted| (live_key(1), (assistant("Al"), omitted));
+    let mut screen = Screen::default();
+    screen.update([live(Some(7))].into(), Some("t"));
+    assert_eq!(screen.show(live_key(1)).unwrap().cut, None);
+    assert_eq!(screen.ask(live_key(1)), None);
+    // Once it is stored it is.
+    screen.update([(key(1), (assistant("Al"), Some(7)))].into(), Some("t"));
+    assert!(screen.ask(key(1)).is_some());
 }
 
 #[test]

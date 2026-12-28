@@ -94,6 +94,9 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/ui_core.rs"]
+mod ui_core;
+
 const GATEWAY_KEY: &str = "offline-e2e-gateway-key";
 const GATEWAY_INSTANCE: &str = "00000000-0000-0000-0000-000000000002";
 const GATEWAY_ACCOUNT: &str = "openai";
@@ -1091,6 +1094,10 @@ fn script_step(body: &Value) -> ScriptStep {
         }
         let bash_out = output_of("bash").unwrap_or_default();
         return ScriptStep::Text(format!("sleep finished: {bash_out}"));
+    }
+
+    if let Some(tag) = prompt.strip_prefix("follow ") {
+        return ui_core::script(tag, turn_calls.is_empty());
     }
 
     // Scenario 3: Echo all prior user prompts received in canonical history.

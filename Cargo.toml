@@ -119,6 +119,7 @@ plakd-native = { version = "0.0.8", path = "crates/hosting/plakd-native", defaul
 plakd-runner = { version = "0.0.8", path = "crates/hosting/plakd-runner", default-features = false }
 plakd-wire-types = { version = "0.0.8", path = "crates/hosting/plakd-wire-types", default-features = false }
 plak-client = { version = "0.0.8", path = "crates/client/plak-client", default-features = false }
+plak-ui-core = { version = "0.0.8", path = "crates/client/plak-ui-core", default-features = false }
 plakous-image = { version = "0.0.8", path = "crates/common/image", default-features = false }
 plakous-model = { version = "0.0.8", path = "crates/core/model", default-features = false }
 plakous-providers = { version = "0.0.8", path = "crates/providers/plakous-providers", default-features = false }

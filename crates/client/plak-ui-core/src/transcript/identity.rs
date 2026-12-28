@@ -7,13 +7,11 @@
 
 use std::collections::BTreeMap;
 
+use plak_client::view::Row;
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 
+use super::RowId;
 use super::bodies::body_mut;
-use super::{Row, RowId};
-
-/// Rows at or past this anchor are streaming, not stored.
-const LIVE_ANCHOR: u64 = 1 << 63;
 
 /// A reply that streams, or did and is not stored yet.
 #[derive(Debug)]
@@ -54,8 +52,8 @@ impl Live {
 
     /// Whether `stored` is this reply: it has text, and the stored text starts
     /// with it as far as the page carries that text.
-    fn is(&self, stored: &Row<'_>) -> bool {
-        let (Some(live), Some(text)) = (reply(&self.row), reply(stored.row)) else {
+    fn is(&self, stored: &Row) -> bool {
+        let (Some(live), Some(text)) = (reply(&self.row), reply(&stored.row)) else {
             return false;
         };
         let omitted = usize::try_from(stored.truncated.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -66,10 +64,10 @@ impl Live {
 
     /// Whether the row it was stored under still seems to be this reply. Two
     /// replies can start the same and differ later.
-    fn is_stored(&self, stored: &[Row<'_>]) -> bool {
+    fn is_stored(&self, stored: &[&Row]) -> bool {
         self.stored
             .and_then(|key| stored.binary_search_by_key(&key, |row| row.key).ok())
-            .is_some_and(|at| self.is(&stored[at]))
+            .is_some_and(|at| self.is(stored[at]))
     }
 }
 
@@ -116,21 +114,16 @@ impl Identities {
 
     /// Takes every row the view holds, in order, and the turn that runs.
     /// Answers with the new key and the text of a reply that is stored now.
-    pub(super) fn update(
-        &mut self,
-        rows: &[Row<'_>],
-        turn: Option<&str>,
-    ) -> Option<(RowKey, String)> {
-        let (stored, live) =
-            rows.split_at(rows.partition_point(|row| row.key.anchor < LIVE_ANCHOR));
+    pub(super) fn update(&mut self, rows: &[&Row], turn: Option<&str>) -> Option<(RowKey, String)> {
+        let (stored, live) = rows.split_at(rows.partition_point(|row| !row.live()));
         let live = live
             .iter()
-            .find_map(|row| Some((row.key, row.row, reply(row.row)?)));
+            .find_map(|row| Some((row.key, &row.row, reply(&row.row)?)));
         // An older page adds rows before the first one held. A reply is stored
         // ahead of its tool rows, so it is not always the last row.
         let first = self.stored.first();
         let mut fresh = stored.iter().filter(|row| {
-            reply(row.row).is_some()
+            reply(&row.row).is_some()
                 && first.is_none_or(|first| row.key > *first)
                 && self.stored.binary_search(&row.key).is_err()
         });
@@ -175,8 +168,9 @@ impl Identities {
             // On the first page every stored row is new, so none tells.
             if first.is_some() && !live.is_stored(stored) {
                 let settled = settled.as_ref().map(|(key, _)| *key);
+                // It is the newest reply, so of two it is the later one.
                 live.stored = fresh
-                    .find(|row| Some(row.key) != settled && live.is(row))
+                    .rfind(|row| Some(row.key) != settled && live.is(row))
                     .map(|row| row.key);
             }
             live.after = stored.last().map(|row| row.key);
