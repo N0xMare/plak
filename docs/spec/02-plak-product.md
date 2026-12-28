@@ -949,6 +949,10 @@ attachment loss accounting.
   creation named; else the named profile the default was, also under a root
   model override. Home's creation record decides a template; a row that
   neither it nor the tree names carries no `profile`, rather than a guess.
+  A row's `updated_at` is the session's last activity: the time any agent's
+  turn in its tree started or ended, or its root line was refused. It never
+  goes back, and a rename, an archive, an attach or streamed text does not
+  move it.
   A row's `attention` follows its root. `usage_limit` names the root's
   account and its first quota failure; a prompt or a completed turn ends it,
   and a wake that starts or fails again leaves it as it was.

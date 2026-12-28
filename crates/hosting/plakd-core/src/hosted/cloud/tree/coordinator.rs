@@ -10,7 +10,7 @@ use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::{DoTreeStore, is_deleted_refused};
 use crate::orchestration::tree::hosted::HostedRunners;
 use crate::orchestration::tree::{
-    AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStoreError,
+    AgentCommand, AgentCommandKind, NodeLineId, PersistedTree, ProductAgentTree, TreeStoreError,
 };
 
 use super::{
@@ -195,6 +195,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 // reclamation; it is recorded in the same transaction.
                 if let Some(tree) = tree.as_mut() {
                     self.settle_vcs(tx, tree, now)?;
+                    date_refusal(tx, baseline, tree, now)?;
                 }
                 Ok(delivery)
             })?;
@@ -518,6 +519,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Ok(())
             })?;
+            if let Some(tree) = draft.as_ref() {
+                date_refusal(tx, Some(baseline), tree, now)?;
+            }
             if ack == Acknowledgement::Settled {
                 redelivery::clear_failure(tx, RedeliveryTable::Tree, &receipt.stream.dst)?;
             }
@@ -1134,6 +1138,26 @@ fn binding(
         protocol: plakd_wire_types::ProtocolSelection::Auto,
         effective_presentation: presentation.to_owned(),
     })
+}
+
+/// Dates the refusal of the root's line that this transaction recorded,
+/// whichever path refused it.
+fn date_refusal(
+    tx: &impl crate::hosted::cloud::sql::Sql,
+    baseline: Option<&PersistedTree>,
+    tree: &ProductAgentTree,
+    now: i64,
+) -> Result<()> {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let refused = |tree: &ProductAgentTree| {
+        tree.node(&tree.root_agent_id)
+            .is_ok_and(|root| root.status == NodeStatus::RecoveryRequired)
+    };
+    if refused(tree) && !baseline.is_some_and(|held| refused(held.rows())) {
+        rows::active_at(tx, tree, now.max(0).unsigned_abs())?;
+    }
+    Ok(())
 }
 
 fn owed_publication_in(

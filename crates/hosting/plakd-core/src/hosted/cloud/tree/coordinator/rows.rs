@@ -237,6 +237,17 @@ pub(super) fn save_session(
     Ok(next)
 }
 
+/// Moves the session's last activity forward to `at`; an earlier time leaves
+/// it. The caller's own change to the tree raises the revision Home needs.
+pub(super) fn active_at(tx: &impl Sql, tree: &ProductAgentTree, at: u64) -> Result<()> {
+    tx.run(
+        "UPDATE sessions SET updated_at=?3
+           WHERE node_tree_id=?1 AND node_agent_id=?2 AND updated_at<?3",
+        &[Text(&tree.tree_id), Text(&tree.root_agent_id), integer(at)?],
+    )?;
+    Ok(())
+}
+
 fn bind_identity(
     tx: &impl Sql,
     kind: &str,

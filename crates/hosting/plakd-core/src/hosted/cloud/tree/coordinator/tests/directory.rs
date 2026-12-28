@@ -73,8 +73,15 @@ impl Session {
         self.send(ms, TreeRequest::LineRecovered { line })
     }
 
-    /// The row a client sees: Home keeps the last row whose revision rose.
+    /// The row a client sees.
     fn listed(&self) -> Value {
+        let rows = self.rows();
+        rows.into_iter().find(|row| row["session"] == ID).unwrap()
+    }
+
+    /// The list a client sees, with this tree's row published: Home keeps
+    /// the last row whose revision rose.
+    fn rows(&self) -> Vec<Value> {
         let update = self.tree.directory().unwrap().unwrap();
         let rows = self
             .db
@@ -89,7 +96,28 @@ impl Session {
         )
         .unwrap();
         let answer: Value = serde_json::from_str(&wire::list(1, rows, &read).unwrap()).unwrap();
-        answer["outcome"]["ok"]["rows"][0].clone()
+        answer["outcome"]["ok"]["rows"].as_array().unwrap().clone()
+    }
+
+    /// Publishes another session, last active at `ms`.
+    fn other(&self, revision: u64, ms: u64) {
+        let mut row = self.tree.directory().unwrap().unwrap().projection;
+        row.stream.src = "tree:other".to_owned();
+        row.revision = revision;
+        let body = row.body.as_mut().unwrap();
+        body["session"] = json!("other");
+        body["node"] = json!({"tree_id": "other", "agent_id": "other"});
+        body["updated_at"] = json!(ms);
+        self.db
+            .transaction(|tx| self.home.bind(tx)?.project_directory(&row))
+            .unwrap();
+    }
+
+    /// Whether this session leads the list, and its last activity.
+    fn first(&self) -> (bool, u64) {
+        let (rows, listed) = (self.rows(), self.listed());
+        assert_eq!(rows.len(), 2);
+        (rows[0] == listed, listed["updated_at"].as_u64().unwrap())
     }
 }
 
@@ -131,6 +159,14 @@ fn woke(command: &str, turn: TurnId) -> FeedFact {
         };
     }
     wake
+}
+
+fn steered(command: &str, turn: TurnId) -> FeedFact {
+    let mut steer = accepted(command, turn);
+    if let FeedFact::CommandAccepted { kind, .. } = &mut steer {
+        *kind = FeedCommandKind::Steer;
+    }
+    steer
 }
 
 fn failed(model_kind: Option<ModelErrorKind>, context: Option<Value>) -> FeedTurnOutcome {
@@ -213,9 +249,8 @@ fn a_stopped_turn_and_a_refused_line_list_one_recovery_until_both_clear() {
     session.fact(8_000, ended("second", turn(2), completed()));
 
     let row = session.refuse(9_000);
-    assert_eq!(row["attention"][0]["reason"], "recovery_required");
-    assert_eq!(row["attention"][0]["since"], row["updated_at"]);
-    assert_eq!(row["attention"].as_array().unwrap().len(), 1);
+    let refused = json!([{"reason": "recovery_required", "since": 9}]);
+    assert_eq!(row["attention"], refused);
     assert_eq!(session.recover(10_000)["attention"], json!([]));
 }
 
@@ -283,4 +318,96 @@ fn working_subagents_are_counted_until_they_end() {
     drain(&session.tree, session.dir.path(), 150);
     drain(&session.tree, session.dir.path(), 150);
     assert_eq!(children(&session.listed()), 0, "{row}");
+}
+
+#[test]
+fn a_session_moves_up_when_a_turn_starts_and_when_it_ends() {
+    let mut session = Session::new();
+    session.other(1, 5_000);
+    assert_eq!(session.first(), (false, 0));
+    session.fact(6_000, accepted("first", turn(1)));
+    assert_eq!(session.first(), (true, 6));
+    session.other(2, 7_000);
+    // Work inside the turn is not a boundary.
+    session.fact(7_500, steered("first-steer", turn(1)));
+    assert_eq!(session.first(), (false, 6));
+    session.fact(8_000, ended("first", turn(1), completed()));
+    assert_eq!(session.first(), (true, 8));
+    session.other(3, 9_000);
+    session
+        .db
+        .transaction(|tx| {
+            let home = session.home.bind(tx)?;
+            home.rename_session(ID, Some("renamed"), 10_000)?;
+            home.archive_session(ID, true, 11_000)?;
+            home.archive_session(ID, false, 12_000)
+        })
+        .unwrap();
+    assert_eq!(session.listed()["title"], "renamed");
+    assert_eq!(session.first(), (false, 8));
+    // A clock that went back does not take the session with it.
+    session.fact(3_000, accepted("second", turn(2)));
+    assert_eq!(session.first(), (false, 8));
+    session.fact(13_000, ended("second", turn(2), completed()));
+    assert_eq!(session.first(), (true, 13));
+}
+
+#[test]
+fn a_subagents_turn_is_activity_of_its_session() {
+    let session = Session::new();
+    // It owes a structured result, so a corrective turn follows its first.
+    let (child, start) = running(&session.tree, session.dir.path(), 110, spawn());
+    session.other(1, 5_000);
+    let fact = |seq: u32, ms, fact| {
+        let request = at("c1", seq.into(), ms, fact);
+        let now = i64::try_from(ms).unwrap();
+        send(&session.tree, &child, seq.into(), request, now);
+    };
+    let command = &start.command.command_id;
+    fact(2, 6_000, ended(command, turn(1), completed()));
+    assert_eq!(session.first(), (true, 6));
+    session.other(2, 7_000);
+    let round = effects(&session.tree, 7_500).remove(0).command;
+    assert_eq!(round.kind, AgentCommandKind::Corrective);
+    fact(3, 8_000, accepted(&round.command_id, turn(2)));
+    assert_eq!(session.first(), (true, 8));
+}
+
+/// Three of the paths that refuse the root's line: the line says so, its
+/// facts do not follow on, or it cannot say what became of a prompt.
+#[test]
+fn a_refused_root_line_is_activity_whichever_path_refused_it() {
+    type Refuse = fn(&mut Session);
+    let paths: [Refuse; 3] = [
+        |session| {
+            session.refuse(6_000);
+        },
+        |session| {
+            session.records = 7;
+            session.fact(6_000, accepted("first", turn(1)));
+        },
+        |session| {
+            let prompt = root_submission("first", "hello");
+            send(&session.tree, "home", 2, prompt, 4_000);
+            let start = session.tree.alarm(4_000).unwrap().remove(0);
+            let mut receipt = fake_line(session.dir.path(), &start, true, false);
+            receipt.settlement = Settlement::Applied(json!("outcome_unknown"));
+            session.tree.acknowledge(&receipt, 6_000).unwrap();
+        },
+    ];
+    for (path, refuse) in paths.into_iter().enumerate() {
+        let mut session = Session::new();
+        session.other(1, 5_000);
+        refuse(&mut session);
+        assert_eq!(session.first(), (true, 6), "path {path}");
+        assert_eq!(
+            session.listed()["attention"],
+            json!([{"reason": "recovery_required", "since": 6}]),
+            "path {path}"
+        );
+        // The same refusal again, or its recovery, is no new activity.
+        session.refuse(8_000);
+        session.recover(9_000);
+        assert_eq!(session.first(), (true, 6), "path {path}");
+    }
 }

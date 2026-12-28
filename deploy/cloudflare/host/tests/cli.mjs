@@ -252,9 +252,6 @@ check(plain.stdout === "echo hello plain\n" && plain.stderr === "", "run prints 
 const piped = cli(["run", "-"], { input: "from stdin\n" });
 expectExit(piped, 0, "run -");
 check(piped.stdout === "echo from stdin\n", "run reads the prompt from stdin", piped.stdout);
-// The directory orders by its one-second `updated_at`; the next run is the
-// most recently active.
-await sleep(1100);
 const verbose = cli(["run", "-v", bash("echo cli-two")]);
 expectExit(verbose, 0, "run -v");
 check(verbose.stdout === "tool done\n" && /^session [0-9a-f-]{36}$/m.test(verbose.stderr)
@@ -271,6 +268,9 @@ const progressed = cli(["send", "-v", prefix, "progress check"]);
 expectExit(progressed, 0, "send -v");
 check(/completed in/.test(progressed.stderr) && !progressed.stderr.includes("echo cli-one"),
     "send -v shows no earlier turn's tool row as progress", progressed.stderr);
+// The directory orders by its one-second `updated_at`; this turn makes the
+// first session the most recently active, ahead of the newer ones.
+await sleep(1100);
 const sent = cli(["send", prefix, "second prompt"]);
 expectExit(sent, 0, "send");
 check(sent.stdout === "echo second prompt\n", "send prints the answer", sent.stdout);
@@ -310,9 +310,8 @@ check(/^  \S+  idle  /m.test(cli(["show", first]).stdout), "show prints an idle 
 const waited = cli(["wait", first]);
 expectExit(waited, 0, "wait");
 check(waited.stdout === "echo second prompt\n", "wait prints the last answer", waited.stdout);
-// The most recently active session is the `-v` run's.
-const newest = cli(["wait", "--last"]);
-check(newest.code === 0 && newest.stdout === "tool done\n", "wait --last is the most recently active", newest);
+const latest = cli(["wait", "--last"]);
+check(latest.code === 0 && latest.stdout === "echo second prompt\n", "wait --last is the most recently active", latest);
 // A relay the gateway's per-account limit refuses busy waits for a slot.
 const parked = cli(["run", "-v", "wait: for a slot"]);
 expectExit(parked, 0, "run past a busy gateway");
