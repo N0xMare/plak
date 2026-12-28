@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14};
+use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::wire::{self, BlobChunk, Hello, LifecycleReason, Welcome, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -135,10 +136,13 @@ pub enum Event {
 /// What is known of a message that did not decode: nothing it said.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Skipped {
-    /// The frame's name, such as `snapshot`, when it could be read.
+    /// The frame's name, such as `snapshot`, or `unknown` for one that is no
+    /// frame name; `None` when the message has none to read.
     pub kind: Option<String>,
     /// The attachment it was for.
     pub attachment: Option<u64>,
+    /// The transcript it was of.
+    pub scope: Option<TranscriptScope>,
     /// The request it belongs to: an older page names one.
     pub id: Option<u64>,
     /// Why it did not decode.
@@ -151,6 +155,7 @@ pub struct Skipped {
 struct Head {
     frame: Value,
     attachment: Value,
+    scope: Value,
     id: Value,
 }
 
@@ -265,10 +270,12 @@ impl<W> Exchange<W> {
         } else {
             Head::default()
         };
-        let named = |name: &&str| {
-            name.len() <= 32 && name.bytes().all(|b| b == b'_' || b.is_ascii_lowercase())
+        let named = |name: &str| {
+            name.len() <= 32
+                && (name.bytes()).all(|b| matches!(b, b'_' | b'a'..=b'z' | b'0'..=b'9'))
         };
-        let kind = head.frame.as_str().filter(named).map(str::to_owned);
+        let kind =
+            (head.frame.as_str()).map(|name| if named(name) { name } else { "unknown" }.to_owned());
         let id = head.id.as_u64();
         if let (Some("response"), Some(id)) = (kind.as_deref(), id) {
             let waiter = self.waiting.remove(&id)?;
@@ -277,6 +284,7 @@ impl<W> Exchange<W> {
         Some(Received::Event(Event::Skipped(Skipped {
             kind,
             attachment: head.attachment.as_u64(),
+            scope: serde_json::from_value(head.scope).ok(),
             id,
             problem: error.to_string(),
         })))
@@ -462,7 +470,7 @@ mod tests {
         let long = "secret".repeat(9);
         for (message, kind, attachment, id) in [
             (
-                json!({"frame":"snapshot","attachment":3,"secret":"secret"}),
+                json!({"frame":"snapshot","attachment":3,"scope":"root","secret":"secret"}),
                 Some("snapshot"),
                 Some(3),
                 None,
@@ -473,8 +481,9 @@ mod tests {
                 None,
                 Some(4),
             ),
-            (json!({"frame":"The secret"}), None, None, None),
-            (json!({"frame":long}), None, None, None),
+            (json!({"frame":"notice_v2"}), Some("notice_v2"), None, None),
+            (json!({"frame":"The secret"}), Some("unknown"), None, None),
+            (json!({"frame":long}), Some("unknown"), None, None),
             (json!({"frame":{"secret":1}}), None, None, None),
             (json!(["secret"]), None, None, None),
         ] {
@@ -487,6 +496,8 @@ mod tests {
                 (skipped.kind.as_deref(), skipped.attachment, skipped.id),
                 (kind, attachment, id)
             );
+            let scope = message.get("scope").map(|_| TranscriptScope::Root);
+            assert_eq!(skipped.scope, scope);
             assert_ne!(skipped.problem, "");
             assert!(!format!("{skipped:?}").contains("secret"), "{skipped:?}");
         }

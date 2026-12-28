@@ -1586,10 +1586,12 @@ name = "plak"
 version = "0.0.8"
 dependencies = [
  "clap",
+ "futures-util",
  "plak-client",
  "plakd-wire-types",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 

@@ -25,44 +25,6 @@ const LIVE_START: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 /// The wait after a failed resync before the next.
 const RESYNC_PAUSE: Duration = Duration::from_secs(10);
 
-/// What an event frame observed, by attachment.
-pub(crate) enum Seen<'a> {
-    /// A common session observation.
-    Session(&'a SessionObservation),
-    /// Live text for a row.
-    Stream(&'a TranscriptStream),
-    /// The attachment's recorded usage.
-    Usage(&'a v14::SessionUsageView),
-    /// Another protocol 14 observation.
-    Other,
-}
-
-/// The attachment and observation of an event frame.
-pub(crate) fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
-    let HostFrame::Draft(draft) = frame else {
-        return None;
-    };
-    let HostFrameV14::Event {
-        attachment,
-        observation,
-        ..
-    } = &**draft
-    else {
-        return None;
-    };
-    Some((
-        *attachment,
-        match &**observation {
-            v14::Observation::Shared(shared) => Seen::Session(&shared.as_inner().0),
-            v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
-                Seen::Stream(stream)
-            }
-            v14::Observation::Draft(ObservationV14::SessionUsage(usage)) => Seen::Usage(usage),
-            v14::Observation::Draft(_) => Seen::Other,
-        },
-    ))
-}
-
 /// What a frame did to a [`View`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Effect {
@@ -90,21 +52,6 @@ pub enum Ended {
     Moved(NodeAddress),
     /// The client fell behind; an attach starts afresh.
     ResyncRequired,
-}
-
-impl Ended {
-    /// The end of `attachment`, if `frame` says so.
-    fn of(attachment: u64, frame: &wire::HostFrame) -> Option<Self> {
-        let (ended, why) = match frame {
-            wire::HostFrame::Detached { attachment } => (attachment, Self::Detached),
-            wire::HostFrame::Moved {
-                attachment, node, ..
-            } => (attachment, Self::Moved(node.clone())),
-            wire::HostFrame::ResyncRequired { attachment } => (attachment, Self::ResyncRequired),
-            _ => return None,
-        };
-        (*ended == attachment).then_some(why)
-    }
 }
 
 impl std::fmt::Display for Ended {
@@ -298,10 +245,14 @@ pub struct View {
     older_rows: u64,
     /// Where those rows are read from; `None` when there are none.
     older_cursor: Option<HistoryCursor>,
+    /// The cursor of the first snapshot since the view was attached again: the
+    /// host may refuse the one held from before.
+    fresh_cursor: Option<HistoryCursor>,
     /// The older page asked for and still to come.
     history: Option<Older>,
-    /// The latest request for an older page that was given up.
-    given_up: u64,
+    /// The latest request for an older page that is over: its page came, or
+    /// it failed. Those before it are over too.
+    older_over: u64,
     /// Whether a first page has been assembled.
     pub paged: bool,
     /// The host's transcript revision held, once paged.
@@ -336,8 +287,9 @@ impl View {
             parts: None,
             older_rows: 0,
             older_cursor: None,
+            fresh_cursor: None,
             history: None,
-            given_up: 0,
+            older_over: 0,
             paged: false,
             revision: 0,
             resync: Resync::Idle,
@@ -347,6 +299,23 @@ impl View {
             session_usage: None,
             queued: None,
         }
+    }
+
+    /// The node is attached again, as `attachment`, after its attachment or its
+    /// connection ended: from here on the view follows the new one. The rows
+    /// held stay, and the first page joins them as any snapshot does. All else
+    /// starts afresh, so no older page and no resync is under way.
+    ///
+    /// Numbers start over with each connection, so a new attachment can have
+    /// the old one's: pass on nothing the old connection still brings. A
+    /// session that moved needs a new view.
+    pub fn attached_again(&mut self, attachment: u64) {
+        *self = Self {
+            rows: std::mem::take(&mut self.rows),
+            older_rows: self.older_rows,
+            older_cursor: self.older_cursor.take(),
+            ..Self::new(attachment, self.node.clone())
+        };
     }
 
     /// Applies one frame and says what it did. A gap in event numbers alone
@@ -360,16 +329,27 @@ impl View {
                     self.snapshot(page)
                 }
                 HostFrameV14::HistoryPage { .. } => self.older_page(draft),
-                _ => match seen(frame) {
-                    Some((attachment, observed)) if attachment == self.attachment => {
-                        self.observe(&observed)
-                    }
-                    _ => Effect::Ignored,
-                },
+                HostFrameV14::Event {
+                    attachment,
+                    observation,
+                    ..
+                } if *attachment == self.attachment => self.observe(observation),
+                _ => Effect::Ignored,
             },
-            HostFrame::Shared(shared) => {
-                Ended::of(self.attachment, shared.as_inner()).map_or(Effect::Ignored, Effect::Ended)
-            }
+            HostFrame::Shared(shared) => match shared.as_inner() {
+                wire::HostFrame::Detached { attachment } if *attachment == self.attachment => {
+                    Effect::Ended(Ended::Detached)
+                }
+                wire::HostFrame::Moved {
+                    attachment, node, ..
+                } if *attachment == self.attachment => Effect::Ended(Ended::Moved(node.clone())),
+                wire::HostFrame::ResyncRequired { attachment }
+                    if *attachment == self.attachment =>
+                {
+                    Effect::Ended(Ended::ResyncRequired)
+                }
+                _ => Effect::Ignored,
+            },
         };
         if matches!(effect, Effect::Resync) {
             if self.resync != Resync::Idle {
@@ -384,9 +364,12 @@ impl View {
     /// for it: its first page or the older page asked for is not coming.
     /// What cannot be told of the message may be true of it. After an
     /// unreadable snapshot the view keeps its rows and asks for no resync
-    /// until a readable one arrives.
+    /// until a readable one arrives. When an older page has no readable id, a
+    /// caller that knows the request's passes it to [`View::older_failed`].
     pub fn skipped(&mut self, skipped: &Skipped) -> bool {
-        if skipped.attachment.is_some_and(|id| id != self.attachment) {
+        if skipped.attachment.is_some_and(|id| id != self.attachment)
+            || (skipped.scope.as_ref()).is_some_and(|scope| *scope != self.scope)
+        {
             return false;
         }
         let kind = skipped.kind.as_deref();
@@ -402,12 +385,19 @@ impl View {
         }
         if kind.is_none_or(|kind| kind == "history_page")
             && self.history.is_some()
-            && skipped.id.is_none_or(|id| id > self.given_up)
+            && skipped.id.is_none_or(|id| id > self.older_over)
         {
             self.older_failed(skipped.id);
             awaited = true;
         }
         awaited
+    }
+
+    /// Whether the rows held may be out of date: the latest snapshot was
+    /// unreadable. True until a readable one arrives or the node is attached
+    /// again.
+    pub fn outdated(&self) -> bool {
+        self.resync == Resync::Unreadable
     }
 
     /// The request [`Effect::Resync`] asks for.
@@ -462,6 +452,8 @@ impl View {
     /// Asks for the page before the first row held: the request to send, or
     /// `None` when there is no such page or one is still to come. The page
     /// arrives through [`View::apply`], before or after the request's answer.
+    /// After [`View::attached_again`] it can hold only rows the view has:
+    /// while [`View::has_older`], ask for the next.
     pub fn older(&mut self) -> Option<v14::Op> {
         let cursor = self.older_cursor.clone()?;
         if self.history.is_some() {
@@ -476,10 +468,19 @@ impl View {
 
     /// Notes that the request `id` for an older page was refused or given
     /// up, so the page can be asked for again; `None` when it never went out.
-    /// The page of this request is ignored if it still comes.
+    /// The page of this request is ignored if it still comes. A request that
+    /// is over already, because its page came first, changes nothing.
     pub fn older_failed(&mut self, id: Option<u64>) {
-        self.history = None;
-        self.given_up = self.given_up.max(id.unwrap_or(0));
+        if id.is_some_and(|id| id <= self.older_over) {
+            return;
+        }
+        let asked = self.history.take().is_some();
+        if let Some(id) = id {
+            self.older_over = id;
+            if asked && let Some(cursor) = self.fresh_cursor.take() {
+                self.older_cursor = Some(cursor);
+            }
+        }
     }
 
     /// Whether the older page asked for is still to come.
@@ -501,9 +502,8 @@ impl View {
         if page.part == 0 {
             self.parts = Some(Parts::default());
         }
-        let Some(mut parts) = self.parts.take() else {
-            return Effect::Ignored;
-        };
+        // Without its first part, any part is one too far.
+        let mut parts = self.parts.take().unwrap_or_default();
         if !parts.take(page.part, &page.items, &page.live_rows) {
             self.resync_failed();
             return Effect::Resync;
@@ -542,6 +542,8 @@ impl View {
             self.older_rows = older;
             if older == 0 {
                 self.older_from(None);
+            } else if !self.paged {
+                self.fresh_cursor.clone_from(&page.older_cursor);
             }
             return BTreeMap::new();
         }
@@ -553,6 +555,7 @@ impl View {
     /// Moves where older rows are read from. A page on its way from
     /// elsewhere no longer joins the rows held.
     fn older_from(&mut self, cursor: Option<HistoryCursor>) {
+        self.fresh_cursor = None;
         if self.older_cursor != cursor {
             self.older_cursor = cursor;
             if let Some(history) = &mut self.history {
@@ -575,9 +578,9 @@ impl View {
         else {
             return Effect::Ignored;
         };
-        // Request numbers grow, so a page given up has a lower one than the
-        // page asked for, whose own number the client may not know yet.
-        if *attachment != self.attachment || *id <= self.given_up {
+        // Request numbers grow, so a request that is over has a lower one than
+        // the page asked for, whose own number the client may not know yet.
+        if *attachment != self.attachment || *id <= self.older_over {
             return Effect::Ignored;
         }
         let Some(history) = &mut self.history else {
@@ -588,9 +591,14 @@ impl View {
             return Effect::Applied(Change::State);
         }
         let history = self.history.take_if(|_| *last);
+        if history.is_some() {
+            self.older_over = *id;
+        }
         let Some(history) = history.filter(|history| !history.stale) else {
             return Effect::Applied(Change::State);
         };
+        let first = history.parts.rows.first().map(|row| row.key);
+        let before = first.map_or(0, |first| self.rows.range(..first).count() as u64);
         let mut written = Vec::new();
         for row in history.parts.rows {
             if let Entry::Vacant(free) = self.rows.entry(row.key) {
@@ -598,15 +606,17 @@ impl View {
                 free.insert(row);
             }
         }
-        self.older_rows = *older_rows;
-        self.older_cursor.clone_from(older_cursor);
+        // Read from a fresh cursor, the page starts behind rows held already.
+        self.older_rows = older_rows.saturating_sub(before);
+        self.older_cursor = older_cursor.clone().filter(|_| self.older_rows > 0);
+        self.fresh_cursor = None;
         changed(Vec::new(), written)
     }
 
-    fn observe(&mut self, observed: &Seen<'_>) -> Effect {
-        match observed {
-            Seen::Session(SessionObservation::TranscriptPatch(patch)) => return self.patch(patch),
-            Seen::Stream(stream) => {
+    fn observe(&mut self, observation: &v14::Observation) -> Effect {
+        let observed = match observation {
+            v14::Observation::Shared(shared) => &shared.as_inner().0,
+            v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
                 // Any text ends the wait, text already held too.
                 let waited = self.queued.take().is_some();
                 return match self.append(stream) {
@@ -614,18 +624,25 @@ impl View {
                     effect => effect,
                 };
             }
-            Seen::Usage(usage) => self.session_usage = Some((*usage).clone()),
-            Seen::Session(SessionObservation::SetBusy(busy)) => {
+            v14::Observation::Draft(ObservationV14::SessionUsage(usage)) => {
+                self.session_usage = Some((**usage).clone());
+                return Effect::Applied(Change::State);
+            }
+            v14::Observation::Draft(_) => return Effect::Ignored,
+        };
+        match observed {
+            SessionObservation::TranscriptPatch(patch) => return self.patch(patch),
+            SessionObservation::SetBusy(busy) => {
                 self.busy = Some(*busy);
                 if !busy {
                     self.queued = None;
                 }
             }
-            Seen::Session(SessionObservation::ModelRequestQueued { slots }) => {
+            SessionObservation::ModelRequestQueued { slots } => {
                 self.queued = Some(slots.clone());
             }
-            Seen::Session(SessionObservation::ModelRequestStarted) => self.queued = None,
-            Seen::Session(SessionObservation::TurnLifecycle(lifecycle)) => {
+            SessionObservation::ModelRequestStarted => self.queued = None,
+            SessionObservation::TurnLifecycle(lifecycle) => {
                 if lifecycle.phase == TurnPhase::Admitted {
                     self.turn = Some(lifecycle.turn_id.clone());
                 } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {
@@ -633,10 +650,10 @@ impl View {
                     self.queued = None;
                 }
             }
-            Seen::Session(SessionObservation::QueueSnapshot { items, drain }) => {
+            SessionObservation::QueueSnapshot { items, drain } => {
                 self.queue = Some((items.clone(), *drain));
             }
-            Seen::Session(_) | Seen::Other => return Effect::Ignored,
+            _ => return Effect::Ignored,
         }
         Effect::Applied(Change::State)
     }
@@ -1034,7 +1051,7 @@ pub(crate) mod tests {
         view.apply(&history(9, 0, true, 0, &[(4, "four")]));
         assert_eq!(texts(&view), ["twenty"]);
         assert_eq!(ask(&mut view).as_deref(), Some("before 20"));
-        view.apply(&history(9, 0, true, 18, &[(19, "nineteen")]));
+        view.apply(&history(10, 0, true, 18, &[(19, "nineteen")]));
         assert_eq!(texts(&view), ["nineteen", "twenty"]);
     }
 
@@ -1078,6 +1095,14 @@ pub(crate) mod tests {
         view.apply(&part(0, false, &[(1, "new")]));
         assert_eq!(view.apply(&part(2, true, &[(3, "new")])), Effect::Ignored);
         assert_eq!(view.resync_pause(), Some(RESYNC_PAUSE));
+
+        // The same when it is the first part that is lost, asked for or not.
+        view.apply(&sent(newest(8, 0, &[(1, "one")])));
+        assert_eq!(view.apply(&part(1, true, &[(2, "new")])), Effect::Resync);
+        view.resync_answered(true);
+        assert_eq!(view.apply(&part(1, true, &[(2, "new")])), Effect::Ignored);
+        assert_eq!(view.resync_pause(), Some(RESYNC_PAUSE));
+        assert_eq!(texts(&view), ["one"]);
     }
 
     #[test]
@@ -1236,6 +1261,7 @@ pub(crate) mod tests {
         Skipped {
             kind: kind.map(Into::into),
             attachment,
+            scope: None,
             id,
             problem: "why".into(),
         }
@@ -1278,6 +1304,16 @@ pub(crate) mod tests {
         assert!(!root().skipped(&skipped(Some("snapshot"), Some(2), None)));
         assert!(!root().skipped(&skipped(Some("event"), Some(1), None)));
 
+        // Another transcript's says nothing of this one.
+        let mut view = root();
+        let of = |scope| Skipped {
+            scope: Some(scope),
+            ..unreadable.clone()
+        };
+        assert!(!view.skipped(&of(TranscriptScope::Agent("c1".into()))));
+        assert!(!view.outdated());
+        assert!(view.skipped(&of(TranscriptScope::Root)));
+
         // With no resync under way, before its answer and after it.
         for (asked, answered_first) in [(false, false), (true, false), (true, true)] {
             let mut view = root();
@@ -1288,13 +1324,16 @@ pub(crate) mod tests {
             if answered_first {
                 view.resync_answered(true);
             }
+            assert!(!view.outdated());
             assert!(!view.skipped(&unreadable));
             view.resync_answered(!asked);
+            assert!(view.outdated());
             assert_eq!(view.apply(&stream(1, 9, "x")), Effect::Ignored);
             assert_eq!(view.resync_pause(), None);
             assert_eq!(view.resync_again(), Effect::Ignored);
             assert_eq!(texts(&view), ["one"]);
             view.apply(&sent(newest(6, 0, &[(1, "one")])));
+            assert!(!view.outdated());
             assert_eq!(view.apply(&stream(1, 9, "x")), Effect::Resync);
             // One that may have been the snapshot costs only the wait.
             view.skipped(&skipped(None, None, None));
@@ -1367,6 +1406,201 @@ pub(crate) mod tests {
         assert_eq!(view.apply(&late), Effect::Ignored);
         view.apply(&history(4, 0, true, 18, &[(19, "nineteen")]));
         assert_eq!(texts(&view), ["nineteen", "twenty"]);
+    }
+
+    #[test]
+    fn what_becomes_of_a_request_that_is_over_leaves_the_next_alone() {
+        let mut view = root();
+        view.apply(&sent(newest(5, 19, &[(20, "twenty")])));
+        ask(&mut view).unwrap();
+        view.apply(&history(5, 0, true, 18, &[(19, "nineteen")]));
+        ask(&mut view).unwrap();
+        // The answer to request 5 is refused or never comes.
+        view.older_failed(Some(5));
+        assert!(view.loading_older());
+        view.apply(&history(6, 0, true, 17, &[(18, "eighteen")]));
+        assert_eq!(texts(&view), ["eighteen", "nineteen", "twenty"]);
+
+        // Part of page 7 is unreadable and names no request; the caller does.
+        ask(&mut view).unwrap();
+        view.apply(&history(7, 0, false, 16, &[(16, "sixteen")]));
+        assert!(view.skipped(&skipped(Some("history_page"), Some(1), None)));
+        view.older_failed(Some(7));
+        ask(&mut view).unwrap();
+        for late in [
+            history(7, 0, true, 9, &[(9, "nine")]),
+            history(7, 2, true, 9, &[(9, "nine")]),
+        ] {
+            assert_eq!(view.apply(&late), Effect::Ignored);
+            assert!(view.loading_older());
+        }
+        view.apply(&history(8, 0, true, 16, &[(17, "seventeen")]));
+        assert_eq!(view.rows().count(), 4);
+    }
+
+    /// A view of rows 3 to 6 with two more on the host, attached again.
+    fn reattached() -> View {
+        let mut view = root();
+        view.apply(&sent(newest(5, 4, &[(5, "five"), (6, "six")])));
+        ask(&mut view).unwrap();
+        view.apply(&history(9, 0, true, 2, &[(3, "three"), (4, "four")]));
+        view.attached_again(1);
+        assert_eq!(texts(&view), ["three", "four", "five", "six"]);
+        assert!(!view.paged);
+        view
+    }
+
+    #[test]
+    fn a_view_attached_again_keeps_its_older_rows_and_reads_on_from_there() {
+        let mut view = reattached();
+        assert_eq!(
+            changes(view.apply(&sent(newest(6, 5, &[(6, "six"), (7, "seven")])))),
+            changed(&[(6, "six")], &[6, 7])
+        );
+        assert_eq!(texts(&view), ["three", "four", "five", "six", "seven"]);
+        assert_eq!(view.older_rows(), 2);
+        // Request numbers start over with the connection.
+        assert_eq!(ask(&mut view).as_deref(), Some("older"));
+        assert_eq!(
+            changes(view.apply(&history(1, 0, true, 1, &[(2, "two")]))),
+            changed(&[], &[2])
+        );
+        // The host took the cursor, so a failure does not go back to its page.
+        ask(&mut view).unwrap();
+        view.older_failed(Some(2));
+        assert_eq!(ask(&mut view).as_deref(), Some("older"));
+        view.apply(&history(3, 0, true, 0, &[(1, "one")]));
+        assert_eq!((view.has_older(), view.rows().count()), (false, 7));
+
+        // Nothing is left to read when every older row is held.
+        view.attached_again(1);
+        view.apply(&sent(newest(6, 5, &[(6, "six"), (7, "seven")])));
+        assert_eq!((view.has_older(), view.rows().count()), (false, 7));
+    }
+
+    #[test]
+    fn a_view_attached_again_reads_on_past_its_rows_when_its_cursor_expired() {
+        let expired = || {
+            let mut view = reattached();
+            view.apply(&sent(newest(6, 5, &[(6, "six"), (7, "seven")])));
+            assert_eq!(ask(&mut view).as_deref(), Some("older"));
+            view.older_failed(Some(1));
+            assert_eq!(ask(&mut view).as_deref(), Some("before 6"));
+            view
+        };
+        let mut view = expired();
+        for (id, rows, new, older) in [
+            (2, &[(4, "four"), (5, "five")][..], &[][..], 2),
+            (3, &[(2, "two"), (3, "three")], &[2], 1),
+            (4, &[(1, "one")], &[1], 0),
+        ] {
+            let left = rows[0].0 - 1;
+            assert_eq!(
+                changes(view.apply(&history(id, 0, true, left, rows))),
+                changed(&[], new)
+            );
+            assert_eq!((view.has_older(), view.older_rows()), (older > 0, older));
+            assert_eq!(ask(&mut view).is_some(), older > 0);
+        }
+        assert_eq!(view.rows().count(), 7);
+
+        // The host pruned rows 1 and 2: the row it still has is held.
+        let mut view = expired();
+        view.apply(&history(2, 0, true, 1, &[(4, "four"), (5, "five")]));
+        assert_eq!((view.has_older(), view.older_rows()), (false, 0));
+    }
+
+    #[test]
+    fn a_view_attached_again_drops_the_rows_its_first_page_does_not_reach() {
+        let far = || sent(newest(6, 19, &[(20, "twenty")]));
+        for joined_first in [false, true] {
+            let mut view = reattached();
+            if joined_first {
+                view.apply(&sent(newest(6, 5, &[(6, "six"), (7, "seven")])));
+            }
+            view.apply(&far());
+            assert_eq!(texts(&view), ["twenty"]);
+            // No request reads on from a page that is gone.
+            for id in 1..3 {
+                assert_eq!(ask(&mut view).as_deref(), Some("before 20"));
+                view.older_failed(Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_under_way_when_a_view_is_attached_again_holds_it_up() {
+        let gap = stream(1 << 63, 9, "x");
+        let admitted = SessionObservation::TurnLifecycle(TurnLifecycle {
+            turn_id: "a".into(),
+            phase: TurnPhase::Admitted,
+            model_error_kind: None,
+            http_status: None,
+            usage_limit: None,
+        });
+        let busy = |busy| v14::Observation::unchanged(SessionObservation::SetBusy(busy)).unwrap();
+        for resync in [
+            Resync::Asked,
+            Resync::Answered,
+            Resync::Snapshot,
+            Resync::Failed,
+            Resync::Unreadable,
+        ] {
+            let mut view = root();
+            view.apply(&sent(newest(5, 4, &[(5, "five")])));
+            view.apply(&event(
+                1,
+                v14::Observation::unchanged(admitted.clone()).unwrap(),
+            ));
+            view.apply(&event(2, busy(true)));
+            ask(&mut view).unwrap();
+            view.apply(&history(7, 0, false, 2, &[(3, "three")]));
+            view.apply(&page(1, 0, false, &[(5, "half")]));
+            view.resync = resync;
+
+            view.attached_again(1);
+            assert!(!view.loading_older() && !view.outdated());
+            assert_eq!(view.resync_pause(), None);
+            // The turn ended while the client was away.
+            assert_eq!((view.running_turn(), view.busy), (None, None));
+            // What is left of the old page does not complete a new one.
+            view.apply(&page(1, 1, true, &[(6, "half")]));
+            assert_eq!(texts(&view), ["five"]);
+            view.attached_again(1);
+            view.apply(&sent(newest(6, 4, &[(5, "five")])));
+            view.apply(&event(1, busy(false)));
+            assert!(view.idle());
+            assert_eq!(view.apply(&gap), Effect::Resync);
+            ask(&mut view).unwrap();
+            view.apply(&history(1, 0, true, 3, &[(4, "four")]));
+            assert_eq!(texts(&view), ["four", "five"]);
+        }
+    }
+
+    #[test]
+    fn what_the_old_attachment_still_sends_changes_nothing() {
+        let mut view = root();
+        view.apply(&sent(newest(5, 4, &[(5, "five")])));
+        view.attached_again(2);
+        ask(&mut view).unwrap();
+        let busy = v14::Observation::unchanged(SessionObservation::SetBusy(true)).unwrap();
+        let detached = serde_json::json!({"frame":"detached","attachment":1});
+        for old in [
+            sent(newest(9, 0, &[(9, "nine")])),
+            history(3, 0, true, 0, &[(4, "four")]),
+            stream(5, 4, "!"),
+            event(1, busy),
+            serde_json::from_value(detached).unwrap(),
+        ] {
+            assert_eq!(view.apply(&old), Effect::Ignored);
+        }
+        for kind in ["snapshot", "history_page"] {
+            assert!(!view.skipped(&skipped(Some(kind), Some(1), None)));
+        }
+        assert_eq!((texts(&view), view.busy), (vec!["five".into()], None));
+        assert!(view.loading_older() && !view.paged && !view.outdated());
+        view.apply(&page(2, 0, true, &[(5, "five!")]));
+        assert_eq!(texts(&view), ["five!"]);
     }
 
     #[test]
