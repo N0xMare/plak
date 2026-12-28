@@ -159,10 +159,8 @@ pub(super) fn supervise_joined_process(
                 // The group is proven empty, so reaping releases nothing
                 // that termination would still have to signal.
                 match resources.try_wait() {
-                    Ok(JoinedProcessStatus::Exited(code)) => {
-                        break JoinedProcessStatus::Exited(code);
-                    }
-                    Ok(_) => {}
+                    Ok(true) => break JoinedProcessStatus::Exited(exit.code),
+                    Ok(false) => {}
                     Err(()) => break JoinedProcessStatus::Failed,
                 }
             }

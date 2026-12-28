@@ -2,13 +2,12 @@ use super::{
     Arc, AtomicBool, Command, CommandExt, Duration, EnvironmentVariableName,
     EnvironmentVariableValue, ExecutionBackendError, ExecutionEnvironmentLimits,
     HostProcessContext, Instant, JoinedProcessOutputStream, JoinedProcessStartRequest,
-    JoinedProcessStatus, JoinedProcessTerminalMode, JoinedSessionInput, JoinedSessionShared, Mutex,
-    Path, PtyInputCommand, ReaderStop, Stdio, SyncSender, cleanup_setup_error,
-    cleanup_unresolved_error, clone_linux_pty_master, host_process_home, host_process_path,
-    invalid_request, io_error, join_thread_until, joined_pty_command, native_pty_system,
-    reap_when_group_empty, set_nonblocking, sleep_until_next_poll, spawn_joined_output_reader,
-    spawn_pty_input_writer, terminate_direct_child, terminate_direct_pty_child,
-    write_joined_initial_input,
+    JoinedProcessTerminalMode, JoinedSessionInput, JoinedSessionShared, Mutex, Path,
+    PtyInputCommand, ReaderStop, Stdio, SyncSender, cleanup_setup_error, cleanup_unresolved_error,
+    clone_linux_pty_master, host_process_home, host_process_path, invalid_request, io_error,
+    join_thread_until, joined_pty_command, native_pty_system, reap_when_group_empty,
+    set_nonblocking, sleep_until_next_poll, spawn_joined_output_reader, spawn_pty_input_writer,
+    terminate_direct_child, terminate_direct_pty_child, write_joined_initial_input,
 };
 use super::{JOINED_PROCESS_PTY_INITIAL_COLUMNS, JOINED_PROCESS_PTY_INITIAL_ROWS, PtySize};
 
@@ -362,30 +361,17 @@ impl JoinedProcessResources {
         self.process_group
     }
 
-    pub(in crate::environment::backend::process) fn try_wait(
-        &mut self,
-    ) -> Result<JoinedProcessStatus, ()> {
+    /// Reaps the leader if it has exited, and says whether it has.
+    pub(in crate::environment::backend::process) fn try_wait(&mut self) -> Result<bool, ()> {
         match &mut self.child {
-            JoinedChild::Pipes(child, status) => child
-                .try_wait()
-                .map(|exit| {
-                    exit.map_or(JoinedProcessStatus::Running, |exit| {
-                        let code = exit.code();
-                        *status = Some(exit);
-                        JoinedProcessStatus::Exited(code)
-                    })
-                })
-                .map_err(|_| ()),
-            JoinedChild::Pty(child, status) => child
-                .try_wait()
-                .map(|exit| {
-                    exit.map_or(JoinedProcessStatus::Running, |exit| {
-                        let code = i32::try_from(exit.exit_code()).ok();
-                        *status = Some(exit);
-                        JoinedProcessStatus::Exited(code)
-                    })
-                })
-                .map_err(|_| ()),
+            JoinedChild::Pipes(child, status) => {
+                *status = child.try_wait().map_err(|_| ())?;
+                Ok(status.is_some())
+            }
+            JoinedChild::Pty(child, status) => {
+                *status = child.try_wait().map_err(|_| ())?;
+                Ok(status.is_some())
+            }
             JoinedChild::HandedOff => Err(()),
         }
     }

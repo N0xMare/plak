@@ -209,6 +209,8 @@ pub(super) fn terminate_direct_pty_child(
 }
 
 pub(super) struct LeaderExit {
+    /// The exit code, or 128 plus the signal that killed the leader, as a
+    /// shell reports it.
     pub(super) code: Option<i32>,
 }
 
@@ -227,7 +229,9 @@ pub(super) fn peek_leader_exit(
     )
     .map(|status| {
         status.map(|status| LeaderExit {
-            code: status.exit_status(),
+            code: status
+                .exit_status()
+                .or_else(|| status.terminating_signal().map(|signal| 128 + signal)),
         })
     })
 }

@@ -3652,7 +3652,8 @@ process result carries `status` when the process did not run to its own exit
 (`timed_out`, `terminated`, `cancelled`, `output_limit`, `failed`, `released`,
 `cleanup_unresolved`), and the `bash`
 result ends with `[exit N]` for a nonzero exit or a line naming the abnormal
-end. Canonical writes return the output that follows, bounded by
+end. A session command that a signal killed from outside, such as the kernel
+under memory pressure, exits with 128 plus the signal. Canonical writes return the output that follows, bounded by
 `max_output_bytes`. Empty polls wait for exit or new output within their hint
 on the first consecutive quiet poll. When `ProcessPackConfig::completion_notices` is true (the hosted node has
 earned `host_wakes`), the second and subsequent consecutive quiet empty polls
