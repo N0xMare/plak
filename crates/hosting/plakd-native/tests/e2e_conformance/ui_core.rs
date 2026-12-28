@@ -260,113 +260,147 @@ impl Gates<'_> {
 /// Where the turn stood when the connection was cut.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum At {
-    InReply,
-    WaitingForTool,
+    /// The first reply has just begun, or is all there.
+    FirstBegins,
+    FirstEnds,
+    /// It waits for its tool, which runs.
+    ToolRuns,
+    FirstStored,
+    /// The host keeps no more of the second reply until it is stored.
+    SecondAtLimit,
     Else,
 }
 
 impl At {
     fn of(app: &App) -> Self {
-        let live = |entry: &Entry| match entry {
-            Entry::Row { key, .. } => key.anchor >= LIVE,
-            Entry::Group(_) => false,
-        };
+        let [first, _] = replies();
+        let text = |key: &RowKey| app.row(*key).text().unwrap_or_default();
         match app.entries() {
-            [.., last] if live(last) => Self::InReply,
-            [.., reply, Entry::Group(group)] if live(reply) && group.latest.is_some() => {
-                Self::WaitingForTool
+            [.., Entry::Row { key, .. }] if key.anchor >= LIVE => match text(key) {
+                "First" => Self::FirstBegins,
+                text if text == first => Self::FirstEnds,
+                text if text.starts_with("Second") && text.len() == 64 << 10 => Self::SecondAtLimit,
+                _ => Self::Else,
+            },
+            [.., Entry::Row { key, .. }, Entry::Group(group)]
+                if key.anchor >= LIVE && group.latest.is_some() =>
+            {
+                Self::ToolRuns
+            }
+            [.., Entry::Row { key, .. }, Entry::Group(_)] if first.starts_with(text(key)) => {
+                Self::FirstStored
             }
             _ => Self::Else,
         }
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn e2e_ui_core_shows_a_live_turn_cut_at_any_message_as_a_fresh_load_does() {
-    let stack = E2eStack::start().await;
+/// Runs the scripted turn in a new session and cuts the connection once, when
+/// `when` first says so, with the host going on while the client is `away` or
+/// not. Answers where that was, if the turn came there.
+async fn cut_turn(
+    stack: &E2eStack,
+    tag: &str,
+    away: bool,
+    when: impl Fn(&App) -> bool,
+) -> Option<At> {
     let mut control = Connection::open(&stack.client_host, "control")
         .await
         .unwrap();
     let runner = control.runner("devbox").await.unwrap();
-    let mut points = HashMap::new();
-    // The host goes on while the client is away, or it does not.
+    let (session, node) = control
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner,
+            workspace: stack.workspace.display().to_string(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut app = App::open(&stack.client_host, &session).await;
+    while app.step().await {}
+    app.redraws = 0;
+
+    stack.gateway.state.hold.arm();
+    let mut gates = Gates {
+        stack,
+        file: stack.workspace.join(tag),
+        opened: 0,
+    };
+    let view = control.attach(&node).await.unwrap();
+    let prompt = format!("follow {tag}");
+    control
+        .submit(&view, Mode::Prompt, prompt.clone(), Vec::new())
+        .await
+        .unwrap();
+
+    let mut at = None;
+    let turn = async {
+        while !app.finished() {
+            if at.is_none() && when(&app) {
+                at = Some(At::of(&app));
+                app.cut();
+                if away {
+                    gates.open().await;
+                    tokio::time::sleep(QUIET).await;
+                }
+                app.connect().await;
+            }
+            if !app.step().await {
+                gates.open().await;
+            }
+        }
+        while app.step().await {}
+    };
+    assert!(
+        timeout(LIMIT, turn).await.is_ok(),
+        "{tag}: the turn did not end"
+    );
+
+    let shown = app.whole().await;
+    let mut fresh = App::open(&stack.client_host, &session).await;
+    assert_eq!(shown, fresh.whole().await, "{tag}");
+    let texts = shown
+        .iter()
+        .filter(|rows| !matches!(rows[..], [(_, TranscriptRow::Tool(_))]));
+    let texts: Vec<_> = texts.map(|rows| rows[0].1.text().unwrap()).collect();
+    let [first, second] = replies();
+    assert_eq!(texts, [prompt, first, second], "{tag}");
+    at
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_shows_a_live_turn_cut_at_any_message_as_a_fresh_load_does() {
+    let stack = E2eStack::start().await;
     for away in [false, true] {
+        let mut seen = HashSet::new();
         for cut in 0.. {
             let tag = format!("go-{away}-{cut}");
-            let (session, node) = control
-                .create(NewSession {
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                    runner: runner.clone(),
-                    workspace: stack.workspace.display().to_string(),
-                    profile: None,
-                    template: Some("coder".to_owned()),
-                    model: None,
-                    accounts: Vec::new(),
-                })
-                .await
-                .unwrap();
-            let mut app = App::open(&stack.client_host, &session).await;
-            while app.step().await {}
-            app.redraws = 0;
-
-            stack.gateway.state.hold.arm();
-            let file = stack.workspace.join(&tag);
-            let mut gates = Gates {
-                stack: &stack,
-                file,
-                opened: 0,
+            let Some(at) = cut_turn(&stack, &tag, away, |app| app.redraws == cut).await else {
+                break;
             };
-            let view = control.attach(&node).await.unwrap();
-            let prompt = format!("follow {tag}");
-            control
-                .submit(&view, Mode::Prompt, prompt.clone(), Vec::new())
-                .await
-                .unwrap();
-
-            let mut at = None;
-            let turn = async {
-                while !app.finished() {
-                    if at.is_none() && app.redraws == cut {
-                        at = Some(At::of(&app));
-                        app.cut();
-                        if away {
-                            gates.open().await;
-                            tokio::time::sleep(QUIET).await;
-                        }
-                        app.connect().await;
-                    }
-                    if !app.step().await {
-                        gates.open().await;
-                    }
+            seen.insert(at);
+        }
+        // The host can send two changes as one, so a turn can pass a point by.
+        for at in [
+            At::FirstBegins,
+            At::FirstEnds,
+            At::ToolRuns,
+            At::FirstStored,
+            At::SecondAtLimit,
+        ] {
+            for again in 0.. {
+                if seen.contains(&at) {
+                    break;
                 }
-                while app.step().await {}
-            };
-            assert!(
-                timeout(LIMIT, turn).await.is_ok(),
-                "{tag}: the turn did not end"
-            );
-            let Some(at) = at else { break };
-            *points.entry((away, at)).or_insert(0) += 1;
-
-            let shown = app.whole().await;
-            let mut fresh = App::open(&stack.client_host, &session).await;
-            assert_eq!(shown, fresh.whole().await, "{tag}");
-            let texts = shown
-                .iter()
-                .filter(|rows| !matches!(rows[..], [(_, TranscriptRow::Tool(_))]));
-            let texts: Vec<_> = texts.map(|rows| rows[0].1.text().unwrap()).collect();
-            let [first, second] = replies();
-            assert_eq!(texts, [prompt, first, second], "{tag}");
+                assert!(again < 5, "never cut at {at:?}, away: {away}");
+                let tag = format!("go-{away}-{at:?}-{again}");
+                seen.extend(cut_turn(&stack, &tag, away, |app| At::of(app) == at).await);
+            }
         }
     }
-    for away in [false, true] {
-        for at in [At::InReply, At::WaitingForTool] {
-            assert!(
-                points.contains_key(&(away, at)),
-                "never cut {at:?}: {points:?}"
-            );
-        }
-    }
-    drop(control);
     stack.shutdown().await;
 }
