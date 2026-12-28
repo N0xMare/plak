@@ -32,9 +32,9 @@ pub(super) struct Live {
     turn: Option<String>,
     /// Whether the view no longer has it.
     missing: bool,
-    /// Whether it seems to have been stored while it still streamed. Holding
-    /// it once it stops would show it twice.
-    stored: bool,
+    /// The row that seemed to be this reply, stored while it still streamed.
+    /// Holding this one once it stops would show it twice.
+    stored: Option<RowKey>,
 }
 
 impl Live {
@@ -62,6 +62,14 @@ impl Live {
         !live.is_empty()
             && (text.starts_with(live)
                 || live.starts_with(text) && live.len() - text.len() <= omitted)
+    }
+
+    /// Whether the row it was stored under still seems to be this reply. Two
+    /// replies can start the same and differ later.
+    fn is_stored(&self, stored: &[Row<'_>]) -> bool {
+        self.stored
+            .and_then(|key| stored.binary_search_by_key(&key, |row| row.key).ok())
+            .is_some_and(|at| self.is(&stored[at]))
     }
 }
 
@@ -118,30 +126,27 @@ impl Identities {
         let live = live
             .iter()
             .find_map(|row| Some((row.key, row.row, reply(row.row)?)));
+        // An older page adds rows before the first one held. A reply is stored
+        // ahead of its tool rows, so it is not always the last row.
+        let first = self.stored.first();
+        let mut fresh = stored.iter().filter(|row| {
+            reply(row.row).is_some()
+                && first.is_none_or(|first| row.key > *first)
+                && self.stored.binary_search(&row.key).is_err()
+        });
         let mut settled = None;
         self.live = self.live.take().and_then(|mut held| {
-            // An older page adds rows before the first one held. A reply is
-            // stored ahead of its tool rows, so it is not always the last row.
-            let first = self.stored.first();
-            let mut fresh = stored
-                .iter()
-                .filter(|row| {
-                    reply(row.row).is_some()
-                        && first.is_none_or(|first| row.key > *first)
-                        && self.stored.binary_search(&row.key).is_err()
-                })
-                .peekable();
             if let Some((.., text)) = live.filter(|(key, ..)| *key == held.key) {
                 held.missing = false;
                 held.whole = false;
                 held.grow(text);
-                held.stored = held.stored || fresh.any(|row| held.is(row));
                 return Some(held);
             }
-            if held.stored {
+            if held.is_stored(stored) {
                 return None;
             }
             held.missing = true;
+            let mut fresh = fresh.clone().peekable();
             // A new reply that is not this one may be this one with its text
             // changed, so holding this one could show it twice.
             let waits = fresh.peek().is_none()
@@ -165,8 +170,15 @@ impl Identities {
                 whole: true,
                 turn: None,
                 missing: false,
-                stored: false,
+                stored: None,
             });
+            // On the first page every stored row is new, so none tells.
+            if first.is_some() && !live.is_stored(stored) {
+                let settled = settled.as_ref().map(|(key, _)| *key);
+                live.stored = fresh
+                    .find(|row| Some(row.key) != settled && live.is(row))
+                    .map(|row| row.key);
+            }
             live.after = stored.last().map(|row| row.key);
             live.turn = turn.map(str::to_owned);
         }

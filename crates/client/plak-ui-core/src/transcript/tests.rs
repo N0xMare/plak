@@ -677,6 +677,12 @@ fn a_missing_reply_goes_when_its_turn_ends_or_another_reply_starts() {
         assert_eq!(screen.texts(), ["go"]);
         assert!(screen.show(live_key(1)).is_none());
     }
+    // Nor is one held that streamed when no turn was known.
+    let mut screen = Screen::default();
+    let live = (live_key(1), assistant("Hm"));
+    screen.set(&[user.clone(), live], None);
+    screen.set(std::slice::from_ref(&user), None);
+    assert_eq!(screen.texts(), ["go"]);
     let mut screen = waiting("Hm");
     screen.set(&[user, (live_key(2), assistant("So"))], Some("t"));
     assert_eq!(screen.texts(), ["go", "So"]);
@@ -741,6 +747,68 @@ fn a_reply_stored_while_it_still_streams_is_not_shown_after_it_stops() {
     }
     screen.set(&stored, Some("t"));
     assert_eq!(screen.texts(), ["go", "Done."]);
+}
+
+#[test]
+fn a_reply_first_seen_with_its_stored_row_is_not_shown_after_it_stops() {
+    let mut screen = Screen::default();
+    let user = (key(1), TranscriptRow::user("go"));
+    let stored = [user.clone(), (key(2), assistant("Done."))];
+    let live = [(live_key(1), assistant("Done"))];
+    screen.set(&[user], Some("t"));
+    screen.set(&[&stored[..], &live].concat(), Some("t"));
+    screen.set(&stored, Some("t"));
+    assert_eq!(screen.texts(), ["go", "Done."]);
+
+    // The first stored row that starts like it is another reply.
+    let mut screen = Screen::default();
+    let mut rows = vec![stored[0].clone()];
+    screen.set(&rows, Some("t"));
+    rows.push((key(2), assistant("Done early.")));
+    screen.set(&[&rows[..], &live].concat(), Some("t"));
+    screen.grow(live_key(1), " late");
+    rows.push((key(3), assistant("Done late.")));
+    let live = [(live_key(1), assistant("Done late"))];
+    screen.set(&[&rows[..], &live].concat(), Some("t"));
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), ["go", "Done early.", "Done late."]);
+}
+
+#[test]
+fn a_reply_that_starts_like_another_stored_one_is_held_and_keeps_its_identity() {
+    let user = (key(1), TranscriptRow::user("go"));
+    let earlier = (key(2), assistant("Let me look."));
+    let stored = [user.clone(), earlier];
+    // What the view had before the snapshot that brings both, and what this
+    // one says after it. The first page's replies and the one that streamed
+    // before are other replies, even when this one stays the start of theirs.
+    for (case, (before, more)) in [
+        (None, ""),
+        (Some(vec![user.clone()]), " write."),
+        (
+            Some(vec![user.clone(), (live_key(1), assistant("Let me"))]),
+            "",
+        ),
+        (Some(vec![user, (live_key(2), assistant("Let"))]), " write."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut screen = Screen::default();
+        if let Some(before) = before {
+            screen.set(&before, Some("t"));
+        }
+        let live = [(live_key(2), assistant("Let me"))];
+        screen.set(&[&stored[..], &live].concat(), Some("t"));
+        screen.grow(live_key(2), more);
+        let text = format!("Let me{more}");
+        screen.set(&stored, Some("t"));
+        assert_eq!(screen.texts(), ["go", "Let me look.", &text], "case {case}");
+        let later = [(key(3), assistant("Let me write."))];
+        screen.set(&[&stored[..], &later].concat(), Some("t"));
+        assert_eq!(screen.id_of("Let me write."), streaming(2), "case {case}");
+        assert_eq!(screen.texts().len(), 3, "case {case}");
+    }
 }
 
 #[test]
