@@ -42,14 +42,14 @@ impl Body {
     }
 
     /// Shows `text` when it can be the same body: it starts with what the page
-    /// carries and is no longer than the whole.
+    /// carries and is no longer than the whole. Never takes text back.
     fn fill(&mut self, text: String) {
         let Some(shown) = body_mut(&mut self.row) else {
             return;
         };
         let full = shown.len() as u64 + self.missing;
         let len = text.len() as u64;
-        if len <= full && text.starts_with(&shown[..self.cut]) {
+        if text.len() >= shown.len() && len <= full && text.starts_with(&shown[..self.cut]) {
             *shown = text;
             self.missing = full - len;
         }
@@ -90,8 +90,8 @@ impl Bodies {
     }
 
     /// Takes every row the view holds, in order, and the text that streamed
-    /// for those just stored.
-    pub(super) fn update(&mut self, rows: &[Row<'_>], mut streamed: BTreeMap<RowKey, String>) {
+    /// for the one just stored.
+    pub(super) fn update(&mut self, rows: &[Row<'_>], mut streamed: Option<(RowKey, String)>) {
         let mut old = std::mem::take(&mut self.0);
         for row in rows {
             let Some(omitted) = row.truncated.filter(|omitted| *omitted > 0) else {
@@ -106,7 +106,7 @@ impl Bodies {
                         body.read = held.read;
                         body.fill(body_mut(&mut held.row).map_or_default(std::mem::take));
                     }
-                    if let Some(text) = streamed.remove(&row.key) {
+                    if let Some((_, text)) = streamed.take_if(|(key, _)| *key == row.key) {
                         body.fill(text);
                     }
                     body

@@ -123,14 +123,31 @@ fn the_list_groups_by_folder_or_by_status_with_inactive_last() {
         ]
     );
     let by_status = Action::GroupBy(GroupBy::Status);
+    let mut empty = Client::default();
+    assert_eq!(empty.apply(by_status.clone(), NOW), [Change::Sessions]);
+    assert_eq!(empty.sessions().grouped_by(), GroupBy::Status);
     assert_eq!(client.apply(by_status.clone(), NOW), [Change::Sessions]);
-    assert_eq!(client.apply(by_status, NOW), []);
+    assert_eq!(client.apply(by_status.clone(), NOW), []);
     assert_eq!(
         listed(&client),
         [
             (GroupKey::Status(Status::Working), vec!["busy"]),
             (GroupKey::Status(Status::Idle), vec!["idle", "root", "web"]),
             (GroupKey::Inactive, vec!["old"]),
+        ]
+    );
+    // Each session still names its project.
+    let name = |session| client.sessions().get(session).unwrap().project();
+    assert_eq!(["busy", "web", "root"].map(name), ["plak", "clients", "/"]);
+    // The switch also takes the time.
+    let later = NOW + INACTIVE_AFTER;
+    assert_eq!(client.apply(by_status, later), [Change::Sessions]);
+    let quiet = vec!["idle", "root", "web", "old"];
+    assert_eq!(
+        listed(&client),
+        [
+            (GroupKey::Status(Status::Working), vec!["busy"]),
+            (GroupKey::Inactive, quiet),
         ]
     );
 }

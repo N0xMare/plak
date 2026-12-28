@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::views::presentation::ActivityKind;
 use plakd_wire_types::views::transcript::{
-    AutoContinue, Lane, NoticeScope, ProcessNotice, ProcessOutcome, RetryItem, ThinkingRow,
-    ToolItem,
+    AgentMilestone, AutoContinue, Lane, MilestoneEvent, NoticeScope, ProcessNotice, ProcessOutcome,
+    RetryItem, ThinkingRow, ToolItem,
 };
 
 use super::*;
@@ -88,13 +88,17 @@ fn long(kib: usize) -> String {
     text
 }
 
+/// An entry as a UI draws it: its text, and the missing bytes and read state of
+/// each row in it.
+type Drawn = (Entry, String, Vec<Option<(u64, ReadState)>>);
+
 /// One UI over one view. It redraws only what a splice names, and every
 /// update checks that this drew the whole list right.
 #[derive(Default)]
 struct Screen {
     transcript: Transcript,
     rows: Rows,
-    drawn: Vec<(Entry, String)>,
+    drawn: Vec<Drawn>,
 }
 
 impl Screen {
@@ -140,23 +144,22 @@ impl Screen {
     }
 
     fn draw(&mut self, splice: Option<Splice>) {
-        let content = |key: &RowKey| text(self.show(*key).unwrap().row);
-        let now: Vec<(Entry, String)> = self
+        let now: Vec<Drawn> = self
             .transcript
             .entries()
             .unwrap()
             .iter()
             .map(|entry| {
-                let text = match entry {
-                    Entry::Row { key, .. } => content(key),
-                    Entry::Group(group) => group
-                        .steps
-                        .iter()
-                        .map(content)
-                        .collect::<Vec<_>>()
-                        .join("|"),
+                let keys = match entry {
+                    Entry::Row { key, .. } => std::slice::from_ref(key),
+                    Entry::Group(group) => &group.steps,
                 };
-                (entry.clone(), text)
+                let rows = keys.iter().map(|key| self.show(*key).unwrap());
+                let cut = |cut: Cut<'_>| (cut.missing, cut.read.clone());
+                let (texts, cuts): (Vec<_>, _) = rows
+                    .map(|shown| (text(shown.row), shown.cut.map(cut)))
+                    .unzip();
+                (entry.clone(), texts.join("|"), cuts)
             })
             .collect();
         if let Some(Splice {
@@ -170,7 +173,7 @@ impl Screen {
         }
         assert!(self.drawn == now, "{splice:?} left out a change");
         let mut names = HashSet::new();
-        assert!(now.iter().all(|(entry, _)| match entry {
+        assert!(now.iter().all(|(entry, ..)| match entry {
             Entry::Row { id, .. } => names.insert((Some(*id), None)),
             Entry::Group(group) => names.insert((None, Some(group.id))),
         }));
@@ -185,7 +188,7 @@ impl Screen {
     fn shown(&self) -> Vec<(Option<RowId>, String)> {
         self.drawn
             .iter()
-            .map(|(entry, text)| match entry {
+            .map(|(entry, text, _)| match entry {
                 Entry::Row { id, .. } => (Some(*id), text.clone()),
                 Entry::Group(_) => (None, text.clone()),
             })
@@ -193,7 +196,7 @@ impl Screen {
     }
 
     fn texts(&self) -> Vec<String> {
-        self.drawn.iter().map(|(_, text)| text.clone()).collect()
+        self.drawn.iter().map(|(_, text, _)| text.clone()).collect()
     }
 
     fn id_of(&self, text: &str) -> RowId {
@@ -202,7 +205,7 @@ impl Screen {
     }
 
     fn groups(&self) -> Vec<ToolGroup> {
-        let groups = self.drawn.iter().filter_map(|(entry, _)| match entry {
+        let groups = self.drawn.iter().filter_map(|(entry, ..)| match entry {
             Entry::Group(group) => Some(group.clone()),
             Entry::Row { .. } => None,
         });
@@ -567,7 +570,7 @@ fn a_view_that_catches_up_with_the_held_reply_shows_its_text_again() {
     let live = |text: &str| [(live_key(1), assistant(text))];
     screen.set(&live("One two"), Some("t"));
     // It has less than was shown, from the start, then the same, then more.
-    screen.set(&live("One"), Some("t"));
+    assert_eq!(screen.set(&live("One"), Some("t")), None);
     assert_eq!(screen.texts(), ["One two"]);
     assert_eq!(screen.grow(live_key(1), " tw"), None);
     screen.grow(live_key(1), "o three");
@@ -606,33 +609,6 @@ fn a_reply_takes_the_first_new_row_of_its_kind_that_starts_with_it() {
         ids,
         [plain(10), plain(11), plain(12), streaming(1), plain(14)]
     );
-}
-
-#[test]
-fn several_replies_stored_at_once_keep_their_order() {
-    let mut screen = Screen::default();
-    let user = (key(1), TranscriptRow::user("go"));
-    // Both start with the same text, and the second sorts first as live rows.
-    let (first, second) = (live_key(1), live_key(2));
-    screen.set(&[user.clone(), (first, assistant("I"))], Some("t"));
-    screen.set(
-        &[
-            user.clone(),
-            (second, assistant("I")),
-            (first, assistant("I")),
-        ],
-        Some("t"),
-    );
-    screen.set(
-        &[
-            user,
-            (key(2), assistant("I see")),
-            (key(3), assistant("I will")),
-        ],
-        Some("t"),
-    );
-    assert_eq!(screen.id_of("I see"), streaming(1));
-    assert_eq!(screen.id_of("I will"), streaming(2));
 }
 
 #[test]
@@ -715,6 +691,39 @@ fn a_reply_stored_with_other_text_is_not_shown_twice() {
 }
 
 #[test]
+fn a_reply_already_stored_gives_a_later_one_neither_its_text_nor_its_identity() {
+    let user = (key(10), (TranscriptRow::user("go"), None));
+    let start = long(24);
+    let first = format!("{start} secret, and the end of the first");
+    let redacted = format!("[REDACTED]{first}");
+    let second = format!("{start} and a longer end that belongs to the second");
+    // Stored with its text changed once it stopped, or unchanged while it still
+    // streamed.
+    for (stored, streams) in [(&redacted, false), (&first, true)] {
+        let live = (live_key(1), (assistant(&first), None));
+        let mut rows = Rows::from([user.clone(), live.clone()]);
+        let mut screen = Screen::default();
+        screen.update(rows.clone(), Some("t"));
+        rows.insert(key(11), page(&assistant(stored)));
+        if !streams {
+            rows.remove(&live.0);
+        }
+        screen.update(rows.clone(), Some("t"));
+        rows.remove(&live.0);
+        rows.insert(key(12), page(&assistant(&second)));
+        screen.update(rows, Some("t"));
+        let ids: Vec<_> = screen.shown().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [plain(10), plain(11), plain(12)].map(Some));
+        let shown = screen.show(key(12)).unwrap();
+        assert_eq!(shown.row, &assistant(&start), "streams: {streams}");
+        assert_eq!(
+            shown.cut.unwrap().missing,
+            (second.len() - start.len()) as u64
+        );
+    }
+}
+
+#[test]
 fn a_reply_stored_while_it_still_streams_is_not_shown_after_it_stops() {
     let mut screen = Screen::default();
     let stored = [
@@ -725,10 +734,11 @@ fn a_reply_stored_while_it_still_streams_is_not_shown_after_it_stops() {
         &[stored[0].clone(), (live_key(1), assistant("Done"))],
         Some("t"),
     );
-    screen.set(
-        &[&stored[..], &[(live_key(1), assistant("Done"))]].concat(),
-        Some("t"),
-    );
+    // It is still there in the snapshot after the one that stored it.
+    for _ in 0..2 {
+        let live = [(live_key(1), assistant("Done"))];
+        screen.set(&[&stored[..], &live].concat(), Some("t"));
+    }
     screen.set(&stored, Some("t"));
     assert_eq!(screen.texts(), ["go", "Done."]);
 }
@@ -875,6 +885,19 @@ fn a_group_keeps_its_name_while_it_holds_the_step_that_named_it() {
         Some("t"),
     );
     assert_eq!(names(&screen), [9, 15, 20, 24]);
+    // The first group goes, and the next one gets an earlier step.
+    let rest = [step(20), say(23), step(24)];
+    screen.set(
+        &[&[say(10), step(14), step(15), say(16)], &rest[..]].concat(),
+        Some("t"),
+    );
+    assert_eq!(names(&screen), [15, 20, 24]);
+    // Two groups become one, and the next one gets an earlier step.
+    screen.set(
+        &[step(14), step(15), step(20), say(21), step(23), step(24)],
+        Some("t"),
+    );
+    assert_eq!(names(&screen), [15, 24]);
 }
 
 #[test]
@@ -931,6 +954,16 @@ fn bodied(body: &str) -> Vec<TranscriptRow> {
             max_attempts: 2,
             cause: body.into(),
         }),
+        TranscriptRow::Milestone(AgentMilestone {
+            agent_id: "c1".into(),
+            event: MilestoneEvent::Finished,
+            template: None,
+            text: Some(body.into()),
+            duration_ms: None,
+            candidate: None,
+            files: None,
+            paths: Vec::new(),
+        }),
     ];
     if let TranscriptRow::Tool(tool) = &mut rows[5] {
         tool.detail = Some(body.into());
@@ -980,17 +1013,31 @@ fn a_cut_row_of_any_kind_is_read_in_full() {
 }
 
 #[test]
-fn text_that_cannot_be_the_whole_body_is_not_shown() {
+fn a_row_that_is_not_listed_is_not_read() {
+    let log = TranscriptRow::info(NoticeScope::Diagnostic, long(30));
+    let mut screen = paged(&[log]);
+    assert_eq!(screen.texts(), [""; 0]);
+    assert_eq!(screen.ask(key(1)), None);
+    let read = screen.show(key(1)).unwrap().cut.unwrap().read;
+    assert_eq!(read, &ReadState::Unread);
+}
+
+#[test]
+fn a_read_shows_only_text_that_can_be_the_body_and_takes_none_back() {
     let whole = long(30);
-    for (text, shown) in [
-        (long(30).replacen('1', "x", 1), 24),
-        (long(31), 24),
-        (long(23), 24),
-        (long(28), 28),
+    for (texts, shown) in [
+        (vec![long(30).replacen('1', "x", 1)], 24),
+        (vec![long(31)], 24),
+        (vec![long(23)], 24),
+        (vec![long(28)], 28),
+        // A later read with less takes nothing back.
+        (vec![long(28), long(26)], 28),
     ] {
         let mut screen = paged(&[assistant(&whole)]);
-        screen.ask(key(1));
-        screen.answer(key(1), Ok(text));
+        for text in texts {
+            screen.ask(key(1));
+            screen.answer(key(1), Ok(text));
+        }
         let cut = Cut {
             missing: (30 - shown as u64) << 10,
             read: &ReadState::Unread,
@@ -1010,13 +1057,16 @@ fn text_that_cannot_be_the_whole_body_is_not_shown() {
 fn a_cut_row_that_changes_keeps_only_text_it_still_starts() {
     let mut row = bodied(&long(30))[5].clone();
     let mut screen = paged(std::slice::from_ref(&row));
+    // The tool's state changes and its detail does not, first during the read
+    // and then after it.
     screen.ask(key(1));
-    screen.answer(key(1), Ok(long(30)));
-    // The tool's state changes and its detail does not.
-    if let TranscriptRow::Tool(tool) = &mut row {
-        tool.state = "error".into();
+    for state in ["running", "error"] {
+        if let TranscriptRow::Tool(tool) = &mut row {
+            tool.state = state.into();
+        }
+        screen.update([(key(1), page(&row))].into(), None);
+        screen.answer(key(1), Ok(long(30)));
     }
-    screen.update([(key(1), page(&row))].into(), None);
     let shown = screen.show(key(1)).unwrap();
     assert_eq!(
         shown,

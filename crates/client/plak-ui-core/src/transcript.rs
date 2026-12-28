@@ -145,15 +145,15 @@ impl Transcript {
             Entry::Row { .. } => None,
         });
         let mut list = List::new(names, turn.is_some());
-        let mut held = self.identities.held().peekable();
+        let mut held = self.identities.held();
         for row in &rows {
-            while let Some(live) = held.next_if(|live| live.after.is_none_or(|key| key < row.key)) {
+            if let Some(live) = held.take_if(|live| live.after.is_none_or(|key| key < row.key)) {
                 list.push(live.key, &live.row, live.id, false);
             }
             let changed = row.changed && self.identities.shown(row.key).is_none();
             list.push(row.key, row.row, self.identities.id(row.key), changed);
         }
-        for live in held {
+        if let Some(live) = held {
             list.push(live.key, &live.row, live.id, false);
         }
         let (entries, changed) = list.finish();
@@ -173,9 +173,10 @@ impl Transcript {
     }
 
     /// Starts reading the whole body of the row under `key`, unless it is
-    /// whole or being read.
+    /// whole, being read or not listed.
     pub(crate) fn ask(&mut self, key: RowKey) -> Option<Splice> {
-        self.bodies.ask(key).then(|| self.redraw(key))?
+        let splice = self.redraw(key)?;
+        self.bodies.ask(key).then_some(splice)
     }
 
     /// Takes the answer to a read.

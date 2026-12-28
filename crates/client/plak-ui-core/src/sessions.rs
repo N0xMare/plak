@@ -57,6 +57,17 @@ impl Session {
         reason(&self.row)
     }
 
+    /// The name of its project: the last folder in its workspace's path, or the
+    /// path itself when it names none.
+    pub fn project(&self) -> &str {
+        let path = &self.row.workspace;
+        path.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+    }
+
     /// Whether it did nothing for [`INACTIVE_AFTER`] and waits for nobody.
     fn inactive(&self, now: u64) -> bool {
         self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
@@ -104,7 +115,7 @@ pub enum GroupBy {
 /// What a group of sessions shares. Groups list in this order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum GroupKey {
-    /// The name of their folder, on any machine.
+    /// Their [`Session::project`], on any machine.
     Project(String),
     Status(Status),
     /// Quiet for [`INACTIVE_AFTER`]; always last.
@@ -175,7 +186,7 @@ impl Sessions {
                 GroupKey::Inactive
             } else {
                 match self.by {
-                    GroupBy::Project => GroupKey::Project(folder(&session.row.workspace).into()),
+                    GroupBy::Project => GroupKey::Project(session.project().into()),
                     GroupBy::Status => GroupKey::Status(session.status),
                 }
             };
@@ -194,13 +205,4 @@ impl Sessions {
         self.groups = groups;
         changed
     }
-}
-
-/// The last name in `path`; the path itself when it has none.
-fn folder(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path)
 }
