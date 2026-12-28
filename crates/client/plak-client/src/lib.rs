@@ -1,7 +1,11 @@
 //! The Plak host client: configured hosts and their credentials
-//! ([`config`]), an authenticated wire protocol 14 connection ([`wire`]),
-//! the host's JSON routes ([`routes`]) and a session API that attaches,
-//! prompts and waits ([`session`]).
+//! ([`config`]), an authenticated wire protocol 14 connection
+//! ([`Connection`]), the host's JSON routes ([`routes`]) and a session API
+//! that attaches, prompts and waits ([`session`]).
+//!
+//! The protocol's bookkeeping ([`wire`]) and the transcript ([`view`]) hold
+//! no socket, timer or file, and are all of the crate a browser builds: a
+//! client there brings its own socket.
 //!
 //! The client follows the integrating guide's contract: Hello first, answers
 //! correlated by request id, integers kept as `u64`, attach then assemble
@@ -13,16 +17,29 @@
     allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod connection;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fleet;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod routes;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
+pub mod view;
 pub mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use config::{Config, Host};
+#[cfg(not(target_arch = "wasm32"))]
+pub use connection::{Connection, Events, Pending, Requests};
+#[cfg(not(target_arch = "wasm32"))]
 pub use session::Outcome;
-pub use wire::{Answer, Connection, Refusal};
+pub use view::View;
+pub use wire::{Answer, Event, Refusal, Skipped};
 
 /// A lower-level error kept as a typed source.
 pub type Source = Box<dyn std::error::Error + Send + Sync>;
@@ -48,7 +65,7 @@ pub enum Error {
     Handshake(String),
     /// The socket failed.
     #[error("the connection failed")]
-    Socket(#[source] tokio_tungstenite::tungstenite::Error),
+    Socket(#[source] Source),
     /// The connection ended or stopped answering.
     #[error("the connection closed: {0}")]
     Closed(String),
@@ -79,11 +96,24 @@ pub enum Error {
 
 impl Error {
     /// The connection is gone or unusable, so a new one may help.
-    pub(crate) const fn disconnected(&self) -> bool {
+    pub const fn disconnected(&self) -> bool {
         matches!(
             self,
             Self::Connect { .. } | Self::Socket(_) | Self::Closed(_)
         )
+    }
+
+    /// The same error for another reader of an ended connection, its source
+    /// kept as text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn copy(&self) -> Self {
+        match self {
+            Self::Socket(source) => Self::Socket(source.to_string().into()),
+            Self::Decode(source) => Self::Decode(source.to_string().into()),
+            Self::Protocol(what) => Self::Protocol(what.clone()),
+            Self::Closed(why) => Self::Closed(why.clone()),
+            other => Self::Closed(other.to_string()),
+        }
     }
 }
 
