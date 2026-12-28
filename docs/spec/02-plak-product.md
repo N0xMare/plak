@@ -949,6 +949,15 @@ attachment loss accounting.
   creation named; else the named profile the default was, also under a root
   model override. Home's creation record decides a template; a row that
   neither it nor the tree names carries no `profile`, rather than a guess.
+  A row's `attention` follows its root. `usage_limit` names the root's
+  account and its first quota failure; a prompt or a completed turn ends it,
+  and a wake that starts or fails again leaves it as it was.
+  `context_capacity` and `recovery_required` are the joined pause cause
+  (section 2.6) at the time of the pause. A refused root line is also
+  `recovery_required`, at the row's `updated_at`, and a row carries at most
+  one: the pause's time wins while both hold. `live_work.children` counts
+  pending, running and sealing descendants; the tree has no held children
+  and does not know its runner's processes, so both stay 0.
   Directory reads never open a tree or a line.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request

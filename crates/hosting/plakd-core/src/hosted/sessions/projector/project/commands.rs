@@ -57,9 +57,6 @@ impl TranscriptProjector<'_> {
             .insert(command_id.to_owned(), Delivery::Accepted);
         match kind {
             FeedCommandKind::Root { origin } => {
-                if let Some(attention) = &mut self.views.state.directory_attention {
-                    attention.quota_at_ms = None;
-                }
                 let host_wake = origin == plakous::model::TurnOrigin::HostWake;
                 self.views.state.counters.root_turns += 1;
                 if let Some(turn_id) = turn_id {
@@ -121,12 +118,19 @@ impl TranscriptProjector<'_> {
                             ) && !self.intents.pause_causes.iter().any(|cause| {
                                 cause.anchor >= paused.anchor
                                     && cause.anchor < self.seq()
-                                    && self.views.active_host_pause(self.intents, &cause.value)
+                                    && self
+                                        .views
+                                        .state
+                                        .active_host_pause(self.intents, &cause.value)
                             })
                         })
                 });
-                if !host_wake || resumes_fence {
+                // Neither a wake nor a continuation ends a usage limit by
+                // starting; only its completion does.
+                if !host_wake {
                     self.views.state.directory_attention = None;
+                }
+                if !host_wake || resumes_fence {
                     let anchor = self.seq();
                     self.views.state.pause = Some(Anchored {
                         anchor,

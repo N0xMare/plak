@@ -1196,8 +1196,14 @@ fn interrupting_a_sealing_child_keeps_its_result() {
             }),
         );
         assert_eq!(status(&tree, &child), NodeStatus::Sealing);
+        // The list counts a child whose copy is still being sealed as working.
+        let working = || {
+            tree.directory().unwrap().unwrap().projection.body.unwrap()["working_children"].clone()
+        };
+        assert_eq!(working(), 1);
         settle_stages(&tree, &host).await;
         assert_eq!(status(&tree, &child), NodeStatus::Failed);
+        assert_eq!(working(), 0);
         let sealed = candidate(&tree, &child);
         assert!(
             parent_mail(&tree)

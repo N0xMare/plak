@@ -58,6 +58,11 @@ struct ProjectionRow {
     archived: bool,
     #[serde(default)]
     busy: Option<bool>,
+    // Absent from a row stored before the tree sent them.
+    #[serde(default)]
+    attention: Vec<AttentionReason>,
+    #[serde(default)]
+    working_children: u32,
 }
 
 fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<SessionRow> {
@@ -68,7 +73,7 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
     let mut rows: Vec<_> = projections
         .into_iter()
         .filter_map(|entry| {
-            let row: ProjectionRow = serde_json::from_value(entry.body?).ok()?;
+            let mut row: ProjectionRow = serde_json::from_value(entry.body?).ok()?;
             if (!read.include_archived && row.archived)
                 || runner.is_some_and(|runner| row.runner.runner_id != runner)
                 || read
@@ -79,6 +84,17 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                 return None;
             }
             let updated_at = row.updated_at / 1000;
+            // One recovery reason: a stopped turn's pause has its own time and
+            // covers a refused line, whose only time is the row's.
+            if row.status == NodeStatus::RecoveryRequired
+                && !row
+                    .attention
+                    .iter()
+                    .any(|reason| matches!(reason, AttentionReason::RecoveryRequired { .. }))
+            {
+                row.attention
+                    .push(AttentionReason::RecoveryRequired { since: updated_at });
+            }
             Some(SessionRow {
                 session: row.session,
                 node: row.node,
@@ -89,11 +105,7 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                     runner_id: row.runner.runner_id,
                 },
                 runner_status: v14::RunnerStatus::Unknown,
-                attention: if row.status == NodeStatus::RecoveryRequired {
-                    vec![AttentionReason::RecoveryRequired { since: updated_at }]
-                } else {
-                    Vec::new()
-                },
+                attention: row.attention,
                 preview: None,
                 cost_root: Cost::Unknown,
                 cost_tree: TreeCost {
@@ -124,7 +136,10 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                 } else {
                     SessionActivity::Idle
                 },
-                live_work: LiveWork::default(),
+                live_work: LiveWork {
+                    children: row.working_children,
+                    ..LiveWork::default()
+                },
                 environment: SessionEnvironment::Host,
                 hosted_elsewhere: None,
             })
@@ -576,6 +591,26 @@ mod tests {
         .unwrap();
         assert_eq!(list["outcome"]["ok"]["rows"], watch["rows"]);
         assert_eq!(watch["rows"][299]["session"], "s0");
+    }
+
+    /// `row` is as a tree stored it before it sent attention and subagents.
+    #[test]
+    fn a_row_stored_without_attention_still_lists() {
+        let mut stored = row("old", 7_900, false);
+        stored.body.as_mut().unwrap()["status"] = json!("recovery_required");
+        let read = DirectoryRead {
+            runner: None,
+            workspace: None,
+            include_archived: false,
+        };
+        let list: Value = serde_json::from_str(&list(1, vec![stored], &read).unwrap()).unwrap();
+        let listed = &list["outcome"]["ok"]["rows"][0];
+        assert_eq!(listed["session"], "old");
+        assert_eq!(
+            listed["attention"],
+            json!([{"reason": "recovery_required", "since": 7}])
+        );
+        assert_eq!(listed["live_work"]["children"], 0);
     }
 
     #[test]

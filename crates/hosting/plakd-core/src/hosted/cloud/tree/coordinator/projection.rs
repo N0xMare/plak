@@ -340,6 +340,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 now,
             )?;
         }
+        // The cursor's move raises the tree's revision, without which Home
+        // keeps the row it has, even when these facts change nothing else.
         tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());
         // Staged once the batch moved the node's head, which the corrective
         // round's effect expects.

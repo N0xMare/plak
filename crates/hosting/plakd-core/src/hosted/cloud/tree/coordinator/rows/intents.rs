@@ -208,18 +208,21 @@ pub(in super::super) fn remove_notice(tx: &impl Sql, id: &str, notice_id: &str) 
 }
 
 pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntents> {
-    let mut intents = ProductIntents {
-        notices: notices(tx, id)?,
-        ..ProductIntents::default()
-    };
-    let session = &[Text(id)];
-    for row in cells::scan(tx, &format!("{SUBMISSIONS} ORDER BY s.rowid"), session)? {
+    let mut intents = host_intents(tx, id)?;
+    intents.notices = notices(tx, id)?;
+    for row in cells::scan(tx, &format!("{SUBMISSIONS} ORDER BY s.rowid"), &[Text(id)])? {
         let (submission, anchor) = verified(tx, &row, id)?;
         intents
             .submission_anchors
             .insert(submission.command_id.clone(), anchor);
         intents.submissions.push(submission);
     }
+    Ok(intents)
+}
+
+/// The anchored host intents alone: all a pause cause joins.
+pub(in super::super) fn host_intents(tx: &impl Sql, id: &str) -> Result<ProductIntents> {
+    let mut intents = ProductIntents::default();
     for row in cells::scan(
         tx,
         concat!(
@@ -229,7 +232,7 @@ pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntent
             sql_i64!("ordinal"),
             ",value FROM host_intents WHERE session_id=?1 ORDER BY anchor,ordinal"
         ),
-        session,
+        &[Text(id)],
     )? {
         let anchor = unsigned(&row, 1)?;
         let ordinal = ordinal(&row, 2)?;

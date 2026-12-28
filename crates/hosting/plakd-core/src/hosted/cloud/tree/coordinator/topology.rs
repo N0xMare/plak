@@ -155,7 +155,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let id = rows::root_session_id(tx, tree)?;
         let intents = rows::intents(tx, &id)?;
         if rows::views(tx, &id)?.is_some_and(|views| {
-            views.wake_suppressed(&intents) || views.pause_cause(&intents).is_some()
+            views.wake_suppressed(&intents) || views.state.pause_cause(&intents).is_some()
         }) {
             return Ok(());
         }

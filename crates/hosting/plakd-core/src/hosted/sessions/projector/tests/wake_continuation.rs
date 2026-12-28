@@ -1,5 +1,7 @@
 //! Only an admitted, recorded loss continuation rearms suppressed wakes.
 
+use plakd_wire_types::v14::AttentionReason;
+
 use super::*;
 
 fn record_handoff(feed: &mut Feed, anchor: u64) {
@@ -171,5 +173,56 @@ fn loss_continuation_acceptance_rearms_wakes_but_a_later_stop_still_wins() {
             assert!(projected.wake_suppressed(&feed.intents), "later Stop wins");
             assert!(project_all(&feed).views.wake_suppressed(&feed.intents));
         }
+    }
+}
+
+/// The directory's stopped turn clears when the host continues that turn, and
+/// only then: another turn's continuation is an ordinary wake.
+#[test]
+fn a_continued_lost_turn_ends_its_listed_recovery() {
+    for continued in [true, false] {
+        let (mut feed, stopped) = single_turn(End::RecoveryRequired, true, false);
+        let Some(PauseCause::RecoveryRequired { turn_id }) =
+            stopped.state.pause_cause(&feed.intents)
+        else {
+            panic!("the terminal pauses the turn");
+        };
+        let since = feed.records.last().unwrap().header().committed_at_ms / 1000;
+        let listed = [AttentionReason::RecoveryRequired { since }];
+        assert_eq!(stopped.state.attention(&feed.intents, "a", 0), listed);
+        feed.intents.root_continuations.push(AnchoredIntent {
+            anchor: feed.seq,
+            ordinal: 0,
+            value: RootContinuation {
+                anchor: RootStopAnchor::Turn {
+                    turn_id: if continued { turn_id } else { uuid(99) },
+                },
+                host_generation: 2,
+                cause: RootContinuationCause::OwnerLost,
+                round: 1,
+                decided_at_ms: 1,
+                decision: RootContinuationDecision::NewTurn {
+                    command_id: "continued".into(),
+                    withdrawn: Vec::new(),
+                },
+            },
+        });
+        feed.advance(
+            vec![FeedFact::CommandAccepted {
+                command_id: CommandId::new("continued").unwrap(),
+                kind: FeedCommandKind::Root {
+                    origin: TurnOrigin::HostWake,
+                },
+                turn_id: Some(id(100)),
+                sequence: 1,
+                operation_id: None,
+            }],
+            Reads::default(),
+        );
+        let attention = project_all(&feed)
+            .views
+            .state
+            .attention(&feed.intents, "a", 0);
+        assert_eq!(attention, if continued { &[][..] } else { &listed[..] });
     }
 }

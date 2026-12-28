@@ -1190,7 +1190,7 @@ fn a_capacity_terminal_rebuilds_once_and_pauses_a_host_wake_from_facts() {
             1
         );
         assert!(matches!(
-            views.pause_cause(&feed.intents),
+            views.state.pause_cause(&feed.intents),
             Some(PauseCause::ContextCapacity { .. })
         ));
         assert_eq!(views.wake_suppressed(&feed.intents), host_wake);
@@ -1474,7 +1474,8 @@ fn running_tool_abandonment() -> plakous::agent::AbandonedTurnReport {
 
 fn fenced_closure_derives_its_line_once(refused_between: bool) {
     let (mut feed, fenced) = single_turn(End::RecoveryRequired, true, false);
-    let Some(PauseCause::RecoveryRequired { turn_id }) = fenced.pause_cause(&feed.intents) else {
+    let Some(PauseCause::RecoveryRequired { turn_id }) = fenced.state.pause_cause(&feed.intents)
+    else {
         panic!("the terminal fences the turn");
     };
     let turn_id: TurnId = turn_id.parse().unwrap();
@@ -1482,7 +1483,7 @@ fn fenced_closure_derives_its_line_once(refused_between: bool) {
         apply_step(&mut feed, &Step::Rejected);
         let views = project_all(&feed).views;
         assert!(matches!(
-            views.pause_cause(&feed.intents),
+            views.state.pause_cause(&feed.intents),
             Some(PauseCause::SessionRefusal { .. })
         ));
         views
@@ -1555,13 +1556,13 @@ fn append_fenced_closure(feed: &mut Feed, turn_id: TurnId) -> ReadRequest {
 fn a_recovery_required_terminal_pauses_until_the_next_user_prompt() {
     let (feed, views) = single_turn(End::RecoveryRequired, true, false);
     assert!(matches!(
-        views.pause_cause(&feed.intents),
+        views.state.pause_cause(&feed.intents),
         Some(PauseCause::RecoveryRequired { .. })
     ));
     let mut feed = feed;
     apply_step(&mut feed, &prompt(0, End::Completed));
     let views = project_all(&feed).views;
-    assert_eq!(views.pause_cause(&feed.intents), None);
+    assert_eq!(views.state.pause_cause(&feed.intents), None);
 }
 
 /// A compact row carries the settled figures and counts once; a pass that
@@ -1580,7 +1581,10 @@ fn compact_rows_carry_the_settled_figures_and_a_miss_does_not_pause() {
     assert!(compact.started_at_ms < compact.finished_at_ms);
     assert_eq!(views.state.counters.compactions, 1);
     let feed = feed_of(&[Step::Compact { compacted: false }]);
-    assert_eq!(project_all(&feed).views.pause_cause(&feed.intents), None);
+    assert_eq!(
+        project_all(&feed).views.state.pause_cause(&feed.intents),
+        None
+    );
 }
 
 #[test]
@@ -1602,7 +1606,7 @@ fn deliveries_and_pending_commands_follow_the_facts() {
         |delivery| matches!(delivery, Delivery::Rejected { error } if error == "storage_pressure")
     ));
     assert!(matches!(
-        views.pause_cause(&feed.intents),
+        views.state.pause_cause(&feed.intents),
         Some(PauseCause::SessionRefusal { .. })
     ));
 }
@@ -1836,7 +1840,7 @@ fn a_quota_terminal_suppresses_wakes_until_the_next_prompt() {
             views.wake_suppressed(&feed.intents),
             "host_wake={host_wake}"
         );
-        assert!(views.pause_cause(&feed.intents).is_none());
+        assert!(views.state.pause_cause(&feed.intents).is_none());
         let terminal = feed.records.last().unwrap().header();
         assert_eq!(
             views

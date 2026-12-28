@@ -1371,6 +1371,20 @@ impl ProductAgentTree {
         ids
     }
 
+    /// How many subagents are pending, running or sealing.
+    pub(crate) fn hosted_working_children(&self) -> usize {
+        self.nodes
+            .values()
+            .filter(|node| {
+                node.parent_agent_id.is_some()
+                    && matches!(
+                        node.status,
+                        NodeStatus::Pending | NodeStatus::Running | NodeStatus::Sealing
+                    )
+            })
+            .count()
+    }
+
     /// The nodes below `node` still pending or running. A sealing child
     /// already ended its turn.
     pub(crate) fn hosted_live_descendants(&self, node: &str) -> Vec<String> {
