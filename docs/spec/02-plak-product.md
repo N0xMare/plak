@@ -608,8 +608,9 @@ removal hot-reload the host's runner registry immediately with zero host
 restart and disconnect superseded or removed relay slots. Token edits are not
 HTTP routes. While the host runs, `token add` and `token revoke` use a sibling
 `0600` socket formed by appending `.t` to the admin socket path (`admin.sock.t`
-by default). Both ends verify the peer UID. Offline edits require exclusive
-ownership of `host.lock`.
+by default). Both ends verify the peer UID. The host listens on the token
+socket before it answers on the admin socket or reports itself ready. Offline
+edits require exclusive ownership of `host.lock`.
 
 ### 3.1 The owner admin routes
 
