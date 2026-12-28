@@ -233,6 +233,7 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     let assets_dir = root.join("assets");
     fs::create_dir(&assets_dir).unwrap();
     fs::write(assets_dir.join("index.html"), "<html>plak</html>").unwrap();
+    fs::write(assets_dir.join("app.ttf"), "font").unwrap();
     let outside_secret = root.join("outside.txt");
     fs::write(&outside_secret, "secret-outside").unwrap();
     symlink(&outside_secret, assets_dir.join("escape.txt")).unwrap();
@@ -470,6 +471,15 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
     assert_eq!(asset_ok.status, 200);
     assert_eq!(asset_ok.body, "<html>plak</html>");
     assert!(asset_ok.header("content-security-policy").is_some());
+    let font = http_request(
+        addr,
+        "GET",
+        "/app.ttf",
+        &[(COOKIE.as_str(), cookie_pair)],
+        None,
+    )
+    .await;
+    assert_eq!(font.header("content-type"), Some("font/ttf"));
 
     let asset_symlink = http_request(
         addr,

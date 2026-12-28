@@ -198,6 +198,7 @@ def sandbox(args, root, binaries, stack):
         'private',
         '--gateway-url',
         f'http://{gw}',
+        *(['--assets-dir', args.assets_dir] if args.assets_dir else []),
     )
     match = re.search(r'runner_edge_public_key: (\S+)', summary)
     if not match:
@@ -334,15 +335,17 @@ def main():
     for flag in ['release', 'keep', 'smoke']:
         parser.add_argument('--' + flag, action='store_true')
     parser.add_argument('--workspace', type=Path)
+    parser.add_argument('--assets-dir', type=Path, help='web build for the host to serve')
     parser.add_argument(
         '--gateway-url',
         help='OpenAI-compatible upstream base URL for the local gateway (default: loopback fake)',
     )
     args = parser.parse_args()
-    if args.workspace:
-        args.workspace = args.workspace.resolve()
-        if not args.workspace.is_dir():
-            parser.error('workspace must be an existing directory')
+    for name in ['workspace', 'assets_dir']:
+        if path := getattr(args, name):
+            setattr(args, name, path.resolve())
+            if not path.is_dir():
+                parser.error(f'{name} must be an existing directory')
     binaries = Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / (
         'release' if args.release else 'debug'
     )
