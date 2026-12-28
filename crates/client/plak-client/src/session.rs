@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use crate::view::{Effect, Seen, seen};
 pub use crate::view::{Row, View};
-use crate::wire::unexpected;
+use crate::wire::{Event, unexpected};
 use crate::{Answer, Connection, Error, Result};
 
 /// How long an attach may take to deliver its first page.
@@ -31,18 +31,17 @@ const NOT_ADMITTED: &str = "prompt was not admitted";
 /// The lead of the host's notice for a prompt withdrawn before it started.
 const WITHDRAWN: &str = "prompt was withdrawn before it started";
 
-/// The attachment a frame ended, and why: `detached`, `moved` or
-/// `resync_required`.
-fn ended(frame: &HostFrame) -> Option<(u64, &'static str)> {
-    let HostFrame::Shared(shared) = frame else {
-        return None;
-    };
-    match shared.as_inner() {
-        wire::HostFrame::Detached { attachment } => Some((*attachment, "detached")),
-        wire::HostFrame::Moved { attachment, .. } => Some((*attachment, "moved")),
-        wire::HostFrame::ResyncRequired { attachment } => Some((*attachment, "resync_required")),
-        _ => None,
+/// Waits until `at`, or forever.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
+}
+
+/// The host sent `what` in a form this client cannot read.
+fn unreadable(what: &str) -> Error {
+    Error::Decode(format!("{what} did not decode").into())
 }
 
 impl View {
@@ -560,11 +559,12 @@ impl Connection {
             other => return Err(unexpected("attach", &other)),
         };
         let mut view = View::new(attachment, node.clone());
-        self.resync = None;
+        (self.resync, self.resync_at, self.older) = (None, None, None);
         let deadline = Instant::now() + ATTACH_WAIT;
         while !view.paged || view.busy.is_none() {
             self.read_into(&mut view, Some(deadline), "the first page")
-                .await?;
+                .await?
+                .ok_or_else(|| unreadable("the first page"))?;
         }
         Ok(view)
     }
@@ -633,7 +633,10 @@ impl Connection {
         loop {
             let frame = match self.read_into(view, deadline, "the turn").await {
                 Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
-                other => other?,
+                other => match other? {
+                    Some(frame) => frame,
+                    None => continue,
+                },
             };
             progress(view);
             let observed = match seen(&frame) {
@@ -772,62 +775,101 @@ impl Connection {
         }
     }
 
-    /// Reads one frame into `view` by `deadline`, if any. A frame that ends
-    /// the view's attachment is an error.
+    /// Reads one frame into `view` by `deadline`, if any; `None` when a page
+    /// the view waits for was unreadable. Other unreadable messages are passed
+    /// over. A frame that ends the view's attachment is an error. Meanwhile it
+    /// sees the view's resync through, whether or not a message arrives.
     async fn read_into(
         &mut self,
         view: &mut View,
         deadline: Option<Instant>,
         what: &'static str,
-    ) -> Result<HostFrame> {
-        let frame = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, self.next())
-                .await
-                .map_err(|_| Error::Timeout(what))??,
-            None => self.next().await?,
-        };
-        if let Some((attachment, why)) = ended(&frame)
-            && attachment == view.attachment
-        {
-            return Err(Error::Closed(format!("the attachment ended: {why}")));
+    ) -> Result<Option<HostFrame>> {
+        loop {
+            // The wait runs from the failure until a snapshot ends it.
+            self.resync_at = (view.resync_pause())
+                .map(|pause| self.resync_at.unwrap_or_else(|| Instant::now() + pause));
+            let answer = async {
+                match &mut self.resync {
+                    Some(pending) => pending.wait().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let (frame, effect) = tokio::select! {
+                biased;
+                answer = answer => {
+                    self.resync = None;
+                    view.resync_answered(answer.is_ok());
+                    (None, Effect::Ignored)
+                }
+                () = until(self.resync_at) => {
+                    self.resync_at = None;
+                    (None, view.resync_again())
+                }
+                event = self.events.next() => match event? {
+                    Event::Frame(frame) => {
+                        let effect = view.apply(&frame);
+                        (Some(frame), effect)
+                    }
+                    Event::Skipped(skipped) if view.skipped(&skipped) => return Ok(None),
+                    Event::Skipped(_) => (None, Effect::Ignored),
+                },
+                () = until(deadline) => return Err(Error::Timeout(what)),
+            };
+            match effect {
+                Effect::Ended(why) => {
+                    return Err(Error::Closed(format!("the attachment ended: {why}")));
+                }
+                Effect::Resync => {
+                    self.resync = Some(self.requests.send(view.resync()?).await?);
+                }
+                Effect::Ignored | Effect::Applied(_) => {}
+            }
+            if frame.is_some() {
+                return Ok(frame);
+            }
         }
-        if let Some((attachment, pending)) = &mut self.resync
-            && *attachment == view.attachment
-            && let Some(accepted) = pending.accepted()
-        {
-            view.resync_answered(accepted);
-            self.resync = None;
-        }
-        if matches!(view.apply(&frame), Effect::Resync) {
-            let pending = self.requests.send(view.resync()?).await?;
-            self.resync = Some((view.attachment, pending));
-        }
-        Ok(frame)
     }
 
     /// Prepends older pages until `enough` holds or none is left. A
     /// baseline that lands meanwhile keeps the rows already read.
     pub async fn older(&mut self, view: &mut View, enough: &dyn Fn(&View) -> bool) -> Result<()> {
         while !enough(view) {
-            // A page an earlier call gave up on is still to come.
+            // A page an earlier call stopped waiting for is still to come.
             if !view.loading_older() {
                 let Some(op) = view.older() else {
                     break;
                 };
-                match self.request(op).await {
-                    Ok(Answer::V14(v14::AnswerV14::HistoryStarted)) => {}
-                    Ok(other) => return Err(unexpected("older_history", &other)),
-                    Err(error) => {
-                        view.older_refused();
-                        return Err(error);
-                    }
-                }
+                let pending = self.requests.send(op).await?;
+                self.older = Some((pending.id(), Some(pending)));
             }
-            let deadline = Instant::now() + ATTACH_WAIT;
-            while view.loading_older() {
-                self.read_into(view, Some(deadline), "an older page")
-                    .await?;
+            let page = self.older_page(view).await;
+            let asked = self.older.take();
+            if page.is_err() {
+                view.older_failed(asked.map(|(id, _)| id));
             }
+            page?;
+        }
+        Ok(())
+    }
+
+    /// Waits for the older page asked for, first for the request's answer.
+    async fn older_page(&mut self, view: &mut View) -> Result<()> {
+        if let Some((_, answer)) = &mut self.older
+            && let Some(pending) = answer
+        {
+            let answered = pending.wait().await;
+            *answer = None;
+            match answered? {
+                Answer::V14(v14::AnswerV14::HistoryStarted) => {}
+                other => return Err(unexpected("older_history", &other)),
+            }
+        }
+        let deadline = Instant::now() + ATTACH_WAIT;
+        while view.loading_older() {
+            self.read_into(view, Some(deadline), "an older page")
+                .await?
+                .ok_or_else(|| unreadable("an older page"))?;
         }
         Ok(())
     }
@@ -859,7 +901,7 @@ impl Connection {
     ) -> Result<T> {
         loop {
             let frame = self.read_into(view, Some(deadline), what).await?;
-            if let Some((attachment, Seen::Session(observed))) = seen(&frame)
+            if let Some((attachment, Seen::Session(observed))) = frame.as_ref().and_then(seen)
                 && attachment == view.attachment
                 && let Some(value) = pick(observed)
             {

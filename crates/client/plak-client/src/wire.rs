@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14};
-use plakd_wire_types::wire::{self, BlobChunk, Hello, LifecycleReason, Welcome};
-use serde::Serialize;
+use plakd_wire_types::wire::{self, BlobChunk, Hello, LifecycleReason, Welcome, WireError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{Error, Result};
 
@@ -35,11 +36,7 @@ pub struct Refusal(pub v14::RequestRefusal);
 impl Refusal {
     /// The refusal's wire name, such as `session_lifecycle_refused`.
     pub fn name(&self) -> String {
-        self.fields()
-            .get("refusal")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("refused")
-            .to_owned()
+        name(&self.0, "refusal")
     }
 
     /// Whether the host refused because the session is busy.
@@ -56,22 +53,22 @@ impl Refusal {
         )
     }
 
-    fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
+    fn fields(&self) -> serde_json::Map<String, Value> {
         match serde_json::to_value(&self.0) {
-            Ok(serde_json::Value::Object(fields)) => fields,
+            Ok(Value::Object(fields)) => fields,
             _ => serde_json::Map::new(),
         }
     }
 }
 
 /// A JSON value as short text: a string bare, an object by its tag.
-fn compact(value: &serde_json::Value) -> String {
+fn compact(value: &Value) -> String {
     match value {
-        serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Object(fields) => {
+        Value::String(text) => text.clone(),
+        Value::Object(fields) => {
             let tag = ["reason", "kind", "status", "phase"]
                 .iter()
-                .find_map(|key| fields.get(*key).and_then(serde_json::Value::as_str));
+                .find_map(|key| fields.get(*key).and_then(Value::as_str));
             tag.map_or_else(|| value.to_string(), str::to_owned)
         }
         other => other.to_string(),
@@ -120,21 +117,56 @@ pub enum Received<W> {
     Welcome(Welcome),
     /// The answer to the request that `W` waits for.
     Answer(W, Result<Answer>),
-    /// Any other frame.
+    /// Anything else.
+    Event(Event),
+}
+
+/// A message that answers no request.
+#[derive(Debug)]
+pub enum Event {
+    /// A frame, for [`crate::View::apply`].
     Frame(HostFrame),
+    /// A message this client cannot read, for [`crate::View::skipped`]. The
+    /// connection goes on. A newer host may have sent it, so tell the user
+    /// that the client may need an update.
+    Skipped(Skipped),
+}
+
+/// What is known of a message that did not decode: nothing it said.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Skipped {
+    /// The frame's name, such as `snapshot`, when it could be read.
+    pub kind: Option<String>,
+    /// The attachment it was for.
+    pub attachment: Option<u64>,
+    /// The request it belongs to: an older page names one.
+    pub id: Option<u64>,
+    /// Why it did not decode.
+    pub problem: String,
+}
+
+/// The fields of an undecodable message that [`Skipped`] reports.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Head {
+    frame: Value,
+    attachment: Value,
+    id: Value,
 }
 
 /// One connection's handshake, request numbers, waiting answers and pings.
 /// `W` is what a request leaves to be found by its answer. Dropping the
 /// exchange when the connection ends drops every `W` still waiting. An error
 /// from [`Exchange::ping`] or [`Exchange::receive`] ends the connection.
+/// Whoever owns the clock gives up a request after [`REQUEST_WAIT`] with
+/// [`Exchange::cancel`].
 #[derive(Debug)]
 pub struct Exchange<W> {
     welcomed: bool,
     last_id: u64,
     waiting: HashMap<u64, W>,
-    /// The ping still unanswered.
-    ping: Option<u64>,
+    /// Whether anything arrived since the last ping.
+    heard: bool,
 }
 
 impl<W> Exchange<W> {
@@ -149,7 +181,7 @@ impl<W> Exchange<W> {
             welcomed: false,
             last_id: 0,
             waiting: HashMap::new(),
-            ping: None,
+            heard: true,
         };
         Ok((exchange, hello))
     }
@@ -165,11 +197,17 @@ impl<W> Exchange<W> {
         Ok((id, request))
     }
 
-    /// The message for a request, whose answer finds `waiter`.
-    pub fn request(&mut self, op: v14::Op, waiter: W) -> Result<String> {
+    /// The number and message of a request, whose answer finds `waiter`.
+    pub fn request(&mut self, op: v14::Op, waiter: W) -> Result<(u64, String)> {
         let (id, request) = self.number(op)?;
         self.waiting.insert(id, waiter);
-        Ok(request)
+        Ok((id, request))
+    }
+
+    /// Gives up the requests that `gone` picks by number or by waiter. An
+    /// answer that still comes is ignored.
+    pub fn cancel(&mut self, gone: impl Fn(u64, &W) -> bool) {
+        self.waiting.retain(|id, waiter| !gone(*id, waiter));
     }
 
     /// Whether a request still waits for its answer.
@@ -177,41 +215,71 @@ impl<W> Exchange<W> {
         !self.waiting.is_empty()
     }
 
-    /// The next keepalive ping, due every [`PING_INTERVAL`]. A ping still
-    /// unanswered by then means the host is gone.
+    /// The next keepalive ping, due every [`PING_INTERVAL`]. When nothing at
+    /// all arrived since the last one, its answer included, the host is gone.
     pub fn ping(&mut self) -> Result<String> {
-        if self.ping.is_some() {
+        if !self.heard {
             return Err(Error::Closed("the host stopped answering pings".into()));
         }
-        let (id, ping) = self.number(op(wire::Op::Ping)?)?;
-        self.ping = Some(id);
+        let (_, ping) = self.number(op(wire::Op::Ping)?)?;
+        self.heard = false;
         Ok(ping)
     }
 
-    /// Reads one message; `None` when it was only the exchange's own.
+    /// Reads one message; `None` when nobody waits for it: a ping's answer,
+    /// or one to a request given up. Before the welcome, a message that does
+    /// not decode is an error.
     pub fn receive(&mut self, text: &str) -> Result<Option<Received<W>>> {
-        let frame: HostFrame =
-            wire::decode_line(text).map_err(|error| Error::Decode(error.into()))?;
+        self.heard = true;
+        let frame: HostFrame = match wire::decode_line(text) {
+            Ok(frame) => frame,
+            Err(error) if self.welcomed => return Ok(self.unreadable(text, error)),
+            Err(error) => return Err(Error::Decode(error.into())),
+        };
         if !self.welcomed {
             return self.welcome(frame).map(Some);
         }
         Ok(match frame {
             HostFrame::Draft(draft) => match *draft {
-                HostFrameV14::Response { id, .. } if self.ping == Some(id) => {
-                    self.ping = None;
-                    None
-                }
                 HostFrameV14::Response { id, outcome } => self
                     .waiting
                     .remove(&id)
                     .map(|waiter| Received::Answer(waiter, answer(outcome))),
-                other => Some(Received::Frame(HostFrame::Draft(Box::new(other)))),
+                other => Some(Received::Event(Event::Frame(HostFrame::Draft(Box::new(
+                    other,
+                ))))),
             },
             HostFrame::Shared(shared) if matches!(shared.as_inner(), wire::HostFrame::Bye) => {
                 return Err(Error::Closed("the host said bye".into()));
             }
-            shared @ HostFrame::Shared(_) => Some(Received::Frame(shared)),
+            shared @ HostFrame::Shared(_) => Some(Received::Event(Event::Frame(shared))),
         })
+    }
+
+    /// An unreadable answer fails the request it is for; anything else is
+    /// skipped.
+    fn unreadable(&mut self, text: &str, error: WireError) -> Option<Received<W>> {
+        // A list would fill the fields by position, with whatever it holds.
+        let head: Head = if text.trim_start().starts_with('{') {
+            serde_json::from_str(text).unwrap_or_default()
+        } else {
+            Head::default()
+        };
+        let named = |name: &&str| {
+            name.len() <= 32 && name.bytes().all(|b| b == b'_' || b.is_ascii_lowercase())
+        };
+        let kind = head.frame.as_str().filter(named).map(str::to_owned);
+        let id = head.id.as_u64();
+        if let (Some("response"), Some(id)) = (kind.as_deref(), id) {
+            let waiter = self.waiting.remove(&id)?;
+            return Some(Received::Answer(waiter, Err(Error::Decode(error.into()))));
+        }
+        Some(Received::Event(Event::Skipped(Skipped {
+            kind,
+            attachment: head.attachment.as_u64(),
+            id,
+            problem: error.to_string(),
+        })))
     }
 
     fn welcome(&mut self, first: HostFrame) -> Result<Received<W>> {
@@ -227,13 +295,27 @@ impl<W> Exchange<W> {
                 serde_json::to_string(&refusal).unwrap_or_default(),
             )),
             wire::HostFrame::Bye => Err(Error::Closed("the host said bye".into())),
-            other => Err(Error::Protocol(format!("expected welcome, got {other:?}"))),
+            other => Err(Error::Protocol(format!(
+                "expected welcome, got {}",
+                name(&other, "frame")
+            ))),
         }
     }
 }
 
 pub(crate) fn unexpected(operation: &str, answer: &Answer) -> Error {
-    Error::Protocol(format!("unexpected answer to {operation}: {answer:?}"))
+    let answer = match answer {
+        Answer::V14(answer) => name(answer, "answer"),
+        Answer::Wire(answer) => name(answer, "answer"),
+    };
+    Error::Protocol(format!("unexpected answer to {operation}: {answer}"))
+}
+
+/// The wire name of a frame, answer or refusal, which `tag` holds: an error
+/// names what came and never quotes it.
+fn name(value: &impl Serialize, tag: &str) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    value[tag].as_str().unwrap_or("unknown").to_owned()
 }
 
 fn answer(outcome: v14::Outcome) -> Result<Answer> {
@@ -294,8 +376,8 @@ mod tests {
         let mut exchange = open();
         let mut ask = |waiter| {
             let request = exchange.request(op(wire::Op::Ping).unwrap(), waiter);
-            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
-            let id = request["id"].as_u64().unwrap();
+            let (id, request) = request.unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
             assert_eq!(
                 request,
                 json!({"frame":"request","id":id,"op":{"op":"ping"}})
@@ -313,7 +395,7 @@ mod tests {
         ));
         assert!(matches!(
             exchange.receive(r#"{"frame":"detached","attachment":1}"#),
-            Ok(Some(Received::Frame(HostFrame::Shared(_))))
+            Ok(Some(Received::Event(Event::Frame(HostFrame::Shared(_)))))
         ));
         assert!(exchange.waiting());
         let refused = json!({"frame":"response","id":first,
@@ -328,21 +410,131 @@ mod tests {
     }
 
     #[test]
-    fn a_ping_must_be_answered_before_the_next() {
+    fn a_ping_ends_the_connection_only_if_nothing_arrived_since_the_last() {
+        let stale = pong(1);
+        for arrived in [
+            stale.as_str(),
+            r#"{"frame":"detached","attachment":1}"#,
+            r#"{"frame":"news"}"#,
+            "not JSON",
+        ] {
+            let mut exchange = open();
+            for _ in 0..2 {
+                let ping: Value = serde_json::from_str(&exchange.ping().unwrap()).unwrap();
+                assert_eq!(ping["op"], json!({"op":"ping"}));
+                assert!(!exchange.waiting());
+                exchange.receive(arrived).unwrap();
+            }
+            exchange.ping().unwrap();
+            assert!(
+                matches!(exchange.ping(), Err(Error::Closed(_))),
+                "{arrived}"
+            );
+        }
+    }
+
+    fn ask(exchange: &mut Exchange<&'static str>, waiter: &'static str) -> u64 {
+        let ping = op(wire::Op::Ping).unwrap();
+        exchange.request(ping, waiter).unwrap().0
+    }
+
+    #[test]
+    fn an_unreadable_answer_fails_only_the_request_it_is_for() {
         let mut exchange = open();
-        let sent = |ping: String| {
-            let ping: Value = serde_json::from_str(&ping).unwrap();
-            assert_eq!(ping["op"], json!({"op":"ping"}));
-            ping["id"].as_u64().unwrap()
-        };
-        let id = sent(exchange.ping().unwrap());
+        let (first, second) = (ask(&mut exchange, "first"), ask(&mut exchange, "second"));
+        let unreadable = json!({"frame":"response","id":first,"outcome":{"ok":{"answer":"new"}}});
+        let unreadable = unreadable.to_string();
+        assert!(matches!(
+            exchange.receive(&unreadable),
+            Ok(Some(Received::Answer("first", Err(Error::Decode(_)))))
+        ));
+        // Nobody waits for it any more.
+        assert!(matches!(exchange.receive(&unreadable), Ok(None)));
+        assert!(matches!(
+            exchange.receive(&pong(second)),
+            Ok(Some(Received::Answer("second", Ok(_))))
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_message_is_skipped_and_reported_without_its_contents() {
+        let mut exchange = open();
+        let long = "secret".repeat(9);
+        for (message, kind, attachment, id) in [
+            (
+                json!({"frame":"snapshot","attachment":3,"secret":"secret"}),
+                Some("snapshot"),
+                Some(3),
+                None,
+            ),
+            (
+                json!({"frame":"history_page","attachment":"secret","id":4,"items":["secret"]}),
+                Some("history_page"),
+                None,
+                Some(4),
+            ),
+            (json!({"frame":"The secret"}), None, None, None),
+            (json!({"frame":long}), None, None, None),
+            (json!({"frame":{"secret":1}}), None, None, None),
+            (json!(["secret"]), None, None, None),
+        ] {
+            let Ok(Some(Received::Event(Event::Skipped(skipped)))) =
+                exchange.receive(&message.to_string())
+            else {
+                panic!("{message} was not skipped");
+            };
+            assert_eq!(
+                (skipped.kind.as_deref(), skipped.attachment, skipped.id),
+                (kind, attachment, id)
+            );
+            assert_ne!(skipped.problem, "");
+            assert!(!format!("{skipped:?}").contains("secret"), "{skipped:?}");
+        }
+        assert!(matches!(
+            exchange.receive(r#"{"frame":"snapshot","text":"secret"#),
+            Ok(Some(Received::Event(Event::Skipped(skipped))))
+                if skipped.kind.is_none() && !skipped.problem.contains("secret")
+        ));
+        // Before the welcome it still ends the attempt.
+        let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+        assert!(matches!(
+            exchange.receive(r#"{"frame":"news"}"#),
+            Err(Error::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn a_request_given_up_leaves_and_its_late_answer_is_ignored() {
+        let mut exchange = open();
+        let ids = ["first", "second", "third"].map(|waiter| ask(&mut exchange, waiter));
+        exchange.cancel(|id, _| id == ids[0]);
+        exchange.cancel(|_, waiter| *waiter == "second");
+        for id in &ids[..2] {
+            assert!(matches!(exchange.receive(&pong(*id)), Ok(None)));
+        }
+        assert!(exchange.waiting());
+        exchange.cancel(|id, _| id == ids[2]);
         assert!(!exchange.waiting());
-        assert!(matches!(exchange.receive(&pong(id)), Ok(None)));
-        sent(exchange.ping().unwrap());
-        // Other traffic does not stand in for the answer.
-        exchange
-            .receive(r#"{"frame":"detached","attachment":1}"#)
-            .unwrap();
-        assert!(matches!(exchange.ping(), Err(Error::Closed(_))));
+    }
+
+    #[test]
+    fn an_error_names_what_came_and_never_quotes_it() {
+        let answer = v14::AnswerV14::TranscriptRow {
+            row: serde_json::from_value(json!({"anchor":1,"lane":"runtime","ordinal":0})).unwrap(),
+            offset: 0,
+            end: 6,
+            text: "secret".into(),
+            last: true,
+        };
+        let error = unexpected("attach", &Answer::V14(answer)).to_string();
+        assert!(
+            error.ends_with("unexpected answer to attach: transcript_row"),
+            "{error}"
+        );
+        let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+        let first =
+            r#"{"frame":"moved","attachment":1,"node":{"tree_id":"secret","agent_id":"a"}}"#;
+        let error = exchange.receive(first).unwrap_err().to_string();
+        assert!(error.ends_with("expected welcome, got moved"), "{error}");
     }
 }

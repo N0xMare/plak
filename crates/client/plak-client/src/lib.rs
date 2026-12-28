@@ -39,7 +39,7 @@ pub use connection::{Connection, Events, Pending, Requests};
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::Outcome;
 pub use view::View;
-pub use wire::{Answer, Refusal};
+pub use wire::{Answer, Event, Refusal, Skipped};
 
 /// A lower-level error kept as a typed source.
 pub type Source = Box<dyn std::error::Error + Send + Sync>;
@@ -105,8 +105,8 @@ impl Error {
 
     /// The same error for another reader of an ended connection, its source
     /// kept as text.
-    #[must_use]
-    pub fn copy(&self) -> Self {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn copy(&self) -> Self {
         match self {
             Self::Socket(source) => Self::Socket(source.to_string().into()),
             Self::Decode(source) => Self::Decode(source.to_string().into()),
