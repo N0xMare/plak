@@ -19,11 +19,13 @@ pub mod fleet;
 pub mod routes;
 pub mod session;
 mod transport;
+pub mod view;
 pub mod wire;
 
 pub use config::{Config, Host};
 pub use connection::{Connection, Events, Pending, Requests};
 pub use session::Outcome;
+pub use view::View;
 pub use wire::{Answer, Refusal};
 
 /// A lower-level error kept as a typed source.

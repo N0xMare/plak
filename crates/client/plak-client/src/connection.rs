@@ -19,6 +19,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::transport::{self, Stream};
+use crate::view::Row;
 use crate::wire::{Answer, Exchange, PING_INTERVAL, REQUEST_WAIT, Received, WELCOME_WAIT};
 use crate::{Error, Host, Result};
 
@@ -81,6 +82,12 @@ impl Requests {
         self.request(crate::wire::op(op)?).await
     }
 
+    /// `row` of `attachment` with its whole body, as [`crate::view::whole`]
+    /// reads it.
+    pub async fn whole(&self, attachment: u64, row: &Row) -> Result<Row> {
+        crate::view::whole(attachment, row, |op| self.request(op)).await
+    }
+
     /// Sends one blob part, before the request that names it.
     pub(crate) async fn blob(&self, chunk: BlobChunk) -> Result<()> {
         self.write(|written| Command::Blob(chunk, written)).await
@@ -110,6 +117,14 @@ impl Pending {
         };
         answer.unwrap_or_else(|_| Err(self.requests.end.error()))
     }
+
+    /// Whether the host accepted the request, once it answered.
+    pub(crate) fn accepted(&mut self) -> Option<bool> {
+        match self.answer.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            answer => Some(matches!(answer, Ok(Ok(_)))),
+        }
+    }
 }
 
 fn unanswered() -> Error {
@@ -137,6 +152,8 @@ pub struct Connection {
     welcome: Welcome,
     host: Host,
     binary_id: String,
+    /// A view's resync the host has not answered, by attachment.
+    pub(crate) resync: Option<(u64, Pending)>,
 }
 
 impl Connection {
@@ -176,6 +193,7 @@ impl Connection {
             welcome,
             host: host.clone(),
             binary_id: binary_id.to_owned(),
+            resync: None,
         })
     }
 
@@ -332,10 +350,13 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
+    use plakd_wire_types::wire::NodeAddress;
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     use super::*;
+    use crate::View;
 
     /// The host's end of a connection.
     struct Peer(WebSocketStream<tokio::io::DuplexStream>);
@@ -425,6 +446,45 @@ mod tests {
         for expected in 0..2 * UNREAD as u64 {
             assert_eq!(attachment(&events.next().await.unwrap()), expected);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_row_is_read_whole_while_updates_arrive() {
+        let (connection, mut peer) = connect().await;
+        let (requests, mut events) = connection.split();
+        let key = RowKey::new(3, Lane::Runtime, 0);
+        let mut row = Row {
+            key,
+            row: TranscriptRow::assistant("é"),
+            truncated: Some(3),
+        };
+        let cut = row.clone();
+        let read = tokio::spawn(async move {
+            let whole = requests.whole(4, &cut).await.unwrap();
+            // A row held whole is not read.
+            assert_eq!(requests.whole(4, &whole).await.unwrap(), whole);
+            whole
+        });
+        for (offset, text, last) in [(0, "éa", false), (3, "bc", true)] {
+            let request = peer.read().await.unwrap();
+            assert_eq!(
+                request["op"],
+                json!({"op":"read_transcript_row","attachment":4,
+                "row":key,"offset":offset})
+            );
+            peer.detached(offset).await;
+            let end = offset + text.len() as u64;
+            peer.answer(
+                &request,
+                json!({"answer":"transcript_row","row":key,
+                "offset":offset,"end":end,"text":text,"last":last}),
+            )
+            .await;
+            assert_eq!(attachment(&events.next().await.unwrap()), offset);
+        }
+        row.row = TranscriptRow::assistant("éabc");
+        row.truncated = None;
+        assert_eq!(read.await.unwrap(), row);
     }
 
     #[tokio::test(start_paused = true)]
@@ -563,5 +623,120 @@ mod tests {
         };
         tokio::join!(host, reader);
         assert!(!connection.events.frames.is_closed());
+    }
+
+    /// A frame of attachment 1's transcript: one row at `anchor`.
+    fn page(mut frame: Value, anchor: u64, text: &str, older: Option<&str>) -> Value {
+        let rows = json!({"attachment":1,"part":0,"last":true,"has_older":older.is_some(),
+            "older_rows":u64::from(older.is_some()),"older_bytes":0,"older_cursor":older,
+            "items":[{"key":{"anchor":anchor,"lane":"runtime","ordinal":0},
+                "row":{"kind":"assistant","text":text}}]});
+        let rows = rows.as_object().unwrap().clone();
+        frame.as_object_mut().unwrap().extend(rows);
+        frame
+    }
+
+    fn snapshot(anchor: u64, text: &str, older: Option<&str>) -> Value {
+        let revision = json!({"host_generation":1,"revision":1,"token":"k"});
+        let frame = json!({"frame":"snapshot","scope":"root","revision":revision,"live_rows":[]});
+        page(frame, anchor, text, older)
+    }
+
+    fn event(seq: u64, kind: &str, body: &Value) -> Value {
+        json!({"frame":"event","attachment":1,"seq":seq,"class":"state","blobs":[],
+            "observation":{"kind":kind,"body":body}})
+    }
+
+    async fn attach(connection: &mut Connection, peer: &mut Peer, first: Value) -> View {
+        let node = NodeAddress {
+            tree_id: "t".into(),
+            agent_id: "t".into(),
+        };
+        let host = async {
+            let attach = peer.read().await.unwrap();
+            let mode = json!({"mode":"first_page"});
+            peer.answer(
+                &attach,
+                json!({"answer":"attached","attachment":1,"transcript":mode}),
+            )
+            .await;
+            peer.send(first).await;
+            peer.send(event(1, "set_busy", &json!(true))).await;
+        };
+        let (view, ()) = tokio::join!(connection.attach(&node), host);
+        view.unwrap()
+    }
+
+    fn texts(view: &View) -> Vec<&str> {
+        view.rows().filter_map(|row| row.row.text()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_page_a_call_gave_up_on_serves_the_next_call() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(5, "five", Some("before 5"));
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let older = connection.older(&mut view, &|_| false);
+        assert!(
+            tokio::time::timeout(PING_INTERVAL / 2, older)
+                .await
+                .is_err()
+        );
+        let host = async {
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 5");
+            peer.answer(&request, json!({"answer":"history_started"}))
+                .await;
+            let frame = json!({"frame":"history_page","id":request["id"]});
+            peer.send(page(frame, 4, "four", Some("before 4"))).await;
+            // The page is not asked for again; the next one can be refused.
+            let request = peer.read().await.unwrap();
+            assert_eq!(request["op"]["cursor"], "before 4");
+            peer.send(json!({"frame":"response","id":request["id"],
+                "outcome":{"refused":{"refusal":"cursor_expired"}}}))
+                .await;
+        };
+        let (read, ()) = tokio::join!(connection.older(&mut view, &|_| false), host);
+        assert!(matches!(read, Err(Error::Refused(_))));
+        assert_eq!(texts(&view), ["four", "five"]);
+        assert!(!view.loading_older());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_command_line_resyncs_a_gap_once_on_the_same_connection() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(1, "ab", None);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let delta = |seq: u64, offset: u64| {
+            let row = json!({"anchor":1,"lane":"runtime","ordinal":0});
+            event(
+                seq,
+                "transcript_stream",
+                &json!({"row":row,"offset":offset,"end":offset + 1,"text":"x"}),
+            )
+        };
+        let host = async {
+            // Two deltas past a gap ask once, and once it is answered the
+            // next gap may ask again.
+            for deltas in [vec![delta(3, 5), delta(4, 6)], vec![delta(5, 9)]] {
+                for delta in deltas {
+                    peer.send(delta).await;
+                }
+                let resync = peer.read().await.unwrap();
+                assert_eq!(resync["op"]["intent"]["kind"], "resync_transcript");
+                let accepted = json!({"answer":"accepted","duplicate":false});
+                peer.answer(&resync, accepted).await;
+                peer.send(snapshot(1, "abcdefg", None)).await;
+            }
+            peer.send(event(6, "set_busy", &json!(false))).await;
+            assert!(peer.read().await.is_none(), "a third request");
+        };
+        let client = async {
+            let ended = connection.wait(&mut view, None, None, &mut |_| {}).await;
+            assert!(ended.is_ok());
+            drop(connection);
+            assert_eq!(texts(&view), ["abcdefg"]);
+        };
+        tokio::join!(host, client);
     }
 }
