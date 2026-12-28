@@ -1,31 +1,23 @@
-//! One authenticated wire protocol 14 connection.
-//!
-//! The connection is driven by its caller: [`Connection::request`] sends a
-//! request and reads until its answer, keeping every other frame for
-//! [`Connection::next`]. While a read waits, a `ping` request goes out every
-//! 20 seconds, as the web client sends it. A ping still unanswered at the
-//! next tick closes the connection, and no request waits longer than
-//! [`REQUEST_WAIT`] for its answer.
+//! Protocol 14 as the client speaks it, with no socket and no timer:
+//! [`Exchange`] turns requests into messages and messages into answers and
+//! frames. Whoever owns the socket sends what it returns, hands it every
+//! message, and calls [`Exchange::ping`] on its own clock.
 
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::time::Duration;
 
-use futures_util::{SinkExt as _, StreamExt as _};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14};
 use plakd_wire_types::wire::{self, BlobChunk, Hello, LifecycleReason, Welcome};
 use serde::Serialize;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 
-use crate::transport::{self, Stream};
-use crate::{Error, Host, Result};
+use crate::{Error, Result};
 
 /// The interval between keepalive pings.
-const PING_INTERVAL: Duration = Duration::from_secs(20);
+pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// The host waits 10 seconds for Hello; the client waits as long for Welcome.
-const WELCOME_WAIT: Duration = Duration::from_secs(10);
+pub const WELCOME_WAIT: Duration = Duration::from_secs(10);
 /// The longest a request waits for its answer.
-const REQUEST_WAIT: Duration = Duration::from_secs(60);
+pub const REQUEST_WAIT: Duration = Duration::from_secs(60);
 
 /// An admitted request's answer.
 #[derive(Clone, Debug)]
@@ -104,218 +96,253 @@ impl std::fmt::Display for Refusal {
 }
 
 /// A protocol 14 request from a common wire operation.
-pub(crate) fn op(op: wire::Op) -> Result<v14::Op> {
+pub fn op(op: wire::Op) -> Result<v14::Op> {
     let value = serde_json::to_value(op).map_err(|error| Error::Decode(error.into()))?;
     serde_json::from_value(value).map_err(|error| Error::Decode(error.into()))
 }
 
-/// One open connection.
-pub struct Connection {
-    socket: WebSocketStream<Stream>,
-    welcome: Welcome,
-    host: Host,
-    binary_id: String,
-    next_id: u64,
-    backlog: VecDeque<HostFrame>,
-    keepalive: tokio::time::Interval,
-    pings: Vec<u64>,
+/// `frame` as one socket message.
+fn message<T: Serialize>(frame: &T) -> Result<String> {
+    let mut line = wire::encode_line(frame).map_err(|error| Error::Decode(error.into()))?;
+    line.truncate(line.trim_end().len());
+    Ok(line)
 }
 
-impl Connection {
-    /// Opens `/wire`, sends Hello and waits for Welcome.
-    pub async fn open(host: &Host, binary_id: &str) -> Result<Self> {
-        let socket = transport::websocket(host).await?;
-        let start = tokio::time::Instant::now() + PING_INTERVAL;
-        let mut keepalive = tokio::time::interval_at(start, PING_INTERVAL);
-        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut connection = Self {
-            socket,
-            welcome: Welcome {
-                extension: None,
-                proto: 0,
-                binary_id: String::new(),
-                host_generation: 0,
-                state_key: String::new(),
-                caps: Vec::new(),
-                session: None,
-            },
-            host: host.clone(),
+/// The message for one blob part, sent before the request that names it.
+pub fn blob(chunk: BlobChunk) -> Result<String> {
+    message(&wire::ClientFrame::Blob(chunk))
+}
+
+/// What a message from the host was.
+#[derive(Debug)]
+pub enum Received<W> {
+    /// The host took the Hello; requests may follow.
+    Welcome(Welcome),
+    /// The answer to the request that `W` waits for.
+    Answer(W, Result<Answer>),
+    /// Any other frame.
+    Frame(HostFrame),
+}
+
+/// One connection's handshake, request numbers, waiting answers and pings.
+/// `W` is what a request leaves to be found by its answer. Dropping the
+/// exchange when the connection ends drops every `W` still waiting. An error
+/// from [`Exchange::ping`] or [`Exchange::receive`] ends the connection.
+#[derive(Debug)]
+pub struct Exchange<W> {
+    welcomed: bool,
+    last_id: u64,
+    waiting: HashMap<u64, W>,
+    /// The ping still unanswered.
+    ping: Option<u64>,
+}
+
+impl<W> Exchange<W> {
+    /// A new exchange and its first message, the Hello.
+    pub fn open(binary_id: &str) -> Result<(Self, String)> {
+        let hello = message(&wire::ClientFrame::Hello(Hello {
+            proto: v14::WIRE_VERSION,
             binary_id: binary_id.to_owned(),
-            next_id: 0,
-            backlog: VecDeque::new(),
-            keepalive,
-            pings: Vec::new(),
+            caps: Vec::new(),
+        }))?;
+        let exchange = Self {
+            welcomed: false,
+            last_id: 0,
+            waiting: HashMap::new(),
+            ping: None,
         };
-        connection
-            .send(&wire::ClientFrame::Hello(Hello {
-                proto: v14::WIRE_VERSION,
-                binary_id: binary_id.to_owned(),
-                caps: Vec::new(),
-            }))
-            .await?;
-        let first = tokio::time::timeout(WELCOME_WAIT, connection.read())
-            .await
-            .map_err(|_| Error::Handshake("no welcome within 10 seconds".into()))??;
-        match first {
-            HostFrame::Shared(frame) => match frame.into_inner() {
-                wire::HostFrame::Welcome(welcome) => connection.welcome = welcome,
-                wire::HostFrame::Refused(refusal) => {
-                    return Err(Error::Handshake(
-                        serde_json::to_string(&refusal).unwrap_or_default(),
-                    ));
-                }
-                other => return Err(Error::Protocol(format!("expected welcome, got {other:?}"))),
-            },
-            HostFrame::Draft(_) => return Err(Error::Protocol("expected welcome".into())),
-        }
-        Ok(connection)
+        Ok((exchange, hello))
     }
 
-    /// The host's Welcome.
-    pub fn welcome(&self) -> &Welcome {
-        &self.welcome
-    }
-
-    /// The build ID this client sent in Hello.
-    pub(crate) fn binary_id(&self) -> &str {
-        &self.binary_id
-    }
-
-    /// The host this connection reached.
-    pub fn host(&self) -> &Host {
-        &self.host
-    }
-
-    async fn send<T: Serialize>(&mut self, frame: &T) -> Result<()> {
-        let text = wire::encode_line(frame).map_err(|error| Error::Decode(error.into()))?;
-        self.socket
-            .send(Message::text(text.trim_end().to_owned()))
-            .await
-            .map_err(Error::Socket)
-    }
-
-    /// Sends a request without waiting; returns its id.
-    pub(crate) async fn send_request(&mut self, op: v14::Op) -> Result<u64> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(&v14::ClientFrame::Draft(v14::ClientFrameV14::Request {
+    /// `op` as the next request: its number and message.
+    fn number(&mut self, op: v14::Op) -> Result<(u64, String)> {
+        let id = self.last_id + 1;
+        let request = message(&v14::ClientFrame::Draft(v14::ClientFrameV14::Request {
             id,
             op: Box::new(op),
-        }))
-        .await?;
-        Ok(id)
+        }))?;
+        self.last_id = id;
+        Ok((id, request))
     }
 
-    /// Sends one blob part, before the request that names it.
-    pub(crate) async fn send_blob(&mut self, chunk: BlobChunk) -> Result<()> {
-        self.send(&wire::ClientFrame::Blob(chunk)).await
+    /// The message for a request, whose answer finds `waiter`.
+    pub fn request(&mut self, op: v14::Op, waiter: W) -> Result<String> {
+        let (id, request) = self.number(op)?;
+        self.waiting.insert(id, waiter);
+        Ok(request)
     }
 
-    /// Sends a request and waits for its answer.
-    pub async fn request(&mut self, op: v14::Op) -> Result<Answer> {
-        let id = self.send_request(op).await?;
-        self.answer(id).await
+    /// Whether a request still waits for its answer.
+    pub fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
-    /// [`Connection::request`] for a common wire operation.
-    pub async fn call(&mut self, operation: wire::Op) -> Result<Answer> {
-        self.request(op(operation)?).await
-    }
-
-    /// Waits up to [`REQUEST_WAIT`] for the answer to request `id`, keeping
-    /// other frames. A request left unanswered closes the connection: its
-    /// answer can no longer be told apart from a later one.
-    pub(crate) async fn answer(&mut self, id: u64) -> Result<Answer> {
-        let answered = |frame: &HostFrame| {
-            matches!(frame, HostFrame::Draft(draft)
-                if matches!(**draft, HostFrameV14::Response { id: answered, .. } if answered == id))
-        };
-        let frame = if let Some(at) = self.backlog.iter().position(answered) {
-            self.backlog.remove(at)
-        } else {
-            let wait = async {
-                loop {
-                    let frame = self.read().await?;
-                    if answered(&frame) {
-                        return Ok(frame);
-                    }
-                    self.backlog.push_back(frame);
-                }
-            };
-            Some(
-                tokio::time::timeout(REQUEST_WAIT, wait)
-                    .await
-                    .map_err(|_| {
-                        Error::Closed("timed out waiting for the host's answer".into())
-                    })??,
-            )
-        };
-        let Some(HostFrame::Draft(draft)) = frame else {
-            return Err(Error::Protocol("lost an answer".into()));
-        };
-        let HostFrameV14::Response { outcome, .. } = *draft else {
-            return Err(Error::Protocol("lost an answer".into()));
-        };
-        match outcome {
-            v14::Outcome::Ok(answer) => Ok(match *answer {
-                v14::Answer::Draft(answer) => Answer::V14(answer),
-                v14::Answer::Shared(answer) => Answer::Wire(answer.into_inner()),
-            }),
-            v14::Outcome::Refused(refusal) => Err(Error::Refused(Refusal(*refusal))),
+    /// The next keepalive ping, due every [`PING_INTERVAL`]. A ping still
+    /// unanswered by then means the host is gone.
+    pub fn ping(&mut self) -> Result<String> {
+        if self.ping.is_some() {
+            return Err(Error::Closed("the host stopped answering pings".into()));
         }
+        let (id, ping) = self.number(op(wire::Op::Ping)?)?;
+        self.ping = Some(id);
+        Ok(ping)
     }
 
-    /// The next frame that is not an answer this connection consumed.
-    pub async fn next(&mut self) -> Result<HostFrame> {
-        if let Some(frame) = self.backlog.pop_front() {
-            return Ok(frame);
+    /// Reads one message; `None` when it was only the exchange's own.
+    pub fn receive(&mut self, text: &str) -> Result<Option<Received<W>>> {
+        let frame: HostFrame =
+            wire::decode_line(text).map_err(|error| Error::Decode(error.into()))?;
+        if !self.welcomed {
+            return self.welcome(frame).map(Some);
         }
-        self.read().await
-    }
-
-    async fn read(&mut self) -> Result<HostFrame> {
-        loop {
-            let message = tokio::select! {
-                _ = self.keepalive.tick() => {
-                    if !self.pings.is_empty() {
-                        return Err(Error::Closed("the host stopped answering pings".into()));
-                    }
-                    let id = self.send_request(op(wire::Op::Ping)?).await?;
-                    self.pings.push(id);
-                    continue;
+        Ok(match frame {
+            HostFrame::Draft(draft) => match *draft {
+                HostFrameV14::Response { id, .. } if self.ping == Some(id) => {
+                    self.ping = None;
+                    None
                 }
-                message = self.socket.next() => message,
-            };
-            let text = match message {
-                None => return Err(Error::Closed("the host closed the socket".into())),
-                Some(Err(error)) => return Err(Error::Socket(error)),
-                Some(Ok(Message::Text(text))) => text,
-                Some(Ok(Message::Close(frame))) => {
-                    return Err(Error::Closed(frame.map_or_else(
-                        || "the host closed the socket".into(),
-                        |frame| format!("{} {}", u16::from(frame.code), frame.reason),
-                    )));
-                }
-                Some(Ok(_)) => continue,
-            };
-            let frame: HostFrame =
-                wire::decode_line(&text).map_err(|error| Error::Decode(error.into()))?;
-            match &frame {
-                HostFrame::Draft(draft) => {
-                    if let HostFrameV14::Response { id, .. } = **draft
-                        && let Some(at) = self.pings.iter().position(|ping| *ping == id)
-                    {
-                        self.pings.swap_remove(at);
-                        continue;
-                    }
-                }
-                HostFrame::Shared(shared) => {
-                    if matches!(shared.as_inner(), wire::HostFrame::Bye) {
-                        return Err(Error::Closed("the host said bye".into()));
-                    }
-                }
+                HostFrameV14::Response { id, outcome } => self
+                    .waiting
+                    .remove(&id)
+                    .map(|waiter| Received::Answer(waiter, answer(outcome))),
+                other => Some(Received::Frame(HostFrame::Draft(Box::new(other)))),
+            },
+            HostFrame::Shared(shared) if matches!(shared.as_inner(), wire::HostFrame::Bye) => {
+                return Err(Error::Closed("the host said bye".into()));
             }
-            return Ok(frame);
+            shared @ HostFrame::Shared(_) => Some(Received::Frame(shared)),
+        })
+    }
+
+    fn welcome(&mut self, first: HostFrame) -> Result<Received<W>> {
+        let HostFrame::Shared(first) = first else {
+            return Err(Error::Protocol("expected welcome".into()));
+        };
+        match first.into_inner() {
+            wire::HostFrame::Welcome(welcome) => {
+                self.welcomed = true;
+                Ok(Received::Welcome(welcome))
+            }
+            wire::HostFrame::Refused(refusal) => Err(Error::Handshake(
+                serde_json::to_string(&refusal).unwrap_or_default(),
+            )),
+            wire::HostFrame::Bye => Err(Error::Closed("the host said bye".into())),
+            other => Err(Error::Protocol(format!("expected welcome, got {other:?}"))),
         }
+    }
+}
+
+pub(crate) fn unexpected(operation: &str, answer: &Answer) -> Error {
+    Error::Protocol(format!("unexpected answer to {operation}: {answer:?}"))
+}
+
+fn answer(outcome: v14::Outcome) -> Result<Answer> {
+    match outcome {
+        v14::Outcome::Ok(answer) => Ok(match *answer {
+            v14::Answer::Draft(answer) => Answer::V14(answer),
+            v14::Answer::Shared(answer) => Answer::Wire(answer.into_inner()),
+        }),
+        v14::Outcome::Refused(refusal) => Err(Error::Refused(Refusal(*refusal))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const WELCOME: &str = r#"{"frame":"welcome","proto":14,"binary_id":"host","extension":null,
+        "host_generation":1,"state_key":"k","caps":[]}"#;
+
+    fn open() -> Exchange<&'static str> {
+        let (mut exchange, hello) = Exchange::open("me").unwrap();
+        let hello: Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(
+            (&hello["frame"], &hello["proto"]),
+            (&json!("hello"), &json!(14))
+        );
+        assert!(matches!(
+            exchange.receive(WELCOME),
+            Ok(Some(Received::Welcome(welcome))) if welcome.binary_id == "host"
+        ));
+        exchange
+    }
+
+    fn pong(id: u64) -> String {
+        json!({"frame":"response","id":id,"outcome":{"ok":{"answer":"pong"}}}).to_string()
+    }
+
+    #[test]
+    fn nothing_but_a_welcome_opens_the_exchange() {
+        for (first, handshake) in [
+            (
+                r#"{"frame":"refused","kind":"version_mismatch","host":15,"client":14}"#,
+                true,
+            ),
+            (r#"{"frame":"detached","attachment":1}"#, false),
+            (&pong(1), false),
+        ] {
+            let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+            let error = exchange.receive(first).unwrap_err();
+            assert_eq!(matches!(error, Error::Handshake(_)), handshake, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn answers_find_their_requests_in_any_order() {
+        let mut exchange = open();
+        let mut ask = |waiter| {
+            let request = exchange.request(op(wire::Op::Ping).unwrap(), waiter);
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let id = request["id"].as_u64().unwrap();
+            assert_eq!(
+                request,
+                json!({"frame":"request","id":id,"op":{"op":"ping"}})
+            );
+            id
+        };
+        let (first, second) = (ask("first"), ask("second"));
+        assert_ne!(first, second);
+        assert!(matches!(
+            exchange.receive(&pong(second)),
+            Ok(Some(Received::Answer(
+                "second",
+                Ok(Answer::Wire(wire::Answer::Pong))
+            )))
+        ));
+        assert!(matches!(
+            exchange.receive(r#"{"frame":"detached","attachment":1}"#),
+            Ok(Some(Received::Frame(HostFrame::Shared(_))))
+        ));
+        assert!(exchange.waiting());
+        let refused = json!({"frame":"response","id":first,
+            "outcome":{"refused":{"refusal":"unknown_session"}}});
+        assert!(matches!(
+            exchange.receive(&refused.to_string()),
+            Ok(Some(Received::Answer("first", Err(Error::Refused(_)))))
+        ));
+        assert!(!exchange.waiting());
+        // A repeated answer finds nobody.
+        assert!(matches!(exchange.receive(&pong(second)), Ok(None)));
+    }
+
+    #[test]
+    fn a_ping_must_be_answered_before_the_next() {
+        let mut exchange = open();
+        let sent = |ping: String| {
+            let ping: Value = serde_json::from_str(&ping).unwrap();
+            assert_eq!(ping["op"], json!({"op":"ping"}));
+            ping["id"].as_u64().unwrap()
+        };
+        let id = sent(exchange.ping().unwrap());
+        assert!(!exchange.waiting());
+        assert!(matches!(exchange.receive(&pong(id)), Ok(None)));
+        sent(exchange.ping().unwrap());
+        // Other traffic does not stand in for the answer.
+        exchange
+            .receive(r#"{"frame":"detached","attachment":1}"#)
+            .unwrap();
+        assert!(matches!(exchange.ping(), Err(Error::Closed(_))));
     }
 }

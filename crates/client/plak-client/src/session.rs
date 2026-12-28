@@ -20,6 +20,7 @@ use plakd_wire_types::views::transcript::{
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
 
+use crate::wire::unexpected;
 use crate::{Answer, Connection, Error, Result};
 
 /// How long an attach may take to deliver its first page.
@@ -862,15 +863,13 @@ impl Connection {
         client_id: Option<ClientDraftId>,
         blobs: Vec<String>,
     ) -> Result<Answer> {
-        let id = self
-            .send_request(crate::wire::op(wire::Op::Intent {
-                attachment: view.attachment,
-                intent,
-                client_id,
-                blobs,
-            })?)
-            .await?;
-        self.answer(id).await
+        self.call(wire::Op::Intent {
+            attachment: view.attachment,
+            intent,
+            client_id,
+            blobs,
+        })
+        .await
     }
 
     /// Submits a draft once. A connection that fails once the draft may
@@ -901,7 +900,7 @@ impl Connection {
         let taken = wire::take_images(&mut intent, &client_id.to_string());
         // Blobs alone start nothing: a failure here sent no draft.
         for chunk in taken.chunks {
-            self.send_blob(chunk).await?;
+            self.requests.blob(chunk).await?;
         }
         submission(self.intent(view, intent, Some(client_id), taken.ids).await)?;
         Ok(sent)
@@ -1098,13 +1097,11 @@ impl Connection {
             let Some(cursor) = view.older_cursor.clone() else {
                 break;
             };
-            let id = self
-                .send_request(v14::Op::Draft(OpV14::OlderHistory {
-                    attachment: view.attachment,
-                    cursor,
-                }))
-                .await?;
-            match self.answer(id).await? {
+            let op = v14::Op::Draft(OpV14::OlderHistory {
+                attachment: view.attachment,
+                cursor,
+            });
+            match self.request(op).await? {
                 Answer::V14(v14::AnswerV14::HistoryStarted) => {}
                 other => return Err(unexpected("older_history", &other)),
             }
@@ -1115,14 +1112,14 @@ impl Connection {
                     .await?;
                 if let HostFrame::Draft(draft) = &frame
                     && let HostFrameV14::HistoryPage {
-                        id: page_id,
+                        attachment,
                         last,
                         items: page,
                         has_older,
                         older_cursor,
                         ..
                     } = &**draft
-                    && *page_id == id
+                    && *attachment == view.attachment
                 {
                     for item in page {
                         view.rows.entry(item.key).or_insert_with(|| Row {
@@ -1294,10 +1291,6 @@ fn submission(result: Result<Answer>) -> Result<()> {
         Err(error) => error,
     };
     Err(Error::OutcomeUnknown(Box::new(error)))
-}
-
-fn unexpected(operation: &str, answer: &Answer) -> Error {
-    Error::Protocol(format!("unexpected answer to {operation}: {answer:?}"))
 }
 
 #[cfg(test)]
