@@ -212,7 +212,8 @@ could read the same files itself. Git reads of a folder fetch no missing
 object. `git status` follows the `.git` of a repository inside the folder, so
 Plak looks for one first, without following links, and reports the number of
 uncommitted files as unknown unless git ignores the folder that holds it. jj
-does not enter such a folder.
+does not enter such a folder. A clone starts git in `/`, so it does not read
+the root it goes to.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes

@@ -949,6 +949,22 @@ fn no_read_follows_a_checkout_out_of_the_roots() {
     );
 }
 
+/// A root may be a checkout itself, and nobody asked about that one.
+#[test]
+fn a_clone_reads_nothing_of_the_root_it_goes_to() {
+    let machine = Machine::new();
+    let outside = machine.outside();
+    std::os::unix::fs::symlink(outside.join(".git"), machine.root.join(".git")).unwrap();
+    let source = format!("file://{}", machine.remote.display());
+    let source = Repository::parse(&source).unwrap();
+    let path = machine.root.join("plak");
+    let read = opened(&outside, || {
+        clone::clone_repository(&source, &path).unwrap();
+    });
+    assert_eq!(read, Vec::<PathBuf>::new());
+    assert_eq!(main_folder(&machine, &path), Ok(Some(text(&path))));
+}
+
 #[test]
 fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     let machine = Machine::new();

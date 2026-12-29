@@ -170,7 +170,7 @@ fn what_is_already_there_is_kept() {
 #[test]
 fn git_gets_no_prompt_no_other_transport_and_the_address_as_an_operand() {
     let repository = Repository::parse("https://github.com/N0xMare/plak").unwrap();
-    let command = command(&repository, Path::new("/"), &PathBuf::from("/root/plak"));
+    let command = command(&repository, Path::new("/root/plak"));
     let args = command
         .get_args()
         .map(|arg| arg.to_str().unwrap())
@@ -185,7 +185,7 @@ fn git_gets_no_prompt_no_other_transport_and_the_address_as_an_operand() {
     assert!(args.contains(&"protocol.ssh.allow=always"));
     assert!(!args.contains(&"protocol.file.allow=always"));
     let local = Repository::parse("file:///srv/plak").unwrap();
-    let local = super::command(&local, Path::new("/"), &PathBuf::from("/root/plak"));
+    let local = super::command(&local, Path::new("/root/plak"));
     let allowed = local
         .get_args()
         .filter(|arg| arg.to_str().unwrap().ends_with("allow=always"));
