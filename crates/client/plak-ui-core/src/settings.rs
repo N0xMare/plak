@@ -23,6 +23,8 @@ pub const NAME: &str = "/name";
 const COMPAT: &str = "openai-compat";
 /// What a local model server may write when its settings do not say.
 const COMPAT_OUTPUT: u64 = 4096;
+/// The one limit on web searches that every provider takes.
+const WEB_SEARCHES: u64 = 5;
 
 /// A part of the settings that is edited and saved on its own. A profile or
 /// template without a name is a new one.
@@ -522,12 +524,29 @@ impl Draft {
             all.extend(problem.map(|said| (field.path, said)));
         }
         match self.part {
-            Part::Host => self.check_host(&mut all),
+            Part::Host => {
+                self.check_host(&mut all);
+                all.extend(newly_against(document, next));
+            }
             Part::Template(_) => {
-                all.extend(unfit(&self.value));
+                all.extend(unfit(next, &self.value));
                 if all.is_empty() {
                     let helpers = unable(next, texts(self.value("/spawns")));
                     all.extend(helpers.map(|said| ("/spawns", said)));
+                }
+                // One that could not start before does not keep this from it.
+                let was = |name| {
+                    profiles(document).any(|(was, item)| was == name && no_cells(document, item))
+                };
+                let mut now = profiles(next).filter(|(_, item)| no_cells(next, item));
+                if let Some((name, _)) = now.find(|(name, _)| !was(*name)) {
+                    let whose = name.map_or("The default profile".into(), |name| {
+                        format!("Profile {name}")
+                    });
+                    let said = format!(
+                        "{whose} starts this with Code Mode. {NO_CELLS} Change the profile first."
+                    );
+                    all.push(("/account", said));
                 }
             }
             Part::Profile(_) => {
@@ -540,9 +559,7 @@ impl Draft {
                 all.extend(lead.map(|said| ("/root", said)));
                 let helpers = unable(next, texts(self.value("/working_set")));
                 all.extend(helpers.map(|said| ("/working_set", said)));
-                let root = (Part::Template(None)).of(document, root);
-                let cells = text(&self.value, "/root_composition").starts_with("code-mode");
-                if cells && root.is_some_and(|root| text(root, "/account") == COMPAT) {
+                if no_cells(next, &self.value) {
                     all.push(("/root_composition", NO_CELLS.into()));
                 }
             }
@@ -624,8 +641,9 @@ impl Draft {
     }
 }
 
-/// What keeps an agent of this template from starting.
-fn unfit(template: &Value) -> Vec<(&'static str, String)> {
+/// What keeps an agent of this template from starting, with the settings of
+/// `document`.
+fn unfit(document: &Value, template: &Value) -> Vec<(&'static str, String)> {
     let account = text(template, "/account");
     let mut all = Vec::new();
     for (path, said) in [
@@ -644,6 +662,8 @@ fn unfit(template: &Value) -> Vec<(&'static str, String)> {
             all.push(("/composition", NO_CELLS.into()));
         }
     }
+    let against = against(document, template);
+    all.extend(against.map(|(_, path, said)| (path, said.into())));
     // What a provider that this client does not know allows, only the host can say.
     let Some(known) = tools(account) else {
         return all;
@@ -664,6 +684,60 @@ fn unfit(template: &Value) -> Vec<(&'static str, String)> {
 
 const NO_CELLS: &str = "A local model server cannot run Code Mode.";
 
+/// Whether the lead agent of `profile` gets Code Mode and cannot run it.
+fn no_cells(document: &Value, profile: &Value) -> bool {
+    let root = Part::Template(None).of(document, text(profile, "/root"));
+    text(profile, "/root_composition").starts_with("code-mode")
+        && root.is_some_and(|root| text(root, "/account") == COMPAT)
+}
+
+/// Which of the host's own settings keeps an agent of this template from
+/// starting, the field of the template that asks for it, and why.
+fn against(
+    document: &Value,
+    template: &Value,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let account = text(template, "/account");
+    if account == COMPAT && at(document, "/openai_compat").is_none() {
+        return Some((
+            "/openai_compat/base_url",
+            "/account",
+            "The host settings have no address of a local model server.",
+        ));
+    }
+    let blocked = "/tools/web_search_blocked_domains";
+    let most = "/tools/web_search_max_uses";
+    if !texts(at(template, "/tools")).any(|tool| tool == "web_search") {
+        None
+    } else if matches!(account, "codex" | "openai") && texts(at(document, blocked)).next().is_some()
+    {
+        let said = "This provider cannot search the web while the host settings block domains.";
+        Some((blocked, "/tools", said))
+    } else if matches!(account, "openai" | "grok" | "xai-api")
+        && at(document, most).is_some_and(|most| *most != WEB_SEARCHES)
+    {
+        let said = "This provider searches the web only while the host settings allow 5 searches.";
+        Some((most, "/tools", said))
+    } else {
+        None
+    }
+}
+
+/// The host's setting in `next` that keeps an agent of a profile from starting
+/// which could start with `document`.
+fn newly_against(document: &Value, next: &Value) -> Option<(&'static str, String)> {
+    let names = profiles(next).flat_map(|(_, profile)| {
+        std::iter::once(text(profile, "/root")).chain(texts(at(profile, "/working_set")))
+    });
+    reached(next, names)
+        .into_iter()
+        .find_map(|(name, template)| {
+            let (path, _, said) = against(next, template?)?;
+            let was = against(document, template?).is_some();
+            (!was).then(|| (path, format!("{name} could no longer start. {said}")))
+        })
+}
+
 fn no_description(name: &str) -> String {
     format!("{name} needs a description first: an agent chooses it by that.")
 }
@@ -682,6 +756,13 @@ fn blank(part: &Part) -> Value {
 
 /// What makes a profile the default one: the document has a copy of it.
 const IDENTITY: [&str; 3] = ["/root", "/working_set", "/root_composition"];
+
+/// The profiles by their names, and then the default one.
+fn profiles(document: &Value) -> impl Iterator<Item = (Option<&String>, &Value)> {
+    let named = entries(document, "/profiles").map(|(name, profile)| (Some(name), profile));
+    let default = document.pointer("/default_profile");
+    named.chain(default.map(|profile| (None, profile)))
+}
 
 /// The profile that new sessions use, unless that has no name.
 fn default_profile(document: &Value) -> Option<&str> {
@@ -756,9 +837,7 @@ fn reached<'a>(
 /// A template that an agent can start but could not choose, because it has no
 /// description.
 fn undescribed(document: &Value) -> Option<&str> {
-    let profiles = entries(document, "/profiles").map(|(_, profile)| profile);
-    let profiles = profiles.chain(document.pointer("/default_profile"));
-    let helpers = profiles.flat_map(|profile| texts(at(profile, "/working_set")));
+    let helpers = profiles(document).flat_map(|(_, profile)| texts(at(profile, "/working_set")));
     let mut all = reached(document, helpers).into_iter();
     let empty = |template| text(template, "/description").trim().is_empty();
     all.find_map(|(name, template)| template.is_some_and(empty).then_some(name))
@@ -771,7 +850,7 @@ fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> 
         let Some(template) = template else {
             return Some(format!("There is no agent template “{name}”."));
         };
-        let (_, said) = unfit(template).into_iter().next()?;
+        let (_, said) = unfit(document, template).into_iter().next()?;
         Some(format!("{name} cannot start. {said}"))
     })
 }
@@ -811,7 +890,8 @@ pub struct Settings {
     drafts: Vec<Draft>,
     /// The save that runs, and the edit as it was sent.
     saving: Option<(Ticket, Option<Draft>)>,
-    /// What was to be deleted, until the host tells whether it still has it.
+    /// What was to be deleted, until the host tells whether it still has it, or
+    /// the user goes on with its edit.
     deleted: Option<Part>,
     failed: Option<NotSaved>,
 }
@@ -926,6 +1006,7 @@ impl Settings {
             }
             SettingsAction::Duplicate(part) => self.duplicate(&part),
             SettingsAction::Set { part, path, to } => {
+                self.deleted.take_if(|deleted| *deleted == part);
                 if let Some(draft) = self.draft_mut(&part) {
                     draft.set(path, to);
                 }
@@ -1053,9 +1134,10 @@ impl Settings {
             Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
             Err(unsure) => NotSaved::Unsure(unsure.to_string()),
         };
-        if matches!(failed, NotSaved::Refused(_)) {
+        if !matches!(failed, NotSaved::Unsure(_)) {
             self.deleted = None;
-        } else {
+        }
+        if !matches!(failed, NotSaved::Refused(_)) {
             self.saved.read(Call::get(ROUTE), out);
         }
         match sent.and_then(|sent| self.draft_mut(&sent.part)) {

@@ -69,6 +69,21 @@ impl Host {
         self.act(SettingsAction::Set { part, path, to });
     }
 
+    /// Edits `part` as `sets` say and saves it.
+    fn saves(&mut self, part: &Part, sets: Sets) -> Option<(Ticket, Call)> {
+        self.act(SettingsAction::Edit(part.clone()));
+        for (path, to) in sets {
+            let mut fields = part.fields().iter();
+            let list = |field: &Field| field.path == *path && matches!(field.kind, Kind::List(..));
+            if fields.any(list) {
+                self.list(part, path, to);
+            } else {
+                self.set(part, path, to[0]);
+            }
+        }
+        self.act(SettingsAction::Save(part.clone()))
+    }
+
     fn answer(&mut self, ticket: Ticket, answer: Result<Body, NoAnswer>) -> Option<(Ticket, Call)> {
         asked(self.client.apply(Action::Called { ticket, answer }, NOW))
     }
@@ -365,6 +380,48 @@ fn an_edit_goes_with_its_profile_only_once_the_host_deleted_that() {
 }
 
 #[test]
+fn an_edit_outlives_a_delete_that_another_device_made_void() {
+    let (mut host, solo) = (Host::new(), profile("solo"));
+    host.act(SettingsAction::Edit(solo.clone()));
+    host.set(&solo, "/summary", "Alone");
+    let (ticket, _) = host.act(SettingsAction::Delete(solo.clone())).unwrap();
+    // It got another name there, and nothing was deleted here.
+    let profiles = host.document["profiles"].as_object_mut().unwrap();
+    let renamed = profiles.remove("solo").unwrap();
+    profiles.insert("alone".into(), renamed);
+    let again = host.answer(ticket, Err(NoAnswer::Outdated("changed".into())));
+    host.tell(again);
+    let draft = host.draft(&solo);
+    assert!(draft.gone());
+    assert_eq!(draft.value("/summary"), Some(&json!("Alone")));
+}
+
+#[test]
+fn what_is_typed_after_a_delete_was_confirmed_is_kept() {
+    for unsure in [false, true] {
+        let (mut host, solo) = (Host::new(), profile("solo"));
+        host.act(SettingsAction::Edit(solo.clone()));
+        host.set(&solo, "/summary", "Alone");
+        let (ticket, call) = host.act(SettingsAction::Delete(solo.clone())).unwrap();
+        host.document = call.body.unwrap();
+        let mut again = None;
+        if unsure {
+            again = host.answer(ticket, Err(NoAnswer::Unknown("no answer".into())));
+        }
+        host.set(&solo, "/summary", "Not so fast");
+        if unsure {
+            host.tell(again);
+        } else {
+            let body = host.body();
+            host.answer(ticket, Ok(body));
+        }
+        let draft = host.draft(&solo);
+        assert!(draft.gone() && draft.changed(), "{unsure}");
+        assert_eq!(draft.value("/summary"), Some(&json!("Not so fast")));
+    }
+}
+
+#[test]
 fn what_no_session_can_start_with_is_not_made_default() {
     type Break = fn(&mut Value);
     let cases: [(Break, &str); 4] = [
@@ -586,7 +643,7 @@ fn values_that_do_not_go_together_are_found_before_a_save() {
         (
             &scout,
             &[("/account", &["openai-compat"]), ("/effort", &[""])],
-            None,
+            Some("/account"),
         ),
         (
             &host,
@@ -612,22 +669,135 @@ fn values_that_do_not_go_together_are_found_before_a_save() {
     ];
     for (part, sets, problem) in cases {
         let mut host = Host::new();
-        host.act(SettingsAction::Edit(part.clone()));
-        for (path, to) in sets {
-            let mut fields = part.fields().iter();
-            let list = |field: &Field| field.path == *path && matches!(field.kind, Kind::List(..));
-            if fields.any(list) {
-                host.list(part, path, to);
-            } else {
-                host.set(part, path, to[0]);
-            }
-        }
-        let saved = host.act(SettingsAction::Save(part.clone()));
+        let saved = host.saves(part, sets);
         assert_eq!(saved.is_none(), problem.is_some(), "{sets:?}");
         if let Some(path) = problem {
             assert!(host.draft(part).problem(path).is_some(), "{sets:?}");
         } else {
             host.take(saved);
+        }
+    }
+}
+
+/// The rules are those of `resolve_line` in `plakd-core`, which the host
+/// applies only when a session starts.
+#[test]
+fn a_save_keeps_no_profile_from_starting_that_could() {
+    fn compat(all: &mut Value, template: &str) {
+        all["openai_compat"] = json!({"base_url": "http://10.0.0.2/v1", "context_window": 8192});
+        all["templates"][template]["account"] = json!("openai-compat");
+        all["templates"][template]["effort"] = json!(null);
+    }
+    fn searches(all: &mut Value, account: &str) {
+        all["templates"]["scout"]["account"] = json!(account);
+        all["templates"]["scout"]["tools"] = json!(["web_search"]);
+    }
+    const LOCAL: Sets = &[("/account", &["openai-compat"]), ("/effort", &[""])];
+    const NO_SERVER: Sets = &[
+        ("/openai_compat/base_url", &[""]),
+        ("/openai_compat/context_window", &[""]),
+    ];
+    const BLOCKS: Sets = &[("/tools/web_search_blocked_domains", &["b.org"])];
+    const MORE: Sets = &[("/tools/web_search_max_uses", &["6"])];
+    let (host, lead, scout) = (Part::Host, template("lead"), template("scout"));
+    let cases: [(fn(&mut Value), &Part, Sets, Option<(&str, &str)>); 15] = [
+        (|_| {}, &lead, LOCAL, Some(("/account", "no address"))),
+        (|all| compat(all, "spare"), &lead, LOCAL, None),
+        (
+            |all| {
+                compat(all, "spare");
+                all["profiles"]["main"]["root_composition"] = json!("code-mode-js");
+            },
+            &lead,
+            LOCAL,
+            Some(("/account", "Profile main")),
+        ),
+        (
+            |all| {
+                compat(all, "spare");
+                all["default_profile"]["root_composition"] = json!("code-mode-py");
+            },
+            &lead,
+            LOCAL,
+            Some(("/account", "The default profile")),
+        ),
+        // Only a lead agent gets the composition of the profile.
+        (
+            |all| {
+                compat(all, "spare");
+                all["profiles"]["main"]["root_composition"] = json!("code-mode-js");
+            },
+            &scout,
+            LOCAL,
+            None,
+        ),
+        // It could not start before either, and this is not what repairs it.
+        (
+            |all| {
+                compat(all, "lead");
+                all["profiles"]["main"]["root_composition"] = json!("code-mode-js");
+            },
+            &lead,
+            &[("/model", &["other"])],
+            None,
+        ),
+        (
+            |all| compat(all, "scout"),
+            &host,
+            NO_SERVER,
+            Some(("/openai_compat/base_url", "scout")),
+        ),
+        // No profile uses that one.
+        (|all| compat(all, "spare"), &host, NO_SERVER, None),
+        (
+            |all| searches(all, "codex"),
+            &host,
+            BLOCKS,
+            Some(("/tools/web_search_blocked_domains", "scout")),
+        ),
+        (|all| searches(all, "claude"), &host, BLOCKS, None),
+        (
+            |all| searches(all, "grok"),
+            &host,
+            MORE,
+            Some(("/tools/web_search_max_uses", "scout")),
+        ),
+        (|all| searches(all, "codex"), &host, MORE, None),
+        (
+            |all| {
+                searches(all, "grok");
+                all["tools"]["web_search_max_uses"] = json!(6);
+            },
+            &host,
+            &[("/max_model_rounds", &["7"])],
+            None,
+        ),
+        (
+            |all| all["tools"]["web_search_blocked_domains"] = json!(["b.org"]),
+            &scout,
+            &[("/tools", &["web_search"])],
+            Some(("/tools", "block domains")),
+        ),
+        (
+            |all| all["tools"]["web_search_max_uses"] = json!(6),
+            &scout,
+            &[("/tools", &["web_search"])],
+            None,
+        ),
+    ];
+    for (at, (before, part, sets, problem)) in cases.into_iter().enumerate() {
+        let mut host = Host::new();
+        before(&mut host.document);
+        let asked = host.act(SettingsAction::Load);
+        host.tell(asked);
+        let saved = host.saves(part, sets);
+        assert_eq!(saved.is_none(), problem.is_some(), "case {at}: {sets:?}");
+        if let Some((path, said)) = problem {
+            let told = host.draft(part).problem(path);
+            assert!(
+                told.is_some_and(|told| told.contains(said)),
+                "case {at}: {told:?}"
+            );
         }
     }
 }
