@@ -335,14 +335,17 @@ impl Client {
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
                 self.extensions = None;
+                let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
+                    changed = self.caps != *caps;
                     self.caps.clone_from(caps);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);
                     }
                 }
-                self.link.apply(event, now).then_some(Change::Link)
+                changed |= self.link.apply(event, now);
+                changed.then_some(Change::Link)
             }
             Action::Frame(HostFrame::Draft(frame))
                 if matches!(*frame, HostFrameV14::Directory { .. }) =>

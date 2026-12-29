@@ -283,7 +283,13 @@ fn working_sessions_do_not_swap_places_with_each_turn() {
 fn a_host_offers_what_its_latest_welcome_names() {
     let mut client = Client::default();
     let mut offers = |event| {
-        client.apply(Action::Link(event), NOW);
+        let before = client.caps.clone();
+        let changes = client.apply(Action::Link(event), NOW);
+        let told = changes.contains(&Change::Link);
+        assert!(
+            told || client.caps == before,
+            "a UI is told to read it again"
+        );
         (client.offers("one"), client.offers("two"))
     };
     assert_eq!(offers(LinkEvent::Connecting), (false, false));
