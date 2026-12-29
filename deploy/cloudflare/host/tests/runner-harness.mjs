@@ -45,7 +45,7 @@ export class FakeRunner extends DurableObject {
     // Each line's accepted owner, the instance holding it and its lease.
     #state = { owners: new Map(), journal: new Map(), executions: [],
         jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0, leaseMs: LEASE_MS,
-        capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null,
+        capabilities: ["workspace-verbs"], listing: null, directories: [], projects: {}, reads: [], lineTable: null,
         processes: new Map(), nextNumber: 1, sources: [], fenced: [], controls: [], acks: [], terminals: [], writes: [],
         files: new Map(Object.entries(LINE_FILES).map(([path, text]) => [path, encoder.encode(text)])) };
     #primary;
@@ -101,6 +101,11 @@ export class FakeRunner extends DurableObject {
     /** The payload that answers `workspace.directories`; `null` refuses the verb. */
     script(listing) {
         this.#state.listing = listing;
+    }
+
+    /** The payload that answers each `workspace.projects` read, by its op. */
+    scriptProjects(projects) {
+        this.#state.projects = projects;
     }
 
     /** The line table a `lines` question answers in place of the transferred line's. */
@@ -367,6 +372,12 @@ export class FakeRunner extends DurableObject {
             return this.#send(conn, state.listing === null
                 ? { kind: "refused", request_id: id, refusal: { refusal: "unsupported", what: "verb" } }
                 : { kind: "result", request_id: id, payload: state.listing });
+        }
+        // A project read, answered as scripted.
+        if (klass.class === "build_read" && operation.verb === "workspace.projects") {
+            const payload = state.projects[operation.payload.op];
+            if (!payload) throw new Error("unexpected project read " + operation.payload.op);
+            return this.#send(conn, { kind: "result", request_id: id, payload });
         }
         // A session read: unkeyed, ownerless, answered from the fixture workspace.
         if (klass.class === "build_read" && WORKSPACE_VERBS.includes(operation.verb)) {
