@@ -122,32 +122,6 @@ fn status(name: &str, load: &Value) -> Value {
 }
 
 #[test]
-fn a_paired_machine_tells_its_load_and_its_folders() {
-    let mut app = App::new();
-    app.act(Action::LoadMachines);
-    let told = json!({"checked_at": 1_800_000_000_123_u64, "runners": [{"name": "mac",
-        "runner_id": "id-mac", "online": true, "channels": 2, "channel_cap": 16,
-        "load": {"jobs": 2, "load1": 1.25, "mem_used": 6_442_450_944_u64,
-            "mem_total": 34_359_738_368_u64, "sampled_at": 1_800_000_000_000_u64},
-        "roots": ["/home/me/dev", "/srv/work"]}]});
-    app.answer("/api/runners/status", told);
-    let mac = Machine {
-        name: "mac".into(),
-        runner_id: "id-mac".into(),
-        online: Some(true),
-        load: Some(MachineLoad {
-            jobs: Some(2),
-            load1: Some(1.25),
-            mem_used: Some(6 << 30),
-            mem_total: Some(32 << 30),
-            sampled_at: 1_800_000_000_000,
-        }),
-        roots: Some(vec!["/home/me/dev".into(), "/srv/work".into()]),
-    };
-    assert_eq!(app.client.machines().value(), Some(&vec![mac]));
-}
-
-#[test]
 fn it_asks_every_two_seconds_while_watched_and_never_twice_at_once() {
     let mut app = App::new();
     app.act(Action::Tick);
@@ -177,6 +151,25 @@ fn it_asks_every_two_seconds_while_watched_and_never_twice_at_once() {
     app.wait(2);
     assert!(app.paths().is_empty(), "nobody watches any more");
     assert_eq!(app.cpu("mac"), Some(5.0));
+}
+
+#[test]
+fn it_asks_once_for_who_does_not_watch() {
+    let mut app = App::new();
+    app.act(Action::LoadMachines);
+    app.fail("/api/machines", MISSING);
+    app.answer("/api/runners/status", status("mac", &Value::Null));
+    app.wait(10);
+    assert!(app.paths().is_empty(), "nobody watches");
+    // The connection takes the question with it.
+    app.act(Action::LoadMachines);
+    assert_eq!(app.paths(), ["/api/runners/status"], "at once");
+    app.act(Action::Link(LinkEvent::Lost("cut".into())));
+    app.asked.clear();
+    app.act(Action::Link(LinkEvent::Connected(Vec::new())));
+    app.answer("/api/machines", all(&[machine("mac", 4, 0)]));
+    app.wait(10);
+    assert!(app.paths().is_empty(), "nobody watches");
 }
 
 #[test]

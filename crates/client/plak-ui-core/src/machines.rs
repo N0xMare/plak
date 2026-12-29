@@ -14,38 +14,27 @@ use crate::{NoAnswer, Out, Ticket};
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;
 
-/// A machine and what it last reported.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Machine {
-    pub name: String,
-    pub runner_id: String,
-    /// `None` when the host cannot tell.
-    pub online: Option<bool>,
-    pub load: Option<MachineLoad>,
-    /// The folders it lets sessions work in, once it has listed any.
-    pub roots: Option<Vec<String>>,
+/// A machine as an older host tells of it.
+#[derive(Deserialize)]
+struct Machine {
+    name: String,
+    runner_id: String,
+    online: Option<bool>,
+    load: Option<MachineLoad>,
 }
 
 /// Each figure is `None` when the machine reports none.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct MachineLoad {
+#[derive(Deserialize)]
+struct MachineLoad {
     /// Running commands.
-    pub jobs: Option<u64>,
+    jobs: Option<u64>,
     /// The average of the last minute.
-    pub load1: Option<f64>,
+    load1: Option<f64>,
     /// Bytes.
-    pub mem_used: Option<u64>,
-    pub mem_total: Option<u64>,
+    mem_used: Option<u64>,
+    mem_total: Option<u64>,
     /// Unix milliseconds.
-    pub sampled_at: i64,
-}
-
-pub(crate) fn call() -> Call {
-    Call::get("/api/runners/status")
-}
-
-pub(crate) fn parse(body: &Body) -> Option<Vec<Machine>> {
-    Vec::deserialize(body.value.get("runners")?).ok()
+    sampled_at: i64,
 }
 
 /// How often a machine takes readings while someone watches it.
@@ -138,6 +127,12 @@ impl Monitored {
         }
     }
 
+    /// Bytes, as of its last readings.
+    pub fn memory_free(&self) -> Option<u64> {
+        let readings = &self.last.as_ref()?.readings;
+        Some(readings.memory_total?.saturating_sub(readings.memory_used?))
+    }
+
     /// The seconds since its last readings, once they are no longer current.
     pub fn age(&self, now: u64) -> Option<u64> {
         let age = now.saturating_sub(self.last.as_ref()?.at);
@@ -154,10 +149,12 @@ enum Route {
     Status,
 }
 
-/// The machines' readings, as of the last [`Watch`].
+/// The machines' readings, as of the last [`Watch`] or [`Monitor::load`].
 #[derive(Debug, Default)]
 pub struct Monitor {
     watch: Option<Watch>,
+    /// Whether to ask for all machines once, though nobody watches.
+    once: bool,
     machines: Option<Vec<Monitored>>,
     error: Option<String>,
     older: bool,
@@ -195,6 +192,11 @@ impl Monitor {
         }
     }
 
+    /// Asks for all machines at the next [`Monitor::ask`].
+    pub(crate) const fn load(&mut self) {
+        (self.once, self.wait) = (true, None);
+    }
+
     /// Forgets what was asked on the connection before.
     pub(crate) fn detach(&mut self) {
         (self.asked, self.wait) = (None, None);
@@ -207,15 +209,17 @@ impl Monitor {
 
     /// Asks for what is watched, when it is time to and nothing is asked.
     pub(crate) fn ask(&mut self, out: &mut Out) {
-        let Some(watch) = &self.watch else {
-            return;
+        let watch = match &self.watch {
+            Some(watch) => watch,
+            None if self.once => &Watch::All,
+            None => return,
         };
         if self.asked.is_some() || self.wait.is_some() {
             return;
         }
         let known = self.machines.is_some() && !self.recheck;
         let (route, call) = match watch {
-            _ if self.older && !self.recheck => (Route::Status, call()),
+            _ if self.older && !self.recheck => (Route::Status, Call::get("/api/runners/status")),
             Watch::One(name) if known => (Route::One, Call::get(format!("/api/machines/{name}"))),
             _ => (Route::All, Call::get("/api/machines")),
         };
@@ -244,6 +248,7 @@ impl Monitor {
             Err(error) => Err(error.to_string()),
             Ok(body) => read(route, body, now).ok_or_else(|| UNREADABLE.to_owned()),
         };
+        self.once &= route == Route::One;
         let error = read.as_ref().err().cloned();
         let mut changed = self.error != error;
         self.error = error;
@@ -317,7 +322,8 @@ fn read(route: Route, body: &Body, now: u64) -> Option<Vec<Monitored>> {
         }
         Route::Status => {
             let checked_at = body.value.get("checked_at")?.as_u64()?;
-            let machines = parse(body)?.into_iter();
+            let machines = Vec::<Machine>::deserialize(body.value.get("runners")?).ok()?;
+            let machines = machines.into_iter();
             machines
                 .map(|machine| Monitored::older(machine, checked_at, now))
                 .collect()

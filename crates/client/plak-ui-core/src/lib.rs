@@ -40,9 +40,7 @@ pub use controls::Control;
 pub use fetched::Fetched;
 pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
-pub use machines::{
-    Last, Machine, MachineLoad, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight,
-};
+pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
@@ -119,7 +117,7 @@ pub enum Action {
         ticket: Ticket,
         answer: Result<Body, NoAnswer>,
     },
-    /// Read [`Client::machines`] again.
+    /// Read [`Client::monitor`] once, also while nothing is watched.
     LoadMachines,
     /// Read [`Client::accounts`] again when they were not read for a minute.
     /// Pass it all the time while they are shown.
@@ -176,8 +174,6 @@ pub enum Change {
     /// Call this route and pass its answer to [`Action::Called`]. It needs no
     /// connection.
     Call { ticket: Ticket, call: Call },
-    /// [`Client::machines`].
-    Machines,
     /// [`Client::accounts`]: their list, or what Plak used.
     Accounts,
     /// What was read of one of them.
@@ -337,7 +333,6 @@ pub struct Client {
     extended: bool,
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
-    machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
     notices: Notices,
     monitor: Monitor,
@@ -563,21 +558,16 @@ impl Client {
                 None
             }
             Action::Called { ticket, answer } => {
-                let machines = &mut self.machines;
-                if machines.answered(ticket, &answer, machines::parse) {
-                    Some(Change::Machines)
-                } else {
-                    let change = self.accounts.answered(ticket, &answer, now, out);
-                    change
-                        .or_else(|| {
-                            let changed = self.monitor.answered(ticket, &answer, now);
-                            changed.then_some(Change::Monitor)
-                        })
-                        .or_else(|| {
-                            let changed = self.settings.answered(ticket, &answer, out);
-                            changed.then_some(Change::Settings)
-                        })
-                }
+                let change = self.accounts.answered(ticket, &answer, now, out);
+                change
+                    .or_else(|| {
+                        let changed = self.monitor.answered(ticket, &answer, now);
+                        changed.then_some(Change::Monitor)
+                    })
+                    .or_else(|| {
+                        let changed = self.settings.answered(ticket, &answer, out);
+                        changed.then_some(Change::Settings)
+                    })
             }
             Action::Settings(action) => {
                 self.settings.act(action, out);
@@ -588,8 +578,8 @@ impl Client {
                 changed.then_some(Change::Sessions)
             }
             Action::LoadMachines => {
-                self.machines.read(machines::call(), out);
-                Some(Change::Machines)
+                self.monitor.load();
+                None
             }
             Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
             Action::RefreshAccounts(name) => {
@@ -628,11 +618,6 @@ impl Client {
         self.open.as_ref()
     }
 
-    /// The machines, as of the last [`Action::LoadMachines`].
-    pub fn machines(&self) -> &Fetched<Vec<Machine>> {
-        &self.machines
-    }
-
     /// The accounts, as of the last [`Action::LoadAccounts`] and
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
@@ -651,7 +636,8 @@ impl Client {
         limit::reached(self.open.as_ref()?.root_account(), &self.accounts)
     }
 
-    /// The machines' readings, as of the last [`Action::Watch`].
+    /// The machines' readings, as of the last [`Action::Watch`] or
+    /// [`Action::LoadMachines`].
     pub const fn monitor(&self) -> &Monitor {
         &self.monitor
     }
