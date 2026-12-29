@@ -57,6 +57,21 @@ impl Session {
         runs(&self.row)
     }
 
+    /// Whether its turn or a sub-agent runs. The root agent goes on when its
+    /// sub-agents end; a process, such as a server, can run for good.
+    pub(crate) fn agents_run(&self) -> bool {
+        agents_run(&self.row)
+    }
+
+    /// Whether its agents ended their work, and neither the user nor a problem
+    /// did. At a usage limit they did not, even when it goes on by itself.
+    pub(crate) fn finished(&self) -> bool {
+        let mut reasons = self.row.attention.iter();
+        let limited = reasons.any(|reason| matches!(reason, AttentionReason::UsageLimit { .. }));
+        let idle = self.row.activity == SessionActivity::Idle && !self.agents_run();
+        idle && !limited && self.need().is_none()
+    }
+
     /// Its title, else the start of what was last said in it, else nothing.
     pub fn title(&self) -> Option<&str> {
         let preview = self.row.preview.as_ref();
@@ -92,11 +107,15 @@ impl Session {
 }
 
 fn runs(row: &SessionRow) -> bool {
+    agents_run(row) || row.live_work.processes > 0
+}
+
+fn agents_run(row: &SessionRow) -> bool {
     let turn = matches!(
         row.activity,
         SessionActivity::Busy | SessionActivity::Continuing
     );
-    turn || row.live_work.children > 0 || row.live_work.processes > 0
+    turn || row.live_work.children > 0
 }
 
 /// Why a session needs the user.
@@ -193,6 +212,17 @@ impl Sessions {
     /// The listed session with this ID.
     pub fn get(&self, session: &str) -> Option<&Session> {
         self.held.get(session).map(AsRef::as_ref)
+    }
+
+    /// How many of them need the user.
+    pub fn needing(&self) -> usize {
+        let needs = |session: &&Arc<Session>| session.status == Status::NeedsYou;
+        self.held.values().filter(needs).count()
+    }
+
+    /// The listed sessions by ID.
+    pub(crate) const fn all(&self) -> &BTreeMap<String, Arc<Session>> {
+        &self.held
     }
 
     /// Takes the whole directory, or the rows of it that changed.
