@@ -330,6 +330,67 @@
       ],
       "type": "object"
     },
+    "AgentActivity": {
+      "additionalProperties": false,
+      "description": "What one agent of the attached tree is doing now.",
+      "properties": {
+        "agent": {
+          "description": "The agent's `agent_id` in the tree.",
+          "type": "string"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces the node's `live_progress`; null once its turn ended."
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "AgentTranscriptStream": {
+      "additionalProperties": false,
+      "description": "Assistant text a sub-agent is streaming, for the sub-agent transcript this\nattachment has open. Text at offset zero starts a live row at `row`, which\nsorts after every committed row. The patch that saves or drops the text\ndeletes that key; a snapshot of the agent drops the row without naming it,\nand text still streaming then starts again at offset zero.",
+      "properties": {
+        "agent": {
+          "description": "The open sub-agent, as its transcript scope names it.",
+          "type": "string"
+        },
+        "end": {
+          "description": "Exclusive byte offset after this delta: offset + UTF-8 length of text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Inclusive byte offset before this delta.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row": {
+          "$ref": "#/$defs/RowKey"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "row",
+        "offset",
+        "end",
+        "text"
+      ],
+      "type": "object"
+    },
     "AgentUsage": {
       "additionalProperties": false,
       "properties": {
@@ -1340,7 +1401,7 @@
       "description": "Non-authoritative, bounded observation of one running child's turn.",
       "properties": {
         "activity": {
-          "description": "Current activity verb, shared with the root HUD's classification.",
+          "description": "What the turn is doing now, as one line, such as `Thinking`,\n`Writing` or `Running cargo test`.",
           "type": [
             "string",
             "null"
@@ -5196,6 +5257,45 @@
         },
         {
           "additionalProperties": false,
+          "description": "Live text of the open sub-agent transcript. Sent only when both sides\nnamed [`AGENT_UPDATES`].",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/AgentTranscriptStream"
+            },
+            "kind": {
+              "const": "agent_transcript_stream",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What agents are doing now, for each agent where it changed. Sent only\nwhen both sides named [`AGENT_UPDATES`]; `tree_snapshot` carries it for\nevery agent.",
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/$defs/AgentActivity"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "agent_activity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "body": {
               "additionalProperties": false,
@@ -5773,7 +5873,7 @@
       "description": "A live or recently finished background process.",
       "properties": {
         "command": {
-          "description": "One-line command.",
+          "description": "The command as it was given, line breaks included, cut at 1 KiB.",
           "type": "string"
         },
         "elapsed_ms": {
@@ -8475,7 +8575,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Tree mail from the operator to one exact node: a steer into its\nrunning turn (`urgent`) or a deferred follow-up.",
+          "description": "The operator's message to one exact node. A sub-agent takes it as a\nsteer of its running turn, or as the start of a new turn once it has\nfinished, whatever `urgent` says. The root takes it as a steer\n(`urgent`) or a deferred follow-up. The request's `client_id` names\nthe message: sent again, it is accepted once.",
           "properties": {
             "body": {
               "additionalProperties": false,
@@ -8489,7 +8589,7 @@
                   "type": "string"
                 },
                 "urgent": {
-                  "description": "Whether it steers the node's running turn.",
+                  "description": "Whether it steers the root's running turn.",
                   "type": "boolean"
                 }
               },

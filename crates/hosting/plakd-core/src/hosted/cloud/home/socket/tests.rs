@@ -707,6 +707,18 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
         (&state["conn"], state["rate"].as_f64()),
         (&json!("c"), Some(60.0))
     );
+    assert_eq!((&welcome["caps"], state.get("caps")), (&json!([]), None));
+
+    // The answer is what both sides know, and the connection keeps it.
+    let named = self::sockets(json!({}));
+    let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client",
+        "caps": ["later", "agent_updates", "agent_updates"]});
+    named
+        .route(&0, &hello.to_string(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&named)["caps"], json!(["agent_updates"]));
+    assert_eq!(saved(&named)["caps"], json!(["agent_updates"]));
 
     let refused = self::sockets(json!({}));
     refused.route(&0, "{}", true, false).await.unwrap();

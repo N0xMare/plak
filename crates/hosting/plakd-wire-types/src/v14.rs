@@ -28,6 +28,10 @@ pub use usage::*;
 
 /// The exact client and host handshake version.
 pub use crate::wire::WIRE_VERSION;
+/// The name in `caps` for `agent_transcript_stream` and `agent_activity`: a
+/// client that decodes both names it in `hello`, and a host that sends them
+/// answers it in `welcome`.
+pub const AGENT_UPDATES: &str = "agent_updates";
 /// The reviewed schema served by `plak wire schema` without the generator.
 pub const PINNED_SCHEMA: &str = include_str!("../tests/fixtures/protocol-14-wire-schema.json");
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;
@@ -353,6 +357,13 @@ pub enum ObservationV14 {
     Extension(SurfaceObservation),
     TemplateReadiness(Vec<TemplateRow>),
     TranscriptStream(TranscriptStream),
+    /// Live text of the open sub-agent transcript. Sent only when both sides
+    /// named [`AGENT_UPDATES`].
+    AgentTranscriptStream(AgentTranscriptStream),
+    /// What agents are doing now, for each agent where it changed. Sent only
+    /// when both sides named [`AGENT_UPDATES`]; `tree_snapshot` carries it for
+    /// every agent.
+    AgentActivity(Vec<AgentActivity>),
     TranscriptToolStream {
         scope: TranscriptScope,
         tool: Box<crate::wire::WireToolItem>,
