@@ -133,6 +133,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "The provider did not say when the limit resets.",
+          "properties": {
+            "refusal": {
+              "const": "no_reset_time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The host could not apply it; the reason is operator-facing.",
           "properties": {
             "reason": {
@@ -5244,6 +5258,24 @@
             "body"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "State: replaces the attachment's root account. Sent with a root\nattach and on every change, only to a client whose `Hello.caps` names\n[`ROOT_ACCOUNT_CAP`].",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/RootAccountView"
+            },
+            "kind": {
+              "const": "root_account",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5482,6 +5514,54 @@
           "required": [
             "op",
             "attachment"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resubmit the root turn a usage limit stopped, once, when the limit\nresets ([`RootLimit`]). Kept across host restarts.",
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "continue_at_reset",
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "turn_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Withdraw that request before the host acts on it.",
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "cancel_continue",
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "turn_id"
           ],
           "type": "object"
         }
@@ -6875,6 +6955,24 @@
             "reason"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The answer to a refused `ChooseAccount`, `ContinueAtReset` or\n`CancelContinue`. Nothing changed.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/AccountChoiceRefusal"
+            },
+            "refusal": {
+              "const": "account_choice_refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal",
+            "reason"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7034,6 +7132,90 @@
         "host_generation",
         "revision",
         "token"
+      ],
+      "type": "object"
+    },
+    "RootAccountView": {
+      "additionalProperties": false,
+      "description": "The account a session's root runs on, and the usage limit that stopped its\nlast turn. Times are whole Unix seconds.",
+      "properties": {
+        "account": {
+          "description": "Full account reference the root's next turn uses.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Provider kind, spelled as in `SessionOptions.accounts`.",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent once a later turn starts or the root has moved."
+        },
+        "moving_to": {
+          "description": "The account an accepted move is still taking the root to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "account"
+      ],
+      "type": "object"
+    },
+    "RootLimit": {
+      "additionalProperties": false,
+      "description": "A usage limit of the root's account that ended its last turn.",
+      "properties": {
+        "alternatives": {
+          "description": "Other ready accounts of the same kind.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "continue_at": {
+          "description": "When the host resubmits the failed turn, if the user asked for it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resets_at": {
+          "description": "When the limit resets, if the provider said so. Without it the host\nrefuses `ContinueAtReset`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When the account reached its limit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turn_id": {
+          "description": "The failed root turn; `ContinueAtReset` and `CancelContinue` name it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "since",
+        "alternatives"
       ],
       "type": "object"
     },

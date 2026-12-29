@@ -40,6 +40,8 @@ pub enum AccountChoiceRefusal {
     NoFailedTurn,
     /// That continue is already queued or submitted.
     AlreadyContinued,
+    /// The provider did not say when the limit resets.
+    NoResetTime,
     /// The host could not apply it; the reason is operator-facing.
     Failed { reason: String },
 }

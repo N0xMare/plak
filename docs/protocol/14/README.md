@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`6f28c7e29007e72154b1fde64a89e5b826b5e7f516ff4c93cc766c98c656c671`.
+`e0f35a02ee37dfaa7bafdf6f5998bd72c3ac4d860abf31040ff5783fa4886602`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -52,6 +52,17 @@ resets it; retained catch-up patches are still numbered from one.
 - Directory row `preview`, `cost_root`, `cost_tree` and `superseded_by`:
   display the available facts and use the successor ID instead of treating a
   predecessor as the current session.
+- `observation: root_account` (state, root attachments): the root's account, a
+  move under way and the usage limit that stopped its last turn. The host sends
+  it only to a client whose `hello.caps` names `root_account`; its own
+  `welcome.caps` names it when it serves this and the three requests below.
+- `op: continue_at_reset` and `op: cancel_continue`: schedule or withdraw one
+  resubmission of the failed turn `root_account.limit.turn_id`. Offer it only
+  with a `resets_at`; `continue_at` shows that it is scheduled.
+- `intent: choose_account` with an account of the root's kind: move the root to
+  it, and with `continue_failed` resubmit the failed turn there. `moving_to`
+  shows an accepted move until the root runs on the new account.
+- `refusal: account_choice_refused`: why one of those three changed nothing.
 - Profile role `template`: use the exact name; `label` remains display text.
   Template body `resolved_tools`: render the tool names and their origins
   without treating the declared `tools` list as the runtime menu.
