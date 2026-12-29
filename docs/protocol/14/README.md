@@ -93,7 +93,8 @@ resets it; retained catch-up patches are still numbered from one.
   sub-agent takes it into its running turn or starts a new turn with it, and
   `urgent` has no effect. `client_id` is required and names the message:
   after a lost answer, send the same request again with the same `client_id`
-  and it is accepted once, with `duplicate` true. `mail_refused` says why an
+  and it is accepted once, with `duplicate` true, for as long as the session
+  exists and whatever the root does by then. `mail_refused` says why an
   agent can never run again, and `node_closed` that it was closed.
 - A `notice` row in the transcript of the agent that started the sub-agent
   says what you wrote to it, and whether that agent could be told.

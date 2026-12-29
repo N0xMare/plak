@@ -1487,6 +1487,7 @@ async fn mail_to_the_root_is_a_submission_and_to_a_sub_agent_a_message() {
         serde_json::to_value(&mailed).unwrap()["mode"],
         json!("steer")
     );
+    assert_eq!(mailed.mail, Some(true));
     assert_eq!(
         (mailed.text.as_str(), mailed.target_turn_id.as_deref()),
         ("look", Some(TURN))

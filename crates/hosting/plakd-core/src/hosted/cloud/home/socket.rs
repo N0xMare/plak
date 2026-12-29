@@ -821,6 +821,7 @@ where
                         target_turn_id: None,
                         has_images: false,
                         images_digest: None,
+                        mail: Some(urgent),
                     };
                     self.submit(client_id, request, &[], &[]).await?;
                 } else {

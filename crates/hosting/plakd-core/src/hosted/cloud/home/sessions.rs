@@ -245,6 +245,10 @@ pub struct SubmitSession {
     /// Optional content digest over attached images, folded into the replay fence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images_digest: Option<String>,
+    /// Whether mail to the root was urgent, whose `mode` follows from what
+    /// the root does as it arrives; none for a submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<bool>,
 }
 
 /// Replay-fence projection of `SubmitSession` excluding server-derived `target_turn_id`,
@@ -689,25 +693,27 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if !request.valid() {
             return Ok(SessionStop::Refused);
         }
-        if self
-            .session_override(&request.tree_id)?
-            .is_some_and(|ov| ov.archived)
-            || self.tree_deleted(&request.tree_id)?
-        {
-            return Ok(SessionStop::Refused);
-        }
         let computed_digest = super::lifecycle::images_digest(images);
         let fence_digest = computed_digest
             .as_deref()
             .or(request.images_digest.as_deref());
-        let fence = SubmitFence {
-            request_id: &request.request_id,
-            tree_id: &request.tree_id,
-            text: &request.text,
-            mode: request.mode,
-            has_images: request.has_images || !images.is_empty(),
-            images_digest: fence_digest,
+        // The same mail sent again can find the root at work or idle again.
+        let modes = match request.mail {
+            None => vec![request.mode],
+            Some(true) => vec![request.mode, SubmitMode::Prompt, SubmitMode::Steer],
+            Some(false) => vec![request.mode, SubmitMode::Prompt, SubmitMode::FollowUp],
         };
+        let fences: Vec<_> = modes
+            .into_iter()
+            .map(|mode| SubmitFence {
+                request_id: &request.request_id,
+                tree_id: &request.tree_id,
+                text: &request.text,
+                mode,
+                has_images: request.has_images || !images.is_empty(),
+                images_digest: fence_digest,
+            })
+            .collect();
         let (kind, target_turn_id) = match request.mode {
             SubmitMode::Prompt => (SubmissionKind::RootStart, None),
             SubmitMode::FollowUp => (
@@ -725,7 +731,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             identity,
             &request.request_id,
             &request.tree_id,
-            &fence,
+            &fences,
             now,
             true,
             if images.is_empty() {
@@ -757,15 +763,21 @@ impl<S: Sql> HomeTransaction<'_, S> {
         draft: bool,
         effect: impl FnOnce() -> TreeRequest,
     ) -> Result<SessionStop> {
-        self.control_with_images(identity, msg_id, tree_id, request, now, draft, None, effect)
+        let requests = std::slice::from_ref(request);
+        self.control_with_images(
+            identity, msg_id, tree_id, requests, now, draft, None, effect,
+        )
     }
 
+    /// Reserves `msg_id` for the first of `requests`, or answers what became
+    /// of it when it was sent before, as any of them. A `draft`, the user's
+    /// own words, is known for as long as its session exists.
     fn control_with_images(
         &self,
         identity: &IngressIdentity,
         msg_id: &str,
         tree_id: &str,
-        request: &impl Serialize,
+        requests: &[impl Serialize],
         now: i64,
         draft: bool,
         images: Option<&[super::StagedImageInput]>,
@@ -775,10 +787,18 @@ impl<S: Sql> HomeTransaction<'_, S> {
             return Ok(SessionStop::Refused);
         }
         let tx = self.object.sql();
-        let mut input = serde_json::to_string(&(&identity.principal, request))?;
-        if draft {
-            // The Tree and its outbox own the text; Home only needs the replay fence.
-            input = crate::hosted::sessions::digest_parts(&["home-draft", &input]);
+        let mut inputs = Vec::with_capacity(requests.len());
+        for request in requests {
+            let input = serde_json::to_string(&(&identity.principal, request))?;
+            inputs.push(if draft {
+                // The Tree and its outbox own the text; Home only needs the
+                // replay fence. It names the tree, which drops it, and its
+                // images, when it is deleted.
+                let digest = crate::hosted::sessions::digest_parts(&["home-draft", &input]);
+                format!("tree:{tree_id}:{digest}")
+            } else {
+                input
+            });
         }
         if let Some((previous, result)) = tx.optional(
             "SELECT request,result FROM home_stop_session WHERE request_id=?1",
@@ -795,14 +815,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
             },
         )? {
             // Older fences stored only the digest.
-            if previous != input && !(draft && previous == format!("tree:{tree_id}:{input}")) {
-                return Ok(SessionStop::Conflict);
-            }
-            if previous == input && images.is_some() {
+            let owned = format!("tree:{tree_id}:{previous}");
+            if inputs.contains(&owned) {
                 tx.run(
                     "UPDATE home_stop_session SET request=?2 WHERE request_id=?1",
-                    &[Text(msg_id), Text(&format!("tree:{tree_id}:{input}"))],
+                    &[Text(msg_id), Text(&owned)],
                 )?;
+            } else if !inputs.contains(&previous) {
+                return Ok(SessionStop::Conflict);
             }
             return match result {
                 Some(result) => Ok(serde_json::from_str(&result)?),
@@ -819,13 +839,21 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionStop::Conflict);
         }
-        if !self.owns_tree(tree_id)? {
+        if !self.owns_tree(tree_id)?
+            || draft
+                && self
+                    .session_override(tree_id)?
+                    .is_some_and(|session| session.archived)
+        {
             return Ok(SessionStop::Refused);
         }
         super::lifecycle::prune_controls(tx, now)?;
+        // Those settled within the replay window and those still on their way.
         if tx
             .optional(
-                "SELECT request_id FROM home_stop_session LIMIT 1 OFFSET ?1",
+                "SELECT 'present' FROM (SELECT settled_at FROM home_stop_session
+                 WHERE settled_at IS NOT NULL
+                 UNION ALL SELECT seq FROM object_protocol_outbox) LIMIT 1 OFFSET ?1",
                 &[I64(
                     i64::try_from(CONTROL_LIMIT - 1).map_err(|_| Error::CounterExhausted)?
                 )],
@@ -835,17 +863,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionStop::Full);
         }
-        if let Some(images) = images {
-            if !self.stage_command_images_for_submit(msg_id, images, now)? {
-                return Ok(SessionStop::Refused);
-            }
-            // Keep the owner beside the digest so deleting a tree can reclaim
-            // all of its images without retaining prompt text.
-            input = format!("tree:{tree_id}:{input}");
+        if let Some(images) = images
+            && !self.stage_command_images_for_submit(msg_id, images, now)?
+        {
+            return Ok(SessionStop::Refused);
         }
         tx.run(
             "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
-            &[Text(msg_id), Text(&input)],
+            &[Text(msg_id), Text(&inputs[0])],
         )?;
         self.object.enqueue(
             &format!("tree:{tree_id}"),
@@ -919,11 +944,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &MessageNode,
         now: i64,
     ) -> Result<SessionStop> {
-        if !request.valid()
-            || self
-                .session_override(&request.tree_id)?
-                .is_some_and(|session| session.archived)
-        {
+        if !request.valid() {
             return Ok(SessionStop::Refused);
         }
         self.control(
