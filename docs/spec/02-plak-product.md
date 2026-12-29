@@ -1067,7 +1067,11 @@ another account or route.
 **A limit.** A client whose Hello names `root_account` is shown the root's
 account with a root attachment: the limit that stopped its last turn, the
 failed turn, the ready accounts of the same kind and, if the provider said
-so, when the limit resets. The reset time is a fact of the live error only.
+so, when the limit resets. While the root waits to continue, it is shown the
+limit of the turn it waits to resubmit, whatever becomes of a turn the host
+starts meanwhile. A client that did not name the capability gets `unsupported`
+for the three requests below, before anything else about them is checked. The
+reset time is a fact of the live error only.
 No runtime record stores it; the line tells the tree once, in a durable
 message, so a line that dies before that never offers a continue.
 
@@ -1083,17 +1087,23 @@ tool that ran is asked for again.
 
 `cancel_continue`, archiving the session and a new plain prompt end the wait;
 a repeated or refused prompt starts nothing and leaves it. Home commits an
-archive together with that cancel, and an archived session refuses a wait and
-a move. During a move the cancel withdraws the failed turn's resubmission, and
-the move goes on. A follow-up sent during the wait is held in the queue and runs after the
+archive together with that cancel. An archived session refuses a new wait and
+a new move; Home answers a repeat of an earlier request as before. During a
+move the cancel withdraws the failed turn's resubmission, and the move goes on.
+A follow-up sent during the wait is held in the queue and runs after the
 resubmitted turn. A turn the host starts itself keeps the wait: another limit
 moves it to that limit's reset, and a completed turn makes the resubmission
 due at once.
 
-**A move to another account.** `ChooseAccount` moves the root, and only the
-root, to a ready account of its own kind. Model, title, transcript, checkout
-and epoch stay. It needs the root to have no turn and no unrecorded background
-process, and does not wait for sub-agents (chapter 03 sections 1 and 2.1).
+**A move to another account.** `move_root_account` moves the root, and only
+the root, to a ready account of its own kind. Model, title, transcript,
+checkout and epoch stay. The request names the account the user saw and, to
+resubmit it, the limited turn the user saw. The tree checks both in the
+transaction that starts the move and refuses the request when either is out of
+date, so a late one never resubmits newer work. A move needs the root to have
+published its first record and to have no turn and no unrecorded background
+process, whose command a refusal leaves out because it can hold secrets. It
+does not wait for sub-agents (chapter 03 sections 1 and 2.1).
 
 An account never changes inside a runtime session, because the old account's
 private reasoning may not be replayed to another (chapter 01 sections 5.4 and
@@ -1112,7 +1122,7 @@ old line's exact head with that reasoning stripped:
    and the wait, and retires the old line. The new line numbers its records on
    from the session's last one, so a transcript keeps one order.
 
-With `continue_failed` the tree then submits the failed turn under the same
+When the request named the limited turn, the tree then submits it under the same
 command identity as a continue at the reset, so the two together resubmit it
 at most once. The first plain prompt sent during the move takes its place and
 runs ahead of every follow-up; a later one queues behind it. The first
@@ -2242,8 +2252,8 @@ product does not keep. The agent tree's own limits are chapter 03 section
 
 **The hosted host is a preview.** Local mode offers no runner pairing, so a
 local host's sessions cannot reach a runner. User skills, approvals,
-reload, account choice after creation and operator terminals are not
-served.
+reload and operator terminals are not served, and after creation only the
+root's account can be changed (section 4.4.1).
 Sessions do not move between hosted homes.
 
 **MCP is Streamable HTTP only.** MCP OAuth, resources, prompts, sampling and

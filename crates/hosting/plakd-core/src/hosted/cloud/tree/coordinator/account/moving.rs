@@ -9,9 +9,9 @@ use plakous::sessions::feed::FeedChange;
 use plakous::sessions::{AgentSessions, SessionOperationId};
 
 use super::{
-    ControlReply, Database, Deserialize, LastRootOutcome, LocalTimerKind, NodeLineId, NoticeScope,
-    ProductAgentTree, Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow,
-    TreeCoordinator, TreeStoreError, Value, continue_command, encode, kind_of, read, refuse, rows,
+    ControlReply, Database, Deserialize, LocalTimerKind, NodeLineId, NoticeScope, ProductAgentTree,
+    Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow, TreeCoordinator,
+    TreeStoreError, Value, continue_command, encode, kind_of, limit, read, refuse, rows,
     starts_now, topology_error, write,
 };
 use crate::hosted::cloud::tree::{
@@ -73,13 +73,14 @@ pub(in super::super) fn keep_for_move(tree: &mut ProductAgentTree, id: &str) -> 
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    /// Starts the move to `to`, which resubmits the limited `turn` there.
     pub(super) fn start_move(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         mut account: RootAccount,
         to: String,
-        continue_failed: bool,
+        turn: Option<String>,
         now: i64,
     ) -> Result<Value> {
         let failed = |reason: String| refuse(Refusal::Failed { reason });
@@ -106,7 +107,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         ) {
             return failed("the session stopped; recover it first".to_owned());
         }
-        let (Some(line), Some(_)) = (root.line_id.clone(), &root.session_locator) else {
+        let session = rows::root_session_id(tx, tree)?;
+        let records = rows::view_state(tx, &session)?.map_or(0, |(cursor, _)| cursor.get());
+        // Its line holds only once it published its first record.
+        let Some(line) = root
+            .line_id
+            .clone()
+            .filter(|_| root.session_locator.is_some() && records > 0)
+        else {
             return failed("the session is still starting".to_owned());
         };
         if tree.hosted_active_turn(&tree.root_agent_id).is_some()
@@ -114,20 +122,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         {
             return refuse(Refusal::RootBusy);
         }
-        let turn = if continue_failed {
-            let last = Self::root_state(tx, tree)?
-                .last_root_turn
-                .filter(|last| last.outcome == Some(LastRootOutcome::Failed));
-            let Some(last) = last else {
-                return refuse(Refusal::NoFailedTurn);
-            };
-            if tree.command(&continue_command(&last.turn_id)).is_some() {
+        if let Some(turn) = &turn {
+            if tree.command(&continue_command(turn)).is_some() {
                 return refuse(Refusal::AlreadyContinued);
             }
-            Some(last.turn_id)
-        } else {
-            None
-        };
+            // The user may have seen an earlier limit than the root's.
+            if limit(&account, &Self::root_state(tx, tree)?)
+                .is_none_or(|limit| limit.turn_id != *turn)
+            {
+                return refuse(Refusal::NoFailedTurn);
+            }
+        }
         let move_no = account.moves + 1;
         let moving = Moving {
             account: to,

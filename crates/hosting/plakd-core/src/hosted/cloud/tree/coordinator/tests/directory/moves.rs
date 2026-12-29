@@ -11,10 +11,17 @@ fn moved(n: u64) -> String {
     format!("{ID}#{n}")
 }
 
-fn choose(account: &str, continue_failed: bool) -> RootAccountRequest {
-    RootAccountRequest::Choose {
-        account: account.to_owned(),
-        continue_failed,
+/// Moves the root from its first account to `to`, and resubmits its `n`th
+/// turn there.
+fn choose(to: &str, n: Option<u8>) -> RootAccountRequest {
+    choose_from(ACCOUNT, to, n)
+}
+
+fn choose_from(from: &str, to: &str, n: Option<u8>) -> RootAccountRequest {
+    RootAccountRequest::Move {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        turn: n.map(|n| turn(n).to_string()),
     }
 }
 
@@ -144,7 +151,7 @@ fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent
     let mut session = limited();
     session.messages(3_000);
     assert_eq!(session.continue_at_reset(2, 1), "accepted");
-    assert_eq!(session.ask(3, choose(NEXT, true)), "accepted");
+    assert_eq!(session.ask(3, choose(NEXT, Some(1))), "accepted");
     assert_eq!(session.view()["account"], ACCOUNT);
     assert_eq!(session.view()["moving_to"], NEXT);
     assert_eq!(
@@ -221,9 +228,12 @@ fn a_move_without_a_continue_forks_spawns_and_moves_again_from_the_new_account()
     let mut session = Session::with(roster);
     session.fact(1_000, accepted("first", turn(1)));
     session.fact(2_000, ended("first", turn(1), completed()));
-    for (n, account) in [(1, NEXT), (2, "claude/last")] {
+    for (n, from, account) in [(1, ACCOUNT, NEXT), (2, NEXT, "claude/last")] {
         assert_eq!(
-            session.ask(i64::try_from(n).unwrap() + 1, choose(account, false)),
+            session.ask(
+                i64::try_from(n).unwrap() + 1,
+                choose_from(from, account, None)
+            ),
             "accepted"
         );
         assert_eq!(
@@ -295,7 +305,7 @@ fn a_move_without_a_continue_forks_spawns_and_moves_again_from_the_new_account()
     let mut session = Session::new();
     session.fact(1_000, accepted("first", turn(1)));
     session.fact(2_000, ended("first", turn(1), completed()));
-    session.ask(2, choose(NEXT, false));
+    session.ask(2, choose(NEXT, None));
     session.messages(3_000);
     session.held(1, &[]);
     session.messages(5_000);
@@ -317,7 +327,7 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
         let mut session = limited();
         session.messages(3_000);
         session.continue_at_reset(2, 1);
-        session.ask(3, choose(NEXT, true));
+        session.ask(3, choose(NEXT, Some(1)));
         session.messages(3_000);
         send(&session.tree, "home", 4, follow_up("later"), 4_000);
         let reason = "no such model there".to_owned();
@@ -385,7 +395,7 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
             assert_eq!(session.view()["account"], ACCOUNT);
             assert_eq!(session.messages(now), []);
         }
-        let choice = session.ask(5, choose("claude/other", false));
+        let choice = session.ask(5, choose("claude/other", None));
         if fails == "deadline" {
             assert_eq!(choice, account_refused("root_busy"));
         } else {
@@ -398,7 +408,7 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
 fn a_prompt_sent_during_the_move_replaces_the_failed_turn() {
     let mut session = limited();
     session.messages(3_000);
-    session.ask(2, choose(NEXT, true));
+    session.ask(2, choose(NEXT, Some(1)));
     session.messages(3_000);
     let prompt = root_submission("now", "do this instead");
     send(&session.tree, "home", 3, prompt, 4_000);
@@ -417,7 +427,7 @@ fn a_prompt_sent_during_the_move_goes_ahead_of_an_earlier_follow_up() {
     for fails in [false, true] {
         let mut session = limited();
         session.messages(3_000);
-        session.ask(2, choose(NEXT, true));
+        session.ask(2, choose(NEXT, Some(1)));
         session.messages(3_000);
         send(&session.tree, "home", 3, follow_up("later"), 4_000);
         let prompt = root_submission("now", "do this instead");
@@ -458,7 +468,7 @@ fn a_cancel_during_the_move_keeps_the_failed_turn_from_running_again() {
     for turn_id in [None, Some(turn(1).to_string())] {
         let mut session = limited();
         session.messages(3_000);
-        session.ask(2, choose(NEXT, true));
+        session.ask(2, choose(NEXT, Some(1)));
         session.messages(3_000);
         let other = RootAccountRequest::CancelContinue {
             turn: Some(turn(9).to_string()),
@@ -488,15 +498,15 @@ fn a_move_that_cannot_start_says_why_and_changes_nothing() {
     session.fact(2_000, ended("first", turn(1), completed()));
     session.messages(2_000);
     assert_eq!(
-        session.ask(2, choose(NEXT, true)),
+        session.ask(2, choose(NEXT, Some(1))),
         account_refused("no_failed_turn")
     );
     assert_eq!(
-        session.ask(3, choose(ACCOUNT, false)),
+        session.ask(3, choose(ACCOUNT, None)),
         invalid(ACCOUNT, "the session already runs on it")
     );
     assert_eq!(
-        session.ask(4, choose("codex/work", false)),
+        session.ask(4, choose("codex/work", None)),
         invalid(
             "codex/work",
             "it is not an account of the session's provider"
@@ -509,7 +519,7 @@ fn a_move_that_cannot_start_says_why_and_changes_nothing() {
     session.messages(3_000);
     session.fact(3_000, accepted("second", turn(2)));
     assert_eq!(
-        session.ask(6, choose(NEXT, false)),
+        session.ask(6, choose(NEXT, None)),
         account_refused("root_busy")
     );
 
@@ -518,14 +528,76 @@ fn a_move_that_cannot_start_says_why_and_changes_nothing() {
     session.messages(100_000);
     let again = format!("continue:{}", turn(1));
     assert_eq!(
-        session.ask(3, choose(NEXT, true)),
+        session.ask(3, choose(NEXT, Some(1))),
         account_refused("root_busy"),
         "the continued turn is on its way"
     );
     session.fact(101_000, accepted(&again, turn(2)));
     session.fact(102_000, ended(&again, turn(2), quota()));
-    assert_eq!(session.ask(4, choose(NEXT, true)), "accepted");
-    let refused = session.ask(5, choose("claude/other", false));
+    assert_eq!(
+        session.ask(4, choose(NEXT, Some(1))),
+        account_refused("already_continued")
+    );
+    assert_eq!(session.ask(5, choose(NEXT, Some(2))), "accepted");
+    let refused = session.ask(6, choose("claude/other", None));
     let reason = &refused["account_refused"]["reason"];
     assert_eq!(*reason, "the session is moving to claude/next");
+}
+
+/// Another device can have sent more, or moved the session, since the user
+/// was shown the limit.
+#[test]
+fn a_move_names_the_account_and_the_turn_the_user_saw() {
+    let failed =
+        |reason: String| json!({"account_refused": {"refusal": "failed", "reason": reason}});
+    let mut session = limited();
+    session.fact(3_000, accepted("second", turn(2)));
+    session.fact(4_000, ended("second", turn(2), quota()));
+    session.messages(4_000);
+    assert_eq!(
+        session.ask(2, choose(NEXT, Some(1))),
+        account_refused("no_failed_turn")
+    );
+    assert_eq!(
+        session.ask(3, choose_from("claude/other", NEXT, Some(2))),
+        failed(format!("the session runs on {ACCOUNT} now"))
+    );
+    assert_eq!(session.messages(4_000), []);
+    // Without a turn it moves, and a limit since resubmits nothing.
+    assert_eq!(session.ask(4, choose(NEXT, None)), "accepted");
+    session.messages(4_000);
+    let node = head(&line_create_id(ID, ID)).to_string();
+    let outcome = HoldOutcome::Held {
+        head: node,
+        history_digest: "2".repeat(64),
+    };
+    let held = TreeRequest::LineHeld {
+        move_no: 1,
+        outcome,
+    };
+    session.send(5_000, held);
+    session.messages(5_000);
+    session.on(1, 1, Vec::new());
+    assert_eq!(
+        session.messages(200_000),
+        [(0, Sent::Control("retire".to_owned()))]
+    );
+    assert_eq!(
+        session.ask(5, choose("claude/last", None)),
+        failed(format!("the session runs on {NEXT} now"))
+    );
+    assert_eq!(session.view(), json!({"kind": "claude", "account": NEXT}));
+}
+
+/// The line has no history to hand over before its first record.
+#[test]
+fn a_session_that_is_still_starting_does_not_move() {
+    let mut session = Session::new();
+    let refused = session.ask(2, choose(NEXT, None));
+    let reason = &refused["account_refused"]["reason"];
+    assert_eq!(*reason, "the session is still starting");
+    assert_eq!(session.messages(3_000), []);
+    session.records = 1;
+    session.send(3_000, page(ID, 1, true, Vec::new()));
+    assert_eq!(session.ask(3, choose(NEXT, None)), "accepted");
 }

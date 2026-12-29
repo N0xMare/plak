@@ -291,13 +291,15 @@ async fn transcript(stack: &E2eStack, node: &wire::NodeAddress) -> (Option<Strin
     (reply, users)
 }
 
-/// Asks to move the root of `attachment` to `account`.
-fn choose(attachment: u64, account: &str, continue_failed: bool) -> Value {
-    let choice = json!({"choose_account": {
-        "kind": "openai", "account": account, "continue_failed": continue_failed
-    }});
-    json!({"op": "intent", "attachment": attachment, "blobs": [],
-        "intent": {"kind": "extension", "body": choice}})
+/// Asks to move the root of `attachment` from its first account to `to`, and
+/// to resubmit `turn` there.
+fn move_to(attachment: u64, to: &str, turn: Option<&Value>) -> Value {
+    let mut op = json!({"op": "move_root_account", "attachment": attachment,
+        "from": GATEWAY_ACCOUNT, "to": to});
+    if let Some(turn) = turn {
+        op["turn_id"] = turn.clone();
+    }
+    op
 }
 
 /// Waits until a fresh client is shown `reply` as the last answer; answers
@@ -339,6 +341,15 @@ async fn restart(stack: &mut E2eStack) {
 pub(super) const SECOND: &str = "openai/second";
 /// The header of a one pixel PNG, which is as far as anyone here looks.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
+
+fn picture() -> DraftImage {
+    DraftImage {
+        name: "plan.png".to_owned(),
+        media_type: "image/png".to_owned(),
+        bytes: PNG.to_vec(),
+        source_dimensions: None,
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_a_limited_session_goes_on_once_at_the_reset_across_a_restart() {
@@ -474,22 +485,23 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
     let ask = json!({"op": "continue_at_reset", "attachment": attachment, "turn_id": turn});
     assert_eq!(wire.ask(ask).await["ok"]["answer"], "accepted");
     // It is held in the queue, and must survive the move there.
-    let picture = DraftImage {
-        name: "plan.png".to_owned(),
-        media_type: "image/png".to_owned(),
-        bytes: PNG.to_vec(),
-        source_dimensions: None,
-    };
-    conn.submit(&view, Mode::FollowUp, "then this".to_owned(), vec![picture])
-        .await
-        .unwrap();
+    conn.submit(
+        &view,
+        Mode::FollowUp,
+        "then this".to_owned(),
+        vec![picture()],
+    )
+    .await
+    .unwrap();
 
-    let refused = wire.ask(choose(attachment, "openai/third", true)).await;
+    let refused = wire
+        .ask(move_to(attachment, "openai/third", Some(turn)))
+        .await;
     assert_eq!(
         refused["refused"]["reason"]["refusal"], "account_choice_invalid",
         "{refused}"
     );
-    let moved = wire.ask(choose(attachment, SECOND, true)).await;
+    let moved = wire.ask(move_to(attachment, SECOND, Some(turn))).await;
     assert_eq!(moved["ok"]["answer"], "accepted", "{moved}");
     let moved = wire
         .account("the new account", |body| body["account"] == SECOND)
@@ -593,10 +605,14 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
 
     let mut wire = Wire::open(&stack).await;
     let attachment = wire.attach(&node.tree_id).await;
-    let refused = wire.ask(choose(attachment, SECOND, false)).await;
+    let refused = wire.ask(move_to(attachment, SECOND, None)).await;
     let reason = &refused["refused"]["reason"];
     assert_eq!(reason["refusal"], "failed", "{refused}");
-    assert!(reason["reason"].as_str().unwrap().contains("exec sleep 61"));
+    // Its command can hold secrets, and the process list shows it anyway.
+    assert_eq!(
+        reason["reason"],
+        "stop the session's background processes first"
+    );
 
     let stop = json!({"op": "intent", "attachment": attachment, "blobs": [],
         "intent": {"kind": "stop_processes", "body": {"id": null, "interrupt": false}}});
@@ -605,8 +621,8 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
     // Its end wakes the root, which records it.
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
-        let outcome = wire.ask(choose(attachment, SECOND, false)).await;
-        if outcome["refused"]["reason"]["reason"] == "the session already runs on it" {
+        let outcome = wire.ask(move_to(attachment, SECOND, None)).await;
+        if outcome["refused"]["reason"]["reason"] == "the session runs on openai/second now" {
             break;
         }
         assert!(Instant::now() < deadline, "never moved: {outcome}");
@@ -616,7 +632,7 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
     // attaches during it what it streamed so far, behind everything the
     // session already held.
     gateway.hold.arm();
-    conn.submit(&view, Mode::Prompt, "carry on".to_owned(), Vec::new())
+    conn.submit(&view, Mode::Prompt, "carry on".to_owned(), vec![picture()])
         .await
         .unwrap();
     gateway.hold.wait_entered().await;
@@ -628,10 +644,59 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
     }
     gateway.hold.release_now();
     let users = replied(&stack, &node, "went on after the move").await;
-    assert_eq!(users, ["leave a server running", "carry on"]);
+    let pictured = "carry on\n[image: png 1x1 1 KB]";
+    assert_eq!(users, ["leave a server running", pictured]);
     let last = gateway.accounts.requests().pop().unwrap();
     assert_eq!(last.account, SECOND);
     assert!(last.body["input"].to_string().contains("exec sleep 61"));
     assert_eq!(gateway.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
+}
+
+/// Before its first record a session has nothing to move, and says so instead
+/// of starting a move that fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_new_session_moves_once_it_started_and_not_once_it_is_archived() {
+    let stack = E2eStack::start().await;
+    let gateway = Arc::clone(&stack.gateway.state);
+    gateway.accounts.others.lock().unwrap().push(SECOND);
+    let mut wire = Wire::open(&stack).await;
+    let mut conn = Connection::open(&stack.client_host, "e2e-new")
+        .await
+        .unwrap();
+    let node = session(&stack, &mut conn).await;
+    let attachment = wire.attach(&node.tree_id).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let outcome = wire.ask(move_to(attachment, SECOND, None)).await;
+        if outcome["ok"]["answer"] == "accepted" {
+            break;
+        }
+        let reason = &outcome["refused"]["reason"]["reason"];
+        assert_eq!(*reason, "the session is still starting", "{outcome}");
+        assert!(Instant::now() < deadline, "never started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    wire.account("the new account", |body| body["account"] == SECOND)
+        .await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let reply = run_prompt_and_settle(&mut conn, &mut view, "sum it up").await;
+    assert_eq!(reply, "went on after the move");
+    let sent = gateway.accounts.requests();
+    assert!(sent.iter().all(|request| request.account == SECOND));
+
+    let rows = wire
+        .ask(json!({"op": "list_sessions", "include_archived": true}))
+        .await;
+    let session = rows["ok"]["rows"][0]["session"].clone();
+    let archive = json!({"op": "archive_session", "session": session, "archived": true});
+    assert_eq!(wire.ask(archive).await["ok"]["answer"], "archive_updated");
+    let mut back = move_to(attachment, GATEWAY_ACCOUNT, None);
+    back["from"] = json!(SECOND);
+    let refused = wire.ask(back).await;
+    assert_eq!(
+        refused["refused"]["reason"]["reason"], "the session is archived",
+        "{refused}"
+    );
     stack.shutdown().await;
 }

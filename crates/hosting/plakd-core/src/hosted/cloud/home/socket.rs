@@ -865,9 +865,14 @@ where
                 attachment,
                 request,
             } => {
+                // A client that did not offer it cannot read the refusals.
+                if !self.connection.takes_root_account() {
+                    self.answer(frames::not_supported(self.request_id()?)?)?;
+                    return Ok(());
+                }
                 if let Some(node) = self.root(attachment)? {
-                    if let RootAccountRequest::Choose { account, .. } = &request
-                        && let Some(reason) = self.unready(account).await?
+                    if let RootAccountRequest::Move { to, .. } = &request
+                        && let Some(reason) = self.unready(to).await?
                     {
                         self.answer(frames::account_refused(self.request_id()?, reason)?)?;
                         return Ok(());

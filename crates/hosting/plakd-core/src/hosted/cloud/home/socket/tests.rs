@@ -1528,6 +1528,13 @@ async fn mail_to_the_root_is_a_submission_and_to_a_sub_agent_a_message() {
     );
 }
 
+/// The connection of `of`, whose client offered `root_account`.
+fn offers_account(of: &HomeSockets<Host>) -> Rc<HomeSockets<Host>> {
+    let mut state = saved(of);
+    state["caps"] = json!(["root_account"]);
+    sockets(state)
+}
+
 fn sockets_on_child() -> Rc<HomeSockets<Host>> {
     sockets(
         json!({"generation": "1", "node": {"tree_id": TREE, "agent_id": "c1",
@@ -4063,7 +4070,7 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_continue_reaches_the_tree_and_its_refusal_says_why() {
-    let sockets = attached(None);
+    let sockets = offers_account(&attached(None));
     let attachment = saved(&sockets)["node"]["attachment"].clone();
     let op = |op: &str| json!({"op": op, "attachment": attachment, "turn_id": "t1"});
     for (name, sent) in [
@@ -4100,52 +4107,37 @@ async fn a_continue_reaches_the_tree_and_its_refusal_says_why() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_move_reaches_the_tree_only_for_a_ready_account_of_its_kind() {
-    let choose = |kind: &str, account: &str| {
-        json!({"kind": "extension", "body": {"choose_account": {
-            "kind": kind, "account": account, "continue_failed": true}}})
+async fn a_move_reaches_the_tree_only_for_a_ready_account() {
+    let to = |account: &str| {
+        json!({"op": "move_root_account", "attachment": 2, "from": "codex", "to": account,
+            "turn_id": "t1"})
     };
-    let sockets = attached(None);
-    for (kind, account, listed, reason) in [
+    let sockets = offers_account(&attached(None));
+    for (account, listed, reason) in [
         (
-            "codex",
-            "claude/work",
-            true,
-            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "claude/work",
-                "reason": "it is not an account of that kind"}),
-        ),
-        (
-            "codex",
             "codex/broken",
             true,
             json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/broken",
                 "reason": "it is not ready"}),
         ),
         (
-            "codex",
             "codex/gone",
             true,
             json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/gone",
                 "reason": "the credential gateway does not have it"}),
         ),
         (
-            "codex",
             "codex/work",
             false,
             json!({"refusal": "failed",
                 "reason": "the credential gateway did not list its accounts"}),
         ),
-        ("codex", "codex/work", true, Value::Null),
+        ("codex/work", true, Value::Null),
     ] {
-        *sockets.host().accounts.borrow_mut() = listed.then(|| {
-            vec![
-                ("codex/work", true),
-                ("codex/broken", false),
-                ("claude/work", true),
-            ]
-        });
+        *sockets.host().accounts.borrow_mut() =
+            listed.then(|| vec![("codex/work", true), ("codex/broken", false)]);
         sockets
-            .route(&0, &intent(3, &choose(kind, account), &[]), false, false)
+            .route(&0, &request(3, &to(account)), false, false)
             .await
             .unwrap();
         let outcome = reply(&sockets)["outcome"].take();
@@ -4155,10 +4147,10 @@ async fn a_move_reaches_the_tree_only_for_a_ready_account_of_its_kind() {
                 outcome,
                 json!({"ok": {"answer": "accepted", "duplicate": false}})
             );
-            let choice = json!({"request": "choose", "account": account, "continue_failed": true});
+            let moves = json!({"request": "move", "from": "codex", "to": account, "turn": "t1"});
             assert_eq!(
                 requests,
-                [("root_account".to_owned(), json!([TREE, choice]))]
+                [("root_account".to_owned(), json!([TREE, moves]))]
             );
         } else {
             assert_eq!(
@@ -4169,18 +4161,47 @@ async fn a_move_reaches_the_tree_only_for_a_ready_account_of_its_kind() {
         }
     }
 
-    let child = sockets_on_child();
+    let child = offers_account(&sockets_on_child());
     child
-        .route(
-            &0,
-            &intent(9, &choose("codex", "codex/work"), &[]),
-            false,
-            false,
-        )
+        .route(&0, &request(9, &to("codex/work")), false, false)
         .await
         .unwrap();
     assert!(reply(&child)["outcome"]["refused"].is_object());
     assert_eq!(child.host().tree_requests.take(), []);
+}
+
+/// An older client cannot read the refusals of these requests, so they are
+/// no requests of this host for it, whatever they name.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_did_not_offer_the_root_account_cannot_ask_about_it() {
+    let choice = json!({"kind": "extension", "body": {"choose_account": {
+        "kind": "codex", "account": "claude/work", "continue_failed": true}}});
+    let frames = |attachment: u64| {
+        let op = |op: &str| json!({"op": op, "attachment": attachment, "turn_id": "t1"});
+        let to = json!({"op": "move_root_account", "attachment": attachment, "from": "codex",
+            "to": "codex/gone"});
+        [op("continue_at_reset"), op("cancel_continue"), to].map(|op| request(3, &op))
+    };
+    // Nor does any client get an answer about the intent this replaces.
+    let sockets = offers_account(&attached(None));
+    sockets
+        .route(&0, &intent(3, &choice, &[]), false, false)
+        .await
+        .unwrap();
+    let unsupported = reply(&sockets)["outcome"].take();
+    assert!(
+        unsupported.to_string().contains("\"unsupported\""),
+        "{unsupported}"
+    );
+
+    for attachment in [2, 9] {
+        for frame in frames(attachment) {
+            let sockets = attached(None);
+            sockets.route(&0, &frame, false, false).await.unwrap();
+            assert_eq!(reply(&sockets)["outcome"], unsupported, "{frame}");
+            assert_eq!(sockets.host().tree_requests.take(), []);
+        }
+    }
 }
 
 /// An archived session runs nothing, so it must not go on by itself.
@@ -4220,16 +4241,6 @@ async fn an_archive_and_the_end_of_its_wait_are_one_commit() {
             .map(|envelope| envelope.body)
             .collect::<Vec<_>>()
     };
-    let op = json!({"op": "archive_session", "session": "s1", "archived": true});
-    sockets
-        .route(&0, &request(5, &op), false, false)
-        .await
-        .unwrap();
-    let cancel = json!({"kind": "root_account", "request": "cancel_continue", "turn": null});
-    assert_eq!(pending(), [cancel.clone()]);
-    assert!(!sockets.host().armed.borrow().is_empty());
-
-    // An archived session takes no request to run a turn again.
     let identity = IngressIdentity {
         principal: "ada".to_owned(),
         exp: NOW / 1000 + 600,
@@ -4239,20 +4250,41 @@ async fn an_archive_and_the_end_of_its_wait_are_one_commit() {
             .run(|home| home.root_account(&identity, id, TREE, request, NOW))
             .unwrap()
     };
-    let choose = RootAccountRequest::Choose {
-        account: "claude/next".to_owned(),
-        continue_failed: true,
+    let choose = RootAccountRequest::Move {
+        from: "claude".to_owned(),
+        to: "claude/next".to_owned(),
+        turn: Some("turn-1".to_owned()),
     };
     let wait = RootAccountRequest::ContinueAtReset {
         turn: "turn-1".to_owned(),
     };
+    assert_eq!(ask("r0", &wait), SessionStop::Pending);
+    let op = json!({"op": "archive_session", "session": "s1", "archived": true});
+    sockets
+        .route(&0, &request(5, &op), false, false)
+        .await
+        .unwrap();
+    let sent = pending();
+    let cancel = json!({"kind": "root_account", "request": "cancel_continue", "turn": null});
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1], cancel, "after the wait it ends");
+    assert!(!sockets.host().armed.borrow().is_empty());
+
+    // An archived session takes no request to run a turn again, but answers
+    // a repeat of one it took before as it did then.
     for (id, request) in [("r1", &choose), ("r2", &wait)] {
         assert!(matches!(
             ask(id, request),
             SessionStop::AccountRefused { .. }
         ));
     }
-    assert_eq!(pending(), [cancel]);
+    assert_eq!(ask("r0", &wait), SessionStop::Pending);
+    assert_eq!(pending(), sent);
+    // Taking a wait back starts nothing.
+    let withdraw = RootAccountRequest::CancelContinue {
+        turn: Some("turn-1".to_owned()),
+    };
+    assert_eq!(ask("r4", &withdraw), SessionStop::Pending);
     let op = json!({"op": "archive_session", "session": "s1", "archived": false});
     sockets
         .route(&0, &request(6, &op), false, false)

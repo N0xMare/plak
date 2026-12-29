@@ -206,10 +206,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let limit = limit(&account, &Self::root_state(tx, tree)?);
         let limited = |turn: &String| limit.as_ref().is_some_and(|limit| limit.turn_id == *turn);
         match request {
-            RootAccountRequest::Choose {
-                account: to,
-                continue_failed,
-            } => return self.start_move(tx, tree, account, to, continue_failed, now),
+            RootAccountRequest::Move { from, to, turn } => {
+                let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+                if from != root.account {
+                    return refuse(Refusal::Failed {
+                        reason: format!("the session runs on {} now", root.account),
+                    });
+                }
+                return self.start_move(tx, tree, account, to, turn, now);
+            }
             RootAccountRequest::ContinueAtReset { turn } => {
                 if account.moving.is_some()
                     || tree.hosted_active_turn(&tree.root_agent_id).is_some()

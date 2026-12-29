@@ -565,11 +565,13 @@ pub enum TreeRequest {
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum RootAccountRequest {
     /// Move the root to another account of its provider.
-    Choose {
-        /// The account.
-        account: String,
-        /// Resubmit the root's failed turn there.
-        continue_failed: bool,
+    Move {
+        /// The account the user saw it run on.
+        from: String,
+        /// The account to go on with.
+        to: String,
+        /// The turn a usage limit stopped, to resubmit there.
+        turn: Option<String>,
     },
     /// Resubmit the turn a usage limit stopped, once, when the limit resets.
     ContinueAtReset {

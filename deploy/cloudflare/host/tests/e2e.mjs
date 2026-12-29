@@ -1965,9 +1965,9 @@ export const accounts = {
 
         resets_at = await limit(600);
         await send("prompt", "second question");
-        await account(body => body.limit?.resets_at === resets_at, "the second limit");
-        await ask({ op: "intent", attachment, blobs: [], intent: { kind: "extension", body: { choose_account: {
-            kind: "openai", account: "openai/second", continue_failed: true } } } }, "the move");
+        const second = await account(body => body.limit?.resets_at === resets_at, "the second limit");
+        await ask({ op: "move_root_account", attachment, from: second.account, to: "openai/second",
+            turn_id: second.limit.turn_id }, "the move");
         const moved = await account(body => body.account === "openai/second", "the new account");
         check(moved.limit === undefined && moved.moving_to === undefined, "the limit stayed behind", moved);
         const snapshot = await client.read(hasText("echo second question"), "the answer on the new account");
