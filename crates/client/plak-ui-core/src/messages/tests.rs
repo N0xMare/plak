@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::*;
 use crate::open::tests::{
-    App, LIVE, accepted, attached, connected, draft, event, item, key, lost, page, reply, stream,
-    user,
+    App, LIVE, accepted, attached, connected, draft, event, item, key, lifecycle, lost, page,
+    reply, stream, user,
 };
 use crate::tests::{directory, row};
 use crate::{Action, Change, Client};
@@ -132,6 +132,19 @@ fn a_message_goes_the_way_that_fits_the_root() {
     app.turn(1, "t", false);
     app.act(send("later", false));
     assert_eq!(app.sent().0, "follow_up");
+
+    // The host says that a turn starts or ends before it says so of the root.
+    for (runs, steer, mode) in [
+        (true, false, "follow_up"),
+        (true, true, "steer"),
+        (false, true, "follow_up"),
+    ] {
+        let mut app = App::idle(&[]);
+        app.turn(1, "t", !runs);
+        app.act(lifecycle(1, "t", runs));
+        app.act(send("now", steer));
+        assert_eq!(app.sent().0, mode, "{runs} {steer}");
+    }
 }
 
 #[test]

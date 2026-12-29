@@ -89,6 +89,21 @@ pub(crate) fn event(attachment: u64, observation: v14::Observation) -> Action {
     })
 }
 
+pub(crate) fn lifecycle(attachment: u64, turn: &str, runs: bool) -> Action {
+    let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
+        turn_id: turn.into(),
+        phase: if runs {
+            TurnPhase::Admitted
+        } else {
+            TurnPhase::Completed
+        },
+        model_error_kind: None,
+        http_status: None,
+        usage_limit: None,
+    });
+    event(attachment, v14::Observation::unchanged(lifecycle).unwrap())
+}
+
 pub(crate) fn stream(attachment: u64, offset: u64, text: &str) -> Action {
     let stream = TranscriptStream {
         row: key(LIVE),
@@ -247,20 +262,12 @@ impl App {
 
     /// The host says that `turn` starts, or ended.
     pub fn turn(&mut self, attachment: u64, turn: &str, runs: bool) {
-        let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
-            turn_id: turn.into(),
-            phase: if runs {
-                TurnPhase::Admitted
-            } else {
-                TurnPhase::Completed
-            },
-            model_error_kind: None,
-            http_status: None,
-            usage_limit: None,
-        });
-        for is in [lifecycle, SessionObservation::SetBusy(runs)] {
-            self.act(event(attachment, v14::Observation::unchanged(is).unwrap()));
-        }
+        self.act(lifecycle(attachment, turn, runs));
+        let busy = SessionObservation::SetBusy(runs);
+        self.act(event(
+            attachment,
+            v14::Observation::unchanged(busy).unwrap(),
+        ));
     }
 
     pub fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {

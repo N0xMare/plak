@@ -350,19 +350,21 @@ impl Outbox {
         // does the next one of the queue.
         let queue = view.draining() || self.held[..at].iter().any(Held::sending);
         let held = &mut self.held[at];
-        let mode = match (busy, held.steer) {
-            (true, true) => Mode::Steer,
-            (true, false) => Mode::FollowUp,
-            (false, _) if queue => Mode::FollowUp,
-            (false, _) => Mode::Prompt,
+        // The host tells of a turn just before it tells whether the root works,
+        // and steers only a turn.
+        let turn = view.running_turn().is_some();
+        let mode = match held.steer {
+            true if turn => Mode::Steer,
+            _ if busy || turn || queue => Mode::FollowUp,
+            _ => Mode::Prompt,
         };
         if held.tries == 0 {
             held.after = view.committed_end();
             held.first = mode;
         }
         // Sent the same way, the host answers what it did with it the first
-        // time. While the root is idle it does not look a steer up.
-        let idle = held.first == Mode::Steer && !busy;
+        // time. Without a turn it does not look a steer up.
+        let idle = held.first == Mode::Steer && !turn;
         held.message.mode = if idle { mode } else { held.first };
         held.turn = view.running_turn().map(str::to_owned);
         held.tries += 1;
