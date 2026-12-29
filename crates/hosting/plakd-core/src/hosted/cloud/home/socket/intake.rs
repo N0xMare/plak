@@ -399,6 +399,11 @@ where
                 .as_ref()
                 .is_some_and(|node| node.tree_id == tree);
             let watching = connection.watch.is_some();
+            // An idle one that shows nothing of the tree has nothing to do.
+            let concerns = attached || watching && change == Change::Committed;
+            if !concerns && !self.running(&connection.conn) {
+                continue;
+            }
             if self.claim(&connection.conn, |work| {
                 work.note(change, tree, attached, watching);
             }) {
@@ -511,6 +516,12 @@ where
         let work = works.entry(conn.to_owned()).or_default();
         change(work);
         !std::mem::replace(&mut work.running, true)
+    }
+
+    /// Whether a drain of connection `conn` runs.
+    fn running(&self, conn: &str) -> bool {
+        let works = self.wire.work.borrow();
+        works.get(conn).is_some_and(|work| work.running)
     }
 
     /// Spawns the claimed `drains`.

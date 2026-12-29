@@ -192,8 +192,8 @@ struct Queue {
 }
 
 /// Orders a line's queue views: its generation, then its sequence.
-#[derive(Clone, Deserialize)]
-struct Mark {
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Mark {
     generation: String,
     seq: u64,
 }
@@ -758,7 +758,7 @@ where
         {
             let published = self.publish_queue(&mut node, false, false).await;
             self.connection.node = Some(node);
-            published?;
+            unread |= published?;
         }
         if (woke || noted.activity)
             && let Some(mut node) = self.connection.node.take()
@@ -830,9 +830,8 @@ where
             }
             baseline = view_baseline;
             node.seeded(open, live_bytes);
-            unread = self
-                .publish_queue(node, woke || view_baseline, read)
-                .await?;
+            let force = woke || view_baseline;
+            unread = self.publish_queue(node, force, read).await? && force;
             if !due {
                 let ms = u32::try_from(wait).unwrap_or(u32::MAX);
                 self.sockets.hold_back(&self.connection.conn, node, ms);
@@ -995,7 +994,7 @@ where
     /// new baseline. The Line holds the queue and sends Home each change.
     /// Only `read`, a client's request or Home's alarm, reads it from the
     /// Line: a call into a line on a path its own work started would make
-    /// that line's next calls deeper each time. Answers whether a forced
+    /// that line's next calls deeper each time. Answers whether the client's
     /// view is unknown here and must be read.
     async fn publish_queue(
         &mut self,
@@ -1006,12 +1005,21 @@ where
         let Some(line) = node.line().filter(|_| node.root()).map(str::to_owned) else {
             return Ok(false);
         };
+        // Home keeps the views of some lines only. One older than the client's
+        // came late, after the newer one was dropped.
+        let shown = node.queue_mark.clone();
         let held = |sockets: &HomeSockets<H>| {
             let kept = sockets.wire.live.borrow();
-            kept.queues.get(&line).map(|held| held.key.clone())
+            let held = kept.queues.get(&line);
+            held.filter(|held| {
+                !shown
+                    .as_ref()
+                    .is_some_and(|mark| mark.later_than(Some(&held.mark)))
+            })
+            .map(|held| (Some(held.mark.clone()), held.key.clone()))
         };
-        let mut key = held(self.sockets);
-        if key.is_none() && force && !read {
+        let mut latest = held(self.sockets);
+        if latest.is_none() && !read {
             return Ok(true);
         }
         if read {
@@ -1023,8 +1031,8 @@ where
             // A view the line sent after this read is the later one.
             let tree = format!("tree:{}", node.tree_id);
             // Another view can have come, and gone out, during the read.
-            let before = held(self.sockets);
-            let kept = view.mark.is_some_and(|mark| {
+            let before = held(self.sockets).map(|(_, key)| key);
+            let kept = view.mark.clone().is_some_and(|mark| {
                 self.sockets
                     .remember_queue(&tree, &line, mark, read.clone())
             });
@@ -1033,17 +1041,19 @@ where
             if kept && before.as_ref() != Some(&read) {
                 self.sockets.notice(&node.tree_id, Change::Queue)?;
             }
-            key = Some(if kept {
+            let read = (view.mark, read);
+            latest = Some(if kept {
                 read
             } else {
                 held(self.sockets).unwrap_or(read)
             });
         }
-        let Some(key) = key else {
+        let Some((mark, key)) = latest else {
             return Ok(false);
         };
         let digest = digest_parts(&[&key]);
         if !force && node.queue.as_ref() == Some(&digest) {
+            node.queue_mark = mark.or(shown);
             return Ok(false);
         }
         let seq = node.seq + 1;
@@ -1051,6 +1061,7 @@ where
         if self.send(&[frame])? {
             node.seq = seq;
             node.queue = Some(digest);
+            node.queue_mark = mark.or(shown);
         }
         Ok(false)
     }
@@ -1625,6 +1636,7 @@ impl Attached {
             live_offset: 0,
             waiting: None,
             queue: None,
+            queue_mark: None,
             topology_rev: None,
             tree_at: 0,
             activity: 0,

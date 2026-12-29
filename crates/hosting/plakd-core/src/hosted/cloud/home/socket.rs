@@ -433,6 +433,9 @@ pub struct Attached {
     /// itself can outgrow the socket's attachment.
     #[serde(default)]
     pub queue: Option<String>,
+    /// That view's place among those of its line.
+    #[serde(default, rename = "queueMark", skip_serializing_if = "Option::is_none")]
+    queue_mark: Option<refresh::Mark>,
     /// The tree revision the client was last sent, once it asked for one.
     #[serde(
         default,

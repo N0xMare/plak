@@ -3862,6 +3862,52 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     );
 }
 
+/// Home keeps the queues of some lines only. A client whose queue changed and
+/// was dropped before it was sent gets it from the line, and a view that comes
+/// late does not take a client back to an older one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_other_queues_pushed_out_still_reaches_its_client() {
+    let tree = format!("tree:{TREE}");
+    let mark = |seq: u64| json!({"generation": "1", "seq": seq});
+    let a = queue_view(&[("a", 1, "one")]);
+    let b = queue_view(&[("b", 1, "two")]);
+    for sent_first in [false, true] {
+        let sockets = attached(None);
+        let host = sockets.host();
+        let push = |tree: &str, line: &str, seq: u64, view: &Value| {
+            let pushed =
+                sockets.queue_changed(tree, line, &mark(seq).to_string(), &view.to_string());
+            assert_eq!(pushed.unwrap(), "applied");
+        };
+        push(&tree, "l1", 1, &a);
+        settle(&sockets).await;
+        assert_eq!(queues(sent(&sockets)), ["a"]);
+        push(&tree, "l1", 3, &b);
+        if sent_first {
+            settle(&sockets).await;
+            assert_eq!(queues(sent(&sockets)), ["b"]);
+        }
+        for n in 0..64 {
+            push(&format!("tree:other{n}"), &format!("other{n}"), 1, &a);
+        }
+        if sent_first {
+            // The line's view before the one shown arrives only now.
+            push(&tree, "l1", 2, &a);
+        }
+        let mut read = b.clone();
+        read["mark"] = mark(3);
+        host.answer("wire_attach", Some(committed_view(6, false)));
+        host.answer("queue", Some(read));
+        settle(&sockets).await;
+        sockets.retry().await.unwrap();
+        settle(&sockets).await;
+        let shown = queues(sent(&sockets));
+        assert_eq!(shown.len(), usize::from(!sent_first), "{shown:?}");
+        assert!(shown.iter().all(|id| id == "b"), "{shown:?}");
+        assert!(saved(&sockets).get("retry").is_none());
+    }
+}
+
 /// The first message of each queue among `frames`.
 fn queues(frames: Vec<Vec<Value>>) -> Vec<Value> {
     let shown = frames
@@ -4930,6 +4976,71 @@ async fn facts_delivered_together_are_read_once_by_the_first_refresh() {
     assert!(host.tasks.borrow().is_empty(), "one drain serves both");
     drain.await;
     assert_eq!(tree_reads(host)[0], ("wire_attach".to_owned(), json!(TREE)));
+}
+
+/// A commit wakes the clients of its tree and those that watch the directory.
+/// One attached to another tree reads nothing for it, however many come
+/// before the first is sent.
+#[tokio::test(flavor = "current_thread")]
+async fn commits_to_one_tree_cost_the_clients_of_others_nothing() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let other = "00000000-0000-4000-8000-000000000021";
+    let elsewhere = json!({"tree_id": other, "agent_id": other, "attachment": 2, "seq": 5,
+        "turn": null, "line": "l9"});
+    for n in 0..8 {
+        peer(&sockets, &format!("p{n}"), json!({"node": elsewhere}));
+    }
+    let watch = json!({"attachment": 4, "seq": 1, "include_archived": false});
+    let watcher = peer(&sockets, "w", json!({"node": null, "watch": watch}));
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    for _ in 0..3 {
+        sockets.tree_changed(TREE).unwrap();
+    }
+    settle(&sockets).await;
+    let read = tree_reads(host);
+    assert!(read.iter().all(|(_, tree)| tree == TREE), "{read:?}");
+    assert_eq!(peer_sent(&sockets, watcher).concat().len(), 1);
+}
+
+/// A session that changes while its attach is answered is read again: the
+/// connection does not name it yet, and still hears of it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_during_an_attach_reaches_its_client() {
+    let sockets = sockets(json!({"generation": "1", "checked": "1", "node": null}));
+    project_listed(&sockets);
+    let host = sockets.host();
+    let said = |rows: &[&str]| {
+        let rows = (1..).zip(rows);
+        rows.map(|(at, text)| (said_at(at), TranscriptRow::assistant(*text)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    host.tree.replace(Some((1, said(&["before"]))));
+    host.answer("queue", None);
+    host.queue_waits.set(true);
+    let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+    let mut work = Box::pin(sockets.message(&0, Some(request(1, &attach))));
+    let mut until = |asked: &str| {
+        while !host
+            .object_reads
+            .borrow()
+            .iter()
+            .any(|(read, _)| read == asked)
+        {
+            let polled = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(polled.is_pending());
+        }
+    };
+    // The session changes behind the page the attach is answered with.
+    until("wire_attach");
+    sockets.tree_changed(TREE).unwrap();
+    until("queue");
+    host.tree.replace(Some((2, said(&["before", "during"]))));
+    host.queue_waits.set(false);
+    work.await;
+    settle(&sockets).await;
+    let sent = serde_json::to_string(&sent(&sockets)).unwrap();
+    assert!(sent.contains("during"), "{sent}");
 }
 
 #[tokio::test(flavor = "current_thread")]

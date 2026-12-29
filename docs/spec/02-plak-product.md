@@ -1497,6 +1497,10 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  A line sends each change of its queue too, and Home keeps the latest of a
+  bounded number of lines. An attachment records the place of the queue it
+  was shown, so an older one never replaces it, and Home reads the line for
+  a queue it no longer holds.
   What the turn does now goes the same way, in a third sequence and at most
   ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a

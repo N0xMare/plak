@@ -264,7 +264,7 @@ export class Line extends DurableObject {
     }
     queue() {
         const held = this.#queue();
-        return held && { ...held.view, mark: { generation: "1", seq: held.seq } };
+        return held && { ...held.view, mark: { generation: "2", seq: held.seq } };
     }
     closableForDelete() {
         if (this.#entry) return this.#entry.closableForDelete();
@@ -1460,8 +1460,9 @@ export const refresh = {
 
         // Queue previews keep their mark and item IDs even when text is cut.
         const queueView = (id, text) => ({ items: [{ id, revision: 1, text }], paused: false });
+        let generation = "1";
         const projectQueue = (seq, queue) => home.projectQueue({ tree: stream.dst, line: lineKey,
-            mark: { generation: "1", seq }, queue }).then(reply => reply.kind);
+            mark: { generation, seq }, queue }).then(reply => reply.kind);
         check(await projectQueue(2, queueView("q1", "later")) === "applied", "a queue view applied");
         const firstQueue = await client.read(frame => frame.observation?.kind === "queue_snapshot");
         check(firstQueue.observation.body.items[0].id === "q1", "the queue view is sent");
@@ -1482,6 +1483,8 @@ export const refresh = {
         check(await projectQueue(10, queueView("q3", "after")) === "applied", "a later view replaces the preview");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q3");
         await home.closeLiveStream(stream.dst, lineKey);
+        // A line that opens again counts in a later generation.
+        generation = "2";
         check(await projectQueue(1, queueView("q4", "reopened")) === "applied", "a closed line's view is forgotten");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q4");
         // A queue larger than the socket's attachment is sent and kept open.
