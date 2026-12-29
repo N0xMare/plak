@@ -209,7 +209,8 @@ temperature and GPUs, and one state with its reason:
 hour and the busiest processes. A process an agent started names its session;
 any other shows its program's name and no arguments. Plak redacts the secrets
 it recognizes in an agent's command, but not a value whose name does not say it
-is one, such as `KEY=…` or `mysql -p…`.
+is one, such as `KEY=…` or `mysql -p…`. `jobs` counts every Plak command that
+runs, while `load.jobs` of the runner status counts background jobs alone.
 
 Ask every two seconds while a view is open. The runner then reads its machine
 every two seconds, and `live` is `true` once those readings arrive. Ten seconds

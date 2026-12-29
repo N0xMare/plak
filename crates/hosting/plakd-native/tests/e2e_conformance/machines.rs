@@ -184,7 +184,11 @@ async fn e2e_a_process_names_the_session_that_runs_it() {
         .unwrap();
     assert_eq!(sessions["machines"][0]["working_sessions"], 1);
     assert_eq!(row.working_sessions, 1);
-    assert!(row.readings.unwrap().jobs.is_some());
+    // A command a call waits for counts for the machine. The runner status
+    // still counts background jobs alone.
+    assert_eq!(row.readings.unwrap().jobs, Some(1));
+    let load = stack.presence().load.unwrap();
+    assert_eq!(load.jobs, Some(0));
 
     let pid = other.id().unwrap();
     let seen = until(&stack, "the other process", |row| {
