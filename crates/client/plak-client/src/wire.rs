@@ -54,14 +54,17 @@ impl Refusal {
         )
     }
 
-    /// Whether the host holds the message and has no verdict on it yet, which
-    /// is no refusal.
+    /// Whether the host holds the message or the new session and has no
+    /// verdict on it yet, which is no refusal.
     pub fn pending(&self) -> bool {
-        matches!(
-            &self.0,
-            v14::RequestRefusal::Shared(shared)
-                if matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })
-        )
+        match &self.0 {
+            v14::RequestRefusal::Draft(refusal) => {
+                matches!(refusal, v14::RequestRefusalV14::CreationPending)
+            }
+            v14::RequestRefusal::Shared(shared) => {
+                matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })
+            }
+        }
     }
 
     /// Whether the host holds the request's ID for one that differs. That one
