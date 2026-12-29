@@ -197,6 +197,24 @@ async function run(port) {
         if (!load.readings) await delay(50);
     }
     assert.deepEqual(load.readings, readings);
+    // The limit is 4,096 bytes, however few characters they are.
+    const sized = (jobs, bytes) => {
+        const message = cpu => "edge-load-v1:" + JSON.stringify({ jobs, load1: null, mem_used: null, mem_total: null,
+            readings: { system: { cpu } } });
+        const wide = "漢".repeat(1000);
+        return message(wide + "x".repeat(bytes - Buffer.byteLength(message(wide))));
+    };
+    runner.send(sized(8, 4096));
+    for (let n = 0; n < 60 && load.jobs === 0; n++) {
+        load = (await (await hostedStatus()).json()).load;
+        if (load.jobs === 0) await delay(50);
+    }
+    assert.equal(load.jobs, 8, "a message of exactly the limit is taken");
+    // One byte more is no load report, and nothing else that a runner sends.
+    const tooLong = [event(host, "close"), event(runner, "close")];
+    runner.send(sized(9, 4097));
+    await Promise.all(tooLong);
+    [host, runner] = await pair(2);
     // Reconciliation is initiated by fresh endpoint traffic, not by replay
     // from the relay. The fake runner still holds its application evidence.
     const retained = Buffer.from("retained-job-fixture");
