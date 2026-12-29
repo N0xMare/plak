@@ -424,12 +424,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 Ok(())
             })?;
         let mut out = Vec::with_capacity(rows.len());
+        let mut bodies = Vec::with_capacity(rows.len());
         let mut defaults = BTreeMap::new();
-        let projects = if fields.projects {
-            self.projects()?.projects
-        } else {
-            Vec::new()
-        };
         for (src, revision, row, settings, profile, template, title, title_set, archived, folder) in
             rows
         {
@@ -466,10 +462,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 if archived {
                     object.insert("archived".to_owned(), Value::Bool(true));
                 }
-                if let Some(project) = projects::of_session(&projects, object, folder.as_ref()) {
-                    object.insert("project".to_owned(), serde_json::to_value(project)?);
-                }
             }
+            bodies.push((body, folder));
             out.push(DirectoryProjection {
                 proto: CODEC.writes(),
                 stream: Stream {
@@ -477,8 +471,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     dst: KEY.to_owned(),
                 },
                 revision,
-                body: Some(body),
+                body: None,
             });
+        }
+        if fields.projects {
+            self.name_projects(&mut bodies)?;
+        }
+        for (row, (body, _)) in out.iter_mut().zip(bodies) {
+            row.body = Some(body);
         }
         Ok(out)
     }

@@ -120,7 +120,8 @@ FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 request settled and adds `home_wire_ticket` and `home_wire_upload`;
 revision 5 keeps the lines' MCP tool listings; revision 6 moves runner roots,
 staged imports and redelivery failure counters into SQLite so no Durable Object
-uses KV storage; revision 7 adds `home_project` and `home_session_folder`, and
+uses KV storage; revision 7 adds `home_project`, whose rows are projects and
+the folders that lead to them, and `home_session_folder`, and
 a store at revision 6 is migrated in place. The session store is the
 facade's epoch-44 row store; open upgrades epoch 43 in place. Epoch 43 is
 the last declared format cut: a line
