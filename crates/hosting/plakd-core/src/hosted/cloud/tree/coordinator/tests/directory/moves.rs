@@ -26,7 +26,8 @@ fn follow_up(id: &str) -> TreeRequest {
     request
 }
 
-/// One message to a line, by what a reader would call it.
+/// One message to a line, by what a reader would call it. A command that may
+/// queue behind a turn ends in `+`.
 #[derive(Debug, Eq, PartialEq)]
 enum Sent {
     Command(String),
@@ -62,7 +63,9 @@ impl Session {
                     Ok(_) => Sent::Control(body["op"].as_str().unwrap().to_owned()),
                     Err(_) => {
                         let effect = decode::<CommandEffect>(body).unwrap();
-                        Sent::Command(effect.command.command_id)
+                        let queues = effect.root.unwrap().target_turn_id.is_some();
+                        let mark = if queues { "+" } else { "" };
+                        Sent::Command(effect.command.command_id + mark)
                     }
                 };
                 messages.push((line.unwrap(), sent));
@@ -180,7 +183,7 @@ fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent
         [
             (0, Sent::Control("retire".to_owned())),
             (1, Sent::Command(again.clone())),
-            (1, Sent::Command("later".to_owned())),
+            (1, Sent::Command("later+".to_owned())),
         ]
     );
     let old = line_object(&Session::line_of(0));
@@ -352,7 +355,7 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
         sent.sort_by_key(|(line, _)| *line);
         let mut expected = vec![
             (0, Sent::Control("release".to_owned())),
-            (0, Sent::Command("later".to_owned())),
+            (0, Sent::Command("later+".to_owned())),
         ];
         let again = (0, Sent::Command(format!("continue:{}", turn(1))));
         if fails == "deadline" {
@@ -405,6 +408,73 @@ fn a_prompt_sent_during_the_move_replaces_the_failed_turn() {
     let sent = session.messages(6_000);
     assert!(sent.contains(&(1, Sent::Command("now".to_owned()))));
     assert_eq!(sent.len(), 2, "{sent:?}");
+}
+
+/// The new line starts what it is sent first, and refuses a prompt while a
+/// turn runs.
+#[test]
+fn a_prompt_sent_during_the_move_goes_ahead_of_an_earlier_follow_up() {
+    for fails in [false, true] {
+        let mut session = limited();
+        session.messages(3_000);
+        session.ask(2, choose(NEXT, true));
+        session.messages(3_000);
+        send(&session.tree, "home", 3, follow_up("later"), 4_000);
+        let prompt = root_submission("now", "do this instead");
+        send(&session.tree, "home", 4, prompt, 4_000);
+        send(&session.tree, "home", 5, follow_up("last"), 4_000);
+        let prompt = root_submission("too", "and this");
+        send(&session.tree, "home", 6, prompt, 4_000);
+        let line = if fails {
+            let outcome = HoldOutcome::Refused {
+                reason: "it is busy".to_owned(),
+            };
+            let held = TreeRequest::LineHeld {
+                move_no: 1,
+                outcome,
+            };
+            session.send(5_000, held);
+            0
+        } else {
+            session.held(1, &[]);
+            session.messages(5_000);
+            session.on(1, 1, Vec::new());
+            1
+        };
+        let sent: Vec<String> = session
+            .messages(6_000)
+            .into_iter()
+            .filter_map(|(to, sent)| match sent {
+                Sent::Command(command) if to == line => Some(command),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["now", "later+", "last+", "too+"], "fails: {fails}");
+    }
+}
+
+#[test]
+fn a_cancel_during_the_move_keeps_the_failed_turn_from_running_again() {
+    for turn_id in [None, Some(turn(1).to_string())] {
+        let mut session = limited();
+        session.messages(3_000);
+        session.ask(2, choose(NEXT, true));
+        session.messages(3_000);
+        let other = RootAccountRequest::CancelContinue {
+            turn: Some(turn(9).to_string()),
+        };
+        assert_eq!(session.ask(3, other), account_refused("no_failed_turn"));
+        let cancel = RootAccountRequest::CancelContinue { turn: turn_id };
+        assert_eq!(session.ask(4, cancel), "accepted");
+        session.held(1, &[]);
+        session.messages(5_000);
+        session.on(1, 1, Vec::new());
+        assert_eq!(session.view()["account"], NEXT);
+        assert_eq!(
+            session.messages(200_000),
+            [(0, Sent::Control("retire".to_owned()))]
+        );
+    }
 }
 
 #[test]

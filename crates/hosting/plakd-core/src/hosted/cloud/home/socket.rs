@@ -1043,20 +1043,33 @@ where
             }
             Request::Archive { session, archived } => {
                 let now = self.sockets.host.now_ms();
-                match self
-                    .sockets
-                    .run(|home| home.archive_session(&session, archived, now))?
-                {
+                let (identity, id) = (self.identity(), self.operation_id()?);
+                // An archived session runs nothing, so it does not go on by
+                // itself either: both are one commit, which Home's alarm
+                // delivers when the call below does not.
+                let cancel = RootAccountRequest::CancelContinue { turn: None };
+                if archived {
+                    self.sockets.arm(now + CANCEL_RETRY_MS).await?;
+                }
+                match self.sockets.run(|home| {
+                    let result = home.archive_session(&session, archived, now)?;
+                    if let LifecycleResult::ArchiveUpdated { tree_id, .. } = &result
+                        && archived
+                    {
+                        let kept = home.root_account(&identity, &id, tree_id, &cancel, now)?;
+                        if kept == SessionStop::Full {
+                            return Err(Error::Protocol("Home holds too many requests"));
+                        }
+                    }
+                    Ok(result)
+                })? {
                     LifecycleResult::ArchiveUpdated {
                         tree_id,
                         session,
                         archived,
                     } => {
                         let reply = self.ok(wire::Answer::ArchiveUpdated { session, archived });
-                        // An archived session runs nothing, so it does not
-                        // go on by itself either.
                         if archived {
-                            let cancel = RootAccountRequest::CancelContinue { turn: None };
                             let _ = self.root_account(&tree_id, &cancel).await;
                         }
                         self.sockets.publish_lifecycle(&tree_id).await?;
@@ -1847,6 +1860,8 @@ const DELETE_WAIT_MS: i64 = 5_000;
 /// How long a session stop waits for its turn to end, and how often it looks.
 const STOP_WAIT_MS: i64 = 2_000;
 const STOP_POLL_MS: u32 = 100;
+/// When Home sends a request again whose call did not return.
+const CANCEL_RETRY_MS: i64 = 2_000;
 
 /// The longest call or agent id a call-detail or open-agent request may
 /// name, in UTF-16 units.

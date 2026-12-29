@@ -4206,6 +4206,61 @@ async fn archiving_a_session_withdraws_its_wait() {
     }
 }
 
+/// The session's tree may not answer, and Home may stop right after.
+#[tokio::test(flavor = "current_thread")]
+async fn an_archive_and_the_end_of_its_wait_are_one_commit() {
+    let sockets = sockets(json!({"generation": "1"}));
+    sockets.host().fails.borrow_mut().push("root_account");
+    project(&sockets);
+    let pending = || {
+        sockets
+            .run(|home| home.protocol().pending(&format!("tree:{TREE}"), 8))
+            .unwrap()
+            .into_iter()
+            .map(|envelope| envelope.body)
+            .collect::<Vec<_>>()
+    };
+    let op = json!({"op": "archive_session", "session": "s1", "archived": true});
+    sockets
+        .route(&0, &request(5, &op), false, false)
+        .await
+        .unwrap();
+    let cancel = json!({"kind": "root_account", "request": "cancel_continue", "turn": null});
+    assert_eq!(pending(), [cancel.clone()]);
+    assert!(!sockets.host().armed.borrow().is_empty());
+
+    // An archived session takes no request to run a turn again.
+    let identity = IngressIdentity {
+        principal: "ada".to_owned(),
+        exp: NOW / 1000 + 600,
+    };
+    let ask = |id: &str, request: &RootAccountRequest| {
+        sockets
+            .run(|home| home.root_account(&identity, id, TREE, request, NOW))
+            .unwrap()
+    };
+    let choose = RootAccountRequest::Choose {
+        account: "claude/next".to_owned(),
+        continue_failed: true,
+    };
+    let wait = RootAccountRequest::ContinueAtReset {
+        turn: "turn-1".to_owned(),
+    };
+    for (id, request) in [("r1", &choose), ("r2", &wait)] {
+        assert!(matches!(
+            ask(id, request),
+            SessionStop::AccountRefused { .. }
+        ));
+    }
+    assert_eq!(pending(), [cancel]);
+    let op = json!({"op": "archive_session", "session": "s1", "archived": false});
+    sockets
+        .route(&0, &request(6, &op), false, false)
+        .await
+        .unwrap();
+    assert_eq!(ask("r3", &choose), SessionStop::Pending);
+}
+
 fn hello() -> String {
     json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": []}).to_string()
 }

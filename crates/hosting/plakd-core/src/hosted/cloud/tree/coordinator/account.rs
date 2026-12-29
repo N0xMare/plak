@@ -134,6 +134,11 @@ pub(super) fn view(
     }))
 }
 
+/// Whether `submission` is a prompt that is to run at once, not a follow-up.
+fn starts_now(submission: &Submission) -> bool {
+    submission.kind == SubmissionKind::RootStart && submission.target_turn_id.is_none()
+}
+
 /// How a root submission treats the line's paused queue: the resubmission of
 /// a failed turn resumes it, and a follow-up sent while the root waits for
 /// that joins it.
@@ -228,24 +233,37 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 self.arm_wait(tx, &wait)?;
                 account.wait = Some(wait);
             }
-            RootAccountRequest::CancelContinue { turn } => match &account.wait {
-                Some(wait) if wait.sent => return refuse(Refusal::AlreadyContinued),
-                Some(_) if turn.as_ref().is_none_or(limited) => {
-                    self.end_wait(tx, &mut account)?;
+            RootAccountRequest::CancelContinue { turn } => {
+                if account.wait.as_ref().is_some_and(|wait| wait.sent) {
+                    return refuse(Refusal::AlreadyContinued);
                 }
-                // Already withdrawn, or never asked for: nothing waits.
-                None if turn.as_ref().is_none_or(limited) => {
-                    return encode(ControlReply::Accepted);
+                let moved = account.moving.as_mut().and_then(|moving| {
+                    moving
+                        .turn
+                        .take_if(|held| turn.as_ref().is_none_or(|turn| turn == held))
+                });
+                // With nothing to withdraw it is withdrawn already, or was
+                // never asked for.
+                if moved.is_none() && !turn.as_ref().is_none_or(limited) {
+                    return refuse(Refusal::NoFailedTurn);
                 }
-                _ => return refuse(Refusal::NoFailedTurn),
-            },
+                self.end_wait(tx, &mut account)?;
+            }
         }
         write(tree, &account)?;
         encode(ControlReply::Accepted)
     }
 
-    /// A prompt the user sent instead of waiting ends the wait.
-    pub(super) fn prompted(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree) -> Result<()> {
+    /// A new prompt the user sent instead of waiting ends the wait.
+    pub(super) fn prompted(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        submission: &Submission,
+    ) -> Result<()> {
+        if !starts_now(submission) || submission.command_id.starts_with(CONTINUE) {
+            return Ok(());
+        }
         let mut account = read(tree)?;
         if account.wait.as_ref().is_some_and(|wait| !wait.sent) {
             self.end_wait(tx, &mut account)?;

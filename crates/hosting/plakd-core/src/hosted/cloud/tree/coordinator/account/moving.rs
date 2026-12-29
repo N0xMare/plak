@@ -12,7 +12,7 @@ use super::{
     ControlReply, Database, Deserialize, LastRootOutcome, LocalTimerKind, NodeLineId, NoticeScope,
     ProductAgentTree, Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow,
     TreeCoordinator, TreeStoreError, Value, continue_command, encode, kind_of, read, refuse, rows,
-    topology_error, write,
+    starts_now, topology_error, write,
 };
 use crate::hosted::cloud::tree::{
     CreatedLine, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts, MovedSession,
@@ -34,7 +34,7 @@ pub(super) struct Moving {
     /// The account it takes the root to.
     pub(super) account: String,
     /// The failed turn to resubmit there.
-    turn: Option<String>,
+    pub(super) turn: Option<String>,
     /// The line that takes the session over.
     line: NodeLineId,
     /// That line was sent something, so a failure must close it.
@@ -310,13 +310,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.end_wait(tx, &mut account)?;
         self.end_move(tx)?;
         write(tree, &account)?;
-        let mut prompted = false;
-        for command in &moving.waiting {
-            prompted |= rows::submission(tx, &session, command)?.is_some_and(|submission| {
-                submission.kind == SubmissionKind::RootStart && submission.target_turn_id.is_none()
-            });
-        }
-        if let Some(turn) = moving.turn.filter(|_| !prompted) {
+        if let Some(turn) = moving.turn
+            && Self::first_prompt(tx, tree, &moving.waiting)?.is_none()
+        {
             self.resubmit(tx, tree, &turn, now)?;
         }
         self.send_waiting(tx, tree, &moving.waiting, now)
@@ -388,6 +384,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         )
     }
 
+    /// Where the first prompt that is to run at once is in `waiting`.
+    fn first_prompt(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        waiting: &[String],
+    ) -> Result<Option<usize>> {
+        let session = rows::root_session_id(tx, tree)?;
+        for (index, command) in waiting.iter().enumerate() {
+            if rows::submission(tx, &session, command)?.is_some_and(|sent| starts_now(&sent)) {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sends the root's line what was submitted during the move. A line
+    /// refuses a prompt while a turn runs, so the first prompt goes ahead of
+    /// every follow-up and a later one queues behind it.
     fn send_waiting(
         &self,
         tx: &D::Tx<'_>,
@@ -395,9 +409,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         waiting: &[String],
         now: i64,
     ) -> Result<()> {
-        for command in waiting {
+        let first = Self::first_prompt(tx, tree, waiting)?.map(|index| &waiting[index]);
+        let rest = waiting.iter().filter(|command| Some(*command) != first);
+        for command in first.into_iter().chain(rest) {
             if tree.command(command).is_some_and(AgentCommand::unresolved) {
-                let effect = rows::command_effect(tx, tree, command)?;
+                let mut effect = rows::command_effect(tx, tree, command)?;
+                if let Some(root) = effect.root.as_mut().filter(|_| Some(command) != first)
+                    && root.kind == SubmissionKind::RootStart
+                {
+                    root.target_turn_id
+                        .get_or_insert_with(|| "queue".to_owned());
+                }
                 rows::enqueue_effect(tx, &self.object, &effect, now)?;
             }
         }

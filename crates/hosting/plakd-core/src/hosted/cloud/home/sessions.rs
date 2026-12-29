@@ -973,6 +973,15 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &RootAccountRequest,
         now: i64,
     ) -> Result<SessionStop> {
+        if !matches!(request, RootAccountRequest::CancelContinue { .. })
+            && self.session_override(tree)?.is_some_and(|ov| ov.archived)
+        {
+            return Ok(SessionStop::AccountRefused {
+                reason: plakd_wire_types::AccountChoiceRefusal::Failed {
+                    reason: "the session is archived".to_owned(),
+                },
+            });
+        }
         self.control(
             identity,
             id,

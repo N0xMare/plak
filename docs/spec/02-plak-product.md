@@ -1081,8 +1081,11 @@ carries the failed turn's exact prompt when nothing was committed after that
 prompt; otherwise it tells the root to go on from what its history holds, so no
 tool that ran is asked for again.
 
-`cancel_continue`, archiving the session and a plain prompt end the wait. A
-follow-up sent during the wait is held in the queue and runs after the
+`cancel_continue`, archiving the session and a new plain prompt end the wait;
+a repeated or refused prompt starts nothing and leaves it. Home commits an
+archive together with that cancel, and an archived session refuses a wait and
+a move. During a move the cancel withdraws the failed turn's resubmission, and
+the move goes on. A follow-up sent during the wait is held in the queue and runs after the
 resubmitted turn. A turn the host starts itself keeps the wait: another limit
 moves it to that limit's reset, and a completed turn makes the resubmission
 due at once.
@@ -1111,7 +1114,8 @@ old line's exact head with that reasoning stripped:
 
 With `continue_failed` the tree then submits the failed turn under the same
 command identity as a continue at the reset, so the two together resubmit it
-at most once. A plain prompt sent during the move takes its place. The first
+at most once. The first plain prompt sent during the move takes its place and
+runs ahead of every follow-up; a later one queues behind it. The first
 turn on the new line ends with a notice that names both accounts, so that the
 root can replace a sub-agent that is blocked on the old one. The notice is not
 part of the user's prompt and no client is shown it as one.
