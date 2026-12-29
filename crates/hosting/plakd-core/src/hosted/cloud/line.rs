@@ -51,7 +51,7 @@ use super::{
 };
 use crate::hosted::product::{CommandEffect, EffectOutcome, QueueStep, line_object};
 use crate::hosted::sessions::projector::{
-    ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
+    ProjectorReads as _, ReadCache, SubmissionKind, plan_reads,
 };
 use crate::hosted::sessions::{MAX_PENDING_PROMPTS, MAX_PENDING_QUEUE_BYTES, MAX_PROMPT_BYTES};
 use crate::orchestration::protocol::TopologyErrorCode;
@@ -2032,30 +2032,6 @@ pub fn record_created<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()>
     Ok(())
 }
 
-/// The reads the tree's projector needs for `record`, beyond those the
-/// record names: a cancelled root turn's abandonment report.
-#[must_use]
-pub fn reads_for(record: &FeedRecord) -> Vec<ReadRequest> {
-    let mut reads = plan_reads(record);
-    if let Some(checkpoint) = record_checkpoint(record) {
-        for fact in record.facts() {
-            if let FeedFact::TurnTerminal {
-                turn_id,
-                outcome: FeedTurnOutcome::Cancelled { .. },
-                ..
-            } = fact
-            {
-                reads.push(ReadRequest::Abandoned {
-                    branch: record.header().branch_id,
-                    checkpoint,
-                    turn_id: *turn_id,
-                });
-            }
-        }
-    }
-    reads
-}
-
 /// Queues committed feed records not yet published, in order, in facts
 /// messages of at most [`FACTS_RECORDS`] records with the reads each record
 /// needs, and moves the published head with each record of the line's
@@ -2156,7 +2132,7 @@ pub fn publish_feed<S: Sql>(
                 _ => {}
             }
         }
-        let record_reads: Vec<_> = reads_for(record)
+        let record_reads: Vec<_> = plan_reads(record)
             .into_iter()
             .filter_map(|request| {
                 let value = reads.read(&request)?.clone();

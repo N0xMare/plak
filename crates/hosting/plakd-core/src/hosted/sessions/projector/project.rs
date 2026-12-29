@@ -56,8 +56,7 @@ pub const NOT_RETAINED_ROW: &str = "earlier output not retained";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProjectError {
     /// A read the record names was not performed; run [`super::plan_reads`]
-    /// and load it first. A read the views ask for (an abandonment) is
-    /// reported here too: load it and apply the page again.
+    /// and load it first.
     MissingRead(ReadRequest),
     /// A record of another runtime session.
     ForeignSession,

@@ -50,7 +50,7 @@ use crate::hosted::cloud::tree::{HistorySeed, HoldOutcome, LineDeltas, TreeProje
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
 };
-use crate::hosted::sessions::projector::{ReadCache, load_reads};
+use crate::hosted::sessions::projector::{ReadCache, load_reads, plan_reads};
 use plakd_wire_types::CompositionSelection;
 
 /// A boxed local future; hosted objects run on one thread.
@@ -1286,7 +1286,7 @@ impl<H: LineHost> LineActor<H> {
             load_reads(
                 &self.sessions(),
                 state.genesis.session_id(),
-                records.iter().flat_map(super::reads_for),
+                records.iter().flat_map(plan_reads),
                 &mut reads,
             )
             .await
