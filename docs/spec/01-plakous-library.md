@@ -2989,7 +2989,11 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   its reason follow from that hour and from what work waits for now: Linux
   pressure, or macOS's memory pressure level and the load per thread. The
   rules and limits live in `crates/hosting/plakd-runner/src/edge/readings/`.
-  A reading the machine cannot give is null, never zero. The uplink asks its
+  A reading the machine cannot give is null, never zero. That holds for a GPU
+  list that lacks a GPU: a machine with an NVIDIA card or `nvidia-smi` whose
+  GPUs could not be read reports null, not an empty list. `nvidia-smi` runs
+  beside the other readings and never delays them for long; when it fails or
+  hangs, it ends with whatever it started. The uplink asks its
   daemon for the running commands with `Processes`, which only the machine's
   own inspecting connection may ask; it starts no daemon to ask one.
 - A promoted job is re-adoptable; an unpromoted process belongs to its call

@@ -2,37 +2,6 @@ use std::process::{Command, Stdio};
 
 use super::*;
 
-/// The row `nvidia-smi` printed on an RTX 5060 Ti, and one from a GPU that
-/// gives only its name and memory.
-#[test]
-fn nvidia_rows_keep_decimals_and_report_missing_readings_as_none() {
-    let gpus = parse_nvidia(
-        "NVIDIA GeForce RTX 5060 Ti, 0, 114, 16311, 29.46\n\
-         NVIDIA T4, Rev A, [N/A], 0, 15360, [Not Supported]\n\
-         a broken line\n",
-    );
-    let mib = |count: u64| Some(count * 1024 * 1024);
-    assert_eq!(
-        gpus,
-        [
-            Gpu {
-                name: Some("NVIDIA GeForce RTX 5060 Ti".into()),
-                percent: Some(0.0),
-                memory_used: mib(114),
-                memory_total: mib(16_311),
-                temperature_c: Some(29.5),
-            },
-            Gpu {
-                name: Some("NVIDIA T4, Rev A".into()),
-                percent: None,
-                memory_used: mib(0),
-                memory_total: mib(15_360),
-                temperature_c: None,
-            },
-        ]
-    );
-}
-
 #[test]
 fn only_a_working_cpu_sensor_is_the_machine_temperature() {
     for label in [

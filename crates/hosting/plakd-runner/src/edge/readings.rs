@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use crate::machine::{Machine, held_processes};
 
 mod hour;
+mod nvidia;
 mod sensors;
 
 use hour::Hour;
@@ -22,6 +23,9 @@ use sensors::{Hosts, Taken};
 
 /// How soon after it starts the uplink first reports.
 const FIRST: Duration = Duration::from_secs(1);
+/// How long a live reading waits for the GPUs. `nvidia-smi` mostly takes some
+/// 20 ms, and seconds where the driver has to load first.
+const GPU_WAIT: Duration = Duration::from_millis(250);
 /// The most a relay takes in one load message, once it asks for readings.
 const MESSAGE_BYTES: usize = 4096;
 
@@ -95,12 +99,13 @@ impl Monitor {
     /// Takes readings for as long as the uplink runs.
     pub(super) async fn run(&self, runner: &Machine) {
         let sensors = &sensors::start();
-        self.drive(|watched| async move {
+        let nvidia = &nvidia::Reader::new();
+        let drive = self.drive(|watched| async move {
             let held = held_processes(runner).await;
             let commands = watched.then(|| held.clone().unwrap_or_default());
             let (taken, nvidia, memory_pressure) = tokio::join!(
                 sensors.read(commands),
-                sensors::nvidia_gpus(),
+                nvidia.read(self.hurry(watched)),
                 sensors::memory_pressure()
             );
             let (mut readings, detail) = taken?;
@@ -108,19 +113,23 @@ impl Monitor {
                 u32::try_from(held.iter().filter(|process| process.job).count()).ok()
             });
             readings.memory_pressure = memory_pressure;
-            if let Some(nvidia) = nvidia {
-                // The driver's own rows replace what the kernel says of them.
-                let gpus = readings.gpus.get_or_insert_default();
-                gpus.retain(|gpu| {
-                    !gpu.name
-                        .as_deref()
-                        .is_some_and(|name| name.to_ascii_lowercase().contains("nvidia"))
-                });
-                gpus.extend(nvidia);
-            }
+            readings.gpus = nvidia.join(readings.gpus);
             Some((readings, detail))
-        })
-        .await;
+        });
+        tokio::select! {
+            () = drive => {}
+            () = nvidia.run(nvidia::find) => {}
+        }
+    }
+
+    /// Ends when a reading should go out without its GPUs: soon for a host
+    /// that watches, or once one does.
+    async fn hurry(&self, watched: bool) {
+        if !watched {
+            let mut watchers = self.watchers.subscribe();
+            let _ = watchers.wait_for(|watchers| *watchers > 0).await;
+        }
+        tokio::time::sleep(GPU_WAIT).await;
     }
 
     /// Calls `take` every two seconds while a host watches and once a minute

@@ -219,6 +219,7 @@ did not report that reading:
 - Linux needs `/proc/pressure` for the waiting times. Without it, the state
   uses the load per CPU thread.
 - NVIDIA GPUs need `nvidia-smi` on the runner's `PATH` or in its usual place.
+  `gpus` is `null` when they cannot be read and `[]` when the machine has none.
 - A virtual machine often has no temperature sensor.
 - A runner or relay older than these readings gives none.
 

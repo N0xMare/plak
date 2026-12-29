@@ -15,6 +15,7 @@ use sysinfo::{
     CpuRefreshKind, DiskRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate,
 };
 
+use tokio::io::AsyncReadExt as _;
 use tokio::sync::{mpsc, oneshot};
 
 use super::tenth;
@@ -23,6 +24,8 @@ use super::tenth;
 const DEVICE_LIMIT: usize = 32;
 /// Characters of an agent's command one report passes on.
 const COMMAND_CHARS: usize = 200;
+/// Most bytes read of a helper program's output.
+const OUTPUT_BYTES: usize = 64 * 1024;
 /// Two CPU readings closer than this say nothing.
 const LEAST_GAP: Duration = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
 
@@ -434,11 +437,11 @@ fn is_cpu_sensor(label: &str) -> bool {
 }
 
 /// A sensor that is off reads zero or nonsense.
-fn celsius(value: f32) -> Option<f32> {
+pub(super) fn celsius(value: f32) -> Option<f32> {
     (value > 0.0 && value < 150.0).then(|| tenth(value))
 }
 
-fn percent(value: f32) -> Option<f32> {
+pub(super) fn percent(value: f32) -> Option<f32> {
     value.is_finite().then(|| tenth(value.clamp(0.0, 100.0)))
 }
 
@@ -467,57 +470,6 @@ fn pressure() -> Option<Pressure> {
     None
 }
 
-/// Where NVIDIA's driver installs its reader, for a service whose `PATH`
-/// does not name it.
-const NVIDIA_SMI: &[&str] = &[
-    "/usr/bin/nvidia-smi",
-    "/run/current-system/sw/bin/nvidia-smi",
-];
-
-/// NVIDIA's GPUs as its driver's `nvidia-smi` reads them, or none without
-/// that program or its answer. A static binary cannot load the driver's
-/// library itself.
-pub(super) async fn nvidia_gpus() -> Option<Vec<Gpu>> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let candidates: Vec<&Path> = NVIDIA_SMI.iter().map(Path::new).collect();
-    let path = crate::environment::inherited_path();
-    let program = crate::machine::find_program(&candidates, path.as_deref().map(AsRef::as_ref))?;
-    let text = output(
-        &program,
-        &[
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ],
-    )
-    .await?;
-    let gpus = parse_nvidia(&text);
-    (!gpus.is_empty()).then_some(gpus)
-}
-
-/// `nvidia-smi`'s rows: name, percent, MiB used, MiB in total, Celsius. A
-/// reading the GPU lacks is `[N/A]`.
-fn parse_nvidia(text: &str) -> Vec<Gpu> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.rsplitn(5, ',').map(str::trim);
-            let temperature = fields.next()?;
-            let mib = |field: &str| field.parse::<u64>().ok()?.checked_mul(1024 * 1024);
-            let (total, used) = (mib(fields.next()?), mib(fields.next()?));
-            let busy = fields.next()?;
-            let name = fields.next().filter(|name| !name.is_empty())?;
-            Some(Gpu {
-                name: Some(name.to_owned()),
-                percent: busy.parse().ok().and_then(percent),
-                memory_used: used,
-                memory_total: total,
-                temperature_c: temperature.parse().ok().and_then(celsius),
-            })
-        })
-        .collect()
-}
-
 /// macOS's own judgment of its memory.
 pub(super) async fn memory_pressure() -> Option<MemoryPressure> {
     if !cfg!(target_os = "macos") {
@@ -536,21 +488,50 @@ pub(super) async fn memory_pressure() -> Option<MemoryPressure> {
     }
 }
 
-/// A command's standard output, or none when it fails or hangs.
-async fn output(program: &Path, args: &[&str]) -> Option<String> {
-    let run = tokio::process::Command::new(program)
+/// A process group, killed when it drops while its leader may still run.
+struct Group(Option<rustix::process::Pid>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// A command's standard output, or none when it fails, hangs or says too
+/// much. What it started ends with it then.
+pub(super) async fn output(program: &Path, args: &[&str]) -> Option<String> {
+    let mut child = tokio::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
         .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(5), run)
-        .await
-        .ok()?
+        .spawn()
         .ok()?;
-    output
-        .status
+    // It drops before `child` is reaped, so the group is still this one.
+    let mut group = Group(rustix::process::Pid::from_raw(
+        i32::try_from(child.id()?).ok()?,
+    ));
+    let stdout = child.stdout.take()?;
+    let run = async {
+        let mut text = Vec::new();
+        let most = u64::try_from(OUTPUT_BYTES + 1).ok()?;
+        stdout.take(most).read_to_end(&mut text).await.ok()?;
+        if text.len() > OUTPUT_BYTES {
+            return None;
+        }
+        Some((child.wait().await.ok()?, text))
+    };
+    let (status, text) = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .ok()??;
+    group.0 = None;
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .then(|| String::from_utf8_lossy(&text).into_owned())
 }
 
 #[cfg(test)]
