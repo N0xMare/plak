@@ -83,6 +83,7 @@ A line is granted some of these tools:
 | `wait_agents`, `stop_agent` | The caller may spawn and depth remains. |
 | `apply_agent_changes` | The caller may spawn; `adopt` also needs the template's `may_adopt` (always for the root). |
 | `submit_result` | A child whose parent passed an `output_schema`. |
+| `list_machines` | Always, in sessions created since the tool exists. |
 
 `spawn_agent` requires `template` and `prompt`, and takes an optional
 `description`, `tier`, `workspace`, `machine`, `workspace_path`,
@@ -105,6 +106,11 @@ whose line stopped cannot run again: the message is refused with the reason. `st
 `list_agents` returns one page of at most 100 rows under a fixed byte cap,
 active agents first; closed agents appear only with `include_closed: true`,
 and `next_offset` reads the next page.
+
+`list_machines` shows each paired machine's state, with its reason, and its
+free CPU, memory and GPU memory, so an agent can check before it starts heavy
+work or picks a `machine`. It reserves nothing: two agents can still choose the
+same machine at once.
 
 A tree is at most 4 levels deep, and one agent has at most 64 live direct
 children. The tree has its own node and attempt budgets; a spawn past them is

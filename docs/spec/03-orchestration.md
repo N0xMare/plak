@@ -166,6 +166,8 @@ needs a menu. `list_agents` and `message_agent` require it or peers;
 `apply_agent_changes` requires it, and adopting also needs `may_adopt` (root
 or an eligible template). `submit_result` compiles only on a child whose
 current attempt has an `output_schema`, with that schema as its arguments.
+Every node, children included, gets `list_machines`; a line created before
+it keeps the tools it was created with.
 Recovery has no model slot (section 14.2). The topology paragraph
 requires compiled spawn. Start states the child's actual composition, tier,
 workspace (shared checkout, own fork, or machine and directory) and how its
@@ -378,7 +380,16 @@ reopen. An old discarding row whose occupants closed can be retried once per
 process. Already absent Git directory and registration count as removed;
 remove only the owned branch.
 
-### 4.8 Error codes
+### 4.8 `list_machines`
+
+Read-only, without arguments. Home answers it, not the tree: each paired
+machine with its state and reason, what it is, its use and free CPU, memory
+and GPU memory, this host's working sessions and the age of the reading. It
+reads the last report and never makes a machine report more often. It names no
+process, and a missing reading is null. Plak ranks and reserves nothing: two
+agents may choose the same machine.
+
+### 4.9 Error codes
 
 `TopologyErrorCode` in `plakd-wire-types` owns the closed wire vocabulary.
 Unknown spellings do not deserialize.

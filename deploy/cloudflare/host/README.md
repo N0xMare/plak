@@ -83,7 +83,8 @@ from its last listing, `null` until one succeeds.
 
 `GET /api/machines` and `GET /api/machines/<name>` answer what the paired
 machines are doing. Home keeps one relay channel open per machine until ten
-seconds after the last such request, which also keeps the object awake.
+seconds after the last such request, which also keeps the object awake;
+`list_machines` reads the last minute report and opens none.
 
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
@@ -151,7 +152,8 @@ credential-shaped text, keeps 16 KiB per entry and the newest 10,000 entries,
 and deletes a session's history with the session. Only root lines offer the
 read-only `sessions_list`, `sessions_search` (FTS5, falling back to a literal
 phrase), `sessions_read` and `sessions_query` tools, which Home answers over
-`historyTool` in a transaction it rolls back. `sessions_query` admits only one
+`historyTool` in a transaction it rolls back. Every line offers
+`list_machines` over the same call. `sessions_query` admits only one
 `SELECT`/`WITH` statement over the three views and `home_history_fts`, checked
 token by token with comments removed, and returns at most 200 rows and 64 KiB. Model calls
 use OpenAI Platform Responses, Anthropic Messages, xAI Platform Responses or

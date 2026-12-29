@@ -221,7 +221,8 @@ did not report that reading:
 - A runner or relay older than these readings gives none.
 
 The hour is kept in the uplink's memory, so it starts again when
-`plak-runner connect --edge` restarts.
+`plak-runner connect --edge` restarts. Agents read the same facts with the
+[`list_machines` tool](agents-and-orchestration.md#the-topology-tools).
 
 ### List directories
 

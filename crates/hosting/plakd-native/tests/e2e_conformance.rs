@@ -38,7 +38,8 @@
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 //! 9. A usage limit in the watched session list until the next prompt, and a
 //!    resync and an attach during a held reply.
-//! 10. A machine's live readings and its processes' sessions.
+//! 10. A machine's live readings, its processes' sessions, and the
+//!     `list_machines` tool in a root, a child and a cell.
 
 #![allow(
     clippy::expect_used,
@@ -792,8 +793,12 @@ fn script_step(body: &Value) -> ScriptStep {
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
 
+    let task = ["survey the machines", prompt.as_str()]
+        .into_iter()
+        .find(|task| all_user_text.contains(task))
+        .unwrap_or_default();
     let last = turn_calls.last().and_then(|call| call["name"].as_str());
-    if let Some(step) = machines::script(&prompt, &turn_calls, last.and_then(output_of)) {
+    if let Some(step) = machines::script(task, &turn_calls, last.and_then(output_of)) {
         return step;
     }
 

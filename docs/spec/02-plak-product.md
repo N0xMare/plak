@@ -261,7 +261,8 @@ not conversation, recovery or replay authority.
 
 Every root line offers the read-only `sessions_list`, `sessions_search`,
 `sessions_read` and `sessions_query` tools. Home answers them in a
-transaction it rolls back. `sessions_search` uses the full-text index and
+transaction it rolls back. `list_machines` (chapter 03 section 4.8) takes
+the same path to Home. `sessions_search` uses the full-text index and
 falls back to a literal phrase. `sessions_query` admits exactly one
 `SELECT` or `WITH` statement over the read-only views Home defines for it
 and the full-text index, checked token by token with comments removed, and

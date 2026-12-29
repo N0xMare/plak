@@ -1,5 +1,5 @@
-//! What each paired machine is doing, for `GET /api/machines` (chapter 02
-//! §4.5). Home keeps no readings of its
+//! What each paired machine is doing, for `GET /api/machines` and the
+//! `list_machines` tool (chapter 02 §4.5). Home keeps no readings of its
 //! own: it shows the relay's last minute report, or the live reports of a
 //! runner somebody watches.
 
@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use futures_util::future::join_all;
 use plakd_wire_types::machines::{Detail, Machine, Readings, Report, StateKind, WATCH_MS};
+use serde_json::{Value, json};
 
 use super::super::settings::MachineSession;
 use super::{HomeActor, HomePlatform, Result};
@@ -36,13 +37,13 @@ struct Watch {
 }
 
 impl<P: HomePlatform> HomeActor<P> {
-    /// Every paired machine by name. Keeps their readings live for
-    /// [`WATCH_MS`] more.
-    pub(super) async fn machine_rows(&self) -> Result<Vec<Machine>> {
+    /// Every paired machine by name, and with `watch` keeps its readings
+    /// live for [`WATCH_MS`] more.
+    pub(super) async fn machine_rows(&self, watch: bool) -> Result<Vec<Machine>> {
         let pins = self.run(|tx| tx.runner_pins())?;
         let rows = pins
             .into_iter()
-            .map(|(name, pin)| self.machine_row(name, pin.machine, false));
+            .map(|(name, pin)| self.machine_row(name, pin.machine, watch, false));
         join_all(rows).await.into_iter().collect()
     }
 
@@ -51,12 +52,18 @@ impl<P: HomePlatform> HomeActor<P> {
         let Some(pin) = self.run(|tx| tx.runner_pin(name))? else {
             return Ok(None);
         };
-        self.machine_row(name.to_owned(), pin.machine, true)
+        self.machine_row(name.to_owned(), pin.machine, true, true)
             .await
             .map(Some)
     }
 
-    async fn machine_row(&self, name: String, machine: String, detailed: bool) -> Result<Machine> {
+    async fn machine_row(
+        &self,
+        name: String,
+        machine: String,
+        watch: bool,
+        detailed: bool,
+    ) -> Result<Machine> {
         let sessions = self.run(|tx| tx.machine_sessions(&machine))?;
         let working = sessions.iter().filter(|session| session.busy).count();
         let mut row = Machine {
@@ -69,7 +76,9 @@ impl<P: HomePlatform> HomeActor<P> {
             detail: None,
         };
         let watched = self.machines.0.borrow().get(&row.runner_id).cloned();
-        if let Some(watched) = &watched {
+        if let Some(watched) = &watched
+            && watch
+        {
             watched.until.set(self.watch_end());
         }
         let live = watched
@@ -87,7 +96,7 @@ impl<P: HomePlatform> HomeActor<P> {
             row.online = status.as_ref().map(|status| status.online);
             row.readings = status.and_then(|status| status.load?.readings);
             // A runner without readings would only close the channel.
-            if row.readings.is_some() {
+            if watch && row.readings.is_some() {
                 self.watch(&row.name, &row.runner_id);
             }
         }
@@ -200,6 +209,15 @@ impl<P: HomePlatform> HomeActor<P> {
         }
         detail
     }
+
+    /// The machines as the `list_machines` tool answers them: the last
+    /// readings there are. It keeps no machine's readings live.
+    pub(super) async fn machines_tool(&self) -> Result<Value> {
+        let now = u64::try_from(self.now()).unwrap_or_default();
+        let rows = self.machine_rows(false).await?;
+        let machines: Vec<_> = rows.iter().map(|row| tool_row(row, now)).collect();
+        Ok(json!({ "machines": machines }))
+    }
 }
 
 /// Adds this host's working sessions to the reason of a machine at rest,
@@ -216,4 +234,57 @@ fn name_working(readings: &mut Readings, working: usize) {
         };
         state.reason = format!("{}, {sessions} working", state.reason);
     }
+}
+
+fn gib(bytes: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "shown with one decimal")]
+    let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    (gib * 10.0).round() / 10.0
+}
+
+/// A percentage as the runner rounded it, without the digits a wider float
+/// adds.
+fn percent(value: Option<f32>) -> Option<f64> {
+    value.map(|value| (f64::from(value) * 10.0).round() / 10.0)
+}
+
+/// One machine for the model: what it is, its state and what is free. A
+/// reading it cannot give is null.
+fn tool_row(row: &Machine, now: u64) -> Value {
+    let mut value = json!({
+        "machine": row.name,
+        "online": row.online,
+        "working_sessions": row.working_sessions,
+    });
+    let Some(readings) = &row.readings else {
+        value["state"] = Value::Null;
+        return value;
+    };
+    let free = |used: Option<u64>, total: Option<u64>| Some(gib(total?.saturating_sub(used?)));
+    let gpus = readings.gpus.as_ref().map(|gpus| {
+        gpus.iter()
+            .map(|gpu| {
+                json!({
+                    "name": gpu.name,
+                    "busy_percent": percent(gpu.percent),
+                    "memory_free_gib": free(gpu.memory_used, gpu.memory_total),
+                    "memory_total_gib": gpu.memory_total.map(gib),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    value["state"] = json!(readings.state.as_ref().map(|state| state.kind));
+    value["reason"] = json!(readings.state.as_ref().map(|state| &state.reason));
+    value["os"] = json!(readings.system.os);
+    value["arch"] = json!(readings.system.arch);
+    value["cpu_threads"] = json!(readings.system.threads);
+    value["cpu_busy_percent"] = json!(percent(readings.cpu_percent));
+    value["load_1m"] = json!(readings.load.map(|load| (load[0] * 100.0).round() / 100.0));
+    value["memory_free_gib"] = json!(free(readings.memory_used, readings.memory_total));
+    value["memory_total_gib"] = json!(readings.memory_total.map(gib));
+    value["gpus"] = json!(gpus);
+    value["commands_running"] = json!(readings.jobs);
+    // The two clocks may differ a little.
+    value["seconds_ago"] = json!(now.saturating_sub(readings.sampled_at) / 1000);
+    value
 }

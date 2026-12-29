@@ -425,17 +425,17 @@ async fn handle_home_msg(
             }
         }
         HomeMsg::HistoryTool { call, reply } => {
-            let res = serde_json::to_string(&call)
-                .map_err(|error| error.to_string())
-                .and_then(|encoded| {
-                    actor
-                        .history_tool(&encoded)
-                        .map_err(|error| error.to_string())
-                })
-                .and_then(|json| {
-                    serde_json::from_str::<HistoryToolReply>(&json)
-                        .map_err(|error| error.to_string())
-                });
+            let res = match serde_json::to_string(&call) {
+                Ok(encoded) => actor
+                    .line_tool(&encoded)
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|json| {
+                        serde_json::from_str::<HistoryToolReply>(&json)
+                            .map_err(|error| error.to_string())
+                    }),
+                Err(error) => Err(error.to_string()),
+            };
             let _ = reply.send(res);
         }
         HomeMsg::CatalogGet { kind, key, reply } => {

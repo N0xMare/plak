@@ -703,9 +703,9 @@ impl plakous::tools::web::RetrievalPort for NoRetrieval {
 /// The fullest surface stays at or under 8,000 approximate tokens (spec 02
 /// §6.7): a Claude OAuth Code Mode JS line on its runner with the web tools
 /// eager and an MCP tool, as a nested parent granted all seven topology
-/// tools and as the root the host wakes, between them earning every
-/// agreement paragraph. Its harness environment is the costume, the
-/// instructions and the compact `tools[]` JSON, at UTF-8 bytes over four.
+/// tools and the machines tool, and as the root the host wakes, between them
+/// earning every agreement paragraph. Its harness environment is the costume,
+/// the instructions and the compact `tools[]` JSON, at UTF-8 bytes over four.
 #[test]
 fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
     use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
@@ -802,10 +802,10 @@ fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
         (
             parent.as_str(),
             false,
-            7,
+            8,
             PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS,
         ),
-        ("root", true, 6, PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS),
+        ("root", true, 7, PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS),
     ] {
         let contracts = tree.line_tool_contracts(agent).map_err(topology_error)?;
         assert_eq!(contracts.len(), tools, "{agent}");

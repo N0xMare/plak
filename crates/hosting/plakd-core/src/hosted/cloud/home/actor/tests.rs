@@ -540,7 +540,7 @@ async fn a_view_opens_a_readings_channel_only_to_a_runner_that_reported_readings
         (load(r#","readings":{"sampled_at":5}"#), Some(true), true, 1),
     ] {
         actor.host().presence.replace(presence.clone());
-        let rows = actor.machine_rows().await.unwrap();
+        let rows = actor.machine_rows(true).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "remote");
         assert_eq!(rows[0].online, online, "{presence}");
@@ -550,6 +550,14 @@ async fn a_view_opens_a_readings_channel_only_to_a_runner_that_reported_readings
     // Readings it cannot decode do not cost the load beside them.
     let later = RunnerRelayStatus::read(&load(r#","readings":"from a later build""#)).unwrap();
     assert_eq!(later.load.unwrap().load1, Some(0.5));
+    // The tool opens no channel, and says null for what was not reported.
+    let answer = actor.machines_tool().await.unwrap();
+    assert_eq!(actor.host().routes.get(), 1);
+    let machine = &answer["machines"][0];
+    assert_eq!(machine["machine"], "remote");
+    for reading in ["state", "cpu_busy_percent", "memory_free_gib", "gpus"] {
+        assert_eq!(machine.get(reading), Some(&Value::Null), "{reading}");
+    }
 }
 
 #[tokio::test]

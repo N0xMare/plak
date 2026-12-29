@@ -22,8 +22,10 @@ use super::super::line::actor::LocalFuture;
 use super::super::runner::channel::{RelayLegOpener, RunnerConfig};
 use super::super::sql::Database;
 use super::super::{Acknowledgement, Delivery, DueTimer, Envelope, Result};
+use super::history::{HistoryToolCall, HistoryToolReply};
 use super::socket::{HomeHost, SocketState};
 use super::{Home, HomeTransaction, IngressIdentity};
+use crate::orchestration::tree::tool_surface::MACHINES_TOOL;
 
 pub use cache::{LineOwnerCache, SharedCatalogs, publication};
 pub use operator::{HomeResponse, body_limit};
@@ -266,12 +268,16 @@ impl<P: HomePlatform> HomeActor<P> {
         self.run(|tx| tx.index_history(&batch))
     }
 
-    /// Answer one read-only history call as JSON in a rolled-back transaction.
-    pub fn history_tool(&self, call: &str) -> Result<String> {
-        let call = serde_json::from_str(call)?;
-        Ok(serde_json::to_string(
-            &self.home.history_tool(self.host().database(), &call)?,
-        )?)
+    /// Answer one of a line's read-only Home calls as JSON: the machines, or
+    /// a history call in a rolled-back transaction.
+    pub async fn line_tool(&self, call: &str) -> Result<String> {
+        let call: HistoryToolCall = serde_json::from_str(call)?;
+        let reply = if call.tool == MACHINES_TOOL {
+            HistoryToolReply::Ok(self.machines_tool().await?)
+        } else {
+            self.home.history_tool(self.host().database(), &call)?
+        };
+        Ok(serde_json::to_string(&reply)?)
     }
 
     /// Read a cached listing and its current health as JSON.

@@ -185,7 +185,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 200,
                 &Machines {
                     checked_at: u64::try_from(self.now()).unwrap_or_default(),
-                    machines: self.machine_rows().await?,
+                    machines: self.machine_rows(true).await?,
                 },
             ),
             "machine" => match self.machine(field("runner")).await? {

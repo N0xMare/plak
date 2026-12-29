@@ -1619,6 +1619,9 @@ export const dirs = {
             "readings need the Home allowlist");
         check(await machine("absent") === 404, "a machine this home has not paired");
         const channels = async () => (await status())[0].channels;
+        const listedMachine = JSON.parse(await home.historyTool({ tool: "list_machines", arguments: {} })).ok.machines[0];
+        check(listedMachine.machine === "fake" && listedMachine.state === "free" && listedMachine.cpu_busy_percent === 12.5
+            && listedMachine.memory_free_gib === null && await channels() === 0, "the tool watches nothing", listedMachine);
         let seen = (await machines()).machines[0];
         check(seen.name === "fake" && seen.online && !seen.live && seen.readings.cpu_percent === 12.5
             && seen.readings.temperature_c === null && seen.readings.memory_used === null

@@ -1,5 +1,5 @@
 //! What a real runner reports of its machine, read as the Machines page
-//! reads it.
+//! reads it, and the `list_machines` tool as agents call it.
 
 use plakd_wire_types::machines::{Machine as Row, Machines, Process};
 
@@ -9,7 +9,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// Longer than one live period and shorter than two.
 const PERIOD_MS: std::ops::RangeInclusive<u64> = 1_500..=3_500;
 
-/// The scripted turn of one command that runs until the file `done` appears.
+/// The scripted turns that call the tool, and one command that runs until
+/// the file `done` appears.
 pub(super) fn script(prompt: &str, calls: &[&Value], output: Option<String>) -> Option<ScriptStep> {
     let call = |name: &str, args: Value| ScriptStep::ToolCall {
         text: None,
@@ -18,6 +19,17 @@ pub(super) fn script(prompt: &str, calls: &[&Value], output: Option<String>) -> 
     };
     let last = calls.last().and_then(|call| call["name"].as_str());
     Some(match (prompt, last) {
+        ("machines" | "survey the machines", None) => call("list_machines", json!({})),
+        ("machines in a cell", None) => ScriptStep::CustomToolCall {
+            text: None,
+            name: "exec".to_owned(),
+            input: "const seen = await tools.list_machines({});\ntext(`cell saw ${seen.machines[0].machine}, online ${seen.machines[0].online}`);".to_owned(),
+        },
+        ("machines through a child", None) => call(
+            "spawn_agent",
+            json!({ "template": "helper", "prompt": "survey the machines" }),
+        ),
+        ("machines through a child", Some("spawn_agent")) => call("wait_agents", json!({})),
         ("machines at work", None) => call(
             "bash",
             json!({ "command": "for i in $(seq 1500); do [ -e done ] && break; sleep 0.02; done" }),
@@ -193,5 +205,65 @@ async fn e2e_a_process_names_the_session_that_runs_it() {
     )
     .await
     .unwrap();
+    stack.shutdown().await;
+}
+
+/// A root, a child and a cell all see the machine through `list_machines`,
+/// and reading it keeps nothing live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_every_agent_can_list_the_machines() {
+    let stack = E2eStack::start_with(
+        WorkspaceInit::Git,
+        subagents_settings_json(&["alice@example.test"], false),
+    )
+    .await;
+    wait_until(LIMIT, "the first minute report", || {
+        stack
+            .presence()
+            .load
+            .is_some_and(|load| load.readings.is_some())
+    })
+    .await;
+    let mut conn = Connection::open(&stack.client_host, "e2e-machines")
+        .await
+        .unwrap();
+    let node = stack.session(&mut conn, "coder").await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let answer = run_prompt_and_settle(&mut conn, &mut view, "machines").await;
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let seen: Value = serde_json::from_str(answer["result"].as_str().unwrap()).unwrap();
+    let machine = &seen["machines"][0];
+    assert_eq!(machine["machine"], "devbox", "{seen}");
+    assert_eq!(machine["online"], true);
+    assert_eq!(machine["working_sessions"], 1);
+    assert!(machine["memory_free_gib"].as_f64().unwrap() > 0.0, "{seen}");
+    assert!(machine["state"].is_string() && machine["reason"].is_string());
+
+    let answer = run_prompt_and_settle(&mut conn, &mut view, "machines through a child").await;
+    assert!(
+        answer.contains("devbox") && answer.contains("memory_free_gib"),
+        "{answer}"
+    );
+    let page = routes::get(&stack.client_host, "/api/machines")
+        .await
+        .unwrap();
+    assert_eq!(
+        page["machines"][0]["live"], false,
+        "the tool watches nothing"
+    );
+    stack.shutdown().await;
+
+    let stack = E2eStack::start_with(
+        WorkspaceInit::Git,
+        code_mode_settings_json(&["alice@example.test"]),
+    )
+    .await;
+    let mut conn = Connection::open(&stack.client_host, "e2e-machines")
+        .await
+        .unwrap();
+    let node = stack.session(&mut conn, "coder-js").await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let answer = run_prompt_and_settle(&mut conn, &mut view, "machines in a cell").await;
+    assert!(answer.contains("cell saw devbox, online true"), "{answer}");
     stack.shutdown().await;
 }
