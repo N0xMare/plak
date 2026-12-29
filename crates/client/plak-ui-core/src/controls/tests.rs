@@ -154,6 +154,28 @@ fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
     app.answer(ticket, Ok(accepted()));
     let told = app.act(Action::Open("b".into()));
     assert_eq!(told, [Change::Open, failed(&edit(1), LEFT)[0].clone()]);
+
+    // Nor does a read go on.
+    let mut app = App::live(0, &[]);
+    let cut = vec![queued("one", 1, "lo", true)];
+    app.act(queue(cut, QueueDrainState::LiveAutoDrain));
+    let read = Control::ReadQueued { id: "one".into() };
+    app.act(Action::Control(read.clone()));
+    let ticket = app.asked();
+    let told = app.act(Action::Open("b".into()));
+    assert_eq!(told, [Change::Open, failed(&read, LEFT)[0].clone()]);
+    app.answer(
+        ticket,
+        Ok(Answer::V14(AnswerV14::QueueItem {
+            id: "one".into(),
+            revision: 1,
+            offset: 0,
+            end: 3,
+            text: "lon".into(),
+            last: false,
+        })),
+    );
+    app.quiet();
 }
 
 #[test]

@@ -777,6 +777,98 @@ fn a_reply_stored_with_other_text_is_not_shown_twice() {
 }
 
 #[test]
+fn a_reply_sent_anew_after_a_tool_row_it_did_not_call_shows_once() {
+    let of = |kind, parent: Option<&str>, cell: Option<&str>| {
+        let TranscriptRow::Tool(mut row) = tool("other", "running") else {
+            unreachable!()
+        };
+        row.kind = kind;
+        row.parent_call_id = parent.map(Into::into);
+        row.cell_id = cell.map(Into::into);
+        TranscriptRow::Tool(row)
+    };
+    // It did not fit, so the host drops it and compacts. Or a cell that an
+    // earlier reply started goes on calling, which not always names its call.
+    for (row, stays) in [
+        (of(ActivityKind::Compact, None, None), false),
+        (of(ActivityKind::Tool, Some("exec"), Some("cell")), false),
+        (of(ActivityKind::Tool, None, Some("cell")), false),
+        (of(ActivityKind::Compose, None, None), true),
+        (of(ActivityKind::Agent, None, None), true),
+        (of(ActivityKind::Process, None, None), true),
+    ] {
+        let mut screen = waiting("Let me");
+        let mut rows = vec![(key(10), TranscriptRow::user("go")), (key(11), row)];
+        screen.set(&rows, Some("t"));
+        assert_eq!(screen.texts(), ["go", "Let me", "other running"]);
+        rows.push((live_key(2), assistant("Let me see")));
+        screen.set(&rows, Some("t"));
+        let shown = screen.texts().contains(&"Let me".to_owned());
+        assert_eq!(shown, stays, "{:?}", rows[1].1);
+    }
+}
+
+#[test]
+fn a_reply_stored_with_other_text_takes_no_later_one_away() {
+    fn shown(first: &str) -> [&str; 5] {
+        ["go", first, "read running", "Now the rest", "grep running"]
+    }
+
+    let mut screen = waiting("the key is abc");
+    let user = (key(10), TranscriptRow::user("go"));
+    let first = (key(13), tool("read", "running"));
+    let second = (key(15), tool("grep", "running"));
+    let mut rows = vec![
+        user,
+        first.clone(),
+        (live_key(2), assistant("Now the rest")),
+    ];
+    screen.set(&rows, Some("t"));
+    rows[2] = second;
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), shown("the key is abc"));
+    // The first is stored while both wait.
+    rows.insert(1, (key(12), assistant("the key is [REDACTED]")));
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), shown("the key is [REDACTED]"));
+    rows.insert(3, (key(14), assistant("Now the rest")));
+    screen.set(&rows, Some("t"));
+    assert_eq!(screen.texts(), shown("the key is [REDACTED]"));
+    assert_eq!(screen.id_of("Now the rest"), streaming(2));
+
+    // Both are stored at once, the second with other text.
+    let mut screen = waiting("One");
+    rows[1] = (live_key(2), assistant("a secret"));
+    let mut waits = vec![rows[0].clone(), first, rows[1].clone()];
+    screen.set(&waits, Some("t"));
+    waits.pop();
+    waits.insert(1, (key(12), assistant("One")));
+    waits.push((key(14), assistant("a [REDACTED]")));
+    screen.set(&waits, Some("t"));
+    assert_eq!(
+        screen.texts(),
+        ["go", "One", "read running", "a [REDACTED]"]
+    );
+    assert_eq!(screen.id_of("One"), streaming(1));
+
+    // The second starts like the first, which has other text.
+    let mut screen = waiting("One");
+    waits.truncate(1);
+    waits.push((key(13), tool("read", "running")));
+    waits.push((live_key(2), assistant("One more")));
+    screen.set(&waits, Some("t"));
+    waits.pop();
+    waits.insert(1, (key(12), assistant("[REDACTED]")));
+    waits.push((key(14), assistant("One more")));
+    screen.set(&waits, Some("t"));
+    assert_eq!(
+        screen.texts(),
+        ["go", "[REDACTED]", "read running", "One more"]
+    );
+    assert_eq!(screen.id_of("One more"), streaming(2));
+}
+
+#[test]
 fn a_reply_already_stored_gives_a_later_one_neither_its_text_nor_its_identity() {
     let user = (key(10), (TranscriptRow::user("go"), None));
     let start = long(24);

@@ -16,7 +16,7 @@ use super::*;
 use crate::tests::{NOW, directory, row};
 use crate::{Action, Client, LinkEvent, Message, ReadState, RowId, Splice, StepKind};
 
-const LIVE: u64 = 1 << 63;
+pub(crate) const LIVE: u64 = 1 << 63;
 
 pub(crate) fn key(anchor: u64) -> RowKey {
     RowKey::new(anchor, Lane::Runtime, 0)
@@ -89,7 +89,22 @@ pub(crate) fn event(attachment: u64, observation: v14::Observation) -> Action {
     })
 }
 
-fn stream(attachment: u64, offset: u64, text: &str) -> Action {
+pub(crate) fn lifecycle(attachment: u64, turn: &str, runs: bool) -> Action {
+    let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
+        turn_id: turn.into(),
+        phase: if runs {
+            TurnPhase::Admitted
+        } else {
+            TurnPhase::Completed
+        },
+        model_error_kind: None,
+        http_status: None,
+        usage_limit: None,
+    });
+    event(attachment, v14::Observation::unchanged(lifecycle).unwrap())
+}
+
+pub(crate) fn stream(attachment: u64, offset: u64, text: &str) -> Action {
     let stream = TranscriptStream {
         row: key(LIVE),
         offset,
@@ -247,20 +262,12 @@ impl App {
 
     /// The host says that `turn` starts, or ended.
     pub fn turn(&mut self, attachment: u64, turn: &str, runs: bool) {
-        let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
-            turn_id: turn.into(),
-            phase: if runs {
-                TurnPhase::Admitted
-            } else {
-                TurnPhase::Completed
-            },
-            model_error_kind: None,
-            http_status: None,
-            usage_limit: None,
-        });
-        for is in [lifecycle, SessionObservation::SetBusy(runs)] {
-            self.act(event(attachment, v14::Observation::unchanged(is).unwrap()));
-        }
+        self.act(lifecycle(attachment, turn, runs));
+        let busy = SessionObservation::SetBusy(runs);
+        self.act(event(
+            attachment,
+            v14::Observation::unchanged(busy).unwrap(),
+        ));
     }
 
     pub fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {
@@ -1039,4 +1046,22 @@ fn a_group_says_what_its_steps_did() {
             "{row}"
         );
     }
+}
+
+#[test]
+fn only_a_queue_the_host_sends_costs_a_look_at_it() {
+    let queue = || {
+        let (items, drain) = (Vec::new(), QueueDrainState::LiveAutoDrain);
+        let queue = ObservationV14::QueueSnapshot { items, drain };
+        event(1, v14::Observation::Draft(queue))
+    };
+    let mut app = App::live(0, &[]);
+    app.act(queue());
+    assert!(app.open().queue().is_some());
+    // Only a look can bring it back.
+    app.client.open.as_mut().unwrap().queue = None;
+    app.turn(1, "t", true);
+    assert!(app.open().queue().is_none());
+    app.act(queue());
+    assert!(app.open().queue().is_some());
 }

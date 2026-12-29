@@ -824,7 +824,7 @@ pub(super) fn control(
             Some(client_id) => refused(id, RequestRefusal::DraftPending { client_id }),
             None => ok(id, Answer::Accepted { duplicate: false }),
         },
-        SessionStop::Conflict => malformed(id, "request id is already bound to different input"),
+        SessionStop::Conflict => malformed(id, wire::REQUEST_ID_BOUND),
         SessionStop::Full => refused(
             id,
             if client_id.is_some() {

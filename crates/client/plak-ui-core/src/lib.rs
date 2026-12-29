@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use plak_client::view::{Mode, Row};
+use plak_client::view::Row;
 use plak_client::{Answer, Body, Call, Event, Skipped};
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
@@ -177,8 +177,11 @@ pub enum NoAnswer {
     Refused(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
-    /// It has the message already, or did not decide on it yet.
+    /// It has the message already and did not decide on it yet.
     Known(String),
+    /// It has the message already, sent another way, and does not say what
+    /// became of it.
+    Bound(String),
     /// None came in time, or an unreadable one: it may have happened.
     Unknown(String),
 }
@@ -192,9 +195,8 @@ impl From<plak_client::Error> for NoAnswer {
         };
         let text = refusal.unwrap_or_else(|| error.to_string());
         match error {
-            Error::Refused(refusal) if refusal.pending() || text.contains(BOUND) => {
-                Self::Known(text)
-            }
+            Error::Refused(refusal) if refusal.pending() => Self::Known(text),
+            Error::Refused(refusal) if refusal.bound() => Self::Bound(text),
             Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
@@ -213,13 +215,12 @@ impl std::fmt::Display for NoAnswer {
         let (Self::Refused(reason)
         | Self::Outdated(reason)
         | Self::Known(reason)
+        | Self::Bound(reason)
         | Self::Unknown(reason)) = self;
         formatter.write_str(reason)
     }
 }
 
-/// What the host says of a message it has when that is sent another way.
-const BOUND: &str = "already bound to different input";
 const UNEXPECTED: &str = "the host answered something else";
 
 /// Which request or wait an action belongs to. One the client no longer
@@ -301,6 +302,8 @@ pub struct Client {
     /// messages of rows and the size of queued ones. The first attach waits
     /// for its answer.
     extensions: Option<Ticket>,
+    /// Whether the host tells it.
+    extended: bool,
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
@@ -318,7 +321,6 @@ impl Client {
         let before = self.open.as_ref().map(load);
         let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());
         let account_before = account(&self.open);
-        let messages = self.shown();
         self.act(action, now);
         let attachment = self.open.as_ref().and_then(Open::attachment);
         self.controls.leave(attachment, &mut self.out);
@@ -332,16 +334,22 @@ impl Client {
             }
             open.pause(&mut self.out);
             let holds = open.root_account().holds();
-            if let Some(outbox) = self.outboxes.get_mut(open.session())
+            let outbox = self.outboxes.get_mut(open.session());
+            if (open.news() || outbox.as_ref().is_some_and(|outbox| outbox.touched()))
                 && let Some(told) = open.told()
+                && let Some(outbox) = outbox
             {
-                outbox.settle(&told, &mut self.out);
+                outbox.settle(&told, self.extended, &mut self.out);
                 outbox.send(told.view, holds, &mut self.out);
             }
         }
-        self.outboxes.retain(|_, outbox| !outbox.is_empty());
         let mut changes = std::mem::take(&mut self.out.changes);
-        if self.shown() != messages {
+        let mut messages = false;
+        self.outboxes.retain(|_, outbox| {
+            messages |= outbox.changed();
+            !outbox.is_empty()
+        });
+        if messages {
             changes.push(Change::Messages);
         }
         if account(&self.open) != account_before && !changes.contains(&Change::Open) {
@@ -355,13 +363,6 @@ impl Client {
             changes.push(Change::Load);
         }
         changes
-    }
-
-    /// What tells whether [`Client::messages`] changed, without the messages.
-    fn shown(&self) -> Vec<(ClientDraftId, Mode, SendState)> {
-        let shown = self.outboxes.values().flat_map(Outbox::shown);
-        let shown = shown.map(|message| (message.id, message.mode, message.state.clone()));
-        shown.collect()
     }
 
     /// The messages of the open session, made when there is one.
@@ -429,8 +430,9 @@ impl Client {
             }
             Action::Answered { ticket, id, answer } => {
                 let mut outboxes = self.outboxes.values_mut();
-                if self.extensions.take_if(|asked| *asked == ticket).is_none()
-                    && !outboxes.any(|outbox| outbox.answered(ticket, &answer))
+                if self.extensions.take_if(|asked| *asked == ticket).is_some() {
+                    self.extended = answer.is_ok();
+                } else if !outboxes.any(|outbox| outbox.answered(ticket, &answer))
                     && !(self.controls).answered(ticket, &answer, self.open.as_mut(), out)
                     && let Some(open) = &mut self.open
                 {
