@@ -32,9 +32,10 @@ pub(super) fn script(users: &str, prompt: &str, calls: usize) -> Option<ScriptSt
             .collect();
         heard.sort_unstable();
         return match (heard.is_empty(), calls) {
-            (true, 0) => {
-                bash("for i in $(seq 3000); do [ -e go ] && break; sleep 0.02; done".to_owned())
-            }
+            (true, 0) => bash(
+                "echo >> ran; for i in $(seq 3000); do [ -e go ] && break; sleep 0.02; done"
+                    .to_owned(),
+            ),
             (true, _) => Some(ScriptStep::Text(READING.to_owned())),
             (false, _) => {
                 let heard: Vec<_> = heard.into_iter().map(|(_, words)| words).collect();
@@ -400,8 +401,44 @@ async fn two_devices_watch_and_message_a_sub_agent() {
     stack.shutdown().await;
 }
 
+/// A sub-agent whose runner restarts under its command says that its turn needs
+/// a recovery. The user's next message starts it again and it answers. The
+/// command never runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sub_agent_cut_short_by_its_runner_goes_on_with_the_next_message() {
+    let settings = subagents_settings_json(&["alice@example.test"], false);
+    let mut stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let mut conn = Connection::open(&stack.client_host, "cut").await.unwrap();
+    let node = session(&stack, &mut conn).await;
+    let mut view = conn.attach(&node).await.unwrap();
+    run_prompt_and_settle(&mut conn, &mut view, "pair up").await;
+    let mut screen = Screen::open(&stack, &node, &["agent_updates"]).await;
+    recovery::cut_short(&mut stack).await;
+    screen
+        .until("the end of its turn", |screen| {
+            screen
+                .rows
+                .values()
+                .any(|row| row["remedy"]["code"] == "recover_session")
+        })
+        .await;
+
+    let draft = uuid::Uuid::new_v4().to_string();
+    let id = screen.write(WORDS[0], &draft).await;
+    assert!(screen.answer(id).await["ok"].is_object());
+    let reply = format!("heard: {}", WORDS[0]);
+    screen
+        .until("the reply", |screen| screen.says(&reply))
+        .await;
+    assert_eq!(recovery::ran(&stack), 1);
+    let mut fresh = Screen::open(&stack, &node, &["agent_updates"]).await;
+    fresh.until("the reply", |screen| screen.says(&reply)).await;
+    assert_eq!(fresh.shown(), screen.shown());
+    stack.shutdown().await;
+}
+
 /// A new session on the stack's runner and workspace.
-async fn session(stack: &E2eStack, conn: &mut Connection) -> wire::NodeAddress {
+pub(super) async fn session(stack: &E2eStack, conn: &mut Connection) -> wire::NodeAddress {
     let runner = conn.runner("devbox").await.unwrap();
     let session = NewSession {
         request_id: uuid::Uuid::new_v4().to_string(),
