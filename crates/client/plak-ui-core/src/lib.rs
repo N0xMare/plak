@@ -1108,10 +1108,8 @@ impl Client {
         self.sent(session, None)
     }
 
-    /// The same as [`Client::messages`], for sub-agent `agent` of the open
-    /// session.
-    pub fn agent_messages(&self, agent: &str) -> impl Iterator<Item = &Message> {
-        let session = self.open.as_ref().map_or("", Open::session);
+    /// The same as [`Client::messages`], for sub-agent `agent` of `session`.
+    pub fn agent_messages(&self, session: &str, agent: &str) -> impl Iterator<Item = &Message> {
         self.sent(session, Some(agent))
     }
 
