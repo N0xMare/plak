@@ -161,38 +161,16 @@ impl Feed {
             );
         }
         for request in plan_reads(&record) {
+            // Most turns end without a report: tests supply the one there is.
+            if self.reads.read(&request).is_none()
+                && let ReadRequest::Abandoned { .. } = request
+            {
+                self.reads.insert(request, ReadValue::Abandoned(None));
+            }
             assert!(
                 self.reads.read(&request).is_some(),
                 "the corpus provides every planned read: {request:?}"
             );
-        }
-        // An unresolved terminal or a history record that may close one
-        // asks for an abandonment report. Tests supply it when present.
-        let has_terminal = record
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, FeedFact::TurnTerminal { .. }));
-        for fact in record.facts() {
-            let turn_id = match fact {
-                FeedFact::HistoryAppended {
-                    turn_id: Some(turn_id),
-                    ..
-                } if !has_terminal => *turn_id,
-                FeedFact::TurnTerminal {
-                    turn_id,
-                    outcome: FeedTurnOutcome::RecoveryRequired,
-                    ..
-                } => *turn_id,
-                _ => continue,
-            };
-            let request = ReadRequest::Abandoned {
-                branch,
-                checkpoint,
-                turn_id,
-            };
-            if self.reads.read(&request).is_none() {
-                self.reads.insert(request, ReadValue::Abandoned(None));
-            }
         }
         self.records.push(record);
     }
@@ -1498,7 +1476,7 @@ fn fenced_closure_derives_its_line_once(refused_between: bool) {
     assert_eq!(
         project(fenced.clone(), &feed.intents, closure, &unasked),
         Err(ProjectError::MissingRead(request)),
-        "no record names the read: the views ask for it"
+        "the closing record needs the read"
     );
     feed.reads
         .insert(request, ReadValue::Abandoned(Some(report.clone())));
