@@ -36,6 +36,7 @@ pub mod directories;
 pub mod leg;
 pub mod pairing;
 pub mod projects;
+mod read;
 pub mod workspace;
 pub mod workspace_view;
 
