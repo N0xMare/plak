@@ -20,6 +20,11 @@ const MACHINE = "fixture-machine";
 const INSTANCE = "fake-runner-instance";
 // The machine load the fake runner reports to a relay that asks for it.
 const LOAD = { jobs: 0, load1: 0.42, mem_used: 3 * 2 ** 30, mem_total: 16 * 2 ** 30 };
+// The readings it adds to that report, and one live report.
+const READINGS = { sampled_at: 1, cpu_percent: 12.5, temperature_c: null,
+    state: { kind: "free", reason: "Little CPU use in the last hour" } };
+const REPORT = { readings: { ...READINGS, sampled_at: 2, cpu_percent: 80 }, detail: { cpu_threads: [80], processes: [
+    { pid: 7, name: "cargo", plak: { line: "elsewhere", command: "cargo test" } }] } };
 const STOPS = new Set(["process.stop", "process.foreground_stop", "jobs.stop"]);
 // The runner's hello descriptor, as `runner_descriptor` encodes a Linux host's.
 const DESCRIPTOR = { containment: { filesystem: "LinuxDescriptorRelativeNoFollow", network: "InheritsHostAuthority",
@@ -146,7 +151,10 @@ export class FakeRunner extends DurableObject {
         socket.accept();
         socket.binaryType = "arraybuffer";
         // Sent only to a relay that asks, as the uplink does.
-        if (response.headers.has("plak-runner-load")) socket.send("edge-load-v1:" + JSON.stringify(LOAD));
+        if (response.headers.has("plak-runner-load")) {
+            const readings = response.headers.get("plak-runner-load") === "2" ? { readings: READINGS } : {};
+            socket.send("edge-load-v1:" + JSON.stringify({ ...LOAD, ...readings }));
+        }
         socket.addEventListener("message", event => {
             if (typeof event.data === "string" && event.data.startsWith("edge-open-v2:")) {
                 const channel = event.data.slice("edge-open-v2:".length);
@@ -246,6 +254,15 @@ export class FakeRunner extends DurableObject {
         joined.set(bytes, conn.buffered.length);
         let rest = joined;
         const state = this.#state;
+        if (!conn.intent && rest[0] === 3) {
+            // Readings for as long as the host keeps the channel open.
+            const send = () => {
+                if (conn.dead) return;
+                this.#send(conn, REPORT);
+                setTimeout(send, 200);
+            };
+            return send();
+        }
         if (!conn.intent) {
             if (rest[0] !== 1) throw new Error("host did not declare a bind");
             conn.intent = true;
@@ -1601,6 +1618,35 @@ export const dirs = {
         const load = { ...LOAD, sampled_at: 0 };
         check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, load, roots: null }]),
             "an unlisted runner's roots are unknown", await status());
+
+        // The machine's readings: the relay's last report, then live ones over
+        // one channel for as long as someone asks.
+        const machines = async () => (await home.machines(member)).json();
+        const machine = async name => {
+            const reply = await home.machine(member, name);
+            return reply.status === 200 ? reply.json() : reply.status;
+        };
+        check((await home.machines({ principal: "stranger@example.invalid", exp })).kind === "refused",
+            "readings need the Home allowlist");
+        check(await machine("absent") === 404, "a machine this home has not paired");
+        const channels = async () => (await status())[0].channels;
+        const listedMachine = JSON.parse(await home.historyTool({ tool: "list_machines", arguments: {} })).ok.machines[0];
+        check(listedMachine.machine === "fake" && listedMachine.state === "free" && listedMachine.cpu_busy_percent === 12.5
+            && listedMachine.memory_free_gib === null && await channels() === 0, "the tool watches nothing", listedMachine);
+        let seen = (await machines()).machines[0];
+        check(seen.name === "fake" && seen.online && !seen.live && seen.readings.cpu_percent === 12.5
+            && seen.readings.temperature_c === null && seen.readings.memory_used === null
+            && seen.readings.state.reason === "Little CPU use in the last hour, no sessions working",
+        "the last report of once a minute", seen);
+        for (let n = 0; n < 60 && !seen.live; n++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            seen = await machine("fake");
+        }
+        check(seen.live && seen.readings.cpu_percent === 80 && seen.detail.processes[0].name === "cargo"
+            && seen.detail.processes[0].plak.session === null, "live readings with detail", seen);
+        check(await channels() === 1 && !("detail" in (await machines()).machines[0]), "one channel for every view");
+        for (let n = 0; n < 150 && await channels() > 0; n++) await new Promise(resolve => setTimeout(resolve, 100));
+        check(await channels() === 0, "the channel closes once nobody asks");
 
         // A runner without the capability is bound, asked nothing, and degrades.
         const before = (await fake.report()).binds.length;

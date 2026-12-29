@@ -35,6 +35,8 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+# The machine's own counters, read by the edge uplink.
+sysinfo.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
@@ -49,6 +51,10 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 webpki-roots.workspace = true
 zeroize.workspace = true
+
+# Linux's pressure readings, which sysinfo does not have.
+[target.'cfg(target_os = "linux")'.dependencies]
+procfs.workspace = true
 
 [dev-dependencies]
 plakous-agent.workspace = true

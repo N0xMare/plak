@@ -251,6 +251,11 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
     .unwrap();
     // Keep the Unix socket short even under a long test temporary directory.
     let socket = root.join("s");
+    let monitor = readings::Monitor::new();
+    let served = Served {
+        socket: &socket,
+        monitor: &monitor,
+    };
     let endpoint = endpoint(&home).unwrap();
     let guard = consent_guard(&home, &endpoint, runner_pin);
 
@@ -269,7 +274,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
         serve_link(
             b,
             endpoint.clone(),
-            &socket,
+            served,
             runner_key.clone(),
             pin(&host_key),
             guard.clone(),
@@ -312,7 +317,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
     let runner = async {
         tokio::select! {
             () = relay::revoked(tokio::time::interval(Duration::from_secs(1)), guard.clone()) => {}
-            result = serve_link(b, endpoint, &socket, runner_key.clone(), pin(&host_key), guard, start) => {
+            result = serve_link(b, endpoint, served, runner_key.clone(), pin(&host_key), guard, start) => {
                 panic!("link ended before revocation: {result:?}");
             }
         }

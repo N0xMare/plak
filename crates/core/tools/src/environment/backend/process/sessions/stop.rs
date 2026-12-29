@@ -5,6 +5,19 @@ use super::{
 };
 
 impl JoinedProcessSessions {
+    pub(crate) fn live_processes(&self) -> Vec<crate::internal::LiveProcess> {
+        lock(&self.inner.state)
+            .active
+            .values()
+            .filter(|session| !lock(&session.shared).status.is_terminal())
+            .map(|session| crate::internal::LiveProcess {
+                pid: session.pid,
+                command: session.command.clone(),
+                promoted: session.promoted.load(Ordering::Acquire) == PROMOTED,
+            })
+            .collect()
+    }
+
     pub(crate) fn live_foreground(&self) -> Vec<(String, u32)> {
         lock(&self.inner.state)
             .active

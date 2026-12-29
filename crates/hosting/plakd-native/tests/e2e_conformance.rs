@@ -41,6 +41,8 @@
 //! 10. Projects over a local bare remote and a scripted `gh`: the machine's
 //!     clones and folder state, a session cloned at its start, and a clone
 //!     that fails.
+//! 11. A machine's live readings, its processes' sessions, and the
+//!     `list_machines` tool in a root, a child and a cell.
 
 #![allow(
     clippy::expect_used,
@@ -97,6 +99,8 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/machines.rs"]
+mod machines;
 #[path = "e2e_conformance/projects.rs"]
 mod projects;
 #[path = "e2e_conformance/ui_core.rs"]
@@ -795,6 +799,15 @@ fn script_step(body: &Value) -> ScriptStep {
         .into_iter()
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
+
+    let task = ["survey the machines", prompt.as_str()]
+        .into_iter()
+        .find(|task| all_user_text.contains(task))
+        .unwrap_or_default();
+    let last = turn_calls.last().and_then(|call| call["name"].as_str());
+    if let Some(step) = machines::script(task, &turn_calls, last.and_then(output_of)) {
+        return step;
+    }
 
     // Child subagent turn (delegated with structured Result schema).
     if all_user_text.contains("Result schema:") {

@@ -2,8 +2,8 @@ mod carrier;
 mod keys;
 mod onboarding;
 pub use onboarding::{InitEdge, identity, init_edge};
-mod load;
 mod policy;
+mod readings;
 mod relay;
 
 use std::collections::BTreeMap;
@@ -238,6 +238,9 @@ fn endpoint(home: &RunnerHome) -> io::Result<EdgeEndpoint> {
 enum Intent {
     Bind = 1,
     Qualify = 2,
+    /// Not a runner connection: the uplink itself sends its readings for as
+    /// long as the channel stays open.
+    Readings = 3,
 }
 
 impl Intent {
@@ -248,6 +251,7 @@ impl Intent {
         {
             1 => Ok(Self::Bind),
             2 => Ok(Self::Qualify),
+            3 => Ok(Self::Readings),
             _ => Err(failed()),
         }
     }
@@ -261,7 +265,9 @@ impl Intent {
             socket,
             move || match self {
                 Self::Bind => start(),
-                Self::Qualify => Err(io::Error::other("the runner must already be serving")),
+                Self::Qualify | Self::Readings => {
+                    Err(io::Error::other("the runner must already be serving"))
+                }
             },
             START_WAIT,
         )
@@ -308,16 +314,29 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
         .map_err(|error| Failure::new(format!("runner edge key: {error}")))?;
     keys::read(&endpoint_config.token_file)
         .map_err(|error| Failure::new(format!("runner edge token file: {error}")))?;
+    eprintln!("runner edge: connecting to relay");
+    // Readings outlive a link, so a reconnect keeps the last hour.
+    let monitor = readings::Monitor::new();
+    let link = keep_linked(runner, &home, &socket, &machine, &monitor);
+    tokio::join!(link, monitor.run(runner)).0
+}
+
+async fn keep_linked(
+    runner: &Machine,
+    home: &RunnerHome,
+    socket: &Path,
+    machine: &str,
+    monitor: &readings::Monitor,
+) -> Result<()> {
     let mut backoff = Duration::from_millis(250);
     let mut last = None;
-    eprintln!("runner edge: connecting to relay");
     loop {
         let started = tokio::time::Instant::now();
-        let reason = if let Ok(ep) = endpoint(&home)
-            && ep.relay.matches_machine(&machine)
+        let reason = if let Ok(ep) = endpoint(home)
+            && ep.relay.matches_machine(machine)
             && crate::home::existing_host_id(&runner.home).is_ok_and(|local| ep.relay.home != local)
         {
-            match runner_link(runner, &home, &socket, ep).await {
+            match runner_link(runner, home, socket, ep, monitor).await {
                 Ok(()) => "link closed".to_owned(),
                 Err(error) => relay::diagnostic(&error),
             }
@@ -375,6 +394,7 @@ async fn runner_link(
     home: &RunnerHome,
     socket: &Path,
     ep: EdgeEndpoint,
+    monitor: &readings::Monitor,
 ) -> io::Result<()> {
     use futures_util::StreamExt as _;
     let key = keys::load(&ep.key_file)?;
@@ -394,17 +414,10 @@ async fn runner_link(
         let config = home_copy.config().map_err(|_| failed())?;
         start_daemon(&runner_copy, &home_copy, &config, true)
     };
+    let served = Served { socket, monitor };
     let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
     fit_open_files(cap);
     let (requests, mut opened) = tokio::sync::mpsc::channel(cap);
-    // The machine's load, sampled once a minute for the primary leg.
-    let (latest, load) = tokio::sync::watch::channel(None);
-    let sampler = async {
-        loop {
-            latest.send_replace(Some(load::sample(runner).await));
-            tokio::time::sleep(load::PERIOD).await;
-        }
-    };
     let primary = async {
         let (wire, bridge) = relay::open_leg(
             &ep.relay,
@@ -413,7 +426,7 @@ async fn runner_link(
             false,
             None,
             Some(requests),
-            Some(load),
+            Some(monitor.load()),
         )
         .await?;
         tokio::select! {
@@ -421,7 +434,7 @@ async fn runner_link(
             result = serve_link(
             wire,
             ep.clone(),
-            socket,
+            served,
             key.clone(),
             peer.clone(),
             allowed.clone(),
@@ -446,7 +459,7 @@ async fn runner_link(
                     .await?;
             tokio::select! {
                 result = bridge => result,
-                result = serve_link(wire, ep, socket, key, peer, allowed, start) => result,
+                result = serve_link(wire, ep, served, key, peer, allowed, start) => result,
             }
         }
     };
@@ -470,14 +483,21 @@ async fn runner_link(
         () = revoked => Err(failed()),
         result = primary => result,
         () = channels => Ok(()),
-        () = sampler => Ok(()),
     }
+}
+
+/// What this machine answers a host's leg with.
+#[derive(Clone, Copy)]
+struct Served<'a> {
+    /// The daemon's socket.
+    socket: &'a Path,
+    monitor: &'a readings::Monitor,
 }
 
 async fn serve_link(
     wire: DuplexStream,
     ep: EdgeEndpoint,
-    socket: &Path,
+    served: Served<'_>,
     key: std::sync::Arc<rustls::sign::CertifiedKey>,
     peer: Vec<u8>,
     allowed: impl Fn() -> bool,
@@ -493,8 +513,11 @@ async fn serve_link(
     if !allowed() {
         return Err(failed());
     }
+    if intent == Intent::Readings {
+        return served.monitor.serve(stream, &ep.relay.home).await;
+    }
     eprintln!("runner edge: host authenticated");
-    let mut daemon = intent.connect(socket, start).await?;
+    let mut daemon = intent.connect(served.socket, start).await?;
     forward(&mut stream, &mut daemon, &ep.relay.home, intent, allowed).await
 }
 

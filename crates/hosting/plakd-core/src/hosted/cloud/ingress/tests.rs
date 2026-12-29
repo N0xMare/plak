@@ -83,6 +83,14 @@ fn browser_operations_require_user_and_writes_require_origin() {
         browser(method, "/api/gateway/status", Api::GatewayStatus);
         browser(method, "/api/gateway/accounts", Api::GatewayAccounts);
         browser(method, "/api/runners/status", Api::RunnersStatus);
+        browser(method, "/api/machines", Api::Machines);
+        browser(
+            method,
+            "/api/machines/mac",
+            Api::Machine {
+                runner: "mac".into(),
+            },
+        );
     }
     browser(
         "PUT",

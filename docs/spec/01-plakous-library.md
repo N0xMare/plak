@@ -2975,6 +2975,23 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   command and output cleared. Each names its host, line, accepted owner,
   whether its holder holds it (`adopted`) and its jobs in the
   `jobs.snapshot` schema.
+- **Machine readings.** The edge uplink takes them, because it outlives the
+  daemon: every two seconds while a host watches and once a minute
+  otherwise. An authenticated host watches by opening a channel with intent
+  `3` in place of a bind. No Hello follows. The uplink sends length-prefixed
+  `Report` frames (`plakd-wire-types/src/machines.rs`) until the host closes
+  the channel, so the open channel is the only lease. An older runner closes
+  the channel, so a host opens one only to a runner whose minute report
+  carried readings. That report travels on the primary leg to a relay that
+  answers the upgrade with `plak-runner-load: 2`; one that answers another
+  value gets the load alone. The uplink holds the last hour in memory, minute
+  by minute, across reconnects but not across its own restart. The state and
+  its reason follow from that hour and from what work waits for now: Linux
+  pressure, or macOS's memory pressure level and the load per thread. The
+  rules and limits live in `crates/hosting/plakd-runner/src/edge/readings/`.
+  A reading the machine cannot give is null, never zero. The uplink asks its
+  daemon for the running commands with `Processes`, which only the machine's
+  own inspecting connection may ask; it starts no daemon to ask one.
 - A promoted job is re-adoptable; an unpromoted process belongs to its call
   and holder. Serialize starts and promotions with transfer and check holder
   and instance lease at actual admission. Terminate foreground work before

@@ -229,6 +229,8 @@ export class Home extends DurableObject {
     gatewayAccounts(id) { return this.#http(id, { kind: "gatewayAccounts" }); }
     gatewayAccount(id, account, refresh = false) { return this.#http(id, { kind: "gatewayAccount", account, refresh }); }
     runnersStatus(id) { return this.#http(id, { kind: "runnersStatus" }); }
+    machines(id) { return this.#http(id, { kind: "machines" }); }
+    machine(id, runner) { return this.#http(id, { kind: "machine", runner }); }
     runnerDirectories(id, runner, body) { return this.#http(id, { kind: "runnerDirectories", runner }, body); }
     // One of the project operations the ingress decided: its kind and fields.
     projects(id, op, body) { return this.#http(id, op, body); }

@@ -33,6 +33,7 @@ use crate::hosted::cloud::home::{
 use crate::hosted::sessions::projector::{
     ReadActor, ReadCache, ReadPart, ReadRequest, ReadValue, plan_reads, record_checkpoint,
 };
+use crate::orchestration::tree::tool_surface::ToolContract;
 
 /// Text a line sends per entry; Home redacts it, then keeps 16 KiB.
 const SENT_ENTRY_BYTES: usize = 32 * 1024;
@@ -158,7 +159,10 @@ pub fn history_tools() -> [(&'static str, String, Value); 4] {
 pub fn history_registrations(
     port: &HistoryPort,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    let executor = Arc::new(LineHistoryTool { port: port.clone() });
+    let executor = Arc::new(LineHistoryTool {
+        port: port.clone(),
+        unavailable: "session history is unavailable",
+    });
     history_tools()
         .into_iter()
         .map(|(name, description, schema)| {
@@ -174,8 +178,32 @@ pub fn history_registrations(
         .collect()
 }
 
+/// The machines tool the tree granted as `contract`. Home answers it over
+/// the same port.
+///
+/// # Errors
+/// Refuses an invalid tool name, schema or identity.
+pub fn machines_registration(
+    contract: &ToolContract,
+    port: &HistoryPort,
+) -> Result<ToolRegistration, ToolRuntimeError> {
+    super::construct::actor_registration(
+        "machines",
+        &contract.name,
+        contract.description.clone(),
+        contract.schema.clone(),
+        ToolEffect::ReadOnly,
+        Arc::new(LineHistoryTool {
+            port: port.clone(),
+            unavailable: "the machines are unavailable",
+        }),
+    )
+}
+
 struct LineHistoryTool {
     port: HistoryPort,
+    /// What the model reads when Home cannot be asked.
+    unavailable: &'static str,
 }
 
 /// The model's view of Home's answer. A text answer is shown as it is: a
@@ -192,7 +220,6 @@ fn present(reply: HistoryToolReply) -> Result<ToolOutcome, ToolRuntimeError> {
 
 impl ToolExecutor for LineHistoryTool {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
-        const UNAVAILABLE: &str = "session history is unavailable";
         Box::pin(async move {
             let call = HistoryToolCall {
                 tool: invocation.identity().name().as_str().to_owned(),
@@ -202,11 +229,13 @@ impl ToolExecutor for LineHistoryTool {
                 &self.port.0,
                 |reply| HistoryRequest { call, reply },
                 &context,
-                UNAVAILABLE,
+                self.unavailable,
                 "history call cancelled",
             )
             .await?
-            .map_err(|_| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, UNAVAILABLE))?;
+            .map_err(|_| {
+                ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, self.unavailable)
+            })?;
             present(answer)
         })
     }

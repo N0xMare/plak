@@ -109,6 +109,13 @@ pub enum PairingProof {
     TerminalJobs(RunnerPin),
 }
 
+/// One session with an agent on a machine.
+pub(super) struct MachineSession {
+    pub(super) tree: String,
+    pub(super) session: String,
+    pub(super) busy: bool,
+}
+
 impl<S: Sql> HomeTransaction<'_, S> {
     /// Owner inspection must work even when a previous settings codec is obsolete.
     pub fn stored_settings(&self) -> Result<(u64, Option<String>)> {
@@ -245,6 +252,33 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 |_| Ok(()),
             )?
             .is_some())
+    }
+
+    /// The sessions with an agent on `machine`, working ones first.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub(super) fn machine_sessions(&self, machine: &str) -> Result<Vec<MachineSession>> {
+        let mut sessions = Vec::new();
+        self.object.sql().visit(
+            "SELECT substr(tree,6),json_extract(row,'$.session'),
+             CAST(coalesce(json_extract(row,'$.busy'),0) AS TEXT) AS busy
+             FROM home_directory WHERE row IS NOT NULL
+             AND json_extract(row,'$.session') IS NOT NULL
+             AND (json_extract(row,'$.runner.runner_id')=?1
+               OR EXISTS (SELECT 1 FROM json_each(row,'$.remote_runners') WHERE value=?1))
+             ORDER BY busy DESC, json_extract(row,'$.updated_at') DESC",
+            &[Text(machine)],
+            |row| {
+                sessions.push(MachineSession {
+                    tree: row.text(0)?.to_owned(),
+                    session: row.text(1)?.to_owned(),
+                    busy: row.text(2)? == "1",
+                });
+                Ok(())
+            },
+        )?;
+        Ok(sessions)
     }
 
     /// Settle the operation only with the corresponding proof, and only if the

@@ -262,7 +262,8 @@ not conversation, recovery or replay authority.
 
 Every root line offers the read-only `sessions_list`, `sessions_search`,
 `sessions_read` and `sessions_query` tools. Home answers them in a
-transaction it rolls back. `sessions_search` uses the full-text index and
+transaction it rolls back. `list_machines` (chapter 03 section 4.8) takes
+the same path to Home. `sessions_search` uses the full-text index and
 falls back to a literal phrase. `sessions_query` admits exactly one
 `SELECT` or `WITH` statement over the read-only views Home defines for it
 and the full-text index, checked token by token with comments removed, and
@@ -725,8 +726,9 @@ and dropped, so `<command> runner connect --stdio` is the same as
 - `connect --stdio [--no-start]` bridges standard streams to the daemon,
   starting it when absent unless `--no-start` is set. `connect --edge` runs
   the outbound edge uplink to the relay; to a relay that asks, it reports
-  the jobs running on its daemon's lines and the machine's load and memory
-  periodically, for presence only. Exactly one of the two is required.
+  the machine's load and readings once a minute, and to a host that watches,
+  every two seconds (chapter 01 section 8.4). They grant nothing. Exactly
+  one of the two is required.
 - `allow HOST_ID [--edge-key KEY]` adds the host identity to the
   `runner.toml` allowlist, keeping the rest of the file as written. With
   `--edge-key` it also pins that host's edge public key; this requires an
@@ -1109,6 +1111,16 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   the machine load the runner last reported to the relay and the roots its
   last directory listing named, and
   `GET /api/settings` returns the settings document and its ETag.
+- **Machines.** `GET /api/machines` answers every paired machine's readings,
+  state and this host's working sessions there; `GET /api/machines/<name>`
+  answers one with its detail: threads, disks, networks, processes and the
+  last hour. An unpaired name answers `404`. Either read watches the
+  machines it names for ten more seconds, over one channel per machine
+  however many views ask; until the first live report, and without a
+  request, the readings are the last minute report. Home stores none of
+  them. It names the session and agent of each process one of its lines
+  started, and adds its working sessions to the reason of a free or bursting
+  machine. The bodies are `plakd-wire-types/src/machines.rs`.
 - **Runner directories.** `POST /api/runners/<name>/dirs` is the workspace
   picker's read. Home binds the paired runner as an instance of its own,
   sends one `workspace.directories` read (chapter 01 section 8.4) and

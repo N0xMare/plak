@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use futures_util::future::{Either, join, select};
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::machines::Machines;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -188,6 +189,17 @@ impl<P: HomePlatform> HomeActor<P> {
                     },
                 )
             }
+            "machines" => HomeResponse::encoded(
+                200,
+                &Machines {
+                    checked_at: u64::try_from(self.now()).unwrap_or_default(),
+                    machines: self.machine_rows(true).await?,
+                },
+            ),
+            "machine" => match self.machine(field("runner")).await? {
+                Some(machine) => HomeResponse::encoded(200, &machine),
+                None => Ok(HomeResponse::empty(404)),
+            },
             "runnerDirectories" => self.runner_directories(field("runner"), body).await,
             "runnerClones" => self.runner_clones(field("runner")).await,
             "runnerFolder" => self.runner_folder(field("runner"), body).await,
