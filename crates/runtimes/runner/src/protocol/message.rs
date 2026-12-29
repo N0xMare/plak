@@ -272,7 +272,7 @@ pub struct HeldProcess {
     pub line: String,
     /// The process leader and its process group.
     pub pid: u32,
-    /// The command's outline, without any value.
+    /// The command's outline (spec 04 §5).
     pub command: String,
     /// Whether it is a job rather than a command a tool call waits for.
     pub job: bool,
