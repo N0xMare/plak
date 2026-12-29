@@ -56,12 +56,11 @@ impl News {
 /// What is told of the session list, and when.
 #[derive(Debug, Default)]
 pub(crate) struct Notices {
-    /// The list as it was last; `None` before the first one, which tells
-    /// nothing.
-    known: Option<BTreeMap<String, Arc<Session>>>,
+    /// Whether the first list came, which tells nothing.
+    listed: bool,
     /// Whether the next list is the first one of its connection.
-    pub behind: bool,
-    /// What happened and is not told yet, until the wait ends.
+    behind: bool,
+    /// What happened, until the wait ends.
     untold: BTreeMap<String, News>,
     wait: Option<Ticket>,
     /// What was told of each session since the user last looked at it, as it
@@ -76,19 +75,26 @@ impl Notices {
         self.behind = true;
     }
 
-    /// Notes what the list the host just sent tells.
-    pub fn listed(&mut self, sessions: &Sessions, out: &mut Out) {
+    /// Notes what the list the host just sent tells. `changed` has the sessions
+    /// that are not as they were, and how they were.
+    pub fn listed(
+        &mut self,
+        changed: Vec<(String, Option<Arc<Session>>)>,
+        sessions: &Sessions,
+        out: &mut Out,
+    ) {
         let behind = std::mem::take(&mut self.behind);
-        let list = sessions.all();
-        if let Some(known) = self.known.replace(list.clone()) {
-            for (id, session) in list {
-                let before = known.get(id).map(AsRef::as_ref);
-                if let Some(news) = News::of(before, session, behind) {
-                    self.untold.insert(id.clone(), news);
-                }
+        let first = !std::mem::replace(&mut self.listed, true);
+        for (id, before) in changed {
+            let Some(session) = sessions.get(&id) else {
+                self.told.remove(&id);
+                continue;
+            };
+            let news = News::of(before.as_deref(), session, behind);
+            if let Some(news) = news.filter(|_| !first) {
+                self.untold.insert(id, news);
             }
         }
-        self.told.retain(|id, _| list.contains_key(id));
         if !self.untold.is_empty() && self.wait.is_none() {
             self.wait = Some(out.wait(SETTLE));
         }
@@ -103,8 +109,8 @@ impl Notices {
         }
     }
 
-    /// Tells what is still so when the wait of `ticket` ends, and says whether
-    /// that was its wait.
+    /// Asks to tell what is still so when the wait of `ticket` ends, and says
+    /// whether that was its wait.
     pub fn waited(&mut self, ticket: Ticket, sessions: &Sessions, now: u64, out: &mut Out) -> bool {
         if self.wait.take_if(|wait| *wait == ticket).is_none() {
             return false;
@@ -112,24 +118,56 @@ impl Notices {
         let untold = std::mem::take(&mut self.untold);
         for news in [News::NeedsYou, News::Finished] {
             let ids = untold.iter().filter(|(_, of)| **of == news);
-            let still = ids.filter_map(|(id, _)| Some((id, sessions.all().get(id)?)));
-            let mut fresh = Vec::new();
-            for (id, session) in still.filter(|(_, session)| news.holds(session)) {
-                let told = self.told.entry(id.clone()).or_default();
-                told.retain(|(_, at)| now.saturating_sub(*at) < AGAIN);
-                if !told.iter().any(|(was, _)| was.need() == session.need()) {
-                    told.push((Arc::clone(session), now));
-                    fresh.push(Arc::clone(session));
-                }
-            }
-            if !fresh.is_empty() {
-                out.changes.push(Change::Tell(Notice {
-                    news,
-                    sessions: fresh,
-                }));
-            }
+            let notice = self.fresh(news, ids.map(|(id, _)| &**id), sessions, now);
+            out.changes.extend(notice.map(Change::AskToTell));
         }
         true
+    }
+
+    /// Tells what is still so of `notice`, unless the user has it in sight: the
+    /// `open` session. Only what is told here counts as told.
+    pub fn tell(
+        &mut self,
+        notice: &Notice,
+        open: Option<&str>,
+        sessions: &Sessions,
+        now: u64,
+        out: &mut Out,
+    ) {
+        let seen = open.filter(|_| self.looking);
+        let ids = notice.sessions.iter().map(|session| &*session.row.session);
+        let ids = ids.filter(|id| Some(*id) != seen);
+        let Some(notice) = self.fresh(notice.news, ids, sessions, now) else {
+            return;
+        };
+        for session in &notice.sessions {
+            let told = self.told.entry(session.row.session.clone()).or_default();
+            told.retain(|(_, at)| now.saturating_sub(*at) < AGAIN);
+            told.push((Arc::clone(session), now));
+        }
+        out.changes.push(Change::Tell(notice));
+    }
+
+    /// `news` of those of these sessions that it holds for and that were not
+    /// told of it, as they are now.
+    fn fresh<'a>(
+        &self,
+        news: News,
+        ids: impl Iterator<Item = &'a str>,
+        sessions: &Sessions,
+        now: u64,
+    ) -> Option<Notice> {
+        let new = |session: &&Arc<Session>| {
+            let told = self.told.get(&session.row.session);
+            !told
+                .into_iter()
+                .flatten()
+                .any(|(was, at)| now.saturating_sub(*at) < AGAIN && was.need() == session.need())
+        };
+        let held = ids.filter_map(|id| sessions.all().get(id));
+        let still = held.filter(|session| news.holds(session)).filter(new);
+        let sessions: Vec<_> = still.cloned().collect();
+        (!sessions.is_empty()).then_some(Notice { news, sessions })
     }
 }
 
