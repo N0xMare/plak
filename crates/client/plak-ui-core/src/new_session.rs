@@ -101,6 +101,9 @@ pub struct Plan {
     pub needs: Vec<Requirement>,
     /// `None` leaves it to the host, which told of none.
     pub profile: Option<String>,
+    /// The machine that the profile's root template is bound to, by name. The
+    /// host refuses every other one.
+    pub bound: Option<String>,
     /// One for each kind the profile uses and an account is ready for.
     pub accounts: Vec<AccountChoice>,
     /// The other sessions in the same folder, the last used one first and
@@ -246,6 +249,8 @@ impl NewSession {
         self.error.as_deref()
     }
 
+    /// What a session would get. While a start is not settled, it is what was
+    /// sent.
     pub const fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -299,9 +304,8 @@ impl NewSession {
         all
     }
 
-    /// The machine that the profile's root template is bound to, by name. The
-    /// host refuses every other one.
-    pub fn bound(&self) -> Option<&str> {
+    /// The [`Plan::bound`] of the profile.
+    fn bound(&self) -> Option<&str> {
         let options = self.options.as_ref()?;
         let template = self.profile()?.root.template.as_ref()?;
         let mut rows = options.templates.iter();
@@ -720,9 +724,12 @@ impl NewSession {
         if !(changed || moved && self.options.is_some()) {
             return false;
         }
-        let plan = self.planned(sessions, monitor, accounts, now);
-        let other = plan != self.plan;
-        self.plan = plan;
+        let mut other = false;
+        if !self.fixed() {
+            let plan = self.planned(sessions, monitor, accounts, now);
+            other = plan != self.plan;
+            self.plan = plan;
+        }
         if let (Some(runner), Some(_)) = (&self.plan.runner, self.projects.list()) {
             match &self.plan.path {
                 Some(path) if !self.plan.clones => {
@@ -875,6 +882,7 @@ impl NewSession {
             suits,
             needs: chosen.map_or_default(needs),
             profile: self.picks.profile.clone().or(profile),
+            bound: bound.map(str::to_owned),
             accounts,
             saving: matches!(&base, Some(Base::Project { id, .. }) if self.projects.saves(id)),
             gone,

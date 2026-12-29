@@ -238,9 +238,9 @@ fn another_machine_keeps_the_folders_name_and_never_guesses_one() {
 #[test]
 fn a_profile_bound_to_a_machine_runs_there() {
     let (mut client, _) = offered(options());
-    assert_eq!(client.new_session().bound(), None);
+    assert_eq!(client.new_session().plan().bound, None);
     pick(&mut client, Pick::Profile("alone".into()));
-    assert_eq!(client.new_session().bound(), Some("tars3"));
+    assert_eq!(client.new_session().plan().bound.as_deref(), Some("tars3"));
     assert_eq!(place(&client).0, Some("tars3"));
     // It has no folder of that name, and no other machine will do.
     pick(&mut client, Pick::AnyMachine);

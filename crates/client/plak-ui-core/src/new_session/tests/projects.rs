@@ -195,6 +195,38 @@ fn a_picked_project_runs_where_it_was_used_last_and_a_folder_stays_a_folder() {
 }
 
 #[test]
+fn the_plan_is_what_was_sent_until_its_answer_is_known() {
+    let (mut client, _) = with_projects(projects());
+    picks(&mut client, Pick::Project(WEB.into()));
+    let sent = client.new_session().plan().clone();
+    let (_, op) = start(&mut client);
+    lose(&mut client);
+    let connected = LinkEvent::Connected(vec![CAPABILITY.into()]);
+    let asked = requests(&client.apply(Action::Link(connected), NOW));
+    accepted(&mut client, asked[0].0);
+    // The project and its machine are gone meanwhile.
+    let mut less = options();
+    less["runners"].as_array_mut().unwrap().remove(0);
+    let asked = offer(&mut client, less);
+    let mut left = projects();
+    left["projects"].as_array_mut().unwrap().pop();
+    tell(&mut client, &asked, "/api/projects", left);
+    let shared = uses("other", "tars1", "/work/web");
+    client.apply(directory(true, vec![shared]), NOW);
+    assert_eq!(client.new_session().plan(), &sent);
+    let again = requests(&client.apply(Action::StartAgain, NOW));
+    assert_eq!(again[0].1, op);
+    assert_eq!(client.new_session().plan(), &sent);
+    let late = Err(NoAnswer::Unknown("late".into()));
+    answer_with(&mut client, again[0].0, late);
+    assert_eq!(client.new_session().plan(), &sent);
+    // The user can change it only when that is what they ask for.
+    client.apply(Action::ForgetStart, NOW);
+    let gone = &client.new_session().plan().gone;
+    assert_eq!(gone, &[Gone::Project("web".into())]);
+}
+
+#[test]
 fn nothing_starts_until_the_picked_project_is_saved() {
     let (mut client, _) = with_projects(projects());
     let asked = add(&mut client, Some("tars3"));
