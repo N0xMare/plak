@@ -84,6 +84,8 @@ struct Host {
     armed: RefCell<Vec<i64>>,
     /// How long each Tree or Line read takes, in milliseconds.
     read_ms: Cell<i64>,
+    /// Whether a queue read waits with its answer.
+    queue_waits: Cell<bool>,
 }
 
 impl HomeHost for Host {
@@ -276,7 +278,13 @@ impl HomeHost for Host {
     }
 
     fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
-        Box::pin(async move { self.object_read("queue", json!([line])) })
+        Box::pin(async move {
+            let read = self.object_read("queue", json!([line]));
+            while self.queue_waits.get() {
+                self.sleep(0).await;
+            }
+            read
+        })
     }
 
     fn sockets(&self) -> Result<Vec<usize>> {
@@ -559,6 +567,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         fails: RefCell::new(Vec::new()),
         armed: RefCell::new(Vec::new()),
         read_ms: Cell::new(0),
+        queue_waits: Cell::new(false),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -3657,16 +3666,6 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     assert_eq!(pushed, "unchanged");
     settle(&sockets).await;
 
-    let queues = |frames: Vec<Vec<Value>>| -> Vec<Value> {
-        let shown = frames
-            .into_iter()
-            .flatten()
-            .map(|mut frame| frame["observation"].take());
-        shown
-            .filter(|shown| shown["kind"] == "queue_snapshot")
-            .map(|shown| shown["body"]["items"][0]["id"].clone())
-            .collect()
-    };
     assert_eq!(
         queues(peer_sent(&sockets, other)),
         ["b"],
@@ -3674,6 +3673,46 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     );
     assert_eq!(queues(sent(&sockets)), ["b"], "the one that asked");
     assert_eq!(host.reads(), ["queue"]);
+
+    // The queue changes and changes back while it is read again. The other
+    // device heard of the first change, so it must hear of the second.
+    host.queue_waits.set(true);
+    let mut read = new;
+    read["mark"] = mark(5);
+    host.answer("queue", Some(read));
+    let changes = async {
+        while host.object_reads.borrow().is_empty() {
+            host.sleep(0).await;
+        }
+        let pushed = sockets.queue_changed(&tree, "l1", &mark(4).to_string(), &old);
+        assert_eq!(pushed.unwrap(), "applied");
+        settle(&sockets).await;
+        assert_eq!(queues(peer_sent(&sockets, other)), ["a"]);
+        host.queue_waits.set(false);
+    };
+    let asks = async {
+        sockets.message(&0, Some(intent(2, &edit, &[]))).await;
+        settle(&sockets).await;
+    };
+    tokio::join!(asks, changes);
+    settle(&sockets).await;
+    assert_eq!(
+        queues(peer_sent(&sockets, other)),
+        ["b"],
+        "the other device"
+    );
+}
+
+/// The first message of each queue among `frames`.
+fn queues(frames: Vec<Vec<Value>>) -> Vec<Value> {
+    let shown = frames
+        .into_iter()
+        .flatten()
+        .map(|mut frame| frame["observation"].take());
+    shown
+        .filter(|shown| shown["kind"] == "queue_snapshot")
+        .map(|shown| shown["body"]["items"][0]["id"].clone())
+        .collect()
 }
 
 #[tokio::test(flavor = "current_thread")]
