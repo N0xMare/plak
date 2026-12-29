@@ -255,7 +255,7 @@ fn service_tier(template: &HostedTemplate) -> Option<ServiceTier> {
 
 /// The provider kind an account reference names, such as `codex` for
 /// `codex/work`.
-fn kind_of(account: &str) -> Option<String> {
+pub fn kind_of(account: &str) -> Option<String> {
     account
         .parse::<AccountRef>()
         .ok()

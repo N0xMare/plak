@@ -7,8 +7,8 @@ use super::super::runner::workspace::WorkspaceVerdict;
 use super::super::sql::Bind::{I64, Text, U64};
 use super::super::sql::Sql;
 use super::super::tree::{
-    ControlReply, CreateTree, CreateTreeReceipt, ForkSource, HistorySeed, TopologyReply,
-    TreeProfile, TreeRequest,
+    ControlReply, CreateTree, CreateTreeReceipt, ForkSource, HistorySeed, RootAccountRefused,
+    RootAccountRequest, TopologyReply, TreeProfile, TreeRequest,
 };
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity, SessionPlace};
@@ -179,6 +179,11 @@ pub enum SessionStop {
         /// Tree's explanation of the refusal.
         message: String,
     },
+    /// Tree did not change the root's account or its continue.
+    AccountRefused {
+        /// The reason the client is given.
+        reason: plakd_wire_types::AccountChoiceRefusal,
+    },
     /// Home or the stream fence refused the request.
     Refused,
     /// The same operation ID already binds a different request.
@@ -304,6 +309,32 @@ impl CloseNode {
     }
 }
 
+/// The user's message to a sub-agent.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageNode {
+    /// The client's id of the message, which a device repeats when it sends
+    /// the message again.
+    pub request_id: String,
+    /// Owning tree.
+    pub tree_id: String,
+    /// The sub-agent.
+    pub target: String,
+    /// The user's words.
+    pub text: String,
+}
+
+impl MessageNode {
+    /// Validate the identities and the text.
+    pub fn valid(&self) -> bool {
+        request_uuid(&self.request_id)
+            && request_uuid(&self.tree_id)
+            && crate::hosted::sessions::SessionNode::parse(&self.tree_id, &self.target).is_ok()
+            && !self.text.trim().is_empty()
+            && self.text.len() <= 256 * 1024
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CreateReply {
@@ -315,6 +346,7 @@ enum CreateReply {
 #[serde(untagged)]
 enum InterruptReply {
     Control(ControlReply),
+    Account(RootAccountRefused),
     Topology(TopologyReply),
 }
 
@@ -610,6 +642,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             source_line: source.source_line.clone(),
                             source_head: source.source_head.clone(),
                             history_digest: history_digest.to_owned(),
+                            moved: None,
                         }),
                         imported_rows: source.imported_rows.clone(),
                         clone: None,
@@ -877,6 +910,37 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )
     }
 
+    /// Route the user's message to a sub-agent. Like a prompt, its id names it
+    /// across connections, and the Tree takes a tree's messages in the order
+    /// Home did.
+    pub fn message_node(
+        &self,
+        identity: &IngressIdentity,
+        request: &MessageNode,
+        now: i64,
+    ) -> Result<SessionStop> {
+        if !request.valid()
+            || self
+                .session_override(&request.tree_id)?
+                .is_some_and(|session| session.archived)
+        {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            &("message", request),
+            now,
+            true,
+            || TreeRequest::MessageNode {
+                target: request.target.clone(),
+                text: request.text.clone(),
+                sent_at_ms: now.max(0).unsigned_abs(),
+            },
+        )
+    }
+
     /// Route host stop-all from the attached root; `target` names the root.
     pub fn stop_all(
         &self,
@@ -897,6 +961,26 @@ impl<S: Sql> HomeTransaction<'_, S> {
             || TreeRequest::StopAll {
                 caller: request.caller.clone(),
             },
+        )
+    }
+
+    /// Route a request about the root's account through the same outbox.
+    pub fn root_account(
+        &self,
+        identity: &IngressIdentity,
+        id: &str,
+        tree: &str,
+        request: &RootAccountRequest,
+        now: i64,
+    ) -> Result<SessionStop> {
+        self.control(
+            identity,
+            id,
+            tree,
+            &("root_account", tree, request),
+            now,
+            false,
+            || TreeRequest::RootAccount(request.clone()),
         )
     }
 
@@ -1001,10 +1085,15 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     TreeRequest::InterruptRoot { .. }
                     | TreeRequest::CloseNode { .. }
                     | TreeRequest::InterruptNode { .. }
+                    | TreeRequest::MessageNode { .. }
+                    | TreeRequest::RootAccount(_)
                     | TreeRequest::StopAll { .. } => {
                         let result = match &receipt.settlement {
                             Settlement::Applied(body) => match InterruptReply::deserialize(body) {
                                 Ok(InterruptReply::Control(outcome)) => SessionStop::Settled { outcome },
+                                Ok(InterruptReply::Account(refused)) => SessionStop::AccountRefused {
+                                    reason: refused.account_refused,
+                                },
                                 Ok(InterruptReply::Topology(TopologyReply::Refused { code, message })) => {
                                     SessionStop::Rejected { code, message }
                                 }

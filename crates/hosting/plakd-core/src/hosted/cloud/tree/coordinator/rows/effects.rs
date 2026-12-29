@@ -110,10 +110,14 @@ pub(in super::super) fn command_effect(
                 Some(RootCommandSubmission {
                     session_id: root.to_owned(),
                     kind: submission.kind,
+                    queue: super::super::account::queue_step(tree, &submission)?,
                     target_turn_id: submission.target_turn_id,
                 }),
             )
         }
+        // Mail joins the turn its line is running, however far that turn's
+        // own commits moved the head the tree last projected.
+        (AgentCommandKind::Wake, _) => (None, None),
         (AgentCommandKind::RootBatch, false) | (_, true) => {
             return Err(TreeStoreError::corrupt(
                 "command effect names a different role",

@@ -489,6 +489,23 @@ fn only_a_provider_refusal_is_a_provider_context_overflow() {
     assert!(!other.is_provider_context_overflow());
 }
 
+/// The stored form is unchanged, so no store written before or after this
+/// field reads differently.
+#[test]
+fn a_quota_reset_time_is_live_only() -> Result<(), serde_json::Error> {
+    let plain = ModelError::new(ModelErrorKind::QuotaExceeded, "limit reached");
+    let live = plain.clone().with_quota_resets_at(Some(4_102_444_812));
+    assert_eq!(live.quota_resets_at(), Some(4_102_444_812));
+    let stored = serde_json::to_string(&live)?;
+    assert_eq!(stored, serde_json::to_string(&plain)?);
+    let rebuilt: ModelError = serde_json::from_str(&stored)?;
+    assert_eq!(rebuilt.quota_resets_at(), None);
+    assert_eq!(rebuilt, live);
+    let busy = ModelError::new(ModelErrorKind::RateLimited, "slow down");
+    assert_eq!(busy.with_quota_resets_at(Some(1)).quota_resets_at(), None);
+    Ok(())
+}
+
 #[test]
 fn wire_output_limit_is_absent_by_default_and_round_trips_on_output_limit()
 -> Result<(), serde_json::Error> {

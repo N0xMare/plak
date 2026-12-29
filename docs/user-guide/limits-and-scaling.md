@@ -62,7 +62,10 @@ one that asks for longer than the wait budget left, such as 3 minutes, fails
 the call at once with the `advice_beyond_budget` reason instead of waiting.
 An exhausted usage limit or quota (`usage_limit_reached`,
 `insufficient_quota` and the like) is never retried: the call fails at once
-and the turn reports it.
+and the turn reports it. A client that supports it can then ask the host to
+send the stopped request again when the limit resets, or move the session to
+another account of the same provider. Running sub-agents stay on their
+account. `plak` offers neither yet, and the host never does either by itself.
 
 ## Model start bound
 

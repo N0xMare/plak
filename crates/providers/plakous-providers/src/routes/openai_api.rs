@@ -135,19 +135,18 @@ pub(super) fn usage_error(status: u16, body: &[u8], codex: bool) -> Option<Model
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let reset = value["error"]["resets_at"]
         .as_u64()
-        .filter(|t| *t < 253_402_300_800)
-        .map(|t| {
-            httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t))
-        });
+        .filter(|t| *t < 253_402_300_800);
     let mut message = "usage limit reached".to_owned();
     if let Some(at) = reset {
         message.push_str("; resets at ");
-        message.push_str(&at);
+        message.push_str(&httpdate::fmt_http_date(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(at),
+        ));
     }
     if codex {
         message.push_str("; check your plan and credits at https://chatgpt.com/settings/usage.");
     }
-    Some(ModelError::new(ModelErrorKind::QuotaExceeded, message))
+    Some(ModelError::new(ModelErrorKind::QuotaExceeded, message).with_quota_resets_at(reset))
 }
 
 fn descriptor(

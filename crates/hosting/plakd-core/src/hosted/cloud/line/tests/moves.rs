@@ -1,0 +1,252 @@
+//! A session's move from one line to another, at each line.
+
+use super::*;
+use crate::hosted::cloud::tree::MovedSession;
+use crate::orchestration::tree::{account_notice, without_account_notice};
+
+fn sent(line: &mut Line, id: &str, control: LineControl) -> Settlement {
+    let body = serde_json::to_value(control).unwrap();
+    line.send(id, Expectations::default(), body)
+}
+
+fn outbox(line: &Line) -> Vec<TreeRequest> {
+    line.tx(|p| p.pending(TREE, 64))
+        .into_iter()
+        .map(|envelope| serde_json::from_value(envelope.body).unwrap())
+        .collect()
+}
+
+/// An idle root line whose failed turn left "later", edited twice, and a job
+/// wake in the paused queue, and a recovered answer waiting.
+fn with_queue() -> Line {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    line.send(
+        "m1",
+        Expectations::default(),
+        root_effect("first", "one", None),
+    );
+    line.tx(|p| record_turn(p, "first", "turn-1"));
+    let later = root_effect("later", "two", Some("turn-1"));
+    line.send("m2", Expectations::default(), later);
+    line.tx(|p| admit_host_wake(p, "jobs:1", "a job ended", 10));
+    line.tx(|p| queue_line_steer(p, "recovered:00ff", "late answer", 10));
+    publish(&line, 2, terminal_fact("first"));
+    line.tx(|p| settle_turn(p, "first", Some("turn-1")));
+    for (revision, text) in [(1, "two again"), (2, "two at last")] {
+        let edit = QueueEdit::Edit {
+            id: "later".to_owned(),
+            revision,
+            text: text.to_owned(),
+        };
+        assert!(line.tx(|p| edit_queue(p, &edit, 10)));
+    }
+    line
+}
+
+fn held() -> HoldOutcome {
+    HoldOutcome::Held {
+        head: "head".to_owned(),
+        history_digest: "1".repeat(64),
+    }
+}
+
+/// What the held line of [`with_queue`] hands over, in order.
+fn input() -> Vec<HeldInput> {
+    let turn = |command: &str, revision, text: &str, instruction| HeldInput::Turn {
+        command: command.to_owned(),
+        revision,
+        text: text.to_owned(),
+        instruction,
+    };
+    vec![
+        turn("later", 3, "two at last", false),
+        turn("jobs:1", 1, "a job ended", true),
+        HeldInput::Steer {
+            command: "recovered:00ff".to_owned(),
+            text: "late answer".to_owned(),
+        },
+    ]
+}
+
+#[test]
+fn a_held_line_hands_over_its_queue_and_starts_nothing_until_released() {
+    let mut line = with_queue();
+    let accepted = applied(EffectOutcome::Accepted);
+    let queue = queued(&line);
+    let hold = LineControl::Hold { move_no: 7 };
+    assert_eq!(sent(&mut line, "h", hold), accepted);
+    assert!(line.state().unsettled(), "the drive must answer");
+    line.restart(20);
+    assert_eq!(line.state().phase, Phase::Holding(7));
+    let before = outbox(&line).len();
+    line.tx(|p| answer_hold(p, 6, held(), 20));
+    assert_eq!(outbox(&line).len(), before, "that move is over");
+    line.tx(|p| answer_hold(p, 7, held(), 20));
+    line.tx(|p| answer_hold(p, 7, held(), 20));
+    let mut expected: Vec<TreeRequest> = input()
+        .into_iter()
+        .map(|input| TreeRequest::HeldInput { move_no: 7, input })
+        .collect();
+    expected.push(TreeRequest::LineHeld {
+        move_no: 7,
+        outcome: held(),
+    });
+    assert_eq!(outbox(&line).split_off(before), expected);
+    assert!(!line.state().unsettled());
+
+    // It takes nothing, and the queue is still shown as the user left it.
+    let next = root_effect("next", "three", None);
+    let next = line.send("m3", Expectations::default(), next);
+    assert_eq!(next, applied(EffectOutcome::Rejected));
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Resume, 20)));
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
+    assert_eq!(queued(&line), queue);
+
+    let release = LineControl::Release { move_no: 7 };
+    assert_eq!(sent(&mut line, "r", release), accepted);
+    assert_eq!(line.state().phase, Phase::Open);
+    assert_eq!(queued(&line), queue);
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Resume, 20)));
+    assert_eq!(line.state().turn.unwrap().command, "later");
+    assert_eq!(line.tx(|p| pending_steers(p, "turn-2")).len(), 1);
+}
+
+#[test]
+fn work_that_started_refuses_the_hold() {
+    let mut line = open_with_turn("cmd-1");
+    let hold = LineControl::Hold { move_no: 1 };
+    let refused = sent(&mut line, "h", hold.clone());
+    assert_eq!(refused, applied(EffectOutcome::Rejected));
+    assert_eq!(line.state().phase, Phase::Open);
+
+    // A job that ends while the line settles keeps its wake.
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    sent(&mut line, "h", hold);
+    assert!(line.tx(|p| admit_host_wake(p, "jobs:1", "a job ended", 10)));
+    line.tx(|p| answer_hold(p, 1, held(), 10));
+    assert_eq!(line.state().phase, Phase::Open);
+    assert_eq!(line.state().turn.unwrap().command, "jobs:1");
+    assert!(matches!(
+        outbox(&line).pop(),
+        Some(TreeRequest::LineHeld {
+            outcome: HoldOutcome::Refused { .. },
+            ..
+        })
+    ));
+}
+
+/// The images of what waits are still needed by the line that took it.
+#[test]
+fn a_retired_line_discards_nothing_but_a_closed_one_does() {
+    for (control, released, withdrawn) in [(LineControl::Retire, 0, 0), (LineControl::Close, 2, 2)]
+    {
+        let mut line = with_queue();
+        if control == LineControl::Retire {
+            sent(&mut line, "h", LineControl::Hold { move_no: 1 });
+            line.tx(|p| answer_hold(p, 1, held(), 10));
+        }
+        assert_eq!(
+            sent(&mut line, "c", control),
+            applied(EffectOutcome::Accepted)
+        );
+        assert_eq!(line.state().phase, Phase::Closing);
+        assert_eq!(line.state().turn, None);
+        assert_eq!(line.tx(|p| take_due(p, 10)).release_images.len(), released);
+        let dropped = outbox(&line)
+            .into_iter()
+            .filter(|request| matches!(request, TreeRequest::QueueWithdrawn { .. }));
+        assert_eq!(dropped.count(), withdrawn);
+        assert!(line.tx(|p| settle_close(p)));
+    }
+}
+
+/// The line that takes the session over, holding [`input`].
+fn successor(notice: &str) -> Line {
+    let mut line = Line::new();
+    for (index, input) in input().into_iter().enumerate() {
+        let adopt = LineControl::Adopt { input };
+        assert_eq!(
+            sent(&mut line, &format!("a{index}"), adopt),
+            applied(EffectOutcome::Accepted)
+        );
+    }
+    let mut control = create(OPERATION);
+    if let LineControl::Create { seed, .. } = &mut control {
+        *seed = Some(HistorySeed {
+            source_line: NodeLineId::parse("00000000-0000-4000-8000-000000000100").unwrap(),
+            source_head: line_id_head(),
+            history_digest: "1".repeat(64),
+            moved: Some(MovedSession {
+                feed_base: 40,
+                notice: notice.to_owned(),
+            }),
+        });
+    }
+    let reply = sent(&mut line, "create", control);
+    assert!(matches!(reply, Settlement::Applied(body) if body["seed"]["moved"].is_object()));
+    line.tx(|p| record_created(p));
+    line
+}
+
+#[test]
+fn the_next_line_keeps_the_queue_and_continues_the_sessions_feed() {
+    let mut line = successor("");
+    let shown = [
+        item("later", 3, "two at last"),
+        item("jobs:1", 1, "a job ended"),
+    ];
+    assert_eq!(queued(&line), shown);
+    assert!(line.state().turn.unwrap().held, "nothing starts by itself");
+    assert_eq!(line.tx(|p| pending_steers(p, "turn-1")).len(), 1);
+
+    let mut again = root_effect("again", "one", None);
+    again["root"]["queue"] = serde_json::json!("resume");
+    line.send("m1", Expectations::default(), again);
+    line.tx(|p| record_turn(p, "again", "turn-2"));
+    publish(&line, 2, completed_fact("again"));
+    publish(&line, 2, completed_fact("again"));
+    assert_eq!(line.state().feed_seq, 2, "its own feed is read from here");
+    let Some(TreeRequest::Facts(facts)) = outbox(&line).pop() else {
+        panic!("nothing published")
+    };
+    assert_eq!(facts.records.len(), 1);
+    assert_eq!(facts.records[0].header().seq.get(), 42);
+    line.tx(|p| settle_turn(p, "again", Some("turn-2")));
+    let next = line.state().turn.unwrap();
+    assert_eq!((next.command.as_str(), next.instruction), ("later", false));
+    publish(&line, 3, rejected_fact("later"));
+    line.tx(|p| settle_turn(p, "later", None));
+    assert!(line.state().turn.unwrap().instruction, "the job's wake");
+}
+
+#[test]
+fn only_the_first_turn_on_the_new_account_tells_of_the_move() {
+    let notice = account_notice("openai", "openai/second");
+    let mut line = successor(&notice);
+    let text = |line: &Line| {
+        let state = line.state();
+        let turn = state.turn.clone().unwrap();
+        line.tx(|p| turn_text(p, &state, &turn))
+    };
+    let mut again = root_effect("again", "one", None);
+    again["root"]["queue"] = serde_json::json!("resume");
+    line.send("m1", Expectations::default(), again);
+    let first = text(&line);
+    assert_eq!(first, format!("one{notice}"));
+    // A restart asks the runtime for the same command with the same text.
+    line.tx(|p| record_turn(p, "again", "turn-2"));
+    line.restart(20);
+    assert_eq!(text(&line), first);
+    publish(&line, 2, completed_fact("again"));
+    line.tx(|p| settle_turn(p, "again", Some("turn-2")));
+    assert_eq!(text(&line), "two at last");
+
+    // The user's own words come back without it, and nothing else is cut.
+    assert_eq!(without_account_notice(first), "one");
+    let quoted = format!("one{notice} and more");
+    assert_eq!(without_account_notice(quoted.clone()), quoted);
+}

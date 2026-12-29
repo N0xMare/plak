@@ -663,12 +663,19 @@ async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
     };
     host.export
         .replace(serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap());
+    // The listed title is the tree's own, not one the user gave.
+    let export = actor.admin(&owner, &op, None).await.unwrap();
+    let text = response(export, 200).unwrap();
+    assert_eq!(SessionExport::read(&text).unwrap().title, None);
+    actor
+        .run(|tx| tx.rename_session(&session_id, Some("given"), 100))
+        .unwrap();
     let export = actor.admin(&owner, &op, None).await.unwrap();
     assert!(json!(&export).get("body").is_none());
     let text = response(export, 200).unwrap();
     assert_eq!(
         SessionExport::read(&text).unwrap().title.as_deref(),
-        Some("saved")
+        Some("given")
     );
     let import = json!({"kind":"importSession"});
     response(

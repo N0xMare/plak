@@ -4,8 +4,8 @@ use super::{
 };
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, OperatorNotice, RootContinuation, RootInterrupt, Submission, SubmissionKind,
-    submission_identity_prefix,
+    AnchoredIntent, IMPORTED_NOTICE_PREFIX, OperatorNotice, RootContinuation, RootInterrupt,
+    Submission, SubmissionKind, submission_identity_prefix,
 };
 
 const SUBMISSIONS: &str = concat!(
@@ -44,6 +44,33 @@ pub(in super::super) fn submission(
         |r| Ok(r.clone()),
     )?
     .map(|row| verified(tx, &row, id).map(|(s, _)| s))
+    .transpose()
+}
+
+/// The session's first message as the user wrote it: the first one a fork or
+/// an import carried, else the first submitted here. Neither ever changes.
+pub(in super::super) fn first_message(tx: &impl Sql, id: &str) -> Result<Option<String>> {
+    // A row stored in chunks may be any kind until it is read.
+    let carried = cells::scan(
+        tx,
+        "SELECT row FROM operator_notices WHERE session_id=?1 AND anchor=0
+           AND substr(notice_id,1,length(?2))=?2
+           AND CASE WHEN typeof(row)='blob' THEN 1 ELSE json_extract(row,'$.kind')='user' END
+         ORDER BY ordinal",
+        &[Text(id), Text(IMPORTED_NOTICE_PREFIX)],
+    )?;
+    for row in carried {
+        if let TranscriptRow::User { text, .. } = decode(&cells::text(tx, &row, 0)?)? {
+            return Ok(Some(text));
+        }
+    }
+    tx.optional(
+        "SELECT canonical_command FROM submissions
+           WHERE session_id=?1 AND kind<>'host_wake' ORDER BY rowid LIMIT 1",
+        &[Text(id)],
+        |row| Ok(row.clone()),
+    )?
+    .map(|row| Ok(cells::text(tx, &row, 0)?))
     .transpose()
 }
 
@@ -207,11 +234,13 @@ pub(in super::super) fn remove_notice(tx: &impl Sql, id: &str, notice_id: &str) 
     Ok(())
 }
 
-/// Changes the row of `notice_id`, which keeps its place.
+/// Changes the row of `notice_id`, which keeps its place. It goes by `name`
+/// from then on, since clients are sent a notice again only under a new id.
 pub(in super::super) fn update_notice(
     tx: &impl Sql,
     id: &str,
     notice_id: &str,
+    name: &str,
     update: impl FnOnce(&mut TranscriptRow),
 ) -> Result<()> {
     let mut held = notices(tx, id)?
@@ -219,6 +248,7 @@ pub(in super::super) fn update_notice(
         .find(|notice| notice.notice_id == notice_id)
         .ok_or_else(|| TreeStoreError::corrupt("missing notice"))?;
     update(&mut held.row);
+    name.clone_into(&mut held.notice_id);
     remove_notice(tx, id, notice_id)?;
     notice(tx, id, &held)
 }

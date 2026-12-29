@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::projects;
-use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::v14::{self, AGENT_UPDATES, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,14 +22,15 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, NewSession, RowFields, SessionCreation, SessionStop,
-    StagedImageInput, StopSession, SubmitMode, SubmitSession,
+    CloseNode, DirectoryProjection, IngressIdentity, MessageNode, NewSession, RowFields,
+    SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
-use crate::hosted::cloud::tree::ControlReply;
+use crate::hosted::cloud::tree::{ControlReply, RootAccountRequest};
 use crate::hosted::cloud::{Error, Result};
+use plakd_wire_types::AccountChoiceRefusal;
 
 /// The most bytes one send, or a socket's buffer, may hold.
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
@@ -211,6 +212,23 @@ pub trait HomeBinding {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>>;
 
+    /// Reserves and delivers the user's message to a sub-agent.
+    fn message_node<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>>;
+
+    /// Reserves and delivers a request about the account `tree`'s root runs
+    /// on, under `id`.
+    fn root_account<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        id: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>>;
+
     /// Asks each line of `tree`, or of its node `agent`, to stop its
     /// processes, or the one `process`; answers the wire reply kind.
     fn stop_processes<'a>(
@@ -343,6 +361,32 @@ impl Connection {
             projects: self.caps.iter().any(|cap| cap == projects::CAPABILITY),
         }
     }
+
+    /// Whether the client reads sub-agents' live text and activity.
+    fn agent_updates(&self) -> bool {
+        self.caps.iter().any(|cap| cap == AGENT_UPDATES)
+    }
+
+    /// The client named [`v14::ROOT_ACCOUNT_CAP`] in its hello.
+    fn takes_root_account(&self) -> bool {
+        self.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP)
+    }
+
+    /// Rows refuse fields they do not know, so only a client that asked is
+    /// told when a session goes on by itself.
+    fn shown(&self, mut rows: Vec<DirectoryProjection>) -> Vec<DirectoryProjection> {
+        if !self.takes_root_account() {
+            for reason in rows
+                .iter_mut()
+                .filter_map(|row| row.body.as_mut()?.get_mut("attention")?.as_array_mut())
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                reason.remove("continue_at");
+            }
+        }
+        rows
+    }
 }
 
 /// The node a connection is attached to.
@@ -396,6 +440,12 @@ pub struct Attached {
         skip_serializing_if = "Option::is_none"
     )]
     pub topology_rev: Option<u64>,
+    /// When the next agent tree and usage may be sent, in Unix milliseconds.
+    #[serde(default, rename = "treeAt")]
+    pub tree_at: i64,
+    /// The last change of its agents' activity the client was sent.
+    #[serde(default)]
+    pub activity: u64,
     /// The child transcript shown on this root attachment.
     #[serde(default)]
     pub agent: Option<OpenAgent>,
@@ -411,6 +461,18 @@ pub struct OpenAgent {
     pub id: String,
     /// What the last view of it returned, opaque here; none before one.
     pub mark: Option<String>,
+    /// The child's line object, once a view named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// That line's live revision the client was brought up to.
+    #[serde(default)]
+    pub live: u64,
+    /// The reply the client shows as a live row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<frames::LiveReply>,
+    /// The bytes of that reply the client was sent.
+    #[serde(default)]
+    pub sent: u64,
 }
 
 impl Attached {
@@ -679,7 +741,7 @@ where
                 })?;
                 self.answer(frames::list(
                     self.request_id()?,
-                    rows,
+                    self.connection.shown(rows),
                     &frames::DirectoryRead {
                         runner: None,
                         workspace: None,
@@ -728,20 +790,24 @@ where
                 urgent,
                 client_id,
             } => {
-                // Hosted operator mail reaches the root as a root submission:
-                // urgent steers its running turn, otherwise it queues a
-                // follow-up or starts a turn when idle. Child mail has no
-                // hosted delivery path, so it is refused before any write.
+                // Mail to the root is a root submission: urgent steers its
+                // running turn, otherwise it queues a follow-up or starts a
+                // turn when idle. A sub-agent's is the tree's to deliver.
                 let Some(node) = self.attached(attachment, &[])? else {
                     return Ok(());
                 };
                 if node.tree_id != node.agent_id {
                     self.refuse(root_only())?;
-                } else if target != node.tree_id {
-                    self.refuse(RequestRefusal::MailRefused {
-                        detail: "hosted operator mail reaches only the root".to_owned(),
-                    })?;
                 } else if let Some(client_id) = client_id {
+                    if target != node.tree_id {
+                        let request = MessageNode {
+                            request_id: client_id.to_string(),
+                            tree_id: node.tree_id.clone(),
+                            target,
+                            text,
+                        };
+                        return self.message(client_id, request).await;
+                    }
                     let mode = match (&node.turn, urgent) {
                         (None, _) => SubmitMode::Prompt,
                         (Some(_), true) => SubmitMode::Steer,
@@ -793,6 +859,22 @@ where
             Request::CloseNode { attachment, target } => {
                 if let Some(node) = self.root(attachment)? {
                     self.node_request(NodeRequest::Close, node, target).await?;
+                }
+            }
+            Request::RootAccount {
+                attachment,
+                request,
+            } => {
+                if let Some(node) = self.root(attachment)? {
+                    if let RootAccountRequest::Choose { account, .. } = &request
+                        && let Some(reason) = self.unready(account).await?
+                    {
+                        self.answer(frames::account_refused(self.request_id()?, reason)?)?;
+                        return Ok(());
+                    }
+                    let result = self.root_account(&node.tree_id, &request).await?;
+                    let frame = frames::control(self.request_id()?, result, false, None, false)?;
+                    self.answer(frame)?;
                 }
             }
             Request::StopAll { attachment } => {
@@ -897,6 +979,7 @@ where
                 let directory = self
                     .sockets
                     .run(|home| home.directory_rows(None, self.connection.row_fields()))?;
+                let directory = self.connection.shown(directory);
                 let frame = frames::list(self.request_id()?, directory, &read)?;
                 self.send(&[frame])?;
             }
@@ -970,6 +1053,12 @@ where
                         archived,
                     } => {
                         let reply = self.ok(wire::Answer::ArchiveUpdated { session, archived });
+                        // An archived session runs nothing, so it does not
+                        // go on by itself either.
+                        if archived {
+                            let cancel = RootAccountRequest::CancelContinue { turn: None };
+                            let _ = self.root_account(&tree_id, &cancel).await;
+                        }
                         self.sockets.publish_lifecycle(&tree_id).await?;
                         reply?;
                     }
@@ -1471,6 +1560,59 @@ where
         Ok(())
     }
 
+    async fn message(
+        &mut self,
+        client_id: wire::ClientDraftId,
+        request: MessageNode,
+    ) -> Result<()> {
+        use crate::orchestration::protocol::TopologyErrorCode as Code;
+        let identity = self.identity();
+        let Submitted { duplicate, receipt } =
+            self.sockets.message_node(&identity, &request).await?;
+        match receipt {
+            // The agent can never run again; the detail says why.
+            SessionStop::Rejected {
+                code:
+                    Code::RecipientRecoveryRequired | Code::FollowupClosed | Code::FollowupWorkspaceGone,
+                message: detail,
+            } => self
+                .refuse(RequestRefusal::MailRefused { detail })
+                .map(drop),
+            receipt => {
+                let id = self.request_id()?;
+                let frame = frames::control(id, receipt, false, Some(client_id), duplicate)?;
+                self.answer(frame)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Why no session can move to `account` now, by the gateway's own list.
+    async fn unready(&self, account: &str) -> Result<Option<AccountChoiceRefusal>> {
+        let Some(accounts) = self.sockets.option_accounts().await? else {
+            return Ok(Some(AccountChoiceRefusal::Failed {
+                reason: "the credential gateway did not list its accounts".to_owned(),
+            }));
+        };
+        let reason = match accounts.iter().find(|row| row.account == account) {
+            Some(row) if row.ready => return Ok(None),
+            Some(_) => "it is not ready",
+            None => "the credential gateway does not have it",
+        };
+        Ok(Some(AccountChoiceRefusal::AccountChoiceInvalid {
+            kind: frames::kind_of(account).unwrap_or_default(),
+            account: account.to_owned(),
+            reason: reason.to_owned(),
+        }))
+    }
+
+    async fn root_account(&self, tree: &str, request: &RootAccountRequest) -> Result<SessionStop> {
+        let id = self.operation_id()?;
+        self.sockets
+            .root_account(&self.identity(), &id, tree, request)
+            .await
+    }
+
     /// A request id is scoped to its connection; this UUID names the
     /// request durably, so a retry on the same connection names the same
     /// operation. Client-supplied creation and draft ids are wider already.
@@ -1623,7 +1765,7 @@ where
             }
         })?;
         match frames::watch(
-            directory,
+            self.connection.shown(directory),
             &DirectoryWatch {
                 attachment: watch.attachment,
                 seq: watch.seq + 1,

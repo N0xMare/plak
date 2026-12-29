@@ -105,7 +105,7 @@ pub enum JobStatus {
 pub struct JobView {
     /// Number shared by `p<N>` and the vendor handle.
     pub number: u32,
-    /// Bounded displayed command.
+    /// Displayed command, bounded, with its line breaks.
     pub command: String,
     /// UTC process start.
     pub started_at: Timestamp,

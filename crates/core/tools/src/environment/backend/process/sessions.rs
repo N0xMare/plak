@@ -834,7 +834,7 @@ pub(super) fn displayed_command(command: &JoinedProcessCommand) -> String {
             arguments,
         } => format!("{} {}", executable.display(), arguments.join(" ")),
     };
-    crate::internal::sanitize_job_command(&text)
+    crate::internal::displayed_job_command(&text)
 }
 
 impl ExecutionEnvironment {

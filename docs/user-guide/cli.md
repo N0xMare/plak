@@ -165,8 +165,7 @@ target host, refuses to overwrite existing target settings unless
 created session's title and archive state over wire protocol 14.
 
 The host sends a session's queue, empty or not, when a client attaches, so
-`plak queue` answers at once. It delivers operator mail only to the root, and
-refuses mail to a subagent.
+`plak queue` answers at once.
 
 `plak agents` and `plak show` print each subagent's lifecycle status, such
 as `running` or `completed`, and the root's turn activity, `busy` or `idle`:

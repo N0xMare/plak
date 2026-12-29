@@ -402,6 +402,16 @@ fn pending_waits(tree: &ProductAgentTree) -> impl Iterator<Item = &OperationReco
         .filter(|record| record.tool_name == WAIT && record.terminal_response.is_none())
 }
 
+/// Whether `node`'s current turn is parked in `wait_agents`.
+pub(super) fn is_waiting(tree: &ProductAgentTree, node: &str) -> Result<bool> {
+    for record in pending_waits(tree).filter(|record| record.caller_agent_id == node) {
+        if read_wait(record)?.turn.as_deref() == tree.hosted_active_turn(node) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_wait(record: &OperationRecord) -> Result<Wait> {
     serde_json::from_str(&record.canonical_request)
         .map_err(|error| TreeStoreError::corrupt(error.to_string()))

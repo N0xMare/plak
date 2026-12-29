@@ -384,6 +384,14 @@ truncated (`validate_title` in
 `crates/hosting/plakd-wire-types/src/wire/lifecycle.rs`). An invalid title
 answers `invalid_title` with its closed reason.
 
+A session without an override is listed with a generated title: the start
+of its first message on one line, cut at a word (`listed_title` in
+`crates/hosting/plakd-core/src/hosted/product/mod.rs`). A fork or an import
+takes it from the first message it carries. The title costs no model call,
+later messages do not change it, and clearing the override lists it again. An
+export carries only the override, so `import-all` never turns a generated
+title into one.
+
 Archive sets or clears the archive override. It is reversible, starts and
 stops no work and repeats as a no-op. Directory reads omit archived
 sessions unless the request includes them.
@@ -886,7 +894,10 @@ receipt or, for a pending wait, its later wait result. Operator topology
 requests on the wire travel through Home's durable outbox to the tree;
 close and interrupt of a node are checked against the attached node's
 topology grant. Operator mail reaches the root as a root
-submission: urgent mail steers a running turn, otherwise it queues.
+submission: urgent mail steers a running turn, otherwise it queues. Mail to
+a sub-agent travels as `TreeRequest::MessageNode` (chapter 03 section 15.1).
+Its client draft id fences it like a prompt, so a device that lost the answer
+sends it again.
 
 **Call detail.** A request names the attached session and a call,
 optionally a child node of that session's tree. The tree names the line
@@ -922,7 +933,8 @@ attachment loss accounting.
   frame carries is 64-bit at most.
 - **Handshake.** The client's first frame is `hello`. Home answers `welcome`
   with protocol version 14, its binary id, its host generation, the state
-  key `hosted:<home id>`, no extension and no session, or
+  key `hosted:<home id>`, the optional functions in `caps` that both sides
+  named, no extension and no session, or
   `refused` (`version_mismatch` or `malformed`) and closes. A client that
   sends no `hello` within the handshake deadline is closed. Compare host
   generations for equality only; the generation advances on each Home
@@ -963,6 +975,8 @@ attachment loss accounting.
   A row's `attention` follows its root. `usage_limit` names the root's
   account and its first quota failure; a prompt or a completed turn ends it,
   and a wake that starts or fails again leaves it as it was.
+  Its `continue_at` says when the host goes on by itself (section 4.4.1) and
+  is sent only to a client whose Hello names `root_account`.
   `context_capacity` and `recovery_required` are the joined pause cause
   (section 2.6) at the time of the pause. A refused root line is also
   `recovery_required`, at the row's `updated_at`, and a row carries at most
@@ -1013,9 +1027,9 @@ attachment loss accounting.
   unavailable revision or a live gap gets a fresh snapshot. Home frames live
   text against a bounded, evictable segment; recovery never invents missing
   text. A root attachment may open one child's transcript: Home sends that
-  child's snapshot and then patches scoped to the agent on the same
-  attachment, re-baselining when a patch cannot apply, and leaves the root's
-  own view unchanged. Older history and exact row slices are separate reads.
+  child's snapshot and then patches and live text scoped to the agent on the
+  same attachment (chapter 03 section 16), re-baselining when a patch cannot
+  apply, and leaves the root's own view unchanged. Older history and exact row slices are separate reads.
   `attachment_status` reports delivery counters.
 - **Quit, release and stop.** `quit` detaches the attachment and never ends
   the session. `release_session` only unloads the connection's interest; it
@@ -1045,15 +1059,75 @@ child's template the same way. `new_session` may carry at most one
 before the epoch digest is taken, and an inline root `template` and `model`
 instead of a `profile`. The inline model must be the template's model and its
 account must be of the template's kind. A session fork binds its source's
-frozen epoch and refuses another account. The hosted host refuses every
-`ChooseAccount` or profile-apply request as `unsupported`, and it never falls
-back to another account or route.
+frozen epoch, on the account its root runs on now, and refuses another
+account. The hosted host refuses every profile-apply request as `unsupported`.
+Only the user changes a session's account: the host never falls back to
+another account or route.
 
-The hosted creation path keeps its account choices in the frozen epoch;
-the product session record holds none. The last-root-turn
-view records the newest root turn on the followed lineage, which is what a
-continue on another account would read. The protocol 14 vocabulary for
-account choice is defined in `plakd-wire-types`.
+**A limit.** A client whose Hello names `root_account` is shown the root's
+account with a root attachment: the limit that stopped its last turn, the
+failed turn, the ready accounts of the same kind and, if the provider said
+so, when the limit resets. The reset time is a fact of the live error only.
+No runtime record stores it; the line tells the tree once, in a durable
+message, so a line that dies before that never offers a continue.
+
+**Continue at the reset.** `continue_at_reset` names the failed turn and is
+refused while the root runs a turn, without that failed turn, without a known
+reset, or once that turn was resubmitted. The tree records the wait and arms a
+timer for the reset, which every activation of the tree arms again. When it is
+due, the tree submits one command whose identity derives from the failed turn,
+so a turn is resubmitted at most once, whatever asks for it. The command
+carries the failed turn's exact prompt when nothing was committed after that
+prompt; otherwise it tells the root to go on from what its history holds, so no
+tool that ran is asked for again.
+
+`cancel_continue`, archiving the session and a plain prompt end the wait. A
+follow-up sent during the wait is held in the queue and runs after the
+resubmitted turn. A turn the host starts itself keeps the wait: another limit
+moves it to that limit's reset, and a completed turn makes the resubmission
+due at once.
+
+**A move to another account.** `ChooseAccount` moves the root, and only the
+root, to a ready account of its own kind. Model, title, transcript, checkout
+and epoch stay. It needs the root to have no turn and no unrecorded background
+process, and does not wait for sub-agents (chapter 03 sections 1 and 2.1).
+
+An account never changes inside a runtime session, because the old account's
+private reasoning may not be replayed to another (chapter 01 sections 5.4 and
+5.6). A move therefore makes a new root line in the same tree, seeded from the
+old line's exact head with that reasoning stripped:
+
+1. The tree records the move and asks the root's line to hold. The line
+   publishes what it committed, releases its session and stands still. It
+   sends each queued follow-up and recovered runner answer in a message of its
+   own, then the head and history digest to seed from.
+2. The tree passes that input to the new line and creates it with the seed.
+   The input waits there in the paused queue under the same command ids, so
+   its images stay with it.
+3. The new line's first record decides the move. In the transaction that
+   admits it, the tree puts the root on that line and account, ends the limit
+   and the wait, and retires the old line. The new line numbers its records on
+   from the session's last one, so a transcript keeps one order.
+
+With `continue_failed` the tree then submits the failed turn under the same
+command identity as a continue at the reset, so the two together resubmit it
+at most once. A plain prompt sent during the move takes its place. The first
+turn on the new line ends with a notice that names both accounts, so that the
+root can replace a sub-agent that is blocked on the old one. The notice is not
+part of the user's prompt and no client is shown it as one.
+
+Until the new line's first record every step can be undone. A refusal by
+either line, or three minutes without that record, releases the old line,
+closes the new one, and says in a warning row that the session stays where it
+was. What was submitted meanwhile then goes to the old line, and a wait for
+the reset goes on. A move under way refuses deletion, a fork, another move and
+a continue. A line that a move left stays closed until the session is deleted,
+and deletion erases it with the rest.
+
+The frozen epoch holds the account choices of the creation, and the tree's
+root node the account the root runs on. The last-root-turn view records the
+newest root turn, which is what a resubmission reads. The protocol 14
+vocabulary for account choice is defined in `plakd-wire-types`.
 
 ### 4.5 Ingress
 
@@ -1418,10 +1492,14 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  What the turn does now goes the same way, in a third sequence and at most
+  ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
   commit or a resync, carries the reply streamed so far, and later text goes
   on from there. Live text names the feed position its response started from,
   so a baseline that already holds the saved reply leaves the live one out.
+  A commit brings an attachment a new baseline only when it moved the
+  attached agent's own transcript, turn, notices or binding.
 - **Revisions.** On Cloudflare the object protocol and each store change
   revision in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver
@@ -2017,8 +2095,10 @@ the terminals of the session's own turns as the projector applies them: an
 inherited terminal stays on its source's ledger, and a rebuild behind
 retention counts the retained window. Every attachment baseline carries
 `session_usage`: the ledgers of the attached agent and each agent below it,
-and their sum. A cost summed over fewer turns than the ledger counts is a
-lower bound. The ledger is presentation like the events.
+and their sum. Usage that changes without a new baseline is sent alone, at
+the pace of the agent tree (chapter 03 section 16). A cost summed over fewer
+turns than the ledger counts is a lower bound. The ledger is presentation
+like the events.
 
 Each agent's entry also has `last_turn`, the timing of that session's last
 finished turn: when its line took the prompt, waited for a runner channel or

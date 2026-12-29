@@ -71,8 +71,8 @@ epoch references. A spawn on a frozen card that names a runner refuses
 `mint_unavailable`; the spawn's `machine` places a child (section 2).
 
 A hosted fork seeds a separate root-only tree from the source line's exact
-head and history commitment. It keeps the source's frozen profile, account,
-settings revision, runner and workspace. Children, mail and candidates stay
+head and history commitment. It keeps the source's frozen profile, the account
+its root runs on, its settings revision, runner and workspace. Children, mail and candidates stay
 with the source. A different profile requires a new session. Compaction is
 a separate operation. A library rebind does not select a new hosted profile.
 
@@ -81,6 +81,8 @@ boundary. The tree classifies an account by kind and keeps the full named
 reference. It never parses provider names, admits unenrolled siblings or
 falls back. A root-only account change moves only the line binding, not
 the card roster or epoch; the root receives its own exact runtime admission.
+It leaves every existing child on its account, and the root's first turn after
+it names both accounts (chapter 02 section 4.4.1).
 A child controller provides only its declared bind, mail,
 cancellation and recovery services; an undeclared service grants none.
 
@@ -439,8 +441,9 @@ orphaned.
 
 ### 5.3 Re-tasking a finished child
 
-Only the direct parent with grant re-tasks an idle completed, failed,
-interrupted or recovery-required child, by messaging it; the new attempt
+Only the direct parent with grant, or the user (section 15.1), re-tasks an
+idle completed, failed, interrupted or recovery-required child, by messaging
+it; the new attempt
 keeps the node's result schema and continues the child's conversation. The
 prior attempt keeps its output, usage and candidate; an interrupted
 predecessor stays cancelled without result. A forked child reuses its copy
@@ -745,7 +748,8 @@ data, not instructions. A root prompt that fits only without mail carries
 none. Feed acceptance acknowledges the batch, rejection releases it, and a
 wake withheld before its turn returns its mail to unread. Corrective and
 mail Starts name their triggering mail; the parent's mail is framed as
-assignment and others as escaped, untrusted blocks.
+assignment and others as escaped, untrusted blocks. What else the child has
+not read rides along.
 
 ## 9. Interrupt, close, and resume
 
@@ -753,7 +757,7 @@ A root interrupt cascades to running descendants, does not close or spend
 their attempts, and reports how many are interrupting. The cascade reaches
 each child line as a control in the tree's outbox; the requesting path does
 not wait for release. An interrupted child keeps its attempt without a seal,
-result or failure. A message from its parent re-tasks it on a new attempt
+result or failure. A message from its parent or the user re-tasks it on a new attempt
 (section 5.3).
 
 Close permanently ends the node and descendants but retains rows and sealed
@@ -1087,18 +1091,78 @@ close is terminal-subtree, and stop-all closes nonroot work in postorder
 (section 9). Interrupt and close of a node are checked against the attached
 node's topology grant. This is not a second control plane.
 
+### 15.1 Messages from the user to a sub-agent
+
+Any attached root connection can message any nonroot agent that is not
+closed. The tree takes a tree's messages in the order Home reserved them, and
+the client draft id admits each one once (chapter 02 section 4.3). One
+transaction saves the message, the notice of it and the line about it, so
+none exists without the others.
+
+A message steers the turn its recipient is working in. A completed, failed,
+interrupted or recovery-required agent starts its next attempt with it on the
+same conversation, under section 5.3 without a refresh and without the
+attempt budget. Otherwise it waits: for a turn that is starting, a result
+that was submitted, a seal or an interrupt to finish. Each message is one
+command and never part of a mail batch, and one that a turn ended without
+taking starts the next. A command that joins a running turn expects the
+attempt and no line head, which that turn's own commits move. A message starts at most one attempt, and stopping
+the agent keeps the messages it has not read from starting any; they reach it
+in order once something else does. An agent that can never run again refuses
+with the reasons of section 5.3. The user's unread messages have the bounds
+of an inbox but take none of its room.
+
+The recipient reads that the user wrote to it directly. Its transcript shows
+the user's words alone, with their send time, which no other row there has.
+
+The agent that started the recipient is told, and no other. The notice names
+the recipient and says that the user wrote and that it is for information
+only. It quotes up to 500 characters whole, and of a longer message the
+first 300 and last 150 with the number left out; no model writes it. A
+parent working in a turn reads it at its next step, one parked in
+`wait_agents` when that wait ends, and an idle one with its next turn. It
+never starts a turn, ends a wait early or wakes the root. A parent whose
+inbox has no room is not told. Its transcript has one line for the message
+either way, which then says so.
+
 ## 16. Hosted tree access and child retirement
 
 **Agent transcript.** A root attachment can open the transcript of one
 nonroot agent of its tree at a time, any status; opening another replaces
-it. The view reads the rows the tree projects for that agent's own
+it. Any number of attachments can have the same agent open, each with its own
+place. The view reads the rows the tree projects for that agent's own
 conversation, in the same transaction as the tree revision, with the keys,
 redaction and bounds of root rows (chapter 02 section 2.6). An agent whose
 projector position has not moved since the last read is answered without
 reading rows; a change confined to the open tail is sent as a patch, and
 any other change, or an oversized patch, as a new baseline. A resync sends
-a baseline. Child updates do not change the root transcript, usage or
-control.
+a baseline. Child updates do not send the root transcript again or change
+its control.
+
+An attachment whose client named `agent_updates` also gets the text the open
+agent is streaming, as the root's streams (chapter 02 section 4.8). The text
+is a live row of its own, appended from the bytes that attachment was sent.
+The tree says whether a reply is still live: its turn runs and no saved row
+holds it. The patch that saves the reply, or follows a turn that ended
+without saving it, deletes the live row, so the text shows once. A baseline
+drops it, and a reply still streaming then starts again whole.
+
+**Agent activity.** While a turn runs, its line tells Home what it does now
+as one redacted line, such as `Running cargo test`, with the turn and the
+calls started so far, and clears it when the turn ends. Home keeps the latest
+of each line in memory only. It is not a tree fact: it moves no revision and
+is lost with Home's activation until the line's next change. Every agent tree
+Home sends carries it as `live_progress` of the agents with an active turn.
+Between trees, a client that named `agent_updates` gets `agent_activity` with
+the agents that changed. Home gathers the changes of a tree's agents for half
+a second and sends them as one frame, and never resends the tree for them.
+
+**Agent tree updates.** Home sends the tree whole, and beside it the usage of
+every agent, so many busy agents could fill a slow connection with them. The
+first change goes out at once. What was sent then holds the next back on that
+connection for a millisecond per 50 bytes, after which it gets the newest
+only: at most 50 kB a second, whatever the agents do. A tree the client asks
+for is sent at once.
 
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the

@@ -517,6 +517,7 @@ async fn platform_usage_limit_never_suggests_a_chatgpt_subscription_plan() -> Te
     );
     assert!(error.message().contains("usage limit reached"));
     assert!(error.message().contains("2100"));
+    assert_eq!(error.quota_resets_at(), Some(4_102_444_812));
     assert!(!error.message().contains("Codex"));
     assert!(!error.message().contains("chatgpt.com"));
     peer.await??;

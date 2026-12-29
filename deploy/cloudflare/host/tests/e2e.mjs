@@ -1201,17 +1201,18 @@ export const e2e = {
         check((await answer(81, "root status"))?.ok, "the root stays attached while the child is open");
         check(await tree.rootTurn() !== null, "the root turn is still running");
         check(!client.all.some(frame => frame.frame === "detached"), "opening a child never detaches the root");
-        // One viewer per agent: another client is refused while it is open.
+        // Another client opens the same agent, and reads its live state.
         const peer = wireClient(await openSocket(home));
-        peer.hello();
-        await peer.read(frame => frame.frame === "welcome", "peer welcome");
+        peer.hello(["agent_updates", "unknown"]);
+        check(JSON.stringify((await peer.read(frame => frame.frame === "welcome", "peer welcome")).caps)
+            === '["agent_updates"]', "the welcome names what both sides know");
         peer.req(1, { op: "attach", node });
         const peerAttachment = (await peer.read(frame => frame.id === 1, "peer attach")).outcome.ok.attachment;
         const peerIntent = (id, body) => peer.req(id, { op: "intent", attachment: peerAttachment, intent: body, blobs: [] });
         peerIntent(2, { kind: "open_agent_transcript", body: { agent_id: childId } });
-        check(JSON.stringify((await peer.read(frame => frame.id === 2, "peer open")).outcome)
-            === JSON.stringify({ refused: { refusal: "refused_for_role", row: "transcript" } }),
-        "a second viewer of the same agent is refused for the transcript row");
+        check((await peer.read(frame => frame.id === 2, "peer open")).outcome?.ok?.answer === "accepted",
+            "a second viewer opens the same agent");
+        await peer.read(frame => frame.frame === "snapshot" && isChild(frame), "the peer's own child snapshot");
         peerIntent(3, { kind: "open_agent_transcript", body: { agent_id: "c-missing" } });
         check((await peer.read(frame => frame.id === 3, "missing open")).outcome?.refused?.refusal === "unknown_node",
             "an agent outside the tree is an unknown node");
@@ -1251,9 +1252,20 @@ export const e2e = {
             && before.nodes.some(row => row.agent_id === child.agent_id), "the tree view lists root and child", before);
         const repeat = await refresh(51, "unchanged refresh");
         check(repeat.revision === before.revision, "a refresh answers without a new revision", repeat);
-        intent(52, { kind: "mail_topology_node", body: { agent_id: child.agent_id, message: "hi child",
-            urgent: true } }, crypto.randomUUID());
-        check((await answer(52, "child mail"))?.refused?.refusal === "mail_refused", "child mail is refused");
+        // A message to the child is accepted once, whichever client sends it
+        // again, and its parent's transcript says so.
+        const childMail = { kind: "mail_topology_node", body: { agent_id: child.agent_id, message: "hi child",
+            urgent: false } };
+        const childMailId = crypto.randomUUID();
+        intent(52, childMail, childMailId);
+        const mailed = (await answer(52, "child mail"))?.ok;
+        check(mailed?.answer === "accepted" && !mailed.duplicate, "child mail accepted", mailed);
+        peer.req(5, { op: "intent", attachment: peerAttachment, intent: childMail, blobs: [], client_id: childMailId });
+        const resent = (await peer.read(frame => frame.id === 5, "child mail again")).outcome.ok;
+        check(resent?.answer === "accepted" && resent.duplicate, "the same message is accepted once", resent);
+        const told = `message from the user to ${child.agent_id} · hi child`;
+        const toldRoot = await client.read(hasText(told), "the parent's transcript names the message");
+        check(rowsOf(toldRoot).filter(item => item.row?.text === told).length === 1, "one line for one message");
         intent(53, { kind: "interrupt_topology_node", body: { agent_id: child.agent_id } });
         check((await answer(53, "child interrupt"))?.ok?.answer === "accepted", "child interrupt accepted");
         intent(54, { kind: "stop_all_topology" });
@@ -1276,7 +1288,9 @@ export const e2e = {
         check(patch.attachment === attachment && patch.observation.body.from_revision === childSnapshot.revision.revision
             && patch.observation.body.to_revision > childSnapshot.revision.revision,
         "the child patch continues from its snapshot on the root attachment", patch.observation.body);
-        console.log("e2e: the open child transcript was patched live as the child closed");
+        await peer.read(frame => frame.observation?.kind === "transcript_patch" && isChild(frame),
+            "the peer's live child transcript patch");
+        console.log("e2e: the open child transcript was patched live on both clients as the child closed");
 
         // Expanding a call reads it from the history of the session that made
         // it, a closed child's included.
@@ -1326,7 +1340,7 @@ export const e2e = {
         check((await answer(88, "close child transcript"))?.ok?.answer === "accepted", "child transcript closed");
         peerIntent(4, { kind: "open_agent_transcript", body: { agent_id: childId } });
         check((await peer.read(frame => frame.id === 4, "peer reopen")).outcome?.ok?.answer === "accepted",
-            "a closed view frees the agent for another viewer");
+            "a client opens the agent again after another closed it");
         await peer.read(frame => frame.frame === "snapshot" && isChild(frame), "peer child snapshot");
         peer.socket.close(1000);
 
@@ -1897,5 +1911,75 @@ export const busyprompt = {
         await client.read(frame => frame.observation?.body?.phase === "cancelled", "stall cancelled");
         client.socket.close(1000);
         console.log("e2e: a start refused by a busy root line reached the client: " + row.text);
+    },
+};
+
+// A session whose account reached its limit goes on once at the reset, and
+// the next time on another account the user chose.
+export const accounts = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        check((await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body)).status === 204, "settings pushed");
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const limit = async seconds => {
+            const resets_at = Math.floor(Date.now() / 1000) + seconds;
+            await env.GATEWAY.fetch("http://gateway.invalid/fixture-limit", {
+                method: "POST", headers: { "plak-gateway-key": "offline-e2e-gateway" },
+                body: JSON.stringify({ resets_at }) });
+            return resets_at;
+        };
+        const client = wireClient(await openSocket(home));
+        client.hello(["root_account"]);
+        const welcome = await client.read(frame => frame.frame === "welcome", "welcome");
+        check(welcome.caps.includes("root_account"), "the host serves the root's account", welcome);
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        client.req(2, { op: "attach", node: created.node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        let id = 2;
+        const ask = async (op, what) => {
+            const at = ++id;
+            client.req(at, op);
+            const { outcome } = await client.read(frame => frame.id === at, what);
+            check(outcome.ok?.answer === "accepted", what + " accepted", outcome);
+        };
+        const send = (kind, text) => ask({ op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind, body: { text, images: [] } } }, text);
+        const account = async (wanted, what) => (await client.read(frame =>
+            frame.observation?.kind === "root_account" && wanted(frame.observation.body), what)).observation.body;
+        const relayed = async () => (await counts(env)).relayed;
+
+        let resets_at = await limit(4);
+        await send("prompt", "first question");
+        const limited = await account(body => body.limit?.resets_at === resets_at, "the limit and its reset");
+        check(JSON.stringify(limited.limit.alternatives) === '["openai/second"]', "the other account", limited);
+        await ask({ op: "continue_at_reset", attachment, turn_id: limited.limit.turn_id }, "continue at the reset");
+        await client.read(hasText("echo first question"), "the answer after the reset");
+        check(Date.now() >= resets_at * 1000, "it waited for the reset");
+        check((await relayed()).filter(sent => sent.prompt === "first question" && !sent.limited).length === 1,
+            "the turn went on once", await relayed());
+
+        resets_at = await limit(600);
+        await send("prompt", "second question");
+        await account(body => body.limit?.resets_at === resets_at, "the second limit");
+        await ask({ op: "intent", attachment, blobs: [], intent: { kind: "extension", body: { choose_account: {
+            kind: "openai", account: "openai/second", continue_failed: true } } } }, "the move");
+        const moved = await account(body => body.account === "openai/second", "the new account");
+        check(moved.limit === undefined && moved.moving_to === undefined, "the limit stayed behind", moved);
+        const snapshot = await client.read(hasText("echo second question"), "the answer on the new account");
+        const users = rowsOf(snapshot).filter(item => item.row.kind === "user").map(item => item.row.text);
+        check(users.at(-1) === "second question", "the notice is not the user's words", users);
+        await send("prompt", "history please");
+        await client.read(hasText("history: first question"), "the transcript came along");
+        const [again, next, ...more] = (await relayed()).filter(sent => sent.account === "openai/second");
+        check(again.prompt.startsWith("second question\n\n[harness]\n<account_notice ") && more.length === 0
+            && next.prompt === "history please", "one resubmission, and one notice", await relayed());
+        check((await counts(env)).invalid === 0, "the gateway declined nothing");
+        client.socket.close(1000);
+        console.log("e2e: a limited session went on at the reset, then on another account");
     },
 };
