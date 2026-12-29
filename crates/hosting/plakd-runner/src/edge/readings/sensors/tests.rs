@@ -126,7 +126,8 @@ fn a_process_belongs_to_the_command_that_started_it_and_others_show_only_a_name(
             .spawn()
             .unwrap()
     };
-    let mut plak = start("sleep 60 & sleep 61 & wait");
+    // The second program's own parent ends, so only its group is left.
+    let mut plak = start("sleep 60 & (sleep 61 &); wait");
     let mut other = start("sleep 62 & wait");
     let held = [HeldProcess {
         host_id: "home".into(),
@@ -146,18 +147,26 @@ fn a_process_belongs_to_the_command_that_started_it_and_others_show_only_a_name(
             .into_iter()
             .filter(|process| process.plak.is_some())
             .collect();
-        if ours.len() == 3 {
+        let started = ours.iter().filter(|process| process.name == "sleep");
+        if started.count() == 2 && ours.len() == 3 {
             found = Some((detail, hosts, ours));
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The other program left this process's group and is still its child.
+    let own = HeldProcess {
+        pid: std::process::id(),
+        ..held[0].clone()
+    };
+    let (_, children) = sensors.detail(&[own]);
     for child in [&mut plak, &mut other] {
         let group = rustix::process::Pid::from_child(child);
         rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
         child.wait().unwrap();
     }
     let (detail, hosts, ours) = found.expect("the shell and both programs it started");
+    assert!(children.contains_key(&other.id()));
     assert_eq!(hosts.len(), 3);
     assert!(hosts.values().all(|host| host == "home"));
     let mut names: Vec<&str> = ours.iter().map(|process| process.name.as_str()).collect();

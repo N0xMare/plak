@@ -1822,6 +1822,7 @@ version = "0.0.8"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "nix",
  "plakd-accounts",
  "plakd-wire-types",
  "plakous",

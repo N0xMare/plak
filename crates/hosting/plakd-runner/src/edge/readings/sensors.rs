@@ -312,21 +312,32 @@ fn listed(
         })
         .collect();
     // A command leads its own process group. A program that left the group
-    // is still found through its parents.
-    let owner = |pid: Pid| {
+    // is still found through its parents. Each process is asked about once,
+    // however many it started.
+    let mut owners: HashMap<Pid, Option<u32>> = HashMap::new();
+    let mut owner = |pid: Pid| {
+        let mut path = Vec::new();
         let mut at = Some(pid);
-        for _ in 0..64 {
-            let pid = at?;
-            if let Some(command) = [Some(pid.as_u32()), process_group(pid)]
-                .into_iter()
-                .flatten()
-                .find_map(|id| leaders.get(&id))
-            {
-                return Some(command);
+        let found = loop {
+            let Some(pid) = at else { break None };
+            if let Some(known) = owners.get(&pid) {
+                break *known;
+            }
+            owners.insert(pid, None);
+            path.push(pid);
+            let leads = |id: &u32| leaders.contains_key(id);
+            let leader = Some(pid.as_u32())
+                .filter(leads)
+                .or_else(|| process_group(pid).filter(leads));
+            if leader.is_some() {
+                break leader;
             }
             at = processes.get(&pid).and_then(sysinfo::Process::parent);
+        };
+        if found.is_some() {
+            owners.extend(path.into_iter().map(|pid| (pid, found)));
         }
-        None
+        leaders.get(&found?)
     };
     let mut rows: Vec<Process> = processes
         .iter()
@@ -394,20 +405,13 @@ fn listed(
 
 /// The process group of `pid`, or none for the kernel's own threads and for
 /// a group this process cannot see.
-#[cfg(target_os = "linux")]
 fn process_group(pid: Pid) -> Option<u32> {
-    // `getpgid` answers 0 for those, which rustix takes for a broken kernel.
-    let process = procfs::process::Process::new(i32::try_from(pid.as_u32()).ok()?).ok()?;
-    u32::try_from(process.stat().ok()?.pgrp)
+    // The kernel answers 0 for those, which rustix takes for a broken one.
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid.as_u32()).ok()?);
+    let group = nix::unistd::getpgid(Some(pid)).ok()?;
+    u32::try_from(group.as_raw())
         .ok()
         .filter(|group| *group > 0)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn process_group(pid: Pid) -> Option<u32> {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid.as_u32()).ok()?)?;
-    let group = rustix::process::getpgid(Some(pid)).ok()?;
-    u32::try_from(group.as_raw_nonzero().get()).ok()
 }
 
 /// Whether a sensor reads a CPU, by the names Linux drivers and Apple
