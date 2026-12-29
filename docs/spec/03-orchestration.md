@@ -1161,8 +1161,9 @@ a second and sends them as one frame, and never resends the tree for them.
 every agent, so many busy agents could fill a slow connection with them. The
 first change goes out at once. What was sent then holds the next back on that
 connection for a millisecond per 50 bytes, after which it gets the newest
-only: at most 50 kB a second, whatever the agents do. A tree the client asks
-for is sent at once.
+only: at most 50 kB a second, whatever the agents do. Each connection waits
+for what it was sent alone. A tree the client asks for is sent at once, and
+the wait then runs from that one, so asking again does not add to it.
 
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the

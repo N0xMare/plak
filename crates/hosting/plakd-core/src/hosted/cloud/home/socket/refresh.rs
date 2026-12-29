@@ -122,8 +122,9 @@ pub(super) struct Live {
     changes: u64,
     /// Trees whose activity is gathering.
     gathering: HashSet<String>,
-    /// Trees some client is behind on until its next one is due, by id.
-    held_back: HashSet<String>,
+    /// The attachments behind on their agent tree until the next one is due,
+    /// by connection.
+    held_back: HashSet<(String, AttachmentId)>,
 }
 
 /// What the turn of one agent's line does.
@@ -364,23 +365,19 @@ where
         "applied"
     }
 
-    /// Refreshes the sockets on `tree` again in `ms`, when the one that was
-    /// not sent its newest agent tree may be.
-    fn hold_back(&self, tree: &str, ms: u32) {
+    /// Refreshes connection `conn` again in `ms`, when `node`, which was not
+    /// sent its newest agent tree, may be.
+    fn hold_back(&self, conn: &str, node: &Attached, ms: u32) {
+        let behind = (conn.to_owned(), node.attachment);
         if let Some(sockets) = self.this.upgrade()
-            && self
-                .wire
-                .live
-                .borrow_mut()
-                .held_back
-                .insert(tree.to_owned())
+            && self.wire.live.borrow_mut().held_back.insert(behind.clone())
         {
-            let tree = tree.to_owned();
+            let tree = node.tree_id.clone();
             self.host.spawn(Box::pin(async move {
                 sockets.host.sleep(ms).await;
-                sockets.wire.live.borrow_mut().held_back.remove(&tree);
+                sockets.wire.live.borrow_mut().held_back.remove(&behind);
                 // The next commit sends what a failed one did not.
-                let _ = sockets.notice(&tree, Change::Committed);
+                let _ = sockets.notice_to(Some(&behind.0), &tree, Change::Committed);
             }));
         }
     }
@@ -838,7 +835,7 @@ where
                 .await?;
             if !due {
                 let ms = u32::try_from(wait).unwrap_or(u32::MAX);
-                self.sockets.hold_back(&node.tree_id, ms);
+                self.sockets.hold_back(&self.connection.conn, node, ms);
             } else if node.topology_rev.is_some() {
                 self.publish_topology(node, false).await?;
             }
@@ -1108,7 +1105,13 @@ where
         if !self.send(&[frame])? {
             return Ok(());
         }
-        node.pace(self.sockets.host.now_ms(), bytes);
+        let now = self.sockets.host.now_ms();
+        if force {
+            // The client asked for this one: asking again adds no wait.
+            node.tree_at = node.tree_at.max(now + pause(bytes));
+        } else {
+            node.pace(now, bytes);
+        }
         node.seq = seq;
         node.topology_rev = Some(revision);
         node.activity = shown;
@@ -1632,8 +1635,7 @@ impl Attached {
 
     /// Holds back the next agent tree and usage for the `bytes` sent `now`.
     fn pace(&mut self, now: i64, bytes: usize) {
-        let ms = i64::try_from(bytes / TREE_BYTES_PER_MS).unwrap_or(i64::MAX);
-        self.tree_at = self.tree_at.max(now).saturating_add(ms);
+        self.tree_at = self.tree_at.max(now) + pause(bytes);
     }
 
     /// Records that a sent baseline carried `open`, the segment streaming at
@@ -1663,6 +1665,11 @@ fn read_mark<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<Mark>, D::Error> {
     let mark = Value::deserialize(deserializer)?;
     Ok(Mark::read(&mark.to_string()))
+}
+
+/// How long `bytes` of agent trees or usage hold back the next, in ms.
+fn pause(bytes: usize) -> i64 {
+    i64::try_from(bytes / TREE_BYTES_PER_MS).unwrap_or_default()
 }
 
 /// Makes `tree` fit [`TREE_BYTES`]. Prompts and long descriptions go first,

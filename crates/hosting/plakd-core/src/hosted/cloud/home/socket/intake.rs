@@ -379,11 +379,18 @@ where
     /// Notes `change` to `tree` on each welcomed socket and starts the
     /// drain of each that is idle; one may wake to more than the change.
     pub(super) fn notice(&self, tree: &str, change: Change) -> Result<()> {
+        self.notice_to(None, tree, change)
+    }
+
+    /// As [`Self::notice`], on the socket of connection `conn` alone if one
+    /// is named.
+    pub(super) fn notice_to(&self, conn: Option<&str>, tree: &str, change: Change) -> Result<()> {
         let mut drains = Vec::new();
         for socket in self.host.sockets()? {
             let Some(connection) = self
                 .open_connection(&socket)
                 .filter(|connection| connection.generation.is_some())
+                .filter(|connection| conn.is_none_or(|conn| connection.conn == conn))
             else {
                 continue;
             };

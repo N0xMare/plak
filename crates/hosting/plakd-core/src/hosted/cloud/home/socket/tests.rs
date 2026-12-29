@@ -5600,3 +5600,61 @@ async fn a_busy_tree_is_paced_and_its_last_change_always_arrives() {
     settle(&sockets).await;
     assert_eq!(revisions(sent(&sockets)), [42]);
 }
+
+/// A client that asks for the tree again and again waits no longer for the
+/// next change than one that asked once, and another client of the same tree
+/// waits only for its own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_behind_on_the_tree_waits_for_its_own_turn_alone() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let other = peer(&sockets, "other", json!({}));
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    let tree = |revision: u64| {
+        let mut tree = topology_tree(revision);
+        tree["nodes"] = (0..25)
+            .map(|n| node(format!("c{n}"), "running", None, 0, 400))
+            .collect();
+        Some(tree)
+    };
+    let latest = |frames: Vec<Vec<Value>>| {
+        let trees = frames.concat().into_iter();
+        trees
+            .filter(|frame| frame["observation"]["kind"] == "topology_navigator_snapshot")
+            .map(|frame| frame["observation"]["body"]["revision"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    host.answer("topology", tree(1));
+    let ask = |id| intent(id, &json!({"kind": "refresh_topology_tree"}), &[]);
+    sockets.route(&other, &ask(1), false, false).await.unwrap();
+    let bytes = peer_sent(&sockets, other)[1][0].to_string().len();
+    let pause = i64::try_from(bytes / 50).unwrap();
+    let started = host.now.get();
+    host.now.set(started + pause - 50);
+    for id in 1..=5 {
+        sockets.route(&0, &ask(id), false, false).await.unwrap();
+    }
+    sent(&sockets);
+
+    // Both are behind; the one due later is refreshed first.
+    host.answer("topology", tree(2));
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    sockets.refreshed(&0, committed()).await.unwrap();
+    sockets.refreshed(&other, committed()).await.unwrap();
+    let mut timers = host.tasks.take();
+    assert_eq!(timers.len(), 2, "one timer for each");
+    timers.pop().unwrap().await;
+    settle(&sockets).await;
+    assert_eq!(host.now.get() - started, pause);
+    assert_eq!(latest(peer_sent(&sockets, other)), [2]);
+    assert_eq!(latest(sent(&sockets)), [] as [u64; 0]);
+    // The asking client's own pause runs from its last answer.
+    host.now.set(started + pause - 50);
+    timers.pop().unwrap().await;
+    settle(&sockets).await;
+    assert_eq!(host.now.get() - started, 2 * pause - 50);
+    assert_eq!(latest(sent(&sockets)), [2]);
+}
