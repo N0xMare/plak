@@ -30,7 +30,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(row: SessionRow) -> Self {
+    pub(crate) fn new(row: SessionRow) -> Self {
         let status = if need(&row).is_some() {
             Status::NeedsYou
         } else if runs(&row) {

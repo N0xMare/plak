@@ -4,6 +4,7 @@
 //! time and redraws what the returned [`Change`]s name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use plak_client::view::Row;
@@ -14,6 +15,7 @@ use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 
 mod accounts;
+mod archive;
 mod controls;
 mod fetched;
 mod link;
@@ -23,6 +25,7 @@ mod open;
 mod sessions;
 mod transcript;
 
+use archive::Archive;
 use controls::Controls;
 use messages::Outbox;
 
@@ -100,6 +103,12 @@ pub enum Action {
     Discard(ClientDraftId),
     /// Ask the host to do this.
     Control(Control),
+    /// Take a session off the list, unless something runs in it: then
+    /// [`Change::StillRuns`] tells, and [`Control::Archive`] does it anyway.
+    Archive(String),
+    /// Read [`Client::archived`]. It is then read again when sessions left the
+    /// list, and on each new connection.
+    LoadArchived,
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -141,6 +150,13 @@ pub enum Change {
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
     Failed { control: Control, reason: String },
+    /// This session is still on the list: its work would go on out of sight.
+    /// The user decides.
+    StillRuns { session: String },
+    /// The host took this session off the list, as this client asked.
+    Archived { session: String },
+    /// [`Client::archived`].
+    ArchivedList,
     /// Send these blobs in order and then this request, and pass its answer to
     /// [`Action::Answered`].
     Request {
@@ -295,6 +311,7 @@ pub struct Client {
     extended: bool,
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
+    archive: Archive,
     machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
     out: Out,
@@ -313,11 +330,18 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         if let Some(open) = &mut self.open {
             if self.link == Link::Connected && self.extensions.is_none() {
-                let row = |session: &str| self.sessions.get(session);
+                let row = |id: &str| self.sessions.get(id).or_else(|| self.archive.get(id));
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
                     &mut self.out,
                 );
+                // One that is not on the list is most likely archived.
+                if self.sessions.groups().is_some()
+                    && row(open.session()).is_none()
+                    && !self.archive.wanted()
+                {
+                    self.archive.load(&mut self.out);
+                }
             }
             open.pause(&mut self.out);
             let outbox = self.outboxes.get_mut(open.session());
@@ -380,6 +404,12 @@ impl Client {
                     return;
                 };
                 let changed = self.sessions.receive(snapshot, rows, now);
+                let listed = |session: &str| self.sessions.get(session).is_some();
+                self.archive.returned(listed, out);
+                // The host sends all of the list when a session left it.
+                if snapshot && self.archive.wanted() {
+                    self.archive.load(out);
+                }
                 changed.then_some(Change::Sessions)
             }
             Action::Frame(frame) => {
@@ -403,6 +433,9 @@ impl Client {
                 (!std::mem::replace(&mut self.skipped, true)).then_some(Change::Skipped)
             }
             Action::Answered { ticket, id, answer } => {
+                if self.archive.answered(ticket, &answer, out) {
+                    return;
+                }
                 let mut outboxes = self.outboxes.values_mut();
                 if self.extensions.take_if(|asked| *asked == ticket).is_some() {
                     self.extended = answer.is_ok();
@@ -419,6 +452,10 @@ impl Client {
                 let live = open.map(Open::session);
                 for (session, outbox) in &mut self.outboxes {
                     outbox.waited(ticket, live == Some(session));
+                }
+                if let Some(session) = self.archive.waited(ticket) {
+                    self.leave(session, false, now);
+                    return;
                 }
                 if let Some(open) = &mut self.open {
                     open.waited(ticket, out);
@@ -486,7 +523,23 @@ impl Client {
                 }
                 None
             }
+            Action::Archive(session) => {
+                if self.sessions.get(&session).is_some_and(Session::runs) {
+                    Some(Change::StillRuns { session })
+                } else {
+                    self.archive.look(session, out);
+                    None
+                }
+            }
+            Action::LoadArchived => {
+                self.archive.load(out);
+                None
+            }
             Action::Called { ticket, answer } => {
+                if let Some((session, runs)) = self.archive.told(ticket, &answer) {
+                    self.leave(session, runs, now);
+                    return;
+                }
                 let machines = &mut self.machines;
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
@@ -509,6 +562,17 @@ impl Client {
         out.changes.extend(change);
     }
 
+    /// Archives `session` now that its machine told whether a process `runs`,
+    /// or did not. A turn can have started meanwhile.
+    fn leave(&mut self, session: String, runs: bool, now: u64) {
+        if runs || self.sessions.get(&session).is_some_and(Session::runs) {
+            self.out.changes.push(Change::StillRuns { session });
+        } else {
+            let archived = true;
+            self.act(Action::Control(Control::Archive { session, archived }), now);
+        }
+    }
+
     pub const fn link(&self) -> &Link {
         &self.link
     }
@@ -526,6 +590,18 @@ impl Client {
 
     pub const fn open(&self) -> Option<&Open> {
         self.open.as_ref()
+    }
+
+    /// The sessions off the list, newest first, once [`Action::LoadArchived`]
+    /// or an open session that is not on the list asked for them.
+    pub const fn archived(&self) -> &Fetched<Vec<Arc<Session>>> {
+        self.archive.list()
+    }
+
+    /// The session with this ID, on the list or archived.
+    pub fn session(&self, session: &str) -> Option<&Session> {
+        let listed = self.sessions.get(session);
+        listed.or_else(|| self.archive.get(session))
     }
 
     /// The machines, as of the last [`Action::LoadMachines`].

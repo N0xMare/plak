@@ -46,7 +46,8 @@ pub enum Control {
     /// Stop every background process of the session. Its turn goes on.
     StopProcesses,
     /// Take a session off the list, or put it back. What runs in it goes on,
-    /// see [`Session::runs`](crate::Session::runs), and it takes no messages.
+    /// which [`Action::Archive`](crate::Action::Archive) looks at first, and it
+    /// takes no messages.
     Archive {
         session: String,
         archived: bool,
@@ -241,6 +242,12 @@ impl Controls {
         let asked = self.0.remove(at);
         if let Some(reason) = error {
             out.fail(asked.control, reason);
+        } else if let Control::Archive {
+            session,
+            archived: true,
+        } = asked.control
+        {
+            out.changes.push(Change::Archived { session });
         }
         true
     }
