@@ -866,6 +866,161 @@ fn a_reply_stored_with_other_text_takes_no_later_one_away() {
         ["go", "[REDACTED]", "read running", "One more"]
     );
     assert_eq!(screen.id_of("One more"), streaming(2));
+
+    // The first is stored with text that starts like the second.
+    let mut screen = waiting("the key is abc");
+    waits.truncate(1);
+    waits.push((key(13), tool("read", "running")));
+    waits.push((live_key(2), assistant("the key")));
+    screen.set(&waits, Some("t"));
+    waits[2] = (key(15), tool("grep", "running"));
+    waits.insert(1, (key(12), assistant("the key is [REDACTED]")));
+    screen.set(&waits, Some("t"));
+    assert_eq!(
+        screen.texts(),
+        [
+            "go",
+            "the key is [REDACTED]",
+            "read running",
+            "the key",
+            "grep running"
+        ]
+    );
+}
+
+/// Every order of `0..count`.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    (0..count).fold(vec![vec![]], |orders, next| {
+        let longer = orders.into_iter().flat_map(|order| {
+            (0..=order.len()).map(move |at| {
+                let mut order = order.clone();
+                order.insert(at, next);
+                order
+            })
+        });
+        longer.collect()
+    })
+}
+
+/// What of a reply that calls a tool, and of the next one, can arrive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Part {
+    Text,
+    LastText,
+    /// Its text is complete, so no later snapshot carries it.
+    Settled,
+    Tool,
+    Stored,
+    Next,
+}
+
+#[test]
+fn a_reply_shows_once_above_its_tool_in_whatever_order_its_parts_arrive() {
+    use Part::{LastText, Next, Settled, Stored, Text, Tool};
+    const PARTS: [Part; 6] = [Text, LastText, Settled, Tool, Stored, Next];
+    // Unchanged or not when it is stored, and before a reply that starts like
+    // it or not.
+    let texts = [
+        ("Let me look.", ("Let me", " see.")),
+        ("Let me look.", ("So", " it is.")),
+        ("[REDACTED] look.", ("Let me", " see.")),
+        ("[REDACTED] look.", ("So", " it is.")),
+    ];
+    let user = (key(10), TranscriptRow::user("go"));
+    let cases = orders(PARTS.len()).into_iter();
+    // The parts of one text arrive in their order.
+    let cases = cases.filter(|order| order.iter().filter(|part| **part < 3).is_sorted());
+    // Several parts can come in one snapshot: `cut` has a bit for each that
+    // ends one.
+    let cases = cases.flat_map(|order| (0..32_u32).map(move |cut| (order.clone(), cut)));
+    for ((order, cut), (stored, (next, more))) in
+        cases.flat_map(|case| texts.map(|text| (case.clone(), text)))
+    {
+        let mut snapshots = vec![vec![]];
+        for (at, part) in order.iter().enumerate() {
+            snapshots.last_mut().unwrap().push(PARTS[*part]);
+            if at + 1 < order.len() && cut & (1 << at) != 0 {
+                snapshots.push(vec![]);
+            }
+        }
+        let case = format!("{snapshots:?}, {stored}, {next}");
+        let mut screen = Screen::default();
+        screen.set(std::slice::from_ref(&user), Some("t"));
+        let mut has = Vec::new();
+        // The text of the first reply once it was seen, whether its tool was
+        // seen before it, and whether the next one replaced it.
+        let (mut seen, mut below, mut gone) = (None, false, false);
+        for parts in snapshots {
+            let tool_before = has.contains(&Tool);
+            has.extend(&parts);
+            let has = |part| has.contains(&part);
+            // The host sends no live text of a reply that is stored.
+            let streams = has(Text) && ![Settled, Next, Stored].into_iter().any(has);
+            if streams {
+                below |= seen.is_none() && tool_before;
+                seen = Some(if has(LastText) {
+                    "Let me look."
+                } else {
+                    "Let me"
+                });
+            }
+            // It called no tool yet, so the next one can be it sent anew.
+            gone |= has(Next) && (below || !has(Tool));
+            let waits = seen.filter(|_| !streams && !gone && !has(Stored));
+
+            let mut rows = vec![user.clone()];
+            let mut shown = vec!["go"];
+            if has(Stored) {
+                rows.push((key(12), assistant(stored)));
+                shown.push(stored);
+            }
+            shown.extend(waits.filter(|_| !below));
+            if has(Tool) {
+                rows.push((key(13), tool("read", "running")));
+                shown.push("read running");
+            }
+            shown.extend(waits.filter(|_| below));
+            if let Some(text) = seen.filter(|_| streams) {
+                rows.push((live_key(1), assistant(text)));
+                shown.push(text);
+            }
+            if has(Next) {
+                rows.push((live_key(2), assistant(next)));
+                shown.push(next);
+            }
+            if streams && parts == [LastText] {
+                screen.grow(live_key(1), " look.");
+            } else {
+                screen.set(&rows, Some("t"));
+            }
+            // Nothing tells whose a changed text is when the tool came first.
+            if !below || stored == "Let me look." {
+                assert_eq!(screen.texts(), shown, "{case}");
+            }
+        }
+        if below && stored != "Let me look." {
+            continue;
+        }
+        // The next one goes on, waits for its tool and is stored.
+        screen.grow(live_key(2), more);
+        let next = format!("{next}{more}");
+        let mut rows = vec![
+            user.clone(),
+            (key(12), assistant(stored)),
+            (key(13), tool("read", "done")),
+        ];
+        let mut shown = vec!["go", stored, "read done", &next];
+        screen.set(&rows, Some("t"));
+        assert_eq!(screen.texts(), shown, "{case}");
+        rows.push((key(15), tool("grep", "running")));
+        shown.push("grep running");
+        screen.set(&rows, Some("t"));
+        assert_eq!(screen.texts(), shown, "{case}");
+        rows.insert(3, (key(14), assistant(&next)));
+        screen.set(&rows, Some("t"));
+        assert_eq!(screen.texts(), shown, "{case}");
+        assert_eq!(screen.id_of(&next), streaming(2), "{case}");
+    }
 }
 
 #[test]
