@@ -762,13 +762,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let history = read.history();
-            let baseline = read.needs_baseline(tree.revision);
+            let session = Self::conversation(tx, tree, node)?;
+            let active = tree.hosted_active_turn(node);
+            let position = Self::position(tx, record, session.as_deref(), active)?;
+            let baseline = read.needs_baseline(&position);
             let SessionViews { state, rows, .. } =
                 if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
                     Self::attachment(tx, tree, node)?
                 } else {
                     let mut views = SessionViews::empty();
-                    if let Some(id) = Self::conversation(tx, tree, node)? {
+                    if let Some(id) = session {
                         if let Some((_, state)) = rows::view_state(tx, &id)? {
                             views.state = state;
                         }
@@ -793,16 +796,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     TranscriptScope::Agent(node.to_owned())
                 },
                 revision: tree.revision,
+                position: &position,
                 line: record.line_id.as_ref().map(line_object),
                 node_key: &format!("{}:{node}", tree.tree_id),
-                active: tree.hosted_active_turn(node),
+                active,
                 latest: state.last_root_turn.as_ref(),
                 rows,
                 binding: state
                     .effective_presentation
                     .as_deref()
                     .and_then(|presentation| binding(record, presentation)),
-                usage: baseline
+                usage: (baseline || read.usage)
                     .then(|| Self::session_usage(tx, tree, node))
                     .transpose()?,
             }
@@ -810,6 +814,41 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .map(Some)
             .map_err(|error| TreeStoreError::corrupt(error.to_string()))
         })
+    }
+
+    /// Where the attached `node`'s own transcript stands, digested: its
+    /// session's projector position as [`AgentCursor`] names it, the notices
+    /// shown among its rows, the turn it runs and the binding it presents.
+    /// Nothing else a commit changes needs its transcript sent again.
+    ///
+    /// [`AgentCursor`]: crate::hosted::cloud::home::wire::AgentCursor
+    fn position(
+        tx: &D::Tx<'_>,
+        node: &crate::orchestration::tree::NodeRecord,
+        session: Option<&str>,
+        active: Option<&str>,
+    ) -> Result<String> {
+        let view = session
+            .map(|id| rows::view_state(tx, id))
+            .transpose()?
+            .flatten();
+        let mut parts = vec![
+            session.unwrap_or_default().to_owned(),
+            active.unwrap_or_default().to_owned(),
+        ];
+        if let Some((cursor, state)) = view {
+            let presentation = state.effective_presentation.as_deref();
+            let binding = presentation.and_then(|presentation| binding(node, presentation));
+            parts.push(cursor.get().to_string());
+            parts.push(state.nested_revision.to_string());
+            parts.push(encode(binding)?.to_string());
+        }
+        if let Some(session) = session {
+            // A notice's row never changes under its id.
+            parts.extend(rows::notice_ids(tx, session, "")?);
+        }
+        let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+        Ok(crate::hosted::sessions::digest_parts(&parts))
     }
 
     /// The recorded usage of `node` and every agent below it: each agent's
@@ -944,6 +983,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Viewport {
                 scope: TranscriptScope::Agent(agent.to_owned()),
                 revision: tree.revision,
+                position: "",
                 line: line.clone(),
                 node_key: &format!("{}:{agent}", tree.tree_id),
                 active: None,

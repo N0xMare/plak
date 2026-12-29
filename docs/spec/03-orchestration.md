@@ -1113,8 +1113,8 @@ redaction and bounds of root rows (chapter 02 section 2.6). An agent whose
 projector position has not moved since the last read is answered without
 reading rows; a change confined to the open tail is sent as a patch, and
 any other change, or an oversized patch, as a new baseline. A resync sends
-a baseline. Child updates do not change the root transcript, usage or
-control.
+a baseline. Child updates do not send the root transcript again or change
+its control.
 
 An attachment whose client named `agent_updates` also gets the text the open
 agent is streaming, as the root's streams (chapter 02 section 4.8). The text
@@ -1133,6 +1133,13 @@ Home sends carries it as `live_progress` of the agents with an active turn.
 Between trees, a client that named `agent_updates` gets `agent_activity` with
 the agents that changed. Home gathers the changes of a tree's agents for half
 a second and sends them as one frame, and never resends the tree for them.
+
+**Agent tree updates.** Home sends the tree whole, and beside it the usage of
+every agent, so many busy agents could fill a slow connection with them. The
+first change goes out at once. What was sent then holds the next back on that
+connection for a millisecond per 50 bytes, after which it gets the newest
+only: at most 50 kB a second, whatever the agents do. A tree the client asks
+for is sent at once.
 
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the

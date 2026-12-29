@@ -399,6 +399,9 @@ pub struct Attached {
         skip_serializing_if = "Option::is_none"
     )]
     pub topology_rev: Option<u64>,
+    /// When the next agent tree and usage may be sent, in Unix milliseconds.
+    #[serde(default, rename = "treeAt")]
+    pub tree_at: i64,
     /// The last change of its agents' activity the client was sent.
     #[serde(default)]
     pub activity: u64,

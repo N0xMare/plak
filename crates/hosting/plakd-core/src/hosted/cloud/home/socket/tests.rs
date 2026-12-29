@@ -247,6 +247,7 @@ impl HomeHost for Host {
                 revision,
                 line: Some("l1".to_owned()),
                 node_key: "tree:root",
+                position: &revision.to_string(),
                 active: Some(TURN),
                 latest: None,
                 rows,
@@ -296,6 +297,7 @@ impl HomeHost for Host {
                 revision: child.revision,
                 line: Some("l2".to_owned()),
                 node_key: "tree:c1",
+                position: "",
                 active: None,
                 latest: None,
                 rows: child.rows.clone(),
@@ -3434,6 +3436,40 @@ async fn an_attach_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it()
     );
 }
 
+/// A reply that starts streaming gets its live row though nothing was saved
+/// since, and another agent's commits neither send it nor the page again.
+#[tokio::test(flavor = "current_thread")]
+async fn another_agents_commit_leaves_a_streaming_reply_as_it_is() {
+    let sockets = attached(Some(TURN));
+    let host = sockets.host();
+    host.answer("queue", None);
+    let rows = [(said_at(1), TranscriptRow::user("go"))];
+    host.tree.replace(Some((4, BTreeMap::from(rows))));
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(tags(&sent(&sockets)), [["snapshot"]]);
+    reply_text(&sockets, 1, Some(0), "Hello ");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets).concat();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["frame"], "snapshot");
+    assert_eq!(frames[0]["live_rows"][0]["len"], 6);
+
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(sent(&sockets).concat(), [] as [Value; 0]);
+    reply_text(&sockets, 2, Some(0), "world");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets);
+    let text = &frames[0][0]["observation"]["body"];
+    assert_eq!(
+        (&text["offset"], &text["text"]),
+        (&json!(6), &json!("world"))
+    );
+}
+
 /// What Home hears at the end of a reply, from two actors.
 #[derive(Clone, Copy, Debug)]
 enum End {
@@ -5065,4 +5101,54 @@ async fn what_agents_do_is_gathered_and_sent_without_the_tree() {
         [],
         "no tree or transcript is read"
     );
+}
+
+/// A tree is sent whole, so its size holds the next one back: a client gets
+/// the first change at once and then only the newest, whatever happened in
+/// between, and the last change always reaches it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_tree_is_paced_and_its_last_change_always_arrives() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    let tree = |revision: u64| {
+        let mut tree = topology_tree(revision);
+        tree["nodes"] = (0..25)
+            .map(|n| node(format!("c{n}"), "running", None, 0, 400))
+            .collect();
+        Some(tree)
+    };
+    let revisions = |frames: Vec<Vec<Value>>| -> Vec<u64> {
+        let trees = frames.concat().into_iter();
+        trees
+            .filter(|frame| frame["observation"]["kind"] == "topology_navigator_snapshot")
+            .map(|frame| frame["observation"]["body"]["revision"].as_u64().unwrap())
+            .collect()
+    };
+    host.answer("topology", tree(1));
+    let ask = intent(1, &json!({"kind": "refresh_topology_tree"}), &[]);
+    sockets.route(&0, &ask, false, false).await.unwrap();
+    let bytes = sent(&sockets)[1][0].to_string().len();
+    let pause = i64::try_from(bytes / 50).unwrap();
+    let started = host.now.get();
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+
+    // Forty commits, a quarter of the pause apart.
+    let mut shown = Vec::new();
+    for revision in 2..=41 {
+        host.answer("topology", tree(revision));
+        host.now
+            .set(started + (i64::try_from(revision).unwrap() - 1) * pause / 4);
+        sockets.refreshed(&0, committed()).await.unwrap();
+        shown.extend(revisions(sent(&sockets)));
+    }
+    assert!((8..=10).contains(&shown.len()), "{shown:?}");
+    assert_eq!(host.tasks.borrow().len(), 1, "one timer for what is left");
+    host.answer("topology", tree(42));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    settle(&sockets).await;
+    assert_eq!(revisions(sent(&sockets)), [42]);
 }

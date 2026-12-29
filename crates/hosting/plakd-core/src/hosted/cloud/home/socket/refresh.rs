@@ -65,6 +65,11 @@ const ACTIVITY_MS: u32 = 500;
 /// The most bytes of an agent tree. Each change sends it whole, and a slow
 /// client may have several buffered before its socket closes.
 const TREE_BYTES: usize = 512 * 1024;
+/// The bytes of agent trees and usage a client is sent per millisecond. Each
+/// is sent whole, so one of `n` bytes holds the next back for `n` over this
+/// long: a small tree follows every change, and many busy agents cost a slow
+/// client no more than this.
+const TREE_BYTES_PER_MS: usize = 50;
 /// The most bytes of an agent's description in a tree that had to shrink.
 const DESCRIPTION_BYTES: usize = 256;
 /// How long a refresh that failed waits before it is tried again.
@@ -117,6 +122,8 @@ pub(super) struct Live {
     changes: u64,
     /// Trees whose activity is gathering.
     gathering: HashSet<String>,
+    /// Trees some client is behind on until its next one is due, by id.
+    held_back: HashSet<String>,
 }
 
 /// What the turn of one agent's line does.
@@ -353,6 +360,27 @@ where
             }));
         }
         "applied"
+    }
+
+    /// Refreshes the sockets on `tree` again in `ms`, when the one that was
+    /// not sent its newest agent tree may be.
+    fn hold_back(&self, tree: &str, ms: u32) {
+        if let Some(sockets) = self.this.upgrade()
+            && self
+                .wire
+                .live
+                .borrow_mut()
+                .held_back
+                .insert(tree.to_owned())
+        {
+            let tree = tree.to_owned();
+            self.host.spawn(Box::pin(async move {
+                sockets.host.sleep(ms).await;
+                sockets.wire.live.borrow_mut().held_back.remove(&tree);
+                // The next commit sends what a failed one did not.
+                let _ = sockets.notice(&tree, Change::Committed);
+            }));
+        }
     }
 
     /// Keeps a root line's queue `view` (JSON) at `mark` (JSON) unless a
@@ -782,13 +810,22 @@ where
             } else {
                 None
             };
+            let wait = node.tree_at - self.sockets.host.now_ms();
+            let due = woke || wait <= 0;
             let mut request = self.read(node);
             request.seed = open.as_ref().map(|(prefix, _)| seed(prefix, &prefix.text));
+            request.usage = due;
             let view = self.view(node, &request).await?;
             let Some(view) = view else {
                 return Ok(false);
             };
             let (view_baseline, live_bytes) = (view.baseline, view.live_bytes);
+            if !view_baseline {
+                node.pace(
+                    self.sockets.host.now_ms(),
+                    view.frames.iter().map(String::len).sum(),
+                );
+            }
             if !self.apply_view(node, view)? {
                 return Ok(false);
             }
@@ -797,7 +834,10 @@ where
             unread = self
                 .publish_queue(node, woke || view_baseline, read)
                 .await?;
-            if node.topology_rev.is_some() {
+            if !due {
+                let ms = u32::try_from(wait).unwrap_or(u32::MAX);
+                self.sockets.hold_back(&node.tree_id, ms);
+            } else if node.topology_rev.is_some() {
                 self.publish_topology(node, false).await?;
             }
             self.publish_agent(node, false).await?;
@@ -883,6 +923,7 @@ where
         let bytes = prefix.text.len() as u64;
         if reseed {
             let mut request = self.read(node);
+            request.reseed = true;
             request.seed = Some(seed(prefix, text));
             let Some(view) = self.view(node, &request).await? else {
                 return Ok(());
@@ -1054,9 +1095,11 @@ where
         }
         let (seq, revision) = (node.seq + 1, tree.revision);
         let frame = frames::topology_snapshot(node.attachment, seq, tree)?;
+        let bytes = frame.len();
         if !self.send(&[frame])? {
             return Ok(());
         }
+        node.pace(self.sockets.host.now_ms(), bytes);
         node.seq = seq;
         node.topology_rev = Some(revision);
         node.activity = shown;
@@ -1243,6 +1286,8 @@ where
             seq: node.seq,
             history: None,
             seed: None,
+            reseed: false,
+            usage: false,
         }
     }
 
@@ -1561,10 +1606,17 @@ impl Attached {
             waiting: None,
             queue: None,
             topology_rev: None,
+            tree_at: 0,
             activity: 0,
             agent: None,
             rest: serde_json::Map::new(),
         }
+    }
+
+    /// Holds back the next agent tree and usage for the `bytes` sent `now`.
+    fn pace(&mut self, now: i64, bytes: usize) {
+        let ms = i64::try_from(bytes / TREE_BYTES_PER_MS).unwrap_or(i64::MAX);
+        self.tree_at = self.tree_at.max(now).saturating_add(ms);
     }
 
     /// Records that a sent baseline carried `open`, the segment streaming at

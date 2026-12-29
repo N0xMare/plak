@@ -2778,6 +2778,80 @@ fn an_attachment_carries_each_agents_recorded_usage_their_sum_and_last_turn() {
     assert_eq!(own["total"]["cost_micros"], Value::Null);
 }
 
+/// The root's transcript is sent again only when it moved: a child's work
+/// brings the attachment the changed usage, when that is due, and nothing
+/// else.
+#[test]
+fn a_childs_work_does_not_resend_the_roots_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let started = facts(ID, 1, vec![accepted("first", turn(50))]);
+    send(&tree, &root, 2, started, 131);
+    // One refresh of a client that holds `cursor`: its new cursor and what
+    // it was sent.
+    let refresh = |cursor: &Value, usage: bool| -> (Value, Vec<String>) {
+        let read = serde_json::from_value(json!({
+            "attachment": 1, "generation": "2", "seq": 1, "cursor": cursor,
+            "turn": turn(50), "usage": usage,
+        }));
+        let view = encode(tree.wire_attach(ID, &read.unwrap()).unwrap()).unwrap();
+        let sent = view["frames"].as_array().unwrap().iter().map(|frame| {
+            let frame: Value = serde_json::from_str(frame.as_str().unwrap()).unwrap();
+            let kind = frame["observation"]["kind"].as_str();
+            kind.or(frame["frame"].as_str()).unwrap().to_owned()
+        });
+        (view["cursor"].clone(), sent.collect())
+    };
+    let ended = |command: &str, turn, input| FeedFact::TurnTerminal {
+        turn_id: turn,
+        command_id: CommandId::new(command).unwrap(),
+        outcome: completed(),
+        closed_exchange: true,
+        steering_settled_unapplied: false,
+        usage: TurnUsage::new(plakous::model::Usage::new(input, 4, 0, 0, 0), 1, 1, 0).unwrap(),
+    };
+    let revision = || tree.topology_view().unwrap().unwrap().revision;
+    let (cursor, sent) = refresh(&Value::Null, false);
+    assert_eq!(sent[0], "snapshot");
+    assert!(sent.contains(&"session_usage".to_owned()));
+
+    let before = revision();
+    let work = facts("c1", 2, vec![ended("start", turn(1), 40)]);
+    send(&tree, &child, 2, work, 132);
+    assert!(revision() > before);
+    let (held, sent) = refresh(&cursor, false);
+    assert_eq!((&held, sent.len()), (&cursor, 0), "usage is not due yet");
+    let (cursor, sent) = refresh(&held, true);
+    assert_eq!(sent, ["session_usage"]);
+    assert_eq!(refresh(&cursor, true), (cursor.clone(), Vec::new()));
+
+    // A notice among its rows and its own next records both move it.
+    let words = TreeRequest::MessageNode {
+        target: "c1".to_owned(),
+        text: "also the docs".to_owned(),
+        sent_at_ms: 1_000,
+    };
+    send(&tree, "home", 3, words, 140);
+    let (cursor, sent) = refresh(&cursor, false);
+    assert_eq!(sent[0], "snapshot");
+    let took = FeedFact::CommandAccepted {
+        command_id: CommandId::new("steer").unwrap(),
+        kind: FeedCommandKind::Steer,
+        turn_id: Some(turn(50)),
+        sequence: 2,
+        operation_id: None,
+    };
+    send(&tree, &root, 3, facts(ID, 2, vec![took]), 141);
+    assert_eq!(refresh(&cursor, false).1[0], "snapshot");
+}
+
 #[test]
 fn a_root_interrupt_cascades_to_every_running_child() {
     use crate::hosted::sessions::TranscriptRow;

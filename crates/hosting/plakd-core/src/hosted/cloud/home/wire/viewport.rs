@@ -34,6 +34,13 @@ pub struct AttachmentRead {
     pub(in crate::hosted::cloud::home) seq: u64,
     pub(in crate::hosted::cloud::home) history: Option<HistoryRead>,
     pub(in crate::hosted::cloud::home) seed: Option<LineDelta>,
+    /// Whether `seed` starts a live row the client does not show, which
+    /// needs a baseline even of an unmoved transcript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::hosted::cloud::home) reseed: bool,
+    /// Whether usage that changed is due without a baseline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::hosted::cloud) usage: bool,
 }
 
 impl AttachmentRead {
@@ -43,20 +50,32 @@ impl AttachmentRead {
         self.history.as_ref()
     }
 
-    /// Whether this read requires a full baseline viewport against `revision`.
+    /// Whether this read requires a full baseline viewport of a transcript
+    /// that stands at `position`.
     #[must_use]
-    pub(crate) fn needs_baseline(&self, revision: u64) -> bool {
-        if self.history.is_some() {
-            return false;
-        }
-        self.id.is_some()
-            || self.seed.is_some()
-            || self
-                .cursor
-                .as_deref()
-                .and_then(|value| value.parse::<u64>().ok())
-                != Some(revision)
+    pub(in crate::hosted::cloud) fn needs_baseline(&self, position: &str) -> bool {
+        self.history.is_none() && (self.reseed || self.moved(position))
     }
+
+    fn moved(&self, position: &str) -> bool {
+        self.id.is_some() || self.held().is_none_or(|held| held.position != position)
+    }
+
+    /// An unreadable cursor is answered with a baseline.
+    fn held(&self) -> Option<Delivered> {
+        self.cursor
+            .as_deref()
+            .and_then(|cursor| serde_json::from_str(cursor).ok())
+    }
+}
+
+/// What an attachment was last sent, opaque to the socket that keeps it.
+#[derive(Deserialize, Serialize)]
+struct Delivered {
+    /// Where the transcript it holds stands.
+    position: String,
+    /// The digest of the usage it holds.
+    usage: Option<String>,
 }
 
 /// The Line's unkeyed live projection.
@@ -129,6 +148,9 @@ pub struct AttachmentView {
 pub(in crate::hosted::cloud) struct Viewport<'a> {
     pub scope: TranscriptScope,
     pub revision: u64,
+    /// Where the node's own transcript stands: it is sent again when this
+    /// moves, whatever else moved in the tree.
+    pub position: &'a str,
     pub line: Option<String>,
     pub node_key: &'a str,
     pub active: Option<&'a str>,
@@ -138,7 +160,7 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
     /// presents; sent with each baseline.
     pub binding: Option<SessionObservation>,
     /// The recorded usage of the node and its descendants; sent with each
-    /// baseline, which every committed change brings.
+    /// baseline, and when it changed.
     pub usage: Option<v14::SessionUsageView>,
 }
 
@@ -177,7 +199,17 @@ impl Viewport<'_> {
                 token.clone()
             },
         };
-        let cursor = self.revision.to_string();
+        let held = read.held();
+        let usage = self
+            .usage
+            .as_ref()
+            .map(|usage| text(usage).map(|usage| crate::hosted::sessions::digest_parts(&[&usage])))
+            .transpose()?;
+        let usage_moved = usage.is_some() && held.as_ref().map(|held| &held.usage) != Some(&usage);
+        let cursor = text(&Delivered {
+            position: self.position.to_owned(),
+            usage: usage.or_else(|| held.and_then(|held| held.usage)),
+        })?;
         let mut seq = read.seq;
         let mut frames = Vec::new();
         let mut baseline = false;
@@ -189,7 +221,7 @@ impl Viewport<'_> {
                 history,
                 &revision.token,
             )?;
-        } else if read.cursor.as_ref() != Some(&cursor) || id.is_some() || live.is_some() {
+        } else if read.moved(self.position) || read.reseed && live.is_some() {
             let replay = read.retained.as_ref() == Some(&revision);
             if let Some(id) = id {
                 frames.push(answer(
@@ -271,12 +303,7 @@ impl Viewport<'_> {
                 }
                 if let Some(usage) = self.usage {
                     seq += 1;
-                    frames.push(event_frame(
-                        read.attachment,
-                        seq,
-                        ObservationClass::State,
-                        v14::Observation::Draft(v14::ObservationV14::SessionUsage(Box::new(usage))),
-                    )?);
+                    frames.push(usage_frame(read.attachment, seq, usage)?);
                 }
             }
             // Initial attach seeds the terminal watermark from the baseline.
@@ -312,6 +339,9 @@ impl Viewport<'_> {
                     SessionObservation::SetBusy(self.active.is_some()),
                 )?);
             }
+        } else if let Some(usage) = self.usage.filter(|_| usage_moved) {
+            seq += 1;
+            frames.push(usage_frame(read.attachment, seq, usage)?);
         }
         Ok(AttachmentView {
             cursor,
@@ -322,7 +352,7 @@ impl Viewport<'_> {
                 .map(|turn| turn.turn_id.clone())
                 .or_else(|| read.terminal.clone()),
             baseline,
-            live_bytes: live.map(|seed| seed.text.len() as u64),
+            live_bytes: live.filter(|_| baseline).map(|seed| seed.text.len() as u64),
             frames,
         })
     }
@@ -415,6 +445,19 @@ impl Viewport<'_> {
             }
         }
     }
+}
+
+fn usage_frame(
+    attachment: AttachmentId,
+    seq: u64,
+    usage: v14::SessionUsageView,
+) -> Result<String, WireError> {
+    event_frame(
+        attachment,
+        seq,
+        ObservationClass::State,
+        v14::Observation::Draft(v14::ObservationV14::SessionUsage(Box::new(usage))),
+    )
 }
 
 /// Rows at the end of an open agent view that a patch may still rewrite.
@@ -1230,6 +1273,11 @@ mod tests {
         );
     }
 
+    /// The cursor of a client that holds the transcript at `position`.
+    fn held(position: &str) -> String {
+        json!({"position": position, "usage": null}).to_string()
+    }
+
     #[test]
     fn replay_still_replaces_binding_usage_and_admission() {
         let last = LastRootTurn {
@@ -1245,6 +1293,7 @@ mod tests {
             revision: 3,
             line: None,
             node_key: "tree:root",
+            position: "here",
             active: None,
             latest: Some(&last),
             rows: BTreeMap::from([(key(1), TranscriptRow::user("prompt"))]),
@@ -1284,13 +1333,14 @@ mod tests {
             revision: 7,
             line: Some("line:fixture".into()),
             node_key: "tree:root",
+            position: "here",
             active: Some("turn"),
             latest: None,
             rows: BTreeMap::new(),
             binding: None,
             usage: None,
         };
-        let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":"7",
+        let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":held("here"),
             "seed":{"kind":"text","turn":"wrong","text":"é"}});
         let render = |value: &Value| {
             viewport()
@@ -1299,6 +1349,10 @@ mod tests {
         };
         assert_eq!(render(&input).frames, Vec::<String>::new());
         input["seed"]["turn"] = json!("turn");
+        // A commit that moved nothing here leaves the live row as it is.
+        let kept = render(&input);
+        assert_eq!((kept.live_bytes, kept.frames.len()), (None, 0));
+        input["reseed"] = json!(true);
         let view = render(&input);
         assert_eq!(view.live_bytes, Some(2));
         let snapshot: Value = serde_json::from_str(&view.frames[0]).unwrap();
@@ -1330,6 +1384,7 @@ mod tests {
             revision: 9,
             line: Some("line:fixture".into()),
             node_key: "tree:root",
+            position: "here",
             active: Some("turn"),
             latest: None,
             rows: rows.clone(),
@@ -1342,7 +1397,7 @@ mod tests {
                 .unwrap()
         };
         let seeded = render(json!({"attachment": 1, "generation": "2", "seq": 4,
-            "cursor": "8", "turn": "turn",
+            "cursor": held("before"), "turn": "turn",
             "seed": {"kind": "text", "turn": "turn", "text": "Second"}}));
         assert!(seeded.baseline);
         assert_eq!(seeded.live_bytes, Some(6));
@@ -1362,7 +1417,7 @@ mod tests {
         assert_eq!(snapshot["live_rows"][0]["row"], items[3]["key"]);
         // The same turn at the same cursor: no frame, no new busy event.
         let quiet = render(json!({"attachment": 1, "generation": "2", "seq": 4,
-            "cursor": "9", "turn": "turn"}));
+            "cursor": held("here"), "turn": "turn"}));
         assert!(quiet.frames.is_empty() && !quiet.baseline);
         assert_eq!(quiet.seq, 4);
     }
@@ -1408,6 +1463,7 @@ mod tests {
             revision,
             line: Some("line:child".into()),
             node_key: "tree:c1",
+            position: "",
             active: None,
             latest: None,
             rows,
