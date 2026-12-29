@@ -8,11 +8,13 @@
 //!   on every connection via [`TokenAuth::verify_unix_stream_admin_peer`],
 //!   serving `/admin/*` directly with `Owner` identity plus `/_host/status`,
 //!   `/_host/drain`, and `/_host/backup`.
+//! - Token socket ([`tokens`]) takes live token edits, which are not HTTP routes.
 
 mod admin;
 mod assets;
 mod http_util;
 mod tcp;
+pub mod tokens;
 mod wire;
 
 use std::net::SocketAddr;
@@ -34,6 +36,7 @@ pub(crate) use admin::{
     bind_unix_admin_socket, remove_unix_admin_socket, serve_unix_admin_listener,
 };
 pub(crate) use tcp::serve_tcp_listener;
+pub(crate) use tokens::TokenSocket;
 
 /// Default lifetime for browser session cookies issued via `POST /auth/login` (7 days).
 pub const DEFAULT_COOKIE_TTL_SECS: u64 = 7 * 24 * 60 * 60;

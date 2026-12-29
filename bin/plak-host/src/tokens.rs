@@ -1,25 +1,19 @@
 //! The daemon owns an in-memory `TokenAuth`. Serialize offline writes under
 //! `host.lock` and send live edits to that owner, never just replace its file.
 
-use std::fs;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-use std::path::{Path, PathBuf, absolute};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{PathBuf, absolute};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Subcommand, ValueEnum};
-use plakd_native::auth::{AuthRole, TokenAuth, TokenStore};
+use plakd_native::auth::{AuthRole, TokenStore};
 use plakd_native::config::HostConfig;
 use plakd_native::holder::{HostLock, HostLockError};
-use plakd_native::lifecycle::NativeHost;
-use plakd_native::ops::{self, bind_operator_socket};
-use plakd_native::supervisor::ActorBus;
+use plakd_native::ops;
+use plakd_native::server::tokens::request_edit;
 use serde_json::json;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
 use zeroize::Zeroizing;
 
-use super::{Config, PROBE, Result};
+use super::{Config, Result};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Role {
@@ -154,27 +148,8 @@ pub async fn run(action: Action) -> Result<()> {
     Ok(())
 }
 
-pub fn socket(config: &HostConfig) -> PathBuf {
-    let mut path = config.admin_socket.clone();
-    path.add_extension("t");
-    path
-}
-
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
-}
-
-// The HTTP admin API has no token verbs. Use a single bounded exchange on
-// a private sibling socket, authenticating the kernel peer on both ends.
-type Reply = std::result::Result<String, String>;
-
-async fn read(stream: &mut UnixStream) -> Result<Zeroizing<Vec<u8>>> {
-    let mut data = Zeroizing::new(Vec::with_capacity(4097));
-    stream.take(4097).read_to_end(&mut data).await?;
-    if data.len() > 4096 {
-        return Err("oversized token command".into());
-    }
-    Ok(data)
 }
 
 async fn edit(
@@ -192,80 +167,8 @@ async fn edit(
             Ok(Zeroizing::new(String::new()))
         }
         Err(HostLockError::Busy { .. }) => {
-            timeout(PROBE, async {
-                let mut stream = UnixStream::connect(socket(config)).await?;
-                TokenAuth::verify_unix_stream_admin_peer(&stream, "", 0)?;
-                stream.write_all(&serde_json::to_vec(&(name, add))?).await?;
-                stream.shutdown().await?;
-                let result: Reply = serde_json::from_slice(&read(&mut stream).await?)?;
-                Ok(Zeroizing::new(result?))
-            })
-            .await?
+            Ok(request_edit(&config.token_socket(), name, add).await?)
         }
         Err(error) => Err(error.into()),
     }
-}
-
-async fn handle(auth: &TokenAuth, bus: &ActorBus, mut stream: UnixStream) -> Result<()> {
-    TokenAuth::verify_unix_stream_admin_peer(&stream, "", 0)?;
-    let data = timeout(PROBE, read(&mut stream)).await??;
-    let (name, add): (String, Option<(String, AuthRole)>) = serde_json::from_slice(&data)?;
-    let result = if let Some((principal, role)) = add {
-        auth.add_token(&name, &principal, role, now()?)
-    } else {
-        // Wire sessions are tagged by principal, not device. Other valid
-        // devices can reconnect, but none may retain the revoked session.
-        let token = auth.list_tokens().into_iter().find(|t| t.name == name);
-        let revoked = auth.revoke_token(&name);
-        if let (Ok(()), Some(token)) = (&revoked, token) {
-            bus.home_close_principal_sockets(&token.principal).await;
-        }
-        revoked.map(|()| Zeroizing::new(String::new()))
-    };
-    let reply = result
-        .as_ref()
-        .map(|s| s.as_str())
-        .map_err(ToString::to_string);
-    let bytes = Zeroizing::new(serde_json::to_vec(&reply)?);
-    timeout(PROBE, stream.write_all(&bytes)).await??;
-    Ok(())
-}
-
-pub async fn serve(host: NativeHost, path: &Path) -> Result<()> {
-    let bound = bind_operator_socket(path).and_then(|listener| {
-        let meta = fs::symlink_metadata(path)?;
-        Ok((listener, (meta.dev(), meta.ino())))
-    });
-    let (listener, identity) = match bound {
-        Ok(bound) => bound,
-        Err(error) => {
-            host.drain(Duration::from_secs(2), true).await?;
-            return Err(error.into());
-        }
-    };
-    let auth = host.token_auth().clone();
-    let bus = host.bus();
-    let edits = async {
-        loop {
-            match listener.accept().await {
-                Ok((stream, _)) => {
-                    let _ = handle(&auth, &bus, stream).await;
-                }
-                // A transient accept error must not cancel an active host or drain.
-                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
-            }
-        }
-    };
-    let result = tokio::select! {
-        result = host.run_until_shutdown() => result,
-        never = edits => never,
-    };
-    // Drain releases host.lock before returning; a successor may have rebound.
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_socket()
-        && (meta.dev(), meta.ino()) == identity
-    {
-        let _ = fs::remove_file(path);
-    }
-    Ok(result?)
 }

@@ -752,11 +752,6 @@ fn default_hosted_template(account: &str, model: &str, description: &str) -> Hos
     }
 }
 
-/// Bind a private operator socket using the same safeguards as the admin API.
-pub fn bind_operator_socket(path: &Path) -> io::Result<tokio::net::UnixListener> {
-    crate::server::bind_unix_admin_socket(path)
-}
-
 fn toml_quote(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
 }

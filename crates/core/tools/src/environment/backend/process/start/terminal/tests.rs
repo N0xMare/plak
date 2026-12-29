@@ -3,7 +3,7 @@ use std::io::Read;
 use super::*;
 use crate::environment::backend::process::JoinedSessionOutput;
 use crate::environment::backend::process::cleanup::process_group_exists;
-use crate::{JoinedProcessCommand, OperationContext};
+use crate::{JoinedProcessCommand, JoinedProcessStatus, OperationContext};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

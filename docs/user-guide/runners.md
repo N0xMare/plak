@@ -138,7 +138,9 @@ unsafe. Key and token files must be owned by you, mode `0600` or `0400`, with
 one link, in a `0700` directory you own. Run the uplink under a supervisor.
 On Linux, under a systemd user service, the daemon it starts on demand runs as
 a separate transient service (systemd 254 or newer), so restarting the uplink
-does not stop the daemon or its jobs. Under launchd on macOS, set
+does not stop the daemon or its jobs. If the kernel kills one job for memory,
+the daemon and the other jobs keep running. A systemd unit of your own that runs
+`plak-runner serve` needs `OOMPolicy=continue` for that. Under launchd on macOS, set
 `AbandonProcessGroup` to true or supervise `plak-runner serve` separately.
 
 ### 4. Pair

@@ -854,6 +854,31 @@ async fn joined_process_sessions_join_cancelled_group() -> Result<(), TestError>
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn joined_process_killed_from_outside_exits_with_its_signal() -> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    let environment = host(workspace.path(), 47, limits(4096, 4096, 8192, 4096)?)?;
+    let sessions = environment.joined_process_sessions()?;
+    let shell = unix_program("sh")?;
+    let dash_c = || [String::from("-c")];
+    let kill = "kill -KILL $$";
+    for mode in [
+        JoinedProcessTerminalMode::Pipes,
+        JoinedProcessTerminalMode::UnixPty,
+    ] {
+        for command in [
+            JoinedProcessCommand::shell(JoinedProcessShellProfile::new(shell, dash_c())?, kill)?,
+            JoinedProcessCommand::literal(shell, dash_c().into_iter().chain([kill.into()]))?,
+        ] {
+            let id = sessions.start(terminal_request(command, false, mode)?, control())?;
+            let (_, status) = collect_joined_output(&sessions, id).await?;
+            assert_eq!(status, JoinedProcessStatus::Exited(Some(137)));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()

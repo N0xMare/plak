@@ -28,7 +28,7 @@ use crate::runner_link::{RelayAuth, RelayAuthError, RunnerLink};
 use crate::runners::{DynamicRunnerStore, LiveRunners, RunnerStoreError};
 use crate::server::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_DRAIN_TIMEOUT_MS, DEFAULT_HEADER_READ_TIMEOUT,
-    DEFAULT_MAX_TCP_CONNECTIONS, DrainRequest, MAX_DRAIN_TIMEOUT_MS, ServerState,
+    DEFAULT_MAX_TCP_CONNECTIONS, DrainRequest, MAX_DRAIN_TIMEOUT_MS, ServerState, TokenSocket,
     bind_unix_admin_socket, remove_unix_admin_socket, serve_tcp_listener,
     serve_unix_admin_listener,
 };
@@ -106,7 +106,7 @@ impl Default for HostStartOptions {
 }
 
 /// Running native Plak host process owning its lock, actor supervisor,
-/// runner-link relay, HTTP/WS TCP listener, and `0600` Unix admin socket.
+/// runner-link relay, HTTP/WS TCP listener, and `0600` Unix admin and token sockets.
 pub struct NativeHost {
     config: HostConfig,
     listen_addr: SocketAddr,
@@ -121,6 +121,7 @@ pub struct NativeHost {
     tcp_task: Option<tokio::task::JoinHandle<()>>,
     unix_stop: Option<watch::Sender<bool>>,
     unix_task: Option<tokio::task::JoinHandle<()>>,
+    token_socket: Option<TokenSocket>,
     lock: Option<HostLock>,
 }
 
@@ -139,7 +140,7 @@ impl NativeHost {
     /// 3. Load `tokens.toml`, `cookie.key`, optional gateway key, runner edge
     ///    key, and runner relay token (`0600` private files only).
     /// 4. Start `RunnerLink`, `ActorSupervisor` (admitting `Home` + scanning
-    ///    persisted alarms), TCP listener, and `0600` Unix admin socket.
+    ///    persisted alarms), TCP listener, and `0600` Unix token and admin sockets.
     /// 5. Emit `sd_notify("READY=1")`.
     pub async fn start_with_options(
         config: HostConfig,
@@ -245,8 +246,16 @@ impl NativeHost {
             }
         };
         let listen_addr = tcp_listener.local_addr()?;
-        let unix_listener = match bind_unix_admin_socket(&config.admin_socket) {
-            Ok(listener) => listener,
+        // The token socket comes first, so a host that reports its status, or is
+        // ready for systemd, takes token edits too.
+        let sockets = TokenSocket::serve(
+            config.token_socket(),
+            Arc::clone(&token_auth),
+            supervisor.bus(),
+        )
+        .and_then(|tokens| Ok((tokens, bind_unix_admin_socket(&config.admin_socket)?)));
+        let (token_socket, unix_listener) = match sockets {
+            Ok(listeners) => listeners,
             Err(error) => {
                 supervisor.shutdown().await;
                 let _ = stores.checkpoint_all_and_close();
@@ -307,6 +316,7 @@ impl NativeHost {
             tcp_task: Some(tcp_task),
             unix_stop: Some(unix_stop),
             unix_task: Some(unix_task),
+            token_socket: Some(token_socket),
             lock: Some(lock),
         })
     }
@@ -387,7 +397,7 @@ impl NativeHost {
     /// 4. Waits up to `timeout` (unless `cut == true`) for active Lines to quiesce.
     /// 5. Shuts down all actor shards + Home thread cleanly.
     /// 6. Checkpoints all open SQLite stores (`PRAGMA wal_checkpoint(TRUNCATE)`) and closes them.
-    /// 7. Stops the Unix admin socket, removes the socket file, and releases `host.lock`.
+    /// 7. Stops the Unix admin and token sockets, removes their files, and releases `host.lock`.
     pub async fn drain(mut self, timeout: Duration, cut: bool) -> Result<(), LifecycleError> {
         let _ = notify::notify_stopping();
         self.draining.store(true, Ordering::Release);
@@ -427,7 +437,7 @@ impl NativeHost {
             }
         }
 
-        // Shut down Unix admin listener before closing actor stores.
+        // Shut down both Unix listeners before closing actor stores.
         if let Some(tx) = self.unix_stop.take() {
             let _ = tx.send(true);
         }
@@ -435,6 +445,9 @@ impl NativeHost {
             let _ = task.await;
         }
         remove_unix_admin_socket(&self.config.admin_socket);
+        if let Some(socket) = self.token_socket.take() {
+            socket.stop().await;
+        }
 
         // Shut down all actor threads so zero Arc<NativeDatabase> handles remain.
         self.supervisor.shutdown().await;

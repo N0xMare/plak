@@ -392,6 +392,14 @@ struct HostConfigFile {
 }
 
 impl HostConfig {
+    /// The private socket for token edits, beside the admin socket.
+    #[must_use]
+    pub fn token_socket(&self) -> PathBuf {
+        let mut path = self.admin_socket.clone();
+        path.add_extension("t");
+        path
+    }
+
     /// Reads and validates `host.toml` from disk.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = fs::read_to_string(path).map_err(|error| {

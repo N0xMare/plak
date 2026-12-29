@@ -40,7 +40,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use plakd_core::line::cell_heap::CellHeap;
 use plakd_core::runner::carrier::{generate_key, printed_public_key, private_key, public_key};
-use plakd_native::auth::{AuthRole, SESSION_COOKIE_NAME};
+use plakd_native::auth::{AuthRole, SESSION_COOKIE_NAME, TokenSummary};
 use plakd_native::config::{EndpointOrigin, HostConfig, RunnerEntry, WebOrigin};
 use plakd_native::holder::HostLock;
 use plakd_native::lifecycle::{HostStartOptions, NativeHost};
@@ -49,6 +49,7 @@ use plakd_native::ops::{
     init_host_dir, unix_admin_request,
 };
 use plakd_native::runner_link::{CHUNK_BYTES, RECEIPT_BYTES, RELAY_WINDOW, RunnerLink};
+use plakd_native::server::tokens::request_edit;
 use plakd_wire_types::hosted_settings::HostedLineTools;
 use plakd_wire_types::v14::WIRE_VERSION;
 use plakd_wire_types::wire::{self, ClientFrame, Hello, HostFrame, Op, RunnerLabel};
@@ -262,6 +263,21 @@ async fn unix_admin_remote_auth_cookies_csrf_revocation_and_backup() {
         .await
         .unwrap();
     assert_eq!(status_resp.status, 200);
+    // A host that answers here takes token edits too.
+    let live = request_edit(
+        &cfg.token_socket(),
+        "live",
+        Some(("live@example.test", AuthRole::User)),
+    )
+    .await
+    .unwrap();
+    assert!(!live.is_empty());
+    let named_live = |t: &TokenSummary| t.name == "live";
+    assert!(host.token_auth().list_tokens().iter().any(named_live));
+    request_edit(&cfg.token_socket(), "live", None)
+        .await
+        .unwrap();
+    assert!(!host.token_auth().list_tokens().iter().any(named_live));
     let status: HostStatus = serde_json::from_slice(&status_resp.body).unwrap();
     assert_eq!(status.pid, std::process::id());
     assert_eq!(status.home_id, host.home_id());
@@ -1019,12 +1035,13 @@ async fn wire_v14_end_to_end_session_creation_1012_drain_and_recovery() {
     );
     drain_task.await.unwrap().unwrap();
 
-    // 5b. WAL checkpointed (0 bytes or absent), admin.sock removed, host.lock released!
+    // 5b. WAL checkpointed (0 bytes or absent), both sockets removed, host.lock released!
     let home_wal = cfg.state_dir.join("home.sqlite3-wal");
     if home_wal.exists() {
         assert_eq!(fs::metadata(&home_wal).unwrap().len(), 0);
     }
     assert!(!cfg.admin_socket.exists());
+    assert!(!cfg.token_socket().exists());
     let lock = HostLock::acquire(&cfg.state_dir).unwrap();
     drop(lock);
 

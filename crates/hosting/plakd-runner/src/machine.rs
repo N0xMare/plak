@@ -437,6 +437,10 @@ fn managed_edge_command(
             // A stop signals the daemon alone, which stops its jobs; the
             // rest of the unit is killed only at the manager's timeout.
             "--property=KillMode=mixed",
+            // The daemon and every session's jobs share this unit. The
+            // default policy stops all of them when the kernel kills one
+            // job for memory.
+            "--property=OOMPolicy=continue",
             "--expand-environment=no",
             "--unit",
         ])

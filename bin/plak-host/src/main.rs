@@ -218,7 +218,7 @@ pub(crate) fn reject_host_managed_path(
         )
         .into());
     }
-    let token_socket = tokens::socket(config);
+    let token_socket = config.token_socket();
     let mut protected: Vec<(&str, &Path)> = vec![
         ("host.toml", config_path),
         ("tokens_file", &config.tokens_file),
@@ -475,14 +475,13 @@ async fn run(command: Command) -> Result<()> {
                 .try_init()?;
             let config = config.load()?;
             let _ = ops::raise_nofile_for_serve(&config);
-            let socket = tokens::socket(&config);
             let options = HostStartOptions {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 binary_id: concat!("plak-host-", env!("CARGO_PKG_VERSION")).to_owned(),
                 ..HostStartOptions::default()
             };
             let host = NativeHost::start_with_options(config, options).await?;
-            tokens::serve(host, &socket).await?;
+            host.run_until_shutdown().await?;
         }
         Command::Status {
             config,
