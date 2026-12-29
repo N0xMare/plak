@@ -13,6 +13,7 @@ use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 
+mod accounts;
 mod controls;
 mod fetched;
 mod link;
@@ -25,6 +26,10 @@ mod transcript;
 use controls::Controls;
 use messages::Outbox;
 
+pub use accounts::{
+    Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
+    Period, Reset, Usage, Used,
+};
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use link::{Link, LinkEvent};
@@ -103,6 +108,12 @@ pub enum Action {
     },
     /// Read [`Client::machines`] again.
     LoadMachines,
+    /// Read [`Client::accounts`] again when they were not read for a minute.
+    /// Pass it all the time while they are shown.
+    LoadAccounts,
+    /// Read this account again now, or all of them, and renew logins that are
+    /// due.
+    RefreshAccounts(Option<String>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -142,6 +153,8 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
+    /// [`Client::accounts`].
+    Accounts,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -271,6 +284,7 @@ pub struct Client {
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
+    accounts: Accounts,
     out: Out,
 }
 
@@ -456,11 +470,21 @@ impl Client {
             }
             Action::Called { ticket, answer } => {
                 let machines = &mut self.machines;
-                (machines.answered(ticket, &answer, machines::parse)).then_some(Change::Machines)
+                if machines.answered(ticket, &answer, machines::parse) {
+                    Some(Change::Machines)
+                } else {
+                    let accounts = &mut self.accounts;
+                    (accounts.answered(ticket, &answer, now, out)).then_some(Change::Accounts)
+                }
             }
             Action::LoadMachines => {
                 self.machines.read(machines::call(), out);
                 Some(Change::Machines)
+            }
+            Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
+            Action::RefreshAccounts(name) => {
+                self.accounts.refresh(name.as_deref(), now, out);
+                Some(Change::Accounts)
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
@@ -489,6 +513,12 @@ impl Client {
     /// The machines, as of the last [`Action::LoadMachines`].
     pub fn machines(&self) -> &Fetched<Vec<Machine>> {
         &self.machines
+    }
+
+    /// The accounts, as of the last [`Action::LoadAccounts`] and
+    /// [`Action::RefreshAccounts`].
+    pub const fn accounts(&self) -> &Accounts {
+        &self.accounts
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.

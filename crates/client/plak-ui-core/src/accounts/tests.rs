@@ -1,0 +1,354 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{Action, Change, Client};
+
+const NOW: u64 = 1_800_000_000;
+const LIST: &str = "/api/gateway/accounts";
+const NOTHING: [&str; 0] = [];
+
+/// A host whose routes answer when the test says so.
+#[derive(Default)]
+struct Host {
+    client: Client,
+    now: u64,
+    asked: Vec<(Ticket, Call)>,
+}
+
+impl Host {
+    /// The routes that `action` called.
+    fn does(&mut self, action: Action) -> Vec<String> {
+        let mut called = Vec::new();
+        for change in self.client.apply(action, NOW + self.now) {
+            if let Change::Call { ticket, call } = change {
+                called.push(format!("{} {}", call.method, call.path));
+                self.asked.push((ticket, call));
+            }
+        }
+        called
+    }
+
+    /// Answers the last call of `path` and tells the routes that were called then.
+    fn answers(&mut self, path: &str, answer: Result<Value, NoAnswer>) -> Vec<String> {
+        let at = self.asked.iter().rposition(|(_, call)| call.path == path);
+        let (ticket, _) = self.asked.remove(at.unwrap());
+        let answer = answer.map(|value| Body {
+            value,
+            revision: None,
+        });
+        self.does(Action::Called { ticket, answer })
+    }
+
+    fn lists(&mut self, rows: &[Value]) -> Vec<String> {
+        let list = json!({"gateway": "reachable", "latency_ms": 4, "accounts": rows});
+        self.answers(LIST, Ok(list))
+    }
+
+    fn tells(&mut self, name: &str, allowance: Value) {
+        let mut row = row(name, "ready");
+        row["allowance"] = allowance;
+        self.tells_row(&row);
+    }
+
+    fn tells_row(&mut self, row: &Value) {
+        let path = path(row["account"].as_str().unwrap());
+        self.answers(&path, Ok(json!({"account": row})));
+    }
+
+    fn account(&self, name: &str) -> &Account {
+        let mut all = self.client.accounts().all().iter();
+        all.find(|account| account.name == name).unwrap()
+    }
+
+    /// What is left of the only limit of `name`.
+    fn left(&self, name: &str) -> Option<u8> {
+        self.account(name).limits()?.all[0].left
+    }
+}
+
+fn path(name: &str) -> String {
+    format!("/api/gateway/account/{name}")
+}
+
+fn row(name: &str, status: &str) -> Value {
+    let provider = name.split('/').next();
+    json!({"account": name, "provider": provider, "credential": "subscription",
+        "status": status, "consent": null, "ready": status == "ready", "email": null,
+        "plan": null})
+}
+
+fn meter(left: impl Into<Value>, resets: impl Into<Value>) -> Value {
+    json!({"kind": "meters", "observed_at": (NOW - 5) * 1000, "unavailable": null, "balances": [],
+        "meters": [{"label": "5h limit", "group": null, "percent_left": left.into(),
+            "resets_at": resets.into()}]})
+}
+
+fn unavailable(why: &str) -> Value {
+    json!({"kind": "meters", "observed_at": null, "unavailable": why})
+}
+
+#[test]
+fn accounts_are_read_after_their_list_and_again_when_a_minute_has_passed() {
+    let mut host = Host::default();
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    assert!(
+        host.does(Action::LoadAccounts).is_empty(),
+        "it is asked for"
+    );
+    let rows = [
+        row("grok", "ready"),
+        row("claude/b", "ready"),
+        row("claude/a", "ready"),
+    ];
+    assert_eq!(
+        host.lists(&rows),
+        ["grok", "claude/b", "claude/a"].map(|name| format!("GET {}", path(name)))
+    );
+    let all = host.client.accounts().all().iter();
+    let names: Vec<_> = all.map(|account| &*account.name).collect();
+    assert_eq!(
+        names,
+        ["claude/b", "claude/a", "grok"],
+        "as listed in each family"
+    );
+    host.tells("claude/a", meter(80, ()));
+
+    host.now = 59;
+    assert_eq!(host.does(Action::LoadAccounts), NOTHING);
+    host.now = 60;
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    // Those still being read are not asked for twice.
+    assert_eq!(host.lists(&rows), [format!("GET {}", path("claude/a"))]);
+    assert_eq!(
+        host.left("claude/a"),
+        Some(80),
+        "the old one stays meanwhile"
+    );
+    host.tells("claude/a", meter(79, ()));
+    assert_eq!(host.left("claude/a"), Some(79));
+
+    host.now = 120;
+    host.does(Action::LoadAccounts);
+    host.lists(&rows[..1]);
+    assert_eq!(host.client.accounts().all().len(), 1, "one was removed");
+}
+
+#[test]
+fn a_refresh_renews_logins_and_asks_for_each_account_once() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let rows = [row("claude", "ready"), row("codex", "ready")];
+    host.lists(&rows);
+    host.tells("claude", meter(80, ()));
+    host.tells("codex", meter(70, ()));
+
+    let one = Action::RefreshAccounts(Some("codex".into()));
+    assert_eq!(host.does(one.clone()), [format!("POST {}", path("codex"))]);
+    assert_eq!(host.does(one), NOTHING, "it runs");
+    assert!(host.account("codex").refreshing() && !host.account("claude").refreshing());
+    assert_eq!(host.left("codex"), Some(70));
+
+    assert_eq!(
+        host.does(Action::RefreshAccounts(None)),
+        [format!("GET {LIST}"), format!("POST {}", path("claude"))]
+    );
+    assert!(host.client.accounts().refreshing());
+    host.tells("claude", meter(60, ()));
+    assert_eq!(host.lists(&rows), NOTHING, "both were asked for already");
+    host.tells("codex", meter(50, ()));
+    assert_eq!(
+        (host.left("claude"), host.left("codex")),
+        (Some(60), Some(50))
+    );
+    assert!(!host.client.accounts().refreshing() && !host.account("codex").refreshing());
+}
+
+#[test]
+fn what_was_read_stays_when_it_cannot_be_read_again() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    host.lists(&[row("claude", "ready")]);
+    host.tells("claude", meter(80, ()));
+    let down = |error: Value| Ok(json!({"gateway": "unreachable", "error": error}));
+    let refresh = || Action::RefreshAccounts(Some("claude".into()));
+    for (answer, error) in [
+        (Err(NoAnswer::Unknown("timeout".into())), "timeout"),
+        (down(json!(null)), "the gateway is unreachable"),
+        (
+            down(json!("rate_limited")),
+            "the gateway refused: rate limited",
+        ),
+        (Ok(json!({})), "the host sent what this client cannot read"),
+    ] {
+        host.does(refresh());
+        host.answers(&path("claude"), answer);
+        let account = host.account("claude");
+        assert_eq!(account.error(), Some(error));
+        assert!(!account.loading() && !account.refreshing());
+        assert_eq!(host.left("claude"), Some(80));
+    }
+    host.now = 300;
+    host.does(refresh());
+    host.tells("claude", unavailable("provider-unavailable"));
+    let account = host.account("claude");
+    assert_eq!(account.error(), Some("provider unavailable"));
+    assert_eq!(
+        account.limits().unwrap().told_at,
+        NOW - 5,
+        "they are as old as they were"
+    );
+
+    host.does(Action::LoadAccounts);
+    host.answers(
+        LIST,
+        Ok(json!({"gateway": "reachable", "accounts": null, "accounts_error": "scope_denied"})),
+    );
+    let accounts = host.client.accounts();
+    let gateway = accounts.gateway().value().unwrap();
+    assert_eq!(gateway.error.as_deref(), Some("scope_denied"));
+    assert_eq!(accounts.all().len(), 1);
+    host.does(refresh());
+    host.tells("claude", meter(70, ()));
+    assert_eq!(host.account("claude").error(), None);
+}
+
+#[test]
+fn an_account_that_is_not_ready_tells_what_makes_it_so() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    host.lists(&[row("claude/work", "ready")]);
+    let mut told = row("claude/work", "ready");
+    told["email"] = json!("me@example.invalid");
+    told["allowance"] = meter(80, ());
+    host.tells_row(&told);
+    let run = |command: &str| Some(Fix::Run(command.into()));
+    let mut no_consent = row("claude/work", "ready");
+    no_consent["ready"] = json!(false);
+    for (row, fix) in [
+        (row("claude/work", "ready"), None),
+        (row("claude/work", "refreshing"), None),
+        (row("claude/work", "later_status"), None),
+        (row("claude/work", "refresh_required"), Some(Fix::Refresh)),
+        (no_consent, run("plak-gateway login claude/work")),
+        (
+            row("claude/work", "revoked"),
+            run("plak-gateway login claude/work"),
+        ),
+        (row("codex", "signed_out"), run("plak-gateway login codex")),
+        (
+            row("openai/two", "signed_out"),
+            run("plak-gateway key set openai/two"),
+        ),
+        (row("openai-compat", "signed_out"), Some(Fix::Configure)),
+        (row("mcp/docs", "signed_out"), None),
+    ] {
+        let name = row["account"].as_str().unwrap().to_owned();
+        host.now += 60;
+        host.does(Action::LoadAccounts);
+        host.lists(&[row]);
+        let account = host.account(&name);
+        assert_eq!(account.fix(), fix, "{name} {:?}", account.status);
+        if name == "claude/work" {
+            let kept = !matches!(fix, Some(Fix::Run(_)));
+            assert_eq!(
+                (account.limits().is_some(), account.email.is_some()),
+                (kept, kept)
+            );
+        }
+        host.asked.clear();
+    }
+}
+
+#[test]
+fn a_limit_tells_only_what_the_provider_did() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    host.lists(&[row("claude", "ready"), row("openrouter", "ready")]);
+    let told = |text: &str| Reset::Told(text.into());
+    for (left, resets, expected) in [
+        (json!(null), json!(null), (None, None)),
+        (
+            json!(0),
+            json!("2027-01-15T10:00:00+02:00"),
+            (Some(0), Some(Reset::At(NOW))),
+        ),
+        (
+            json!(99.6),
+            json!("05:46 on 15 Jan"),
+            (Some(99), Some(told("05:46 on 15 Jan"))),
+        ),
+    ] {
+        host.does(Action::RefreshAccounts(Some("claude".into())));
+        host.tells("claude", meter(left, resets));
+        let limit = &host.account("claude").limits().unwrap().all[0];
+        assert_eq!((limit.left, limit.resets.clone()), expected);
+    }
+
+    let money = |limit: Value, left: Value| {
+        json!({"kind": "openrouter", "observed_at": null, "unavailable": null,
+            "limit_usd": limit, "remaining_usd": left, "limit_reset": "monthly",
+            "usage_daily_usd": 0.5, "usage_usd": null})
+    };
+    host.tells("openrouter", money(json!(8), json!(2)));
+    let limits = host.account("openrouter").limits().unwrap();
+    assert_eq!(
+        (limits.all[0].left, &limits.all[0].resets),
+        (Some(25), &Some(told("monthly")))
+    );
+    let today = Figure {
+        label: "Today".into(),
+        value: "$0.50".into(),
+    };
+    assert_eq!((&limits.figures, limits.told_at), (&vec![today], NOW));
+    host.does(Action::RefreshAccounts(Some("openrouter".into())));
+    host.tells("openrouter", money(json!(null), json!(null)));
+    assert_eq!(host.account("openrouter").limits().unwrap().all, []);
+}
+
+#[test]
+fn use_adds_up_with_the_accounts_that_are_gone_and_is_unknown_when_untold() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let used = |turns: u64, cost: Value| {
+        json!({"turns": turns, "model_calls": 9, "input_tokens": 100, "output_tokens": 10,
+            "reasoning_tokens": 0, "cached_input_tokens": 40, "cache_write_tokens": 0,
+            "cost_micros": cost})
+    };
+    host.answers(
+        LIST,
+        Ok(json!({"gateway": "reachable", "accounts": [row("claude", "ready"), row("codex", "ready")],
+            "usage": {"24h": {"claude": used(2, json!(null)), "gone": used(3, json!(700))},
+                "7d": {}}})),
+    );
+    let accounts = host.client.accounts();
+    let usage = accounts.gateway().value().unwrap().usage.as_ref().unwrap();
+    let gone = Used {
+        turns: 3,
+        input_tokens: 100,
+        cached_input_tokens: 40,
+        output_tokens: 10,
+        cost_micros: Some(700),
+    };
+    let all = Used {
+        turns: 5,
+        input_tokens: 200,
+        cached_input_tokens: 80,
+        output_tokens: 20,
+        cost_micros: Some(700),
+    };
+    assert_eq!(usage.total(Period::Day), Some(all));
+    assert_eq!(
+        accounts.unlisted(Period::Day).collect::<Vec<_>>(),
+        [("gone", gone)]
+    );
+    assert_eq!(usage.of(Period::Day, "claude").unwrap().cost_micros, None);
+    assert_eq!(usage.of(Period::Day, "codex"), Some(Used::default()));
+    assert_eq!(usage.total(Period::Week), Some(Used::default()));
+    assert_eq!(
+        (
+            usage.total(Period::Month),
+            usage.of(Period::Month, "claude")
+        ),
+        (None, None)
+    );
+}

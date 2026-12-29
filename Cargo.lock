@@ -1587,6 +1587,7 @@ version = "0.0.8"
 dependencies = [
  "clap",
  "futures-util",
+ "jiff",
  "plak-client",
  "plakd-wire-types",
  "serde_json",
@@ -1663,6 +1664,7 @@ dependencies = [
  "plakd-wire-types",
  "serde",
  "serde_json",
+ "time",
 ]
 
 [[package]]
