@@ -879,8 +879,10 @@ terminal now carries unless that terminal already published it. A later
 commit that leaves the head quiescent closed the turn and ends its
 `recovery_required` pause; one commit that both ends and closes a turn keeps
 the pause until the next prompt. The operator's recover reopens an idle
-line's session, which makes that commit, and tells the tree that the node can
-run. The wording is owned by `crates/hosting/plakd-core/src/hosted/projection_text.rs`.
+line's session, which makes that commit, and then tells the tree that the node
+can run. The line stores the request until both are done, so a restart or a
+failed start does not lose it; a session that keeps failing to open refuses
+the line. The wording is owned by `crates/hosting/plakd-core/src/hosted/projection_text.rs`.
 
 No terminal evidence means an unknown outcome. Projection debt alone is not
 a fence. A pause holds prompts waiting at its start; the newest anchored

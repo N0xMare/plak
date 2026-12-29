@@ -331,9 +331,9 @@ pub struct LineActor<H: LineHost> {
     /// Tasks waiting for the running drive to end.
     drive_waiters: RefCell<Vec<std::task::Waker>>,
     published_alarm: Cell<AlarmPublication>,
-    /// The drive opens the idle line's session: a user stop runs as its newer
-    /// owner, and a recovery closes the turn that needed it.
-    open_idle: Cell<bool>,
+    /// A user stop found no open session or held owner: the drive opens
+    /// the idle line's session, whose newer owner the stop runs as.
+    open_for_stop: Cell<bool>,
     flushing: Cell<bool>,
     flush_again: Cell<bool>,
     opens: Cell<u32>,
@@ -472,7 +472,7 @@ impl<H: LineHost> LineActor<H> {
             driving: Cell::new(false),
             again: Cell::new(false),
             drive_waiters: RefCell::new(Vec::new()),
-            open_idle: Cell::new(false),
+            open_for_stop: Cell::new(false),
             published_alarm: Cell::new(AlarmPublication::Unknown),
             flushing: Cell::new(false),
             flush_again: Cell::new(false),
@@ -618,21 +618,12 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub fn edit_queue(&self, edit: &super::QueueEdit) -> Result<bool> {
         let now = self.host.now_ms();
-        let idle = self.state()?.is_some_and(|state| state.idle());
         let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
         if applied {
             match edit {
-                super::QueueEdit::Recover => {
-                    if idle {
-                        // The driver of a turn that needs recovery stopped.
-                        self.reopen_before_next_turn();
-                        self.open_idle.set(true);
-                    }
-                    self.host.wake_flush();
-                }
-                super::QueueEdit::Delete { .. } | super::QueueEdit::DiscardHeld => {
-                    self.host.wake_flush();
-                }
+                super::QueueEdit::Delete { .. }
+                | super::QueueEdit::DiscardHeld
+                | super::QueueEdit::Recover => self.host.wake_flush(),
                 _ => {}
             }
         }
@@ -781,8 +772,6 @@ impl<H: LineHost> LineActor<H> {
         if let Some((tree, seq)) = work.retry_head.take() {
             self.back_off_delivery(&tree, seq, now)?;
         }
-        // An idle line has no work of its own that would drive it.
-        work.drive |= self.open_idle.get();
         Ok(work)
     }
 
@@ -846,7 +835,7 @@ impl<H: LineHost> LineActor<H> {
     /// Has the drive open the idle line's session and waits until it ran:
     /// a drive already running opens it in a further step.
     pub(in crate::hosted::cloud::line) async fn open_session_for_stop(&self) {
-        self.open_idle.set(true);
+        self.open_for_stop.set(true);
         self.drive().await;
         std::future::poll_fn(|cx| {
             if self.driving.get() {
@@ -857,7 +846,7 @@ impl<H: LineHost> LineActor<H> {
             }
         })
         .await;
-        self.open_idle.set(false);
+        self.open_for_stop.set(false);
     }
 
     async fn drive_steps(&self) {
@@ -963,8 +952,9 @@ impl<H: LineHost> LineActor<H> {
         let Some(state) = self.state()? else {
             return Ok(Step::Idle);
         };
-        // Between steps nothing runs on the session.
-        if self.reopen.replace(false) {
+        // Between steps nothing runs on the session. The driver of a turn that
+        // needs recovery stopped.
+        if self.reopen.replace(false) || state.recovering {
             self.drop_session().await;
         }
         match state.phase {
@@ -1040,7 +1030,9 @@ impl<H: LineHost> LineActor<H> {
             // runner refuses it to a successor. A user stop on the idle line
             // opens its session, which holds a newer owner.
             // A recovery opens it to close the turn that needed it.
-            Phase::Open if state.created && self.open_idle.replace(false) => {
+            Phase::Open
+                if state.created && (state.recovering || self.open_for_stop.replace(false)) =>
+            {
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
                     Ensured::Ready(..) => Ok(Step::Idle),
@@ -1177,6 +1169,8 @@ impl<H: LineHost> LineActor<H> {
         let agent = session.agent().clone();
         *self.session.borrow_mut() = Some(session);
         self.publish_feed().await?;
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::finish_recovery(protocol, now))?;
         Ok(Ensured::Ready(agent, setup.summary()))
     }
 
