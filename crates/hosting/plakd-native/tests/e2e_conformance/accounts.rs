@@ -14,7 +14,7 @@ use super::*;
 /// their limit, and every model request it was sent.
 #[derive(Default)]
 pub(super) struct Accounts {
-    others: Mutex<Vec<&'static str>>,
+    pub(super) others: Mutex<Vec<&'static str>>,
     limits: Mutex<HashMap<&'static str, u64>>,
     requests: Mutex<Vec<Relayed>>,
 }
@@ -76,7 +76,7 @@ impl Accounts {
     }
 
     /// Limits `account` for the next `seconds`; answers when that ends.
-    fn limit(&self, account: &'static str, seconds: u64) -> u64 {
+    pub(super) fn limit(&self, account: &'static str, seconds: u64) -> u64 {
         let resets_at = gw_now_ms() / 1000 + seconds;
         self.limits.lock().unwrap().insert(account, resets_at);
         resets_at
@@ -336,7 +336,7 @@ async fn restart(stack: &mut E2eStack) {
     stack.runner.as_mut().unwrap().redial().await;
 }
 
-const SECOND: &str = "openai/second";
+pub(super) const SECOND: &str = "openai/second";
 /// The header of a one pixel PNG, which is as far as anyone here looks.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
 

@@ -334,7 +334,8 @@ impl Outbox {
 
     /// Sends the next message that waits, once the one before is answered:
     /// how a message goes depends on those before it, and so does its order.
-    pub(crate) fn send(&mut self, view: &View, out: &mut Out) {
+    /// `holds` is whether the session waits for its account.
+    pub(crate) fn send(&mut self, view: &View, holds: bool, out: &mut Out) {
         // After an attach the host tells last whether the root works.
         let Some(busy) = view.busy else {
             return;
@@ -355,7 +356,7 @@ impl Outbox {
         let turn = view.running_turn().is_some();
         let mode = match held.steer {
             true if turn => Mode::Steer,
-            _ if busy || turn || queue => Mode::FollowUp,
+            _ if busy || turn || queue || holds => Mode::FollowUp,
             _ => Mode::Prompt,
         };
         if held.tries == 0 {

@@ -27,11 +27,21 @@ pub enum Status {
 pub struct Session {
     pub row: SessionRow,
     pub status: Status,
+    /// When it goes on, in Unix seconds, while it waits for its account's limit
+    /// to reset. It needs nobody for that.
+    pub continues_at: Option<u64>,
 }
 
 impl Session {
-    fn new(row: SessionRow) -> Self {
-        let status = if need(&row).is_some() {
+    /// `waits` is until when the open session waits, for a row that does not
+    /// say it.
+    fn new(row: SessionRow, waits: Option<u64>) -> Self {
+        let told = row.attention.iter().find_map(|reason| match reason {
+            AttentionReason::UsageLimit { continue_at, .. } => *continue_at,
+            _ => None,
+        });
+        let continues_at = told.or(waits);
+        let status = if need(&row, continues_at).is_some() {
             Status::NeedsYou
         } else if runs(&row) {
             Status::Working
@@ -40,13 +50,17 @@ impl Session {
         } else {
             Status::Idle
         };
-        Self { row, status }
+        Self {
+            row,
+            status,
+            continues_at,
+        }
     }
 
     /// Why it needs the user: set exactly when its status is
     /// [`Status::NeedsYou`].
     pub fn need(&self) -> Option<Need<'_>> {
-        need(&self.row)
+        need(&self.row, self.continues_at)
     }
 
     /// Whether its turn, a sub-agent or a background process runs, as far as
@@ -91,7 +105,9 @@ impl Session {
 
     /// Whether it did nothing for [`INACTIVE_AFTER`] and waits for nobody.
     fn inactive(&self, now: u64) -> bool {
-        self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
+        self.status >= Status::Stopped
+            && self.continues_at.is_none()
+            && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
     }
 
     /// Its place in a group. A working session's last activity moves with each
@@ -140,8 +156,9 @@ pub enum Need<'a> {
 }
 
 /// The host's reason that waits longest, or else what the row shows itself. An
-/// interruption by an upgrade is only a note.
-fn need(row: &SessionRow) -> Option<Need<'_>> {
+/// interruption by an upgrade is only a note, and so is a limit whose reset it
+/// waits for.
+fn need(row: &SessionRow, continues_at: Option<u64>) -> Option<Need<'_>> {
     let reasons = row.attention.iter().filter_map(|reason| {
         Some(match reason {
             AttentionReason::ApprovalNeeded { since } => (since, Need::Approval),
@@ -150,6 +167,7 @@ fn need(row: &SessionRow) -> Option<Need<'_>> {
             AttentionReason::RecoveryRequired { since } => (since, Need::Recovery),
             AttentionReason::RunnerUnavailable { since } => (since, Need::MachineOffline),
             AttentionReason::ChildNeedsOperator { since } => (since, Need::SubAgent),
+            AttentionReason::UsageLimit { .. } if continues_at.is_some() => return None,
             AttentionReason::UsageLimit { account, since, .. } => {
                 (since, Need::UsageLimit { account })
             }
@@ -196,6 +214,8 @@ pub struct SessionGroup {
 pub struct Sessions {
     by: GroupBy,
     held: BTreeMap<String, Arc<Session>>,
+    /// The open session while it waits for a limit to reset, and until when.
+    waits: Option<(String, u64)>,
     groups: Option<Vec<SessionGroup>>,
 }
 
@@ -234,11 +254,34 @@ impl Sessions {
             if row.archived {
                 self.held.remove(&row.session);
             } else {
+                let until = self.until(&row.session);
                 self.held
-                    .insert(row.session.clone(), Arc::new(Session::new(row)));
+                    .insert(row.session.clone(), Arc::new(Session::new(row, until)));
             }
         }
         self.arrange(now)
+    }
+
+    fn until(&self, session: &str) -> Option<u64> {
+        let waits = self.waits.as_ref().filter(|(waits, _)| waits == session);
+        waits.map(|(_, until)| *until)
+    }
+
+    /// Takes which session waits for a limit to reset, and until when.
+    pub(crate) fn wait(&mut self, waits: Option<(&str, u64)>, now: u64) -> bool {
+        let held = self.waits.as_ref();
+        if held.map(|(session, until)| (&**session, *until)) == waits {
+            return false;
+        }
+        let waits = waits.map(|(session, until)| (session.to_owned(), until));
+        let was = std::mem::replace(&mut self.waits, waits.clone());
+        for (session, _) in was.into_iter().chain(waits) {
+            let until = self.until(&session);
+            if let Some(held) = self.held.get_mut(&session) {
+                *held = Arc::new(Session::new(held.row.clone(), until));
+            }
+        }
+        self.tick(now)
     }
 
     pub(crate) fn group_by(&mut self, by: GroupBy, now: u64) -> bool {

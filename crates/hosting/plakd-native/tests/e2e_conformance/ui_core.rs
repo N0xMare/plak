@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
 use plak_ui_core::{
-    Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RowId, SendState,
+    AccountStep, Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RootAccount,
+    RowId, SendState, Standing,
 };
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::v14::{HostFrame, HostFrameV14};
@@ -18,6 +19,7 @@ use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use super::accounts::SECOND;
 use super::*;
 
 /// How long the host sends nothing once it waits for the test.
@@ -316,6 +318,19 @@ impl App {
             images: Vec::new(),
             steer,
         });
+    }
+
+    fn account(&self) -> &RootAccount {
+        self.client.open().unwrap().account().unwrap()
+    }
+
+    fn standing(&self) -> Standing<'_> {
+        self.account().standing()
+    }
+
+    /// Whether the root agent runs on `account`, with nothing left to decide.
+    fn free_on(&self, account: &str) -> bool {
+        self.account().name() == account && self.standing() == Standing::Free
     }
 
     fn control(&mut self, control: Control) {
@@ -1071,5 +1086,84 @@ async fn e2e_ui_core_renames_and_archives_sessions_it_does_not_show() {
         .await;
     assert_eq!(app.session(), shown);
     assert_eq!(app.failed.len(), 1);
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
+    let settings = subagents_settings_json(&["alice@example.test"], false);
+    let stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let accounts = &stack.gateway.state.accounts;
+    accounts.others.lock().unwrap().push(SECOND);
+    let (_control, session, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &session).await;
+    let sent = "send someone to hold the fort";
+    app.send(sent, false);
+    app.until("sub-agent", |app| {
+        app.replied("sent someone to hold the fort")
+    })
+    .await;
+    let holding = stack.workspace.join("holding.flag");
+    wait_until(LIMIT, "the sub-agent's command", || holding.exists()).await;
+
+    let resets_at = accounts.limit(GATEWAY_ACCOUNT, 3600);
+    app.send("sum it up", false);
+    let limited = Standing::Limited {
+        resets_at: Some(resets_at),
+    };
+    app.until("limit", |app| app.standing() == limited).await;
+    let choices = app.client.choices(gw_now_ms() / 1000);
+    let choices: Vec<_> = choices.iter().map(|choice| choice.name).collect();
+    assert_eq!(choices, [SECOND]);
+
+    // It waits, that is taken back, and it waits again with a message.
+    let waits = Standing::Waits { until: resets_at };
+    for (step, standing) in [
+        (AccountStep::Wait, waits),
+        (AccountStep::Cancel, limited),
+        (AccountStep::Wait, waits),
+    ] {
+        app.act(Action::Account(step));
+        app.until("step", |app| {
+            !app.account().busy() && app.standing() == standing
+        })
+        .await;
+    }
+    app.send("then this", false);
+    app.until("queued message", |app| app.queue() == ["then this"])
+        .await;
+
+    app.act(Action::Account(AccountStep::Move(
+        "openai/third".to_owned(),
+    )));
+    app.until("refusal", |app| app.account().problem().is_some())
+        .await;
+    assert_eq!(app.standing(), waits);
+    app.act(Action::Account(AccountStep::Move(SECOND.to_owned())));
+    app.until("reply on the new account", |app| {
+        app.free_on(SECOND) && app.replied("echo then this")
+    })
+    .await;
+    assert_eq!(app.account().problem(), None);
+    assert_eq!(app.said(), [sent, "sum it up", "sum it up", "then this"]);
+
+    // The sub-agent ran through it all on the first account, and its end wakes
+    // the root on the second.
+    accounts.limit(GATEWAY_ACCOUNT, 0);
+    fs::write(stack.workspace.join("relief.flag"), "").unwrap();
+    app.until("end of the sub-agent", |app| {
+        app.replied("the fort was held")
+    })
+    .await;
+    // Without a limit, a message sent on the way back runs once it is there.
+    app.act(Action::Account(AccountStep::Move(
+        GATEWAY_ACCOUNT.to_owned(),
+    )));
+    app.send("carry on", false);
+    app.until("reply on the first account", |app| {
+        app.free_on(GATEWAY_ACCOUNT) && app.said().last() == Some(&"carry on") && !app.running()
+    })
+    .await;
+    assert_eq!(app.account().problem(), None);
     stack.shutdown().await;
 }

@@ -211,7 +211,7 @@ fn what_is_read_of_an_account_leaves_the_list_as_it_was() {
     let told = json!({"gateway": "reachable", "accounts": [row("claude", "ready")],
         "account": row("claude", "ready")});
     let mut asked = client.apply(Action::LoadAccounts, NOW);
-    for expected in [Change::Accounts, Change::Account] {
+    for expected in [Change::Accounts, Change::Allowance] {
         let ticket = asked.iter().find_map(|change| match change {
             Change::Call { ticket, .. } => Some(*ticket),
             _ => None,

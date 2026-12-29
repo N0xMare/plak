@@ -97,7 +97,7 @@ impl Accounts {
         let mut all = self.all.iter_mut();
         let change = if let Some(account) = all.find(|account| account.asked == Some(ticket)) {
             account.answered(answer, now);
-            Change::Account
+            Change::Allowance
         } else if self.listed(ticket, answer, out) {
             Change::Accounts
         } else {

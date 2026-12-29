@@ -16,6 +16,7 @@ use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 mod accounts;
 mod controls;
 mod fetched;
+mod limit;
 mod link;
 mod machines;
 mod messages;
@@ -34,6 +35,7 @@ pub use accounts::{
 };
 pub use controls::Control;
 pub use fetched::Fetched;
+pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
 pub use machines::{Machine, MachineLoad};
 pub use messages::{Message, SendState};
@@ -49,7 +51,7 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[];
+pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -103,6 +105,9 @@ pub enum Action {
     Discard(ClientDraftId),
     /// Ask the host to do this.
     Control(Control),
+    /// Decide about the account of the open session. [`Open::account`] shows how
+    /// it goes.
+    Account(AccountStep),
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -144,6 +149,8 @@ pub enum Change {
     Messages,
     /// [`Open::queue`].
     Queue,
+    /// [`Open::account`].
+    Account,
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
     Failed { control: Control, reason: String },
@@ -162,7 +169,7 @@ pub enum Change {
     /// [`Client::accounts`]: their list, or what Plak used.
     Accounts,
     /// What was read of one of them.
-    Account,
+    Allowance,
     /// Tell the user, who looks at none of these sessions. It can show on a
     /// locked screen: [`Session::title`] may be text of the transcript.
     Tell(Notice),
@@ -193,7 +200,11 @@ pub enum NoAnswer {
 impl From<plak_client::Error> for NoAnswer {
     fn from(error: plak_client::Error) -> Self {
         use plak_client::Error;
-        let text = error.to_string();
+        let refusal = match &error {
+            Error::Refused(refusal) => step_refusal(refusal),
+            _ => None,
+        };
+        let text = refusal.unwrap_or_else(|| error.to_string());
         match error {
             Error::Refused(refusal) if refusal.pending() => Self::Known(text),
             Error::Refused(refusal) if refusal.bound() => Self::Bound(text),
@@ -320,6 +331,8 @@ impl Client {
             (open.load().clone(), older, outdated, open.running())
         };
         let before = self.open.as_ref().map(load);
+        let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());
+        let account_before = account(&self.open);
         self.act(action, now);
         let attachment = self.open.as_ref().and_then(Open::attachment);
         self.controls.leave(attachment, &mut self.out);
@@ -332,13 +345,14 @@ impl Client {
                 );
             }
             open.pause(&mut self.out);
+            let holds = open.root_account().holds();
             let outbox = self.outboxes.get_mut(open.session());
             if (open.news() || outbox.as_ref().is_some_and(|outbox| outbox.touched()))
                 && let Some(told) = open.told()
                 && let Some(outbox) = outbox
             {
                 outbox.settle(&told, self.extended, &mut self.out);
-                outbox.send(told.view, &mut self.out);
+                outbox.send(told.view, holds, &mut self.out);
             }
         }
         self.notices.seen(self.open.as_ref().map(Open::session));
@@ -350,6 +364,13 @@ impl Client {
         });
         if messages {
             changes.push(Change::Messages);
+        }
+        if account(&self.open) != account_before && !changes.contains(&Change::Open) {
+            changes.push(Change::Account);
+        }
+        let waits = self.open.as_ref().and_then(Open::waits);
+        if self.sessions.wait(waits, now) && !changes.contains(&Change::Sessions) {
+            changes.push(Change::Sessions);
         }
         if self.open.as_ref().map(load) != before && !changes.contains(&Change::Open) {
             changes.push(Change::Load);
@@ -379,6 +400,11 @@ impl Client {
                     self.notices.connected();
                     changed = self.caps != *caps;
                     self.caps.clone_from(caps);
+                    if let Some(open) = &mut self.open
+                        && !self.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP)
+                    {
+                        open.forget_account();
+                    }
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);
@@ -503,6 +529,12 @@ impl Client {
                 }
                 None
             }
+            Action::Account(step) => {
+                if let Some(open) = &mut self.open {
+                    open.settle_account(step, out);
+                }
+                None
+            }
             Action::Called { ticket, answer } => {
                 let machines = &mut self.machines;
                 if machines.answered(ticket, &answer, machines::parse) {
@@ -557,6 +589,18 @@ impl Client {
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    /// The accounts that the open session can move to, those with most left
+    /// first. What is left of them is as of the last [`Action::LoadAccounts`].
+    pub fn choices(&self, now: u64) -> Vec<Choice<'_>> {
+        let root = self.open.as_ref().map(Open::root_account);
+        root.map_or_default(|root| limit::choices(root, &self.accounts, now))
+    }
+
+    /// Which limit stopped the open session, once [`Client::accounts`] tells.
+    pub fn reached(&self) -> Option<&Limit> {
+        limit::reached(self.open.as_ref()?.root_account(), &self.accounts)
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.
