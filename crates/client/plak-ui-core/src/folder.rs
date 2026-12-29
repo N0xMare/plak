@@ -639,22 +639,16 @@ impl Folder {
         if let Some(Some(changes)) = self.changes.value() {
             self.diffs.keep(changes);
         }
-        let entry = |entries: &[ChangesEntry], path: &str| {
-            let mut entries = entries.iter();
-            entries.find(|entry| entry.path == path).cloned()
-        };
         let chosen = self.change.take();
-        let old = known.iter().flatten().flat_map(|known| &known.entries);
-        let old: Vec<_> = old.cloned().collect();
-        let was = chosen.as_deref().and_then(|path| entry(&old, path));
-        let is = chosen
-            .as_deref()
-            .and_then(|path| entry(self.listed_changes(), path));
-        if is.is_none() || is != was {
+        let is_chosen = |entry: &&ChangesEntry| chosen.as_ref() == Some(&entry.path);
+        let mut old = known.iter().flatten().flat_map(|known| &known.entries);
+        let is = self.listed_changes().iter().find(is_chosen);
+        let same = is.is_some() && is == old.find(is_chosen);
+        let is = is.or_else(|| self.listed_changes().first());
+        self.change = is.map(|entry| entry.path.clone());
+        if !same {
             self.behind = None;
         }
-        let is = is.or_else(|| self.listed_changes().first().cloned());
-        self.change = is.map(|entry| entry.path);
         if self.change != chosen {
             out.changes.push(Change::Folder(FolderPart::Diff));
         }
