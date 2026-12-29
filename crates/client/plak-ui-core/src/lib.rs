@@ -708,7 +708,11 @@ impl Client {
                 if snapshot && self.archive.wanted() {
                     self.archive.load(out);
                 }
-                self.notices.listed(&self.sessions, out);
+                // Without a change it has nothing to tell, unless the list is
+                // the first of a connection.
+                if changed || self.notices.behind {
+                    self.notices.listed(&self.sessions, out);
+                }
                 changed.then_some(Change::Sessions)
             }
             Action::Frame(frame) => {

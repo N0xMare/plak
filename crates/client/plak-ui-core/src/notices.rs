@@ -60,7 +60,7 @@ pub(crate) struct Notices {
     /// nothing.
     known: Option<BTreeMap<String, Arc<Session>>>,
     /// Whether the next list is the first one of its connection.
-    behind: bool,
+    pub behind: bool,
     /// What happened and is not told yet, until the wait ends.
     untold: BTreeMap<String, News>,
     wait: Option<Ticket>,

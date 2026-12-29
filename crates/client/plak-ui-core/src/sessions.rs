@@ -309,19 +309,35 @@ impl Sessions {
 
     /// Takes the whole directory, or the rows of it that changed.
     pub(crate) fn receive(&mut self, snapshot: bool, rows: Vec<SessionRow>, now: u64) -> bool {
-        if snapshot {
-            self.held.clear();
-        }
+        let before = if snapshot {
+            std::mem::take(&mut self.held)
+        } else {
+            BTreeMap::new()
+        };
+        let mut changed = self.groups.is_none();
         for row in rows {
+            let id = row.session.clone();
             if row.archived {
-                self.held.remove(&row.session);
-            } else {
-                let until = self.until(&row.session);
-                self.held
-                    .insert(row.session.clone(), Arc::new(Session::new(row, until)));
+                changed |= self.held.remove(&id).is_some();
+                continue;
             }
+            let until = self.until(&id);
+            let session = Session::new(row, until);
+            let was = before.get(&id).or_else(|| self.held.get(&id));
+            let session = if let Some(was) = was.filter(|was| ***was == session) {
+                Arc::clone(was)
+            } else {
+                changed = true;
+                Arc::new(session)
+            };
+            self.held.insert(id, session);
         }
-        self.arrange(now)
+        changed |= snapshot && before.len() != self.held.len();
+        if changed {
+            self.arrange(now)
+        } else {
+            self.tick(now)
+        }
     }
 
     fn until(&self, session: &str) -> Option<u64> {
