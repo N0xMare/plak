@@ -128,7 +128,7 @@ pub fn sanitize_job_command(command: &str) -> String {
 
 /// A job's command as it was given, for a view that shows its lines: line
 /// breaks and tabs are kept, other control characters replaced, and it is
-/// cut at 1 KiB.
+/// cut at 1 KiB, where `…` ends it.
 pub fn displayed_job_command(command: &str) -> String {
     let mut text: String = command
         .replace("\r\n", "\n")
@@ -140,7 +140,10 @@ pub fn displayed_job_command(command: &str) -> String {
             ch => ch,
         })
         .collect();
-    text.truncate(text.floor_char_boundary(1024));
+    if text.len() > 1024 {
+        text.truncate(text.floor_char_boundary(1024 - '…'.len_utf8()));
+        text.push('…');
+    }
     text
 }
 

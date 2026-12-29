@@ -14,7 +14,14 @@ fn a_displayed_command_keeps_its_line_breaks() {
     assert!(!sanitize_job_command(script).contains(['\n', '\r']));
     // The cut never splits a character.
     let long = displayed_job_command(&"é".repeat(1_000));
-    assert_eq!(long, "é".repeat(512));
+    assert_eq!(long, format!("{}…", "é".repeat(510)));
+    // One that fits is whole, and so not marked.
+    let whole = "a".repeat(1024);
+    assert_eq!(displayed_job_command(&whole), whole);
+    assert_eq!(
+        displayed_job_command(&format!("{whole}a")),
+        format!("{}…", &whole[..1021])
+    );
 }
 
 /// A tail starts where a line does: at the output's start, after a line its

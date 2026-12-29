@@ -5917,7 +5917,7 @@
       "description": "A live or recently finished background process.",
       "properties": {
         "command": {
-          "description": "The command as it was given, line breaks included, cut at 1 KiB.",
+          "description": "The command as it was given, line breaks included, cut at 1 KiB,\nwhere `…` ends it. An older runner cuts it without that.",
           "type": "string"
         },
         "elapsed_ms": {
