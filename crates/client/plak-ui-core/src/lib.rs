@@ -153,8 +153,10 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
-    /// [`Client::accounts`].
+    /// [`Client::accounts`]: their list, or what Plak used.
     Accounts,
+    /// What was read of one of them.
+    Account,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -489,8 +491,7 @@ impl Client {
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
                 } else {
-                    let accounts = &mut self.accounts;
-                    (accounts.answered(ticket, &answer, now, out)).then_some(Change::Accounts)
+                    self.accounts.answered(ticket, &answer, now, out)
                 }
             }
             Action::LoadMachines => {
