@@ -1496,15 +1496,25 @@ export const refresh = {
         check(large.observation.body.items[7].text.length === 2_000 && client.socket.readyState === WebSocket.OPEN,
             "a queue larger than the socket attachment keeps the socket open");
 
-        // A second client attaching reads the queue from its line when Home
-        // holds none.
-        await home.closeLiveStream(stream.dst, lineKey);
+        // Home drops a queue for 64 others, and one from before it arrives
+        // late. A client that attaches then gets the line's own.
         await line.holdQueue(queueView("held", "from the line"));
+        await projectQueue(99, queueView("held", "from the line"));
+        const isQueue = frame => frame.observation?.kind === "queue_snapshot";
+        await client.read(frame => isQueue(frame) && frame.observation.body.items[0].id === "held");
+        for (let n = 0; n < 64; n++) {
+            const other = await home.projectQueue({ tree: "tree:" + crypto.randomUUID(), line: "line:" + crypto.randomUUID(),
+                mark: { generation: "1", seq: 1 }, queue: queueView("other", "other") });
+            check(other.kind === "applied", "another line's queue applied");
+        }
+        check(await projectQueue(98, queueView("stale", "earlier")) === "applied", "Home cannot tell the late queue");
         const peer = await connect();
         peer.req(1, { op: "attach", node });
         const peerAttachment = (await peer.read(frame => frame.id === 1)).outcome.ok.attachment;
-        check((await peer.read(frame => frame.observation?.kind === "queue_snapshot")).observation.body.items[0].id === "held",
-            "an attach reads the queue from the line");
+        const attached = await peer.read(isQueue);
+        await scheduler.wait(200);
+        const queues = [attached, ...[...peer.frames, ...client.frames].filter(isQueue)];
+        check(queues.every(frame => frame.observation.body.items[0].id === "held"), "an attach reads the queue from the line");
 
         // Queue edits: the new queue lands before the item's verdict; a
         // resume names no item; a refused edit is refused.

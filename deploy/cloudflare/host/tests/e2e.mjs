@@ -193,6 +193,37 @@ const rowsOf = frame => frame.frame === "snapshot" ? frame.items ?? []
     : frame.observation?.kind === "transcript_patch" ? frame.observation.body.upserts : [];
 const scopeOf = frame => frame.frame === "snapshot" ? frame.scope : frame.observation?.body?.scope;
 
+// What a client shows of agent `id`: its saved rows, from pages and the
+// patches that continue them, and what it does now, from trees and the changes
+// between them.
+function agentScreen(client, id) {
+    const rows = new Map();
+    let revision;
+    let patches = 0;
+    let doing;
+    for (const frame of client.all) {
+        const { kind, body } = frame.observation ?? {};
+        if (kind === "topology_navigator_snapshot") {
+            doing = body.nodes.find(node => node.agent_id === id)?.live_progress?.activity;
+        } else if (kind === "agent_activity") {
+            for (const change of body) if (change.agent === id) doing = change.progress?.activity;
+        }
+        if (scopeOf(frame)?.agent !== id) continue;
+        if (frame.frame === "snapshot") {
+            check(Number.isSafeInteger(frame.revision?.revision), "an agent's page names its revision", frame);
+            if (frame.part === 0) rows.clear();
+            revision = frame.revision.revision;
+        } else if (kind === "transcript_patch") {
+            check(body.from_revision === revision, "an agent's patch continues what was shown", { revision, body });
+            revision = body.to_revision;
+            patches++;
+            for (const key of body.deletes) rows.delete(JSON.stringify(key));
+        }
+        for (const { key, row } of rowsOf(frame)) rows.set(JSON.stringify(key), row);
+    }
+    return { rows: JSON.stringify([...rows].sort(([a], [b]) => a < b ? -1 : 1)), patches, doing };
+}
+
 async function counts(env) {
     return (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
         headers: { "plak-gateway-key": "offline-e2e-gateway" },
@@ -1215,6 +1246,12 @@ export const e2e = {
         await peer.read(frame => frame.frame === "snapshot" && isChild(frame), "the peer's own child snapshot");
         peerIntent(6, { kind: "refresh_topology_tree" });
         await peer.read(frame => frame.observation?.kind === "topology_navigator_snapshot", "the peer's agent tree");
+        const peerShows = async (predicate, what) => {
+            for (const end = Date.now() + 30_000; !predicate(agentScreen(peer, childId)); await sleep(50)) {
+                check(Date.now() < end, "timed out waiting for " + what, agentScreen(peer, childId));
+            }
+        };
+        await peerShows(({ doing }) => doing === "Thinking", "what the held child does now");
         peerIntent(3, { kind: "open_agent_transcript", body: { agent_id: "c-missing" } });
         check((await peer.read(frame => frame.id === 3, "missing open")).outcome?.refused?.refusal === "unknown_node",
             "an agent outside the tree is an unknown node");
@@ -1279,8 +1316,11 @@ export const e2e = {
         const heard = frame => isChild(frame) && rowsOf(frame).some(item => item.row?.text === "heard hi child");
         await client.read(heard, "the child's answer to the message", 60_000);
         await peer.read(heard, "the child's answer on the peer");
-        // Only the client that named `agent_updates` got the new frames. What
-        // an agent does comes in one, or in a tree that was due before it.
+        // It ends idle, with the same rows on both, which patches brought.
+        await peerShows(({ rows, doing }) => !doing && rows === agentScreen(client, childId).rows,
+            "the idle child's transcript as the other client shows it");
+        check(agentScreen(peer, childId).patches > 0, "patches bring the child's rows to the peer");
+        // Only the client that named `agent_updates` got the new frames.
         const got = (reader, kind) => reader.all.some(frame => frame.observation?.kind === kind);
         check(got(peer, "agent_transcript_stream"), "the child's text streams to the peer");
         check(!got(client, "agent_transcript_stream") && !got(client, "agent_activity"),

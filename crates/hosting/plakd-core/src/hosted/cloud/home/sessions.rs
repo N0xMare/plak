@@ -698,13 +698,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .as_deref()
             .or(request.images_digest.as_deref());
         // The same mail sent again can find the root at work or idle again.
-        let modes = match request.mail {
-            None => vec![request.mode],
-            Some(true) => vec![request.mode, SubmitMode::Prompt, SubmitMode::Steer],
-            Some(false) => vec![request.mode, SubmitMode::Prompt, SubmitMode::FollowUp],
-        };
-        let fences: Vec<_> = modes
+        let other = request.mail.map(|urgent| match request.mode {
+            SubmitMode::Prompt if urgent => SubmitMode::Steer,
+            SubmitMode::Prompt => SubmitMode::FollowUp,
+            SubmitMode::FollowUp | SubmitMode::Steer => SubmitMode::Prompt,
+        });
+        let fences: Vec<_> = [Some(request.mode), other]
             .into_iter()
+            .flatten()
             .map(|mode| SubmitFence {
                 request_id: &request.request_id,
                 tree_id: &request.tree_id,
