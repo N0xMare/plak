@@ -560,6 +560,42 @@ fn a_limit_is_used_up_only_when_nothing_is_left() {
 }
 
 #[test]
+fn a_sum_of_costs_tells_of_how_many_turns_it_is() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let used = |turns: u64, cost: Value, priced: Value| {
+        let mut used = json!({"turns": turns, "input_tokens": 1, "output_tokens": 1,
+            "cached_input_tokens": 0, "cost_micros": cost});
+        if !priced.is_null() {
+            used["costed_turns"] = priced;
+        }
+        used
+    };
+    host.answers(
+        LIST,
+        Ok(json!({"gateway": "reachable", "accounts": [], "usage": {
+            "24h": {"claude": used(41, json!(null), json!(0)),
+                "openrouter": used(7, json!(523), json!(3))},
+            // From a host that does not tell how many have a price.
+            "7d": {"claude": used(41, json!(null), json!(null))},
+            "30d": {"claude": used(41, json!(null), json!(null)),
+                "openrouter": used(7, json!(523), json!(null))}}})),
+    );
+    let told = host.client.accounts().gateway().value().unwrap();
+    let usage = told.usage.as_ref().unwrap();
+    let of = |period, name| usage.of(period, name).unwrap().costed();
+    let total = |period| {
+        let total = usage.total(period).unwrap();
+        (total.turns, total.cost_micros, total.costed())
+    };
+    assert_eq!(total(Period::Day), (48, Some(523), Some(3)));
+    assert_eq!(of(Period::Day, "openrouter"), Some(3));
+    assert_eq!(total(Period::Week), (41, None, Some(0)));
+    assert_eq!(total(Period::Month), (48, Some(523), None));
+    assert_eq!(of(Period::Month, "openrouter"), None);
+}
+
+#[test]
 fn an_account_without_limits_was_told_nothing() {
     let mut host = Host::default();
     host.does(Action::LoadAccounts);
@@ -629,6 +665,7 @@ fn use_adds_up_with_the_accounts_that_are_gone_and_is_unknown_when_untold() {
         cached_input_tokens: 40,
         output_tokens: 10,
         cost_micros: Some(700),
+        costed_turns: None,
     };
     let all = Used {
         turns: 5,
@@ -636,6 +673,7 @@ fn use_adds_up_with_the_accounts_that_are_gone_and_is_unknown_when_untold() {
         cached_input_tokens: 80,
         output_tokens: 20,
         cost_micros: Some(700),
+        costed_turns: None,
     };
     assert_eq!(usage.total(Period::Day), Some(all));
     assert_eq!(

@@ -933,17 +933,25 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
             model_calls: 1,
             cost_micros: Some(2_500),
         };
+        // Its provider reported no cost.
+        let ev3 = UsageEvent {
+            id: "line1:turn3".into(),
+            cost_micros: None,
+            ..ev2.clone()
+        };
         assert!(tx.record_usage(&ev1, now)?);
         assert!(!tx.record_usage(&ev1, now)?); // idempotent duplicate
         assert!(tx.record_usage(&ev2, now)?);
+        assert!(tx.record_usage(&ev3, now)?);
         let rollups = tx.usage_rollups(now)?;
         assert_eq!(rollups.h24["openai"].turns, 1);
         assert_eq!(rollups.h24["openai"].input_tokens, 100);
         assert_eq!(rollups.h24["openai"].cost_micros, Some(1_500));
-        assert_eq!(rollups.d7["openai"].turns, 2);
-        assert_eq!(rollups.d7["openai"].input_tokens, 300);
+        assert_eq!(rollups.d7["openai"].turns, 3);
+        assert_eq!(rollups.d7["openai"].input_tokens, 500);
         assert_eq!(rollups.d7["openai"].cost_micros, Some(4_000));
-        assert_eq!(rollups.d30["openai"].turns, 2);
+        assert_eq!(rollups.d7["openai"].costed_turns, 2);
+        assert_eq!(rollups.d30["openai"].turns, 3);
 
         // Multi-chunk image staging & reassembly.
         let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];

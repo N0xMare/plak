@@ -208,15 +208,21 @@ impl Usage {
     /// What all accounts used, also those that are gone.
     pub fn total(&self, period: Period) -> Option<Used> {
         let all = self.0.get(period.key())?.values();
-        Some(all.fold(Used::default(), |sum, used| Used {
-            turns: sum.turns + used.turns,
-            input_tokens: sum.input_tokens + used.input_tokens,
-            cached_input_tokens: sum.cached_input_tokens + used.cached_input_tokens,
-            output_tokens: sum.output_tokens + used.output_tokens,
-            cost_micros: match (sum.cost_micros, used.cost_micros) {
-                (Some(sum), Some(cost)) => Some(sum + cost),
-                (sum, cost) => sum.or(cost),
-            },
+        Some(all.fold(Used::default(), |sum, used| {
+            Used {
+                turns: sum.turns + used.turns,
+                input_tokens: sum.input_tokens + used.input_tokens,
+                cached_input_tokens: sum.cached_input_tokens + used.cached_input_tokens,
+                output_tokens: sum.output_tokens + used.output_tokens,
+                cost_micros: match (sum.cost_micros, used.cost_micros) {
+                    (Some(sum), Some(cost)) => Some(sum + cost),
+                    (sum, cost) => sum.or(cost),
+                },
+                costed_turns: sum
+                    .costed()
+                    .zip(used.costed())
+                    .map(|(sum, used)| sum + used),
+            }
         }))
     }
 }
@@ -230,6 +236,17 @@ pub struct Used {
     pub output_tokens: u64,
     /// Millionths of a dollar, of the turns whose cost is known.
     pub cost_micros: Option<u64>,
+    /// How many those are, when the host tells.
+    costed_turns: Option<u64>,
+}
+
+impl Used {
+    /// How many turns [`Self::cost_micros`] is of; `None` when only some of
+    /// them may be and the host does not tell.
+    pub fn costed(&self) -> Option<u64> {
+        self.costed_turns
+            .or(self.cost_micros.is_none().then_some(0))
+    }
 }
 
 /// Who an account is with, in the order they are listed.
