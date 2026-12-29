@@ -113,6 +113,41 @@ pub const fn child_tier_line(tier: AgentTier, workspace: ChildWorkspace<'_>) -> 
 /// Prefix appended when a Start prompt includes a mail body after the assignment brief.
 pub const PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX: &str = "\n\nMessage:\n";
 
+/// Opens a message the user wrote to a sub-agent; their words follow.
+pub const PLAK_USER_MESSAGE_LEAD: &str =
+    "The user wrote to you directly, not through the agent that started you:\n\n";
+
+/// The most characters of the user's message its notice includes whole.
+const USER_MESSAGE_WHOLE: usize = 500;
+/// The first and last characters the notice keeps of a longer one.
+const USER_MESSAGE_ENDS: (usize, usize) = (300, 150);
+
+/// The user's message as its notice quotes it: whole, or its two ends and
+/// how many characters were left out between them.
+#[must_use]
+pub fn cut_user_message(words: &str) -> String {
+    let count = words.chars().count();
+    if count <= USER_MESSAGE_WHOLE {
+        return words.to_owned();
+    }
+    let (first, last) = USER_MESSAGE_ENDS;
+    let head: String = words.chars().take(first).collect();
+    let tail: String = words.chars().skip(count - last).collect();
+    format!(
+        "{head} [… {} characters left out …] {tail}",
+        count - first - last
+    )
+}
+
+/// What the agent that started `agent` reads after the user wrote to it.
+#[must_use]
+pub fn user_message_notice(agent: &str, quoted: &str) -> String {
+    format!(
+        "The user wrote this to your sub-agent {agent}. {agent} has it already. It is for your \
+         information only: do not answer it, pass it on or act on it.\n\n{quoted}"
+    )
+}
+
 /// First submit harness nudge to a schema-bound child that ended its turn
 /// without `submit_result`; `{schema}`.
 pub const PLAK_CHILD_SUBMIT_NUDGE_REMINDER_TEMPLATE: &str = "Your previous turn ended without calling submit_result, so your parent has no result yet. Call submit_result once (directly if it is a top-level tool; otherwise inside a cell) with a result object matching this schema, then end your turn.\n\nResult schema:\n{schema}";

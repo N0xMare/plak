@@ -23,6 +23,7 @@ use crate::hosted::cloud::{
     Receipt, RevisionCodec, Settlement, Stream,
 };
 
+mod account;
 mod clone;
 mod genesis;
 mod navigator;
@@ -31,6 +32,7 @@ mod rows;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod topology;
+mod user_mail;
 mod vcs;
 mod waits;
 
@@ -121,6 +123,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 coordinator.rebuild_wait_timers(tx, tree)?;
                 coordinator.rebuild_child_start_timers(tx, tree)?;
                 coordinator.rebuild_vcs_timers(tx, tree, now)?;
+                coordinator.rebuild_account_timers(tx, tree)?;
                 Ok(())
             })?;
         }
@@ -196,6 +199,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 // reclamation; it is recorded in the same transaction.
                 if let Some(tree) = tree.as_mut() {
                     self.settle_vcs(tx, tree, now)?;
+                    self.deliver_user_mail(tx, tree, now)?;
+                    self.settle_root_account(tx, tree, now)?;
                     date_refusal(tx, baseline, tree, now)?;
                 }
                 Ok(delivery)
@@ -234,7 +239,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if frame.stream.src == "home" {
             let close = matches!(request, TreeRequest::CloseNode { .. });
             return match request {
-                TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
+                TreeRequest::Submit { submission } => {
+                    if submission.kind == SubmissionKind::RootStart
+                        && submission.target_turn_id.is_none()
+                    {
+                        self.prompted(tx, tree)?;
+                    }
+                    self.submit(tx, tree, &submission, now)
+                }
                 TreeRequest::InterruptRoot { turn } => {
                     self.interrupt_root(tx, tree, turn, &frame.msg_id, now)
                 }
@@ -250,6 +262,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TreeRequest::StopAll { caller } => {
                     self.stop_all(tx, tree, &caller, &frame.msg_id, now)
                 }
+                TreeRequest::MessageNode {
+                    target,
+                    text,
+                    sent_at_ms,
+                } => Self::message_node(tx, tree, &target, &text, sent_at_ms),
+                TreeRequest::RootAccount(request) => self.root_account(tx, tree, request, now),
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -274,6 +292,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(reply)
             }
             TreeRequest::Facts(facts) => {
+                self.finish_move(tx, tree, &line, &facts, now)?;
                 // The line's session warnings, posted once each per
                 // message: a redelivered page finds its notices posted.
                 if !facts.notices.is_empty() {
@@ -384,6 +403,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 command,
                 reason,
             } => Self::line_deferred(tx, tree, &line, &waiting, &command, &reason),
+            TreeRequest::LimitReset { turn, resets_at } => {
+                self.limit_reset(tx, tree, &line, turn, resets_at)
+            }
+            TreeRequest::HeldInput { move_no, input } => {
+                self.hand_over(tx, tree, &line, move_no, input, now)
+            }
+            TreeRequest::LineHeld { move_no, outcome } => {
+                self.line_held(tx, tree, &line, move_no, outcome, now)
+            }
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }?;
         // A refusal, withdrawal or fact may have ended a prompt's wait.
@@ -442,7 +470,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             {
                 (submission.canonical_command.clone(), Vec::new())
             }
-            _ => topology::framed_mail(tree, &node, &submission.canonical_command),
+            _ => topology::framed_mail(tree, &node, &submission.canonical_command, None),
         };
         let command = AgentCommand::intent(
             &submission.command_id,
@@ -470,6 +498,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map_err(topology_error)?
                 .session_locator
                 .is_some()
+            && !account::keep_for_move(tree, &submission.command_id)?
         {
             let effect = rows::command_effect(tx, tree, &submission.command_id)?;
             rows::enqueue_effect(tx, &self.object, &effect, now)?;
@@ -520,7 +549,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Ok(())
             })?;
-            if let Some(tree) = draft.as_ref() {
+            if let Some(tree) = draft.as_mut() {
+                self.settle_root_account(tx, tree, now)?;
                 date_refusal(tx, Some(baseline), tree, now)?;
             }
             if ack == Acknowledgement::Settled {
@@ -557,6 +587,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     kind: LocalTimerKind::ChildStart,
                     key,
                 } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
+                DueTimer::Local {
+                    kind: LocalTimerKind::LimitReset,
+                    key,
+                } => self.account_timer(&timer, key, now)?,
                 // A VCS step runs from `run_vcs`, outside this transaction.
                 DueTimer::Local {
                     kind: LocalTimerKind::VcsStep,
@@ -756,13 +790,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let history = read.history();
-            let baseline = read.needs_baseline(tree.revision);
+            let session = Self::conversation(tx, tree, node)?;
+            let active = tree.hosted_active_turn(node);
+            let position = Self::position(tx, record, session.as_deref(), active)?;
+            let baseline = read.needs_baseline(&position);
             let SessionViews { state, rows, .. } =
                 if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
                     Self::attachment(tx, tree, node)?
                 } else {
                     let mut views = SessionViews::empty();
-                    if let Some(id) = Self::conversation(tx, tree, node)? {
+                    if let Some(id) = session {
                         if let Some((_, state)) = rows::view_state(tx, &id)? {
                             views.state = state;
                         }
@@ -780,6 +817,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     }
                     views
                 };
+            let root_account =
+                if history.is_none() && read.root_account() && node == tree.root_agent_id {
+                    account::view(tree, &state)?
+                } else {
+                    None
+                };
             Viewport {
                 scope: if node == tree.root_agent_id {
                     TranscriptScope::Root
@@ -787,23 +830,60 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     TranscriptScope::Agent(node.to_owned())
                 },
                 revision: tree.revision,
+                position: &position,
                 line: record.line_id.as_ref().map(line_object),
                 node_key: &format!("{}:{node}", tree.tree_id),
-                active: tree.hosted_active_turn(node),
+                active,
                 latest: state.last_root_turn.as_ref(),
                 rows,
                 binding: state
                     .effective_presentation
                     .as_deref()
                     .and_then(|presentation| binding(record, presentation)),
-                usage: baseline
+                usage: (baseline || read.usage)
                     .then(|| Self::session_usage(tx, tree, node))
                     .transpose()?,
+                account: root_account,
             }
             .render(read)
             .map(Some)
             .map_err(|error| TreeStoreError::corrupt(error.to_string()))
         })
+    }
+
+    /// Where the attached `node`'s own transcript stands, digested: its
+    /// session's projector position as [`AgentCursor`] names it, the notices
+    /// shown among its rows, the turn it runs and the binding it presents.
+    /// Nothing else a commit changes needs its transcript sent again.
+    ///
+    /// [`AgentCursor`]: crate::hosted::cloud::home::wire::AgentCursor
+    fn position(
+        tx: &D::Tx<'_>,
+        node: &crate::orchestration::tree::NodeRecord,
+        session: Option<&str>,
+        active: Option<&str>,
+    ) -> Result<String> {
+        let view = session
+            .map(|id| rows::view_state(tx, id))
+            .transpose()?
+            .flatten();
+        let mut parts = vec![
+            session.unwrap_or_default().to_owned(),
+            active.unwrap_or_default().to_owned(),
+        ];
+        if let Some((cursor, state)) = view {
+            let presentation = state.effective_presentation.as_deref();
+            let binding = presentation.and_then(|presentation| binding(node, presentation));
+            parts.push(cursor.get().to_string());
+            parts.push(state.nested_revision.to_string());
+            parts.push(encode(binding)?.to_string());
+        }
+        if let Some(session) = session {
+            // A notice's row never changes under its id.
+            parts.extend(rows::notice_ids(tx, session, "")?);
+        }
+        let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+        Ok(crate::hosted::sessions::digest_parts(&parts))
     }
 
     /// The recorded usage of `node` and every agent below it: each agent's
@@ -916,12 +996,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map(|id| rows::view_state(tx, id))
                 .transpose()?
                 .flatten();
+            let line = record.line_id.as_ref().map(line_object);
             let at = AgentCursor {
                 session: session.as_deref().unwrap_or_default(),
                 cursor: position.as_ref().map_or(0, |(cursor, _)| cursor.get()),
                 nested: position
                     .as_ref()
                     .map_or(0, |(_, state)| state.nested_revision),
+                line: line.as_deref(),
+                turn: tree.hosted_active_turn(agent),
             };
             // An agent that did not move is answered from its cursor alone.
             if let Some(unmoved) = read.unmoved(at) {
@@ -935,13 +1018,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Viewport {
                 scope: TranscriptScope::Agent(agent.to_owned()),
                 revision: tree.revision,
-                line: record.line_id.as_ref().map(line_object),
+                position: "",
+                line: line.clone(),
                 node_key: &format!("{}:{agent}", tree.tree_id),
                 active: None,
                 latest: None,
                 rows,
                 binding: None,
                 usage: None,
+                account: None,
             }
             .render_agent(read, at)
             .map(Some)
@@ -1036,7 +1121,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Some(tree) = tree else {
                 return Ok(true);
             };
-            let busy = tree.nodes().values().any(|node| node.active_turn)
+            let busy = account::moving(tree)?
+                || tree.nodes().values().any(|node| node.active_turn)
                 || tree.commands().values().any(|command| {
                     command.unresolved()
                         && !(command.recipient == tree.root_agent_id
@@ -1097,12 +1183,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if outstanding.is_some() {
                 return Ok(None);
             }
-            Ok(Some(tree.as_ref().map_or_else(Vec::new, |tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(Some(Vec::new()));
+            };
+            Ok(Some(
                 tree.nodes()
                     .values()
                     .filter_map(|node| node.line_id.as_ref().map(line_object))
-                    .collect()
-            })))
+                    .chain(account::retired_lines(tree)?)
+                    .collect(),
+            ))
         })
     }
 

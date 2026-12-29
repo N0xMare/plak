@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`fceade6088aea088ec10561d16ab368a4341d0ef36fefabd0894e4aa9e4cb3c1`.
+`15da036498ad43b360173995333d2bd92190af9ce30f367b9a39997ba291ec3f`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -87,13 +87,16 @@ resets it; retained catch-up patches are still numbered from one.
   agent drops the live row, and text still streaming starts again at offset
   zero.
 - `observation: agent_activity`: replaces `live_progress` for the agents it
-  names, null once a turn ended. `tree_snapshot` carries `live_progress` for
-  every client. Ignore an agent the tree does not hold yet.
+  names, null once a turn ended. `topology_navigator_snapshot` carries
+  `live_progress` for every client. Ignore an agent the tree does not hold yet.
 - Intent `mail_topology_node`: messages any agent of the attached root. A
   sub-agent takes it into its running turn or starts a new turn with it, and
   `urgent` has no effect. `client_id` is required and names the message:
   after a lost answer, send the same request again with the same `client_id`
-  and it is accepted once, with `duplicate` true.
+  and it is accepted once, with `duplicate` true. `mail_refused` says why an
+  agent can never run again, and `node_closed` that it was closed.
+- A `notice` row in the transcript of the agent that started the sub-agent
+  says what you wrote to it, and whether that agent could be told.
 - In a sub-agent's transcript only a `user` or `steer` row of the user's own
   message carries `sent_at_ms`; the assignment and other agents' messages do
   not.
@@ -218,7 +221,8 @@ session tier in `root_service_tier`.
 observation at session open or after RefreshTemplates for evaluated readiness:
 `ready` or `not_ready` with a reason.
 
-Every attachment baseline includes `session_usage`, a state: the recorded
+Every attachment baseline includes `session_usage`, and a change of it alone
+is sent alone. It is a state: the recorded
 usage of the attached agent and each agent below it, in tree order, and
 their sum, from the terminals of finished turns. Token counts are
 provider-reported subtotals. `cost_micros` is USD micro-units summed over

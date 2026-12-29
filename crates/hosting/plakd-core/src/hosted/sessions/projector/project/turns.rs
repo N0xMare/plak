@@ -15,6 +15,9 @@ impl TranscriptProjector<'_> {
         outcome: FeedTurnOutcome,
         steering_unapplied: bool,
     ) -> Result<(), ProjectError> {
+        // The user's message to a sub-agent goes to its next turn instead.
+        let steering_unapplied = steering_unapplied
+            && (self.intents.user_messages.iter()).all(|message| message.shown(self.views));
         let turn = turn_id.to_string();
         self.project_last_terminal(&turn, command_id, outcome);
         let open_turn = self.views.state.open_turns.remove(&turn);

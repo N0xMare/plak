@@ -43,7 +43,7 @@ fn only_a_400_naming_a_beta_this_build_sends_is_drift() {
     );
 }
 
-fn notice(lines: &[(&'static str, &'static str)]) -> Option<String> {
+fn notice(lines: &[(&'static str, &'static str)]) -> Option<(String, Option<u64>)> {
     let mut headers = HeaderMap::new();
     for (name, value) in lines {
         headers.append(
@@ -74,13 +74,13 @@ fn each_reviewed_window_is_named_with_its_reset() {
             ("anthropic-ratelimit-unified-reset", "253402300799"),
         ]);
         assert_eq!(
-            found.as_deref(),
-            Some(
+            found,
+            Some((
                 format!(
                     "You've hit your Claude {name}; try again after Fri, 31 Dec 9999 23:59:59 GMT, or switch to another Claude account."
-                )
-                .as_str()
-            )
+                ),
+                Some(253_402_300_799)
+            ))
         );
     }
 }
@@ -99,10 +99,11 @@ fn a_missing_past_or_malformed_reset_keeps_the_limit_without_a_time() {
             lines.push(("anthropic-ratelimit-unified-reset", reset));
         }
         assert_eq!(
-            notice(&lines).as_deref(),
-            Some(
-                "You've hit your Claude weekly limit; try again after it resets, or switch to another Claude account."
-            ),
+            notice(&lines),
+            Some((
+                "You've hit your Claude weekly limit; try again after it resets, or switch to another Claude account.".to_owned(),
+                None
+            )),
             "{reset:?}"
         );
     }
@@ -161,4 +162,25 @@ fn the_overage_claim_is_a_fable_limit_only_on_the_fable_family() {
             "{model}"
         );
     }
+}
+
+#[test]
+fn a_rejected_window_carries_its_reset_on_the_error() {
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        REJECTED,
+        WEEKLY,
+        ("anthropic-ratelimit-unified-reset", "253402300799"),
+    ] {
+        headers.append(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    let body = envelope("rate limited", "rate_limit_error");
+    let error = classify_error("claude-opus-5-5", 429, &Headers::from_host(headers), &body);
+    assert_eq!(
+        error.and_then(|error| error.quota_resets_at()),
+        Some(253_402_300_799)
+    );
 }

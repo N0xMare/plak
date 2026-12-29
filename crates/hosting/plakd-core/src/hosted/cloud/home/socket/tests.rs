@@ -4,15 +4,17 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
 use rusqlite::Connection as Sqlite;
 use serde_json::{Value, json};
 
 use super::super::wire;
-use super::super::wire::{AttachmentRead, GatewayAccount, Viewport};
+use super::super::wire::{AgentCursor, AgentRead, AttachmentRead, GatewayAccount, Viewport};
 use super::super::{
-    CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
-    RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
+    CloseNode, DirectoryProjection, Home, IngressIdentity, MessageNode, NewSession, PairingChange,
+    PairingProof, RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession,
+    SubmitSession,
 };
 use super::{
     ForkRequest, HomeBinding, HomeHost, HomeSockets, Inbound, NodeRequest, Noted, Opened,
@@ -22,6 +24,7 @@ use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::{Database, NativeDatabase, Sql as _};
+use crate::hosted::cloud::tree::RootAccountRequest;
 use crate::hosted::cloud::{Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -35,6 +38,14 @@ struct Peer {
     buffered: Option<u64>,
     sent: Vec<Vec<String>>,
     closed: Option<(u16, String)>,
+}
+
+/// A child as its Tree committed it, on the line `l2`.
+struct Child {
+    revision: u64,
+    cursor: u64,
+    turn: Option<&'static str>,
+    rows: BTreeMap<RowKey, TranscriptRow>,
 }
 
 /// Sockets whose attachments cross as JSON text, as on the platform. The
@@ -56,6 +67,9 @@ struct Host {
     /// Work spawned and not yet run.
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
     presence: BTreeMap<String, wire::RunnerPresence>,
+    /// The gateway's accounts the next read answers, and whether each is
+    /// ready.
+    accounts: RefCell<Option<Vec<(&'static str, bool)>>>,
     /// The root turn each read answers, the last one repeating;
     /// [`UNREADABLE`] fails the read.
     root_turns: RefCell<Vec<Option<String>>>,
@@ -77,6 +91,8 @@ struct Host {
     object_answers: RefCell<BTreeMap<String, Vec<Option<Value>>>>,
     /// The Tree's revision and rows, when it renders its views itself.
     tree: RefCell<Option<(u64, BTreeMap<RowKey, TranscriptRow>)>>,
+    /// The child `c1`, when the Tree renders its transcript itself.
+    child: RefCell<Option<Child>>,
     /// The operations that fail: platform calls by name, Tree requests by
     /// kind.
     fails: RefCell<Vec<&'static str>>,
@@ -84,6 +100,8 @@ struct Host {
     armed: RefCell<Vec<i64>>,
     /// How long each Tree or Line read takes, in milliseconds.
     read_ms: Cell<i64>,
+    /// Whether a queue read waits with its answer.
+    queue_waits: Cell<bool>,
 }
 
 impl HomeHost for Host {
@@ -236,11 +254,13 @@ impl HomeHost for Host {
                 revision,
                 line: Some("l1".to_owned()),
                 node_key: "tree:root",
+                position: &revision.to_string(),
                 active: Some(TURN),
                 latest: None,
                 rows,
                 binding: None,
                 usage: None,
+                account: request.root_account().then(limited_account),
             };
             Ok(Some(serde_json::to_string(
                 &view.render(&request).unwrap(),
@@ -272,11 +292,48 @@ impl HomeHost for Host {
         read: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>> {
         let read: Value = serde_json::from_str(read).unwrap();
-        Box::pin(async move { self.object_read("wire_agent", json!([tree, agent, read])) })
+        Box::pin(async move {
+            let child = self.child.borrow();
+            let Some(child) = child.as_ref() else {
+                return self.object_read("wire_agent", json!([tree, agent, read]));
+            };
+            let request: AgentRead = serde_json::from_value(read.clone())?;
+            let call = ("wire_agent".to_owned(), json!([tree, agent, read]));
+            self.object_reads.borrow_mut().push(call);
+            let view = Viewport {
+                scope: TranscriptScope::Agent(agent.to_owned()),
+                revision: child.revision,
+                line: Some("l2".to_owned()),
+                node_key: "tree:c1",
+                position: "",
+                active: None,
+                latest: None,
+                rows: child.rows.clone(),
+                binding: None,
+                usage: None,
+                account: None,
+            };
+            let at = AgentCursor {
+                session: "s2",
+                cursor: child.cursor,
+                nested: 0,
+                line: Some("l2"),
+                turn: child.turn,
+            };
+            Ok(Some(serde_json::to_string(
+                &view.render_agent(&request, at).unwrap(),
+            )?))
+        })
     }
 
     fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
-        Box::pin(async move { self.object_read("queue", json!([line])) })
+        Box::pin(async move {
+            let read = self.object_read("queue", json!([line]));
+            while self.queue_waits.get() {
+                self.sleep(0).await;
+            }
+            read
+        })
     }
 
     fn sockets(&self) -> Result<Vec<usize>> {
@@ -349,7 +406,16 @@ impl HomeBinding for HomeSockets<Host> {
     }
 
     fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<GatewayAccount>>>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async {
+            Ok(self.host.accounts.take().map(|rows| {
+                rows.into_iter()
+                    .map(|(account, ready)| GatewayAccount {
+                        account: account.to_owned(),
+                        ready,
+                    })
+                    .collect()
+            }))
+        })
     }
 
     fn submit_session<'a>(
@@ -399,6 +465,29 @@ impl HomeBinding for HomeSockets<Host> {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>> {
         Box::pin(async move { self.host.tree_request(&format!("{kind:?}"), request) })
+    }
+
+    fn message_node<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>> {
+        Box::pin(async move {
+            Ok(Submitted {
+                duplicate: false,
+                receipt: self.host.tree_request("Message", request)?,
+            })
+        })
+    }
+
+    fn root_account<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        _: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move { self.host.tree_request("root_account", &(tree, request)) })
     }
 
     fn stop_processes<'a>(
@@ -544,6 +633,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
             "away": {"runner_id":"m-away", "online":false, "roots":["/work"]}
         }))
         .unwrap(),
+        accounts: RefCell::new(None),
         root_turns: RefCell::new(vec![None]),
         edit_applies: Cell::new(Some(true)),
         edits: RefCell::new(Vec::new()),
@@ -556,9 +646,11 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         object_reads: RefCell::new(Vec::new()),
         object_answers: RefCell::new(BTreeMap::new()),
         tree: RefCell::new(None),
+        child: RefCell::new(None),
         fails: RefCell::new(Vec::new()),
         armed: RefCell::new(Vec::new()),
         read_ms: Cell::new(0),
+        queue_waits: Cell::new(false),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -784,14 +876,14 @@ async fn check_oversized_directory(count: usize) {
     settle(&sockets).await;
     let end = reply(&sockets);
     assert_eq!(end, json!({"frame":"detached","attachment":1}));
-    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(end).unwrap();
+    serde_json::from_value::<v14::HostFrame>(end).unwrap();
     sockets.route(&0, &watch, false, false).await.unwrap();
     let refusal = reply(&sockets);
     assert_eq!(
         refusal["outcome"]["refused"]["refusal"],
         "session_unavailable"
     );
-    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(refusal).unwrap();
+    serde_json::from_value::<v14::HostFrame>(refusal).unwrap();
     assert!(saved(&sockets)["watch"].is_null());
     assert_eq!(saved(&sockets)["next"], 2);
     assert!(sockets.host().closed.borrow().is_none());
@@ -1356,7 +1448,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn operator_mail_reaches_only_the_root_as_a_submission() {
+async fn mail_to_the_root_is_a_submission_and_to_a_sub_agent_a_message() {
     let sockets = attached(Some(TURN));
     let mail = |target: &str, urgent: bool| {
         json!({"kind": "mail_topology_node", "body": {"agent_id": target, "message": "look",
@@ -1366,9 +1458,25 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         .route(&0, &intent(6, &mail("c1", true), &[]), false, false)
         .await
         .unwrap();
+    assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(sockets.host().submitted.borrow().len(), 0);
+    let (kind, message) = sockets.host().tree_requests.take().pop().unwrap();
+    // The client's id names the message, whichever connection sends it.
+    assert_eq!(kind, "Message");
+    assert_eq!(
+        message,
+        json!({"request_id": DRAFT, "tree_id": TREE, "target": "c1", "text": "look"})
+    );
+    // An agent that can never run again refuses with the reason.
+    *sockets.host().tree_receipt.borrow_mut() = json!({"kind": "rejected",
+        "code": "followup_workspace_gone", "message": "its copy is gone"});
+    sockets
+        .route(&0, &intent(60, &mail("c1", true), &[]), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"]["refused"],
-        json!({"refusal":"mail_refused","detail":"hosted operator mail reaches only the root"})
+        json!({"refusal": "mail_refused", "detail": "its copy is gone"})
     );
     sockets
         .route(&0, &intent(7, &mail(TREE, true), &[]), false, false)
@@ -1392,6 +1500,16 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         8,
         &json!({"op": "intent", "attachment": 2, "blobs": [],
         "intent": mail(TREE, false)}),
+    );
+    sockets.route(&0, &anonymous, false, false).await.unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "malformed"
+    );
+
+    let anonymous = request(
+        10,
+        &json!({"op": "intent", "attachment": 2, "blobs": [], "intent": mail("c1", false)}),
     );
     sockets.route(&0, &anonymous, false, false).await.unwrap();
     assert_eq!(
@@ -1949,13 +2067,9 @@ async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
     assert_eq!(saved(&sockets)["node"]["seq"], 6);
 }
 
-/// A tree over the frame bound still reaches the client: without prompts and
-/// long descriptions, then without the settled agents that matter least: the
-/// closed before the completed before the failed, the first to end first.
-#[tokio::test(flavor = "current_thread")]
-async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
-    let node = |id: String, status: &str, ended: Option<u64>, prompt: usize, about: usize| {
-        json!({"runner": {"name": "mac", "runner_id": "mac-runner"}, "agent_id": id,
+/// One agent below the root of a Tree's topology answer.
+fn node(id: String, status: &str, ended: Option<u64>, prompt: usize, about: usize) -> Value {
+    json!({"runner": {"name": "mac", "runner_id": "mac-runner"}, "agent_id": id,
             "parent_agent_id": "root", "depth": 1, "status": status, "attempt_status": null,
             "attempt_seq": null, "attempt_id": null, "attempts": [], "tier": "mutate",
             "description": "é".repeat(about / 2), "prompt": "p".repeat(prompt),
@@ -1968,7 +2082,13 @@ async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
             "dormancy": {"parked": false, "conversation_retired": false,
                 "workspace_reclaimed": false, "closed": status == "closed"},
             "interrupt_cause": null, "continuation": null})
-    };
+}
+
+/// A tree over the frame bound still reaches the client: without prompts and
+/// long descriptions, then without the settled agents that matter least: the
+/// closed before the completed before the failed, the first to end first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
     // Settled agents are listed in the reverse of the order they ended in.
     let settled = |status: &'static str, count: u64, prompt: usize| {
         let ended = (1..=count).rev();
@@ -3001,8 +3121,8 @@ async fn a_child_transcript_opens_on_the_root_and_resyncs_from_a_baseline() {
     assert_eq!(frames[1][0], child);
     let node = &saved(&sockets)["node"];
     assert_eq!(
-        (&node["seq"], &node["agent"]),
-        (&json!(6), &json!({"id": "c1", "mark": "m1"}))
+        (&node["seq"], &node["agent"]["id"], &node["agent"]["mark"]),
+        (&json!(6), &json!("c1"), &json!("m1"))
     );
     let (_, read) = host.object_reads.take().remove(0);
     assert_eq!(
@@ -3285,6 +3405,7 @@ const LIVE: Noted = Noted {
     committed: false,
     live: true,
     queue: false,
+    activity: false,
     changed: None,
     released: false,
 };
@@ -3348,6 +3469,40 @@ async fn an_attach_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it()
     assert_eq!(
         (&text["offset"], &text["end"], &text["text"]),
         (&json!(9), &json!(11), &json!("ld"))
+    );
+}
+
+/// A reply that starts streaming gets its live row though nothing was saved
+/// since, and another agent's commits neither send it nor the page again.
+#[tokio::test(flavor = "current_thread")]
+async fn another_agents_commit_leaves_a_streaming_reply_as_it_is() {
+    let sockets = attached(Some(TURN));
+    let host = sockets.host();
+    host.answer("queue", None);
+    let rows = [(said_at(1), TranscriptRow::user("go"))];
+    host.tree.replace(Some((4, BTreeMap::from(rows))));
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(tags(&sent(&sockets)), [["snapshot"]]);
+    reply_text(&sockets, 1, Some(0), "Hello ");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets).concat();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["frame"], "snapshot");
+    assert_eq!(frames[0]["live_rows"][0]["len"], 6);
+
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(sent(&sockets).concat(), [] as [Value; 0]);
+    reply_text(&sockets, 2, Some(0), "world");
+    sockets.refreshed(&0, LIVE).await.unwrap();
+    let frames = sent(&sockets);
+    let text = &frames[0][0]["observation"]["body"];
+    assert_eq!(
+        (&text["offset"], &text["text"]),
+        (&json!(6), &json!("world"))
     );
 }
 
@@ -3669,16 +3824,6 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     assert_eq!(pushed, "unchanged");
     settle(&sockets).await;
 
-    let queues = |frames: Vec<Vec<Value>>| -> Vec<Value> {
-        let shown = frames
-            .into_iter()
-            .flatten()
-            .map(|mut frame| frame["observation"].take());
-        shown
-            .filter(|shown| shown["kind"] == "queue_snapshot")
-            .map(|shown| shown["body"]["items"][0]["id"].clone())
-            .collect()
-    };
     assert_eq!(
         queues(peer_sent(&sockets, other)),
         ["b"],
@@ -3686,6 +3831,46 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     );
     assert_eq!(queues(sent(&sockets)), ["b"], "the one that asked");
     assert_eq!(host.reads(), ["queue"]);
+
+    // The queue changes and changes back while it is read again. The other
+    // device heard of the first change, so it must hear of the second.
+    host.queue_waits.set(true);
+    let mut read = new;
+    read["mark"] = mark(5);
+    host.answer("queue", Some(read));
+    let changes = async {
+        while host.object_reads.borrow().is_empty() {
+            host.sleep(0).await;
+        }
+        let pushed = sockets.queue_changed(&tree, "l1", &mark(4).to_string(), &old);
+        assert_eq!(pushed.unwrap(), "applied");
+        settle(&sockets).await;
+        assert_eq!(queues(peer_sent(&sockets, other)), ["a"]);
+        host.queue_waits.set(false);
+    };
+    let asks = async {
+        sockets.message(&0, Some(intent(2, &edit, &[]))).await;
+        settle(&sockets).await;
+    };
+    tokio::join!(asks, changes);
+    settle(&sockets).await;
+    assert_eq!(
+        queues(peer_sent(&sockets, other)),
+        ["b"],
+        "the other device"
+    );
+}
+
+/// The first message of each queue among `frames`.
+fn queues(frames: Vec<Vec<Value>>) -> Vec<Value> {
+    let shown = frames
+        .into_iter()
+        .flatten()
+        .map(|mut frame| frame["observation"].take());
+    shown
+        .filter(|shown| shown["kind"] == "queue_snapshot")
+        .map(|shown| shown["body"]["items"][0]["id"].clone())
+        .collect()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -3718,6 +3903,259 @@ async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everythi
     assert_eq!(state["checked"], sockets.home.generation().to_string());
     assert_eq!(state["node"]["cursor"], "3");
     assert!(!sockets.refreshed(&0, Noted::default()).await.unwrap());
+}
+
+fn limited_account() -> v14::RootAccountView {
+    v14::RootAccountView {
+        kind: "codex".to_owned(),
+        account: "codex".to_owned(),
+        moving_to: None,
+        limit: Some(v14::RootLimit {
+            turn_id: "t1".to_owned(),
+            since: 5,
+            resets_at: Some(9),
+            alternatives: Vec::new(),
+            continue_at: None,
+        }),
+    }
+}
+
+/// Rows and attachments refuse what a client does not know, so one that does
+/// not name the capability sees what it saw before there was any.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
+    let asked = json!({"frame": "hello", "proto": 14, "binary_id": "c", "caps": ["root_account"]});
+    for (hello, asked) in [(hello(), false), (asked.to_string(), true)] {
+        let sockets = sockets(json!({}));
+        let publish = |revision, reason: &Value| {
+            let row = DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: format!("tree:{TREE}"),
+                    dst: "home".into(),
+                },
+                revision,
+                body: Some(json!({
+                    "session": "s1", "node": {"tree_id": TREE, "agent_id": TREE},
+                    "title": null, "workspace": "/work", "profile": null, "status": "completed",
+                    "runner": {"name": "r", "runner_id": "m", "workspace_root": "/work",
+                        "workspace_cwd": "/work"},
+                    "attention": [reason], "created_at": 1_000, "updated_at": 2_000,
+                })),
+            };
+            sockets.run(|home| home.project_directory(&row)).unwrap();
+        };
+        let limit = json!({"reason": "usage_limit", "account": "codex", "since": 5});
+        let mut waiting = limit.clone();
+        waiting["continue_at"] = json!(9);
+        let shown = if asked { &waiting } else { &limit };
+        publish(1, &waiting);
+
+        sockets.route(&0, &hello, true, false).await.unwrap();
+        assert_eq!(reply(&sockets)["frame"], "welcome");
+        for op in [
+            json!({"op": "list_sessions", "include_archived": true}),
+            json!({"op": "session_lookup", "session": "s1"}),
+        ] {
+            sockets
+                .route(&0, &request(1, &op), false, false)
+                .await
+                .unwrap();
+            let rows = reply(&sockets)["outcome"]["ok"]["rows"].take();
+            assert_eq!(rows[0]["attention"], json!([shown]), "{op}");
+        }
+        let watch = json!({"op": "watch_sessions", "include_archived": true});
+        sockets
+            .route(&0, &request(2, &watch), false, false)
+            .await
+            .unwrap();
+        let frames = sent(&sockets);
+        assert_eq!(frames[1][0]["rows"][0]["attention"], json!([shown]));
+        // The wait ends, and starts again.
+        for (revision, reason, shown) in [(2, &limit, &limit), (3, &waiting, shown)] {
+            publish(revision, reason);
+            let noted = Noted {
+                changed: Some(super::refresh::Changed::Tree(TREE.to_owned())),
+                ..Noted::default()
+            };
+            sockets.refreshed(&0, noted).await.unwrap();
+            assert_eq!(reply(&sockets)["rows"][0]["attention"], json!([shown]));
+        }
+
+        *sockets.host().tree.borrow_mut() = Some((3, BTreeMap::new()));
+        *sockets.host().accounts.borrow_mut() = Some(vec![
+            ("codex", true),
+            ("codex/work", true),
+            ("codex/broken", false),
+            ("claude/work", true),
+        ]);
+        let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+        sockets
+            .route(&0, &request(3, &attach), false, false)
+            .await
+            .unwrap();
+        let frames: Vec<Value> = sent(&sockets).into_iter().flatten().collect();
+        let account = frames
+            .iter()
+            .position(|frame| frame["observation"]["kind"] == "root_account");
+        assert_eq!(account.is_some(), asked);
+        if let Some(at) = account {
+            assert_eq!(
+                frames[at]["observation"]["body"]["limit"],
+                json!({"turn_id": "t1", "since": 5, "resets_at": 9,
+                    "alternatives": ["codex/work"]})
+            );
+            let busy = frames
+                .iter()
+                .position(|frame| frame["observation"]["kind"] == "set_busy");
+            assert!(busy > Some(at), "{frames:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_continue_reaches_the_tree_and_its_refusal_says_why() {
+    let sockets = attached(None);
+    let attachment = saved(&sockets)["node"]["attachment"].clone();
+    let op = |op: &str| json!({"op": op, "attachment": attachment, "turn_id": "t1"});
+    for (name, sent) in [
+        ("continue_at_reset", "continue_at_reset"),
+        ("cancel_continue", "cancel_continue"),
+    ] {
+        sockets
+            .route(&0, &request(3, &op(name)), false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply(&sockets)["outcome"],
+            json!({"ok": {"answer": "accepted", "duplicate": false}})
+        );
+        assert_eq!(
+            sockets.host().tree_requests.take(),
+            [(
+                "root_account".to_owned(),
+                json!([TREE, {"request": sent, "turn": "t1"}])
+            )]
+        );
+    }
+    *sockets.host().tree_receipt.borrow_mut() =
+        json!({"kind": "account_refused", "reason": {"refusal": "no_reset_time"}});
+    sockets
+        .route(&0, &request(4, &op("continue_at_reset")), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"refused": {"refusal": "account_choice_refused",
+            "reason": {"refusal": "no_reset_time"}}})
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_reaches_the_tree_only_for_a_ready_account_of_its_kind() {
+    let choose = |kind: &str, account: &str| {
+        json!({"kind": "extension", "body": {"choose_account": {
+            "kind": kind, "account": account, "continue_failed": true}}})
+    };
+    let sockets = attached(None);
+    for (kind, account, listed, reason) in [
+        (
+            "codex",
+            "claude/work",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "claude/work",
+                "reason": "it is not an account of that kind"}),
+        ),
+        (
+            "codex",
+            "codex/broken",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/broken",
+                "reason": "it is not ready"}),
+        ),
+        (
+            "codex",
+            "codex/gone",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/gone",
+                "reason": "the credential gateway does not have it"}),
+        ),
+        (
+            "codex",
+            "codex/work",
+            false,
+            json!({"refusal": "failed",
+                "reason": "the credential gateway did not list its accounts"}),
+        ),
+        ("codex", "codex/work", true, Value::Null),
+    ] {
+        *sockets.host().accounts.borrow_mut() = listed.then(|| {
+            vec![
+                ("codex/work", true),
+                ("codex/broken", false),
+                ("claude/work", true),
+            ]
+        });
+        sockets
+            .route(&0, &intent(3, &choose(kind, account), &[]), false, false)
+            .await
+            .unwrap();
+        let outcome = reply(&sockets)["outcome"].take();
+        let requests = sockets.host().tree_requests.take();
+        if reason.is_null() {
+            assert_eq!(
+                outcome,
+                json!({"ok": {"answer": "accepted", "duplicate": false}})
+            );
+            let choice = json!({"request": "choose", "account": account, "continue_failed": true});
+            assert_eq!(
+                requests,
+                [("root_account".to_owned(), json!([TREE, choice]))]
+            );
+        } else {
+            assert_eq!(
+                outcome,
+                json!({"refused": {"refusal": "account_choice_refused", "reason": reason}})
+            );
+            assert!(requests.is_empty(), "{account}");
+        }
+    }
+
+    let child = sockets_on_child();
+    child
+        .route(
+            &0,
+            &intent(9, &choose("codex", "codex/work"), &[]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(reply(&child)["outcome"]["refused"].is_object());
+    assert_eq!(child.host().tree_requests.take(), []);
+}
+
+/// An archived session runs nothing, so it must not go on by itself.
+#[tokio::test(flavor = "current_thread")]
+async fn archiving_a_session_withdraws_its_wait() {
+    let sockets = sockets(json!({"generation": "1"}));
+    project(&sockets);
+    let cancel = json!([TREE, {"request": "cancel_continue", "turn": null}]);
+    for (archived, sent) in [
+        (true, vec![("root_account".to_owned(), cancel)]),
+        (false, vec![]),
+    ] {
+        let op = json!({"op": "archive_session", "session": "s1", "archived": archived});
+        sockets
+            .route(&0, &request(5, &op), false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply(&sockets)["outcome"],
+            json!({"ok": {"answer": "archive_updated", "session": "s1", "archived": archived}})
+        );
+        assert_eq!(sockets.host().tree_requests.take(), sent);
+    }
 }
 
 fn hello() -> String {
@@ -4694,6 +5132,62 @@ async fn a_queue_larger_than_an_attachment_is_saved_as_its_digest() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn two_connections_show_the_same_child_each_from_its_own_place() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let phone = peer(&sockets, "phone", json!({}));
+    let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": "c1"}});
+    let view = |seq: u64, mark: &str, frame: &str| {
+        Some(json!({"seq": seq, "mark": mark, "frames": [json!({"frame": frame}).to_string()]}))
+    };
+    for (socket, mark) in [(0, "m1"), (phone, "m2")] {
+        host.answer("wire_agent", view(6, mark, "snapshot"));
+        sockets
+            .route(&socket, &intent(1, &open, &[]), false, false)
+            .await
+            .unwrap();
+    }
+    assert_eq!(tags(&sent(&sockets)), [["response"], ["snapshot"]]);
+    assert_eq!(
+        tags(&peer_sent(&sockets, phone)),
+        [["response"], ["snapshot"]]
+    );
+    host.object_reads.take();
+
+    // A commit is read for each from where that connection stands.
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    let marks = || -> Vec<Value> {
+        let reads = host.object_reads.take();
+        let agents = reads.iter().filter(|(name, _)| name == "wire_agent");
+        agents.map(|(_, read)| read[2]["mark"].clone()).collect()
+    };
+    let root = || Some(json!({"seq": 6, "line": "l1", "turn": null, "frames": []}));
+    host.answer("wire_attach", root());
+    host.answer("wire_agent", view(7, "m3", "event"));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(marks(), ["m1"]);
+    host.answer("wire_agent", view(7, "m4", "event"));
+    sockets.refreshed(&phone, committed()).await.unwrap();
+    assert_eq!(marks(), ["m2"]);
+    let shown = |sent: Vec<Vec<Value>>| sent.concat().iter().any(|frame| frame["frame"] == "event");
+    assert!(shown(sent(&sockets)) && shown(peer_sent(&sockets, phone)));
+
+    // One closing its view leaves the other's open.
+    let close = json!({"kind": "close_agent_transcript"});
+    sockets
+        .route(&0, &intent(2, &close, &[]), false, false)
+        .await
+        .unwrap();
+    sockets.refreshed(&phone, committed()).await.unwrap();
+    assert_eq!(marks(), ["m4"]);
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(marks(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
     let sockets = attached(None);
     let open = |id, agent: &str| {
@@ -4796,4 +5290,313 @@ async fn only_a_socket_that_asked_for_projects_is_sent_them() {
         json!({"id": id, "name": "Plak"}),
         "{named:?}"
     );
+}
+
+/// The child transcript a client shows, by applying each frame as it came.
+#[derive(Default)]
+struct Screen(BTreeMap<RowKey, String>);
+
+impl Screen {
+    /// Applies the batches one socket was sent; answers how many live text
+    /// chunks they held.
+    fn apply(&mut self, sent: Vec<Vec<Value>>) -> usize {
+        let mut chunks = 0;
+        let key = |key: &Value| serde_json::from_value::<RowKey>(key.clone()).unwrap();
+        let row = |item: &Value| {
+            let text = item["row"]["text"].as_str().unwrap().to_owned();
+            (key(&item["key"]), text)
+        };
+        for frame in sent.concat() {
+            if frame["frame"] == "snapshot" && frame["scope"] == json!({"agent": "c1"}) {
+                self.0 = frame["items"].as_array().unwrap().iter().map(row).collect();
+            }
+            let body = &frame["observation"]["body"];
+            match frame["observation"]["kind"].as_str() {
+                Some("transcript_patch") => {
+                    for gone in body["deletes"].as_array().unwrap() {
+                        assert!(
+                            self.0.remove(&key(gone)).is_some(),
+                            "deletes an unknown row"
+                        );
+                    }
+                    self.0
+                        .extend(body["upserts"].as_array().unwrap().iter().map(row));
+                }
+                Some("agent_transcript_stream") => {
+                    chunks += 1;
+                    assert_eq!(body["agent"], "c1");
+                    let row = key(&body["row"]);
+                    if body["offset"] == 0 {
+                        assert!(!self.0.contains_key(&row), "starts a row it shows");
+                        self.0.insert(row, String::new());
+                    }
+                    let text = self.0.get_mut(&row).expect("extends an unknown row");
+                    assert_eq!(body["offset"], text.len());
+                    text.push_str(body["text"].as_str().unwrap());
+                    assert_eq!(body["end"], text.len());
+                }
+                _ => {}
+            }
+        }
+        chunks
+    }
+
+    fn rows(&self) -> Vec<&str> {
+        self.0.values().map(String::as_str).collect()
+    }
+}
+
+/// Sends live text of the child's line, whose reply started past `after`.
+fn child_text(sockets: &HomeSockets<Host>, revision: u64, after: u64, text: &str, settled: bool) {
+    let chunk = json!([{"kind": "text", "turn": TURN, "segment": after, "after": after,
+        "text": text, "settled": settled}]);
+    let kind = sockets
+        .keep_deltas(&format!("tree:{TREE}"), "l2", revision, &chunk.to_string())
+        .unwrap();
+    assert_eq!(kind, "applied");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_open_childs_text_streams_to_each_viewer_and_is_shown_once() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let updates = json!({"caps": ["agent_updates"]});
+    let phone = peer(&sockets, "phone", updates.clone());
+    let old = peer(&sockets, "old", json!({}));
+    let desk = peer(&sockets, "desk", updates);
+    let row = |anchor| RowKey::new(anchor, Lane::Runtime, 0);
+    let child = |revision, cursor, turn, replies: &[(u64, &str)]| {
+        let mut rows = BTreeMap::from([(row(1), TranscriptRow::user("look"))]);
+        for (anchor, text) in replies {
+            rows.insert(row(*anchor), TranscriptRow::assistant((*text).to_owned()));
+        }
+        *host.child.borrow_mut() = Some(Child {
+            revision,
+            cursor,
+            turn,
+            rows,
+        });
+    };
+    child(5, 1, Some(TURN), &[]);
+    host.answer(
+        "wire_attach",
+        Some(json!({"seq": 5, "line": "l1", "turn": null, "frames": []})),
+    );
+    let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": "c1"}});
+    let resync = json!({"kind": "resync_transcript", "body": {"scope": {"agent": "c1"}}});
+    let ask = async |socket: usize, id: u64, what: &Value| {
+        let what = intent(id, what, &[]);
+        sockets.route(&socket, &what, false, false).await.unwrap();
+    };
+    let live = || Noted {
+        live: true,
+        ..Noted::default()
+    };
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    let mut screens: BTreeMap<usize, Screen> = BTreeMap::new();
+    let mut show = |socket: usize| {
+        let screen = screens.entry(socket).or_default();
+        let chunks = screen.apply(peer_sent(&sockets, socket));
+        let rows: Vec<String> = screen.rows().into_iter().map(str::to_owned).collect();
+        (chunks, rows.join("|"))
+    };
+    let shows = |chunks: usize, rows: &str| (chunks, rows.to_owned());
+
+    // The desk sees the text as it streams; the phone opens in the middle
+    // and has all of it at once.
+    ask(desk, 1, &open).await;
+    ask(old, 1, &open).await;
+    child_text(&sockets, 1, 1, "Caf", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Caf"));
+    ask(phone, 1, &open).await;
+    assert_eq!(show(phone), shows(1, "look|Caf"));
+    host.object_reads.take();
+    child_text(&sockets, 2, 1, "é ☕", false);
+    for viewer in [desk, phone, old] {
+        sockets.refreshed(&viewer, live()).await.unwrap();
+    }
+    assert_eq!(show(desk), shows(1, "look|Café ☕"));
+    assert_eq!(show(phone), shows(1, "look|Café ☕"));
+    // A client that did not name the capability is sent no live text.
+    assert_eq!(show(old), shows(0, "look"));
+    // Text for a row the client shows reads no Tree.
+    assert_eq!(host.object_reads.take(), []);
+
+    // The commit replaces the live row, whether or not the client saw the
+    // end of the reply before it; what still arrives of it adds nothing.
+    child_text(&sockets, 3, 1, "!", true);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Café ☕!"));
+    child(6, 2, Some(TURN), &[(2, "Café ☕!")]);
+    for viewer in [desk, phone, old] {
+        sockets.refreshed(&viewer, committed()).await.unwrap();
+        assert_eq!(show(viewer), shows(0, "look|Café ☕!"));
+        sockets.refreshed(&viewer, live()).await.unwrap();
+        assert_eq!(show(viewer), shows(0, "look|Café ☕!"));
+    }
+
+    // The next reply is its own row, whole again after a resync, and a
+    // commit it does not belong to leaves it.
+    child_text(&sockets, 4, 3, "Next", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Café ☕!|Next"));
+    ask(desk, 2, &resync).await;
+    assert_eq!(show(desk), shows(1, "look|Café ☕!|Next"));
+    child(7, 3, Some(TURN), &[(2, "Café ☕! ")]);
+    sockets.refreshed(&desk, committed()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! |Next"));
+
+    // A turn that ends without saving it takes the text away, though the
+    // child's transcript did not move.
+    child(8, 3, None, &[(2, "Café ☕! ")]);
+    sockets.refreshed(&desk, committed()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! "));
+    child_text(&sockets, 5, 3, " late", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! "));
+}
+
+/// Tells Home what the turn of `agent`, on the line `l-<agent>`, does.
+fn doing(sockets: &HomeSockets<Host>, agent: &str, revision: u64, action: Option<&str>) {
+    let progress = action.map(|action| {
+        json!({"turn_id": TURN, "activity": action, "credential_wait": null, "tool_calls": 1,
+            "last_activity_unix_ms": 7, "input_tokens": 0, "output_tokens": 0,
+            "reasoning_tokens": 0, "cached_input_tokens": 0, "cache_write_tokens": 0})
+    });
+    let chunk = json!([{"kind": "activity", "agent": agent, "progress": progress}]);
+    let tree = format!("tree:{TREE}");
+    let line = format!("l-{agent}");
+    let kept = sockets.deltas_changed(&tree, &line, revision, &chunk.to_string());
+    assert_eq!(kept.unwrap(), "applied");
+}
+
+/// Busy agents cost a client one small frame per interval, however many of
+/// them change and however often, and none of them resends the tree.
+#[tokio::test(flavor = "current_thread")]
+async fn what_agents_do_is_gathered_and_sent_without_the_tree() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let new = peer(&sockets, "new", json!({"caps": ["agent_updates"]}));
+    let old = peer(&sockets, "old", json!({}));
+    let agents: Vec<String> = (1..=25).map(|n| format!("c{n}")).collect();
+    let tree = |revision: u64, idle: &str| {
+        let mut tree = topology_tree(revision);
+        let agents = agents.iter().map(|agent| {
+            let mut node = node(agent.clone(), "running", None, 0, 40);
+            node["active_turn"] = json!(agent != idle);
+            node
+        });
+        tree["nodes"] = agents.collect();
+        Some(tree)
+    };
+    // Each connection asks for the tree, which shows what is known by then.
+    doing(&sockets, "c1", 1, Some("Thinking"));
+    doing(&sockets, "c2", 1, Some("Thinking"));
+    host.answer("topology", tree(3, "c2"));
+    let refresh = json!({"kind": "refresh_topology_tree"});
+    for socket in [new, old] {
+        let ask = intent(1, &refresh, &[]);
+        sockets.route(&socket, &ask, false, false).await.unwrap();
+        let sent = peer_sent(&sockets, socket).concat();
+        let nodes = &sent[1]["observation"]["body"]["nodes"];
+        assert_eq!(nodes[0]["live_progress"]["activity"], "Thinking");
+        // An agent whose turn is over does nothing, whatever was last heard.
+        assert_eq!(nodes[1]["live_progress"], Value::Null);
+    }
+    settle(&sockets).await;
+    assert!(
+        peer_sent(&sockets, new).is_empty(),
+        "the tree said it already"
+    );
+    host.object_reads.take();
+
+    for revision in 2..=40 {
+        for agent in &agents {
+            let action = format!("Running step {revision}");
+            doing(&sockets, agent, revision, Some(&action));
+        }
+    }
+    doing(&sockets, "c7", 41, None);
+    settle(&sockets).await;
+    let sent = peer_sent(&sockets, new).concat();
+    assert_eq!(sent.len(), 1, "one frame for every change");
+    let observation = &sent[0]["observation"];
+    assert_eq!(observation["kind"], "agent_activity");
+    let told = observation["body"].as_array().unwrap();
+    assert_eq!(told.len(), 25);
+    for agent in told {
+        let expected = if agent["agent"] == "c7" {
+            Value::Null
+        } else {
+            json!("Running step 40")
+        };
+        assert_eq!(agent["progress"]["activity"], expected, "{agent}");
+    }
+    // Only the agent that changed is named next.
+    doing(&sockets, "c3", 41, Some("Writing"));
+    settle(&sockets).await;
+    let sent = peer_sent(&sockets, new).concat();
+    let told = sent[0]["observation"]["body"].as_array().unwrap();
+    assert_eq!((told.len(), &told[0]["agent"]), (1, &json!("c3")));
+
+    assert_eq!(peer_sent(&sockets, old), NOTHING);
+    assert_eq!(
+        host.object_reads.take(),
+        [],
+        "no tree or transcript is read"
+    );
+}
+
+/// A tree is sent whole, so its size holds the next one back: a client gets
+/// the first change at once and then only the newest, whatever happened in
+/// between, and the last change always reaches it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_tree_is_paced_and_its_last_change_always_arrives() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    let tree = |revision: u64| {
+        let mut tree = topology_tree(revision);
+        tree["nodes"] = (0..25)
+            .map(|n| node(format!("c{n}"), "running", None, 0, 400))
+            .collect();
+        Some(tree)
+    };
+    let revisions = |frames: Vec<Vec<Value>>| -> Vec<u64> {
+        let trees = frames.concat().into_iter();
+        trees
+            .filter(|frame| frame["observation"]["kind"] == "topology_navigator_snapshot")
+            .map(|frame| frame["observation"]["body"]["revision"].as_u64().unwrap())
+            .collect()
+    };
+    host.answer("topology", tree(1));
+    let ask = intent(1, &json!({"kind": "refresh_topology_tree"}), &[]);
+    sockets.route(&0, &ask, false, false).await.unwrap();
+    let bytes = sent(&sockets)[1][0].to_string().len();
+    let pause = i64::try_from(bytes / 50).unwrap();
+    let started = host.now.get();
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+
+    // Forty commits, a quarter of the pause apart.
+    let mut shown = Vec::new();
+    for revision in 2..=41 {
+        host.answer("topology", tree(revision));
+        host.now
+            .set(started + (i64::try_from(revision).unwrap() - 1) * pause / 4);
+        sockets.refreshed(&0, committed()).await.unwrap();
+        shown.extend(revisions(sent(&sockets)));
+    }
+    assert!((8..=10).contains(&shown.len()), "{shown:?}");
+    assert_eq!(host.tasks.borrow().len(), 1, "one timer for what is left");
+    host.answer("topology", tree(42));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    settle(&sockets).await;
+    assert_eq!(revisions(sent(&sockets)), [42]);
 }

@@ -297,8 +297,9 @@ fn promotion_detaches_cancel_and_per_id_join_retains_terminal_snapshot() -> Test
     let sessions = sessions(directory.path())?;
     sessions.seed_job_counter(7);
     let cancellation = CancellationToken::new();
+    let script = "read line\nprintf 'tail'; exit 7";
     let id = sessions.start(
-        request("read line; printf 'tail'; exit 7", true)?,
+        request(script, true)?,
         OperationContext::new(cancellation.clone()),
     )?;
     assert_eq!(JoinedProcessSessions::job_number(id), 7);
@@ -326,6 +327,7 @@ fn promotion_detaches_cancel_and_per_id_join_retains_terminal_snapshot() -> Test
     );
     assert_eq!(sessions.jobs()[0].status, JobStatus::Exited(Some(7)));
     assert_eq!(sessions.jobs()[0].output, "tail");
+    assert_eq!(sessions.jobs()[0].command, script);
     assert_eq!(sessions.next_job_number(), 8);
     sessions.consume_jobs(&[7]);
     assert_eq!(sessions.jobs(), [] as [crate::jobs::JobView; 0]);

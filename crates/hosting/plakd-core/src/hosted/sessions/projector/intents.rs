@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::views::{Lane, RowKey};
+use super::views::{Lane, RowKey, SessionViews};
 use crate::hosted::sessions::TranscriptRow;
 
 /// Which command a submission carries.
@@ -386,9 +386,44 @@ pub struct ProductIntents {
     pub root_interrupts: Vec<AnchoredIntent<RootInterrupt>>,
     /// The root's continuation decisions (spec 03 §14.1).
     pub root_continuations: Vec<AnchoredIntent<RootContinuation>>,
+    /// The messages the user wrote to a sub-agent, in its own session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_messages: Vec<UserMessage>,
+}
+
+/// A message the user wrote to a sub-agent, inside the command that carried
+/// it.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserMessage {
+    /// The exact text of that command.
+    pub command: String,
+    /// The user's words.
+    pub words: String,
+    /// When the host took the message, Unix milliseconds.
+    pub sent_at_ms: u64,
+}
+
+impl UserMessage {
+    /// Whether `views` have its row.
+    pub(crate) fn shown(&self, views: &SessionViews) -> bool {
+        views.rows.values().any(|row| {
+            matches!(row, TranscriptRow::User { sent_at_ms, .. } | TranscriptRow::Steer { sent_at_ms, .. }
+                if *sent_at_ms == Some(self.sent_at_ms))
+        })
+    }
 }
 
 impl ProductIntents {
+    /// The first of the user's messages that is not in `views` yet and that
+    /// an item of the user's with exactly `text` carried.
+    pub(crate) fn user_message(&self, views: &SessionViews, text: &str) -> Option<&UserMessage> {
+        self.user_messages
+            .iter()
+            .filter(|message| message.command == text)
+            .min_by_key(|message| (message.shown(views), message.sent_at_ms))
+    }
+
     pub(crate) fn latest_root_interrupt(&self) -> Option<&AnchoredIntent<RootInterrupt>> {
         self.root_interrupts
             .iter()

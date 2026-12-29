@@ -361,8 +361,8 @@ pub enum ObservationV14 {
     /// named [`AGENT_UPDATES`].
     AgentTranscriptStream(AgentTranscriptStream),
     /// What agents are doing now, for each agent where it changed. Sent only
-    /// when both sides named [`AGENT_UPDATES`]; `tree_snapshot` carries it for
-    /// every agent.
+    /// when both sides named [`AGENT_UPDATES`]; `topology_navigator_snapshot`
+    /// carries it for every agent.
     AgentActivity(Vec<AgentActivity>),
     TranscriptToolStream {
         scope: TranscriptScope,

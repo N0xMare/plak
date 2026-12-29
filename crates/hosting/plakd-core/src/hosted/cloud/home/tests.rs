@@ -1832,6 +1832,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
                     source_line: source.source_line.clone(),
                     source_head: "h1".into(),
                     history_digest: "ab".repeat(32),
+                    moved: None,
                 })
             )
         );
@@ -2211,6 +2212,7 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
                     source_line: line.clone(),
                     source_head: "fixture-head".into(),
                     history_digest: "cd".repeat(32),
+                    moved: None,
                 })
             )
         );
@@ -2605,6 +2607,49 @@ fn home_redelivery_failures_persist_and_reset_on_settle_or_delete() {
         );
         assert_eq!(tx.read_import_stage(&key)?, None);
         assert!(tx.redelivery_failure_counts()?.is_empty());
+        Ok(())
+    });
+}
+
+/// A message to a sub-agent sent again under its id, before or after the
+/// tree answered, is one delivery. Other words under that id are refused.
+#[test]
+fn a_message_to_a_sub_agent_sent_again_is_one_delivery() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        let message = |text: &str| MessageNode {
+            request_id: STOP.into(),
+            tree_id: TREE.into(),
+            target: "c1".into(),
+            text: text.into(),
+        };
+        let send = |text: &str, now| tx.message_node(&identity("browser"), &message(text), now);
+        assert_eq!(send("look", 7)?, SessionStop::Reserved);
+        assert_eq!(send("look", 8)?, SessionStop::Pending);
+        let frames = tx.protocol().pending(&format!("tree:{TREE}"), 8)?;
+        assert_eq!(frames.len(), 1);
+        let frame = frames.into_iter().next().unwrap();
+        assert_eq!(
+            frame.body,
+            json!({"kind": "message_node", "target": "c1", "text": "look", "sent_at_ms": 7})
+        );
+        tx.settle_delivery(
+            &Receipt {
+                proto: frame.proto,
+                admitted_revision: 1,
+                stream: frame.stream,
+                seq: frame.seq,
+                msg_id: frame.msg_id,
+                settlement: Settlement::Applied(json!("accepted")),
+            },
+            9,
+        )?;
+        assert!(matches!(send("look", 10)?, SessionStop::Settled { .. }));
+        assert_eq!(send("look again", 11)?, SessionStop::Conflict);
+        assert_eq!(tx.protocol().pending(&format!("tree:{TREE}"), 8)?, []);
         Ok(())
     });
 }

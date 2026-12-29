@@ -29,6 +29,9 @@ pub struct Envelope {
     /// [`PORTABLE_SESSION`]; version 13 also reserved `host_upgrade`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The title the user gave the session, if any.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 impl Envelope {

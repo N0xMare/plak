@@ -528,6 +528,16 @@ fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
     TerminalRead::Other
 }
 
+impl ReadItem {
+    /// The text of an item that is one text of the user role.
+    pub(crate) fn user_text(&self) -> Option<&str> {
+        match (&self.actor, &self.parts[..]) {
+            (ReadActor::User, [ReadPart::Text(text)]) => Some(text),
+            _ => None,
+        }
+    }
+}
+
 /// One history item as the projector reads it.
 fn read_item(item: &SessionTranscriptItem) -> ReadItem {
     ReadItem {

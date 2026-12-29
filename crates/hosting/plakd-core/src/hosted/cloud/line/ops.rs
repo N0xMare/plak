@@ -691,6 +691,7 @@ mod tests {
             source_line: NodeLineId::parse(&actor_line_text).unwrap(),
             source_head: head_text.clone(),
             history_digest: expected_digest.clone(),
+            moved: None,
         };
         let admitted = admit_export_reply(&reply_json, &seed).unwrap();
         assert_eq!(admitted.source_line, actor_line);
