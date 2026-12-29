@@ -81,6 +81,7 @@ ring = { version = "0.17.14", default-features = false, features = ["alloc", "st
 proptest = { version = "1", default-features = false }
 regex = { version = "1", default-features = false, features = ["std"] }
 portable-pty = { version = "=0.9.0", default-features = false }
+procfs = { version = "=0.18.0", default-features = false }
 rustix = "1"
 nix = { version = "=0.28.0", default-features = false, features = ["resource"] }
 rustls = { version = "0.23.45", default-features = false }
@@ -92,6 +93,7 @@ serde_json = "1"
 serde_json_canonicalizer = "=0.3.2"
 sha2 = "0.11"
 subtle = "2"
+sysinfo = { version = "=0.40.5", default-features = false, features = ["component", "disk", "gpu", "network", "system"] }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"

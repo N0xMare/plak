@@ -256,7 +256,14 @@ it hosts an endpoint; a compromised relay alone can neither impersonate
 an endpoint nor read runner frames. The relay forwards bounded traffic,
 not owner or job authority.
 
-The uplink never answers or generates host frames. Idle carrier probes
+The uplink never answers or generates host frames. On a channel opened for
+readings it sends only its machine's readings (chapter 01 §8.4), after the
+same authentication and consent as a bind. A process is listed by its
+program's name, never its arguments, which can hold secrets. Only a command
+that a line of the asking home runs adds the start of that command, redacted
+as in section 5; another home's looks like any other process. Every
+principal of a home sees all of that. The minute report, which the relay can
+read, carries no process. Idle carrier probes
 use hibernation auto-response and confer no application or owner
 liveness. The runner protocol separates active-link liveness from explicit
 owner renewal (chapter 01 §8.4). Link loss discards link queues and

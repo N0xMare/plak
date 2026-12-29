@@ -11,7 +11,9 @@ use std::time::Duration;
 use crate::daemon;
 use crate::floors::FileOwnerFloors;
 use crate::service::{Policy, RunnerIdentity, RunnerService};
-use plakous::runner::protocol::{Bind, LineStatus, VersionTriple};
+use plakous::runner::protocol::{
+    Bind, HeldProcess, HostFrame, LineStatus, RunnerFrame, VersionTriple, frame,
+};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -400,20 +402,25 @@ fn systemd_run_program() -> PathBuf {
 }
 
 fn resolve_systemd_run_in(candidates: &[&Path], path: Option<&std::ffi::OsStr>) -> PathBuf {
-    for candidate in candidates {
-        if candidate.is_file() {
-            return (*candidate).to_path_buf();
-        }
-    }
-    if let Some(path) = path {
-        for dir in std::env::split_paths(path) {
-            let candidate = dir.join("systemd-run");
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from("/usr/bin/systemd-run")
+    find_program(candidates, path).unwrap_or_else(|| PathBuf::from("/usr/bin/systemd-run"))
+}
+
+/// The first of `candidates` that exists, else a program of the first one's
+/// name on `path`.
+pub(crate) fn find_program(
+    candidates: &[&Path],
+    path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let name = candidates.first()?.file_name()?;
+    candidates
+        .iter()
+        .map(|candidate| (*candidate).to_path_buf())
+        .chain(
+            path.into_iter()
+                .flat_map(std::env::split_paths)
+                .map(|directory| directory.join(name)),
+        )
+        .find(|candidate| candidate.is_file())
 }
 
 fn managed_edge_command(
@@ -570,8 +577,38 @@ pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
     Ok(inspect(machine).await?.map(|(_, lines)| lines))
 }
 
+/// The commands this machine's daemon runs for every host, or none when it
+/// does not answer. No daemon runs none.
+pub(crate) async fn held_processes(machine: &Machine) -> Option<Vec<HeldProcess>> {
+    let ask = HostFrame::Processes {
+        request_id: "ps".into(),
+    };
+    match tokio::time::timeout(Duration::from_secs(10), inspect_with(machine, ask)).await {
+        Ok(Ok(None)) => Some(Vec::new()),
+        Ok(Ok(Some((_, RunnerFrame::Processes { processes, .. })))) => Some(processes),
+        _ => None,
+    }
+}
+
 /// The actual serving build and its lines from the same inspection connection.
 pub async fn inspect(machine: &Machine) -> Result<Option<(VersionTriple, Vec<LineStatus>)>> {
+    let ask = HostFrame::Lines {
+        request_id: "ps".into(),
+    };
+    match inspect_with(machine, ask).await? {
+        None => Ok(None),
+        Some((version, RunnerFrame::Lines { lines, .. })) => Ok(Some((version, lines))),
+        Some(_) => Err(Failure::new(
+            "the runner: unexpected runner inspection response",
+        )),
+    }
+}
+
+/// The daemon's build and its answer to one inspection `ask`.
+async fn inspect_with(
+    machine: &Machine,
+    ask: HostFrame,
+) -> Result<Option<(VersionTriple, RunnerFrame)>> {
     let socket = checked_socket(&machine.runner_home())?;
     let stream = match tokio::net::UnixStream::connect(&socket).await {
         Ok(stream) => stream,
@@ -579,18 +616,18 @@ pub async fn inspect(machine: &Machine) -> Result<Option<(VersionTriple, Vec<Lin
         Err(error) => return Err(Failure::new(format!("the runner: {error}"))),
     };
     let bind = machine.bind(host_id(&machine.home)?, true);
-    tokio::time::timeout(Duration::from_secs(30), list_lines(stream, bind))
+    tokio::time::timeout(Duration::from_secs(30), ask_daemon(stream, bind, ask))
         .await
         .map_err(|_| Failure::new("the runner: inspection timed out"))?
         .map(Some)
         .map_err(|error| Failure::new(format!("the runner: {error}")))
 }
 
-async fn list_lines(
+async fn ask_daemon(
     mut stream: tokio::net::UnixStream,
     bind: Bind,
-) -> std::io::Result<(VersionTriple, Vec<LineStatus>)> {
-    use plakous::runner::protocol::{HostFrame, RunnerFrame, frame};
+    ask: HostFrame,
+) -> std::io::Result<(VersionTriple, RunnerFrame)> {
     use std::io::Error;
     use tokio::io::AsyncWriteExt as _;
 
@@ -608,24 +645,16 @@ async fn list_lines(
             hello.version.protocol
         )));
     }
-    for request in [
-        HostFrame::Bind(bind),
-        HostFrame::Lines {
-            request_id: "ps".into(),
-        },
-    ] {
+    for request in [HostFrame::Bind(bind), ask] {
         stream
             .write_all(&frame::encode(&request).map_err(Error::other)?)
             .await?;
     }
     match read(&mut stream).await? {
-        RunnerFrame::Lines { request_id, lines } if request_id == "ps" => {
-            Ok((hello.version, lines))
-        }
         RunnerFrame::Refused { refusal, .. } => {
             Err(Error::other(format!("inspection refused: {refusal:?}")))
         }
-        _ => Err(Error::other("unexpected runner inspection response")),
+        answer => Ok((hello.version, answer)),
     }
 }
 
