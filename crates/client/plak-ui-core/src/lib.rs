@@ -240,15 +240,21 @@ impl From<plak_client::Error> for NoAnswer {
     }
 }
 
-impl std::fmt::Display for NoAnswer {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl NoAnswer {
+    const fn reason(&self) -> &str {
         let (Self::Refused(reason)
         | Self::Missing(reason)
         | Self::Outdated(reason)
         | Self::Known(reason)
         | Self::Bound(reason)
         | Self::Unknown(reason)) = self;
-        formatter.write_str(reason)
+        reason.as_str()
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason())
     }
 }
 

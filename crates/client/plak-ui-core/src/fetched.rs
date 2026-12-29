@@ -8,7 +8,7 @@ use crate::{NoAnswer, Out, Ticket};
 #[derive(Clone, Debug)]
 pub struct Fetched<T> {
     value: Option<T>,
-    error: Option<String>,
+    error: Option<NoAnswer>,
     asked: Option<Ticket>,
 }
 
@@ -30,7 +30,12 @@ impl<T> Fetched<T> {
 
     /// Why the last read failed, until one works.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_ref().map(NoAnswer::reason)
+    }
+
+    /// Whether the last read failed because the host has no such route.
+    pub(crate) const fn missing(&self) -> bool {
+        matches!(self.error, Some(NoAnswer::Missing(_)))
     }
 
     pub fn loading(&self) -> bool {
@@ -61,8 +66,9 @@ impl<T> Fetched<T> {
         if self.asked.take_if(|asked| *asked == ticket).is_none() {
             return false;
         }
-        let read = answer.as_ref().map_err(ToString::to_string);
-        match read.and_then(|body| parse(body).ok_or_else(|| UNREADABLE.into())) {
+        let read = answer.as_ref().map_err(Clone::clone);
+        let unreadable = || NoAnswer::Unknown(UNREADABLE.into());
+        match read.and_then(|body| parse(body).ok_or_else(unreadable)) {
             Ok(value) => {
                 self.value = Some(value);
                 self.error = None;
