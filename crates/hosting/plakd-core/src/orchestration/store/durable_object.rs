@@ -14,10 +14,13 @@ use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStoreError
 
 use super::cells::CHUNK_SCHEMA;
 use super::rows::{load_tree, write_tree};
-use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS};
+use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS, at_revision};
 
 const APP: &str = "plakd.tree";
-const FORMAT: u64 = 3;
+/// The format cut. Revision 4 adds the origin of transcript rows and notices.
+const OLDEST_REVISION: u64 = 3;
+const WRITE_REVISION: u64 = 3;
+const READABLE_REVISION: u64 = 4;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
 const PUBLICATION_OWED: &str = "CREATE TABLE tree_publication_owed(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision BLOB NOT NULL, due_at INTEGER NOT NULL)";
 const REDELIVERY_FAILURES: &str = "CREATE TABLE tree_redelivery_failures(dst TEXT PRIMARY KEY, failures INTEGER NOT NULL) WITHOUT ROWID";
@@ -49,11 +52,13 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             ));
         }
         let (admission, component) = database.transaction(|tx| {
-            let admission = admit_in::<_, TreeStoreError>(tx, APP, FORMAT, FORMAT, |tx, step| {
-                refuse_older(step, FORMAT)?;
+            let schema = |tx: &D::Tx<'_>, step| {
+                refuse_older(step, OLDEST_REVISION)?;
                 admit_tree(tx, step, &tree_id, transport_objects)?;
                 transport_schema(tx, step)
-            })?;
+            };
+            let admission =
+                admit_in::<_, TreeStoreError>(tx, APP, WRITE_REVISION, READABLE_REVISION, schema)?;
             let component = transport(tx, &admission)?;
             Ok::<_, TreeStoreError>((admission, component))
         })?;
@@ -318,9 +323,9 @@ fn admit_tree(
         return Err(bad_schema());
     }
     match step {
-        SchemaStep::Create(FORMAT) if catalog.is_empty() => {
-            for (_, ddl) in objects {
-                tx.run(ddl, &[])?;
+        SchemaStep::Create(revision) if catalog.is_empty() => {
+            for object in objects {
+                tx.run(&at_revision(object, revision), &[])?;
             }
             if tx.run(
                 "INSERT INTO coordinator_tree VALUES(1,?1,'no')",
@@ -330,12 +335,13 @@ fn admit_tree(
                 return Err(bad_schema());
             }
         }
-        SchemaStep::Validate(FORMAT) => {
+        SchemaStep::Validate(revision) => {
             catalog.retain(|(name, _)| !transport_objects.contains(&name.as_str()));
-            for (name, ddl) in objects {
+            for object in objects {
+                let ddl = at_revision(object, revision);
                 let Some(index) = catalog
                     .iter()
-                    .position(|(found, actual)| found == name && actual == ddl)
+                    .position(|(found, actual)| found == object.0 && *actual == ddl)
                 else {
                     return Err(bad_schema());
                 };

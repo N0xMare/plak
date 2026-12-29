@@ -301,7 +301,9 @@ const storeOffset = name => (name === "LINE" ? 9n : name === "HOME" ? 6n : 2n);
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
         const revision = baseRevision + storeOffset(name);
-        const stageRevision = baseStage === undefined ? undefined : baseStage + storeOffset(name);
+        // This build already reads the next Tree revision.
+        const read = name === "TREE" ? 1n : 0n;
+        const stageRevision = baseStage === undefined ? undefined : baseStage + storeOffset(name) + read;
         const stub = objectStub(env[name], key);
         const reply = await stub.admission();
         check(reply.kind === "admitted" && reply.generation === generation, name + " admission");

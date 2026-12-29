@@ -161,6 +161,15 @@ pub struct OpenTurn {
     /// work it left in flight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel_requested: bool,
+    /// The provider attempt of the current model round. None for a turn that
+    /// a build which only reads store revision 4 went on with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    /// The commands of the accepted steers not applied yet, in the order the
+    /// runtime applies them. None once that order is not known, as after a
+    /// build that only reads store revision 4 went on with the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steers: Option<Vec<String>>,
 }
 
 /// The bookkeeping of one tool row, by call id.

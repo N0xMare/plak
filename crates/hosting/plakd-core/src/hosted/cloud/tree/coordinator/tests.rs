@@ -28,6 +28,7 @@ use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use super::*;
 
 mod directory;
+mod origins;
 mod user_mail;
 mod vcs;
 

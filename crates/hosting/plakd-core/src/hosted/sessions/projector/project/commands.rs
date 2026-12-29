@@ -84,6 +84,8 @@ impl TranscriptProjector<'_> {
                             host_wake,
                             round_anchor: None,
                             cancel_requested: false,
+                            attempt: None,
+                            steers: None,
                         },
                     );
                 }
