@@ -301,6 +301,52 @@ fn a_host_offers_what_its_latest_welcome_names() {
 }
 
 #[test]
+fn only_what_cannot_have_happened_is_told_as_refused() {
+    use plak_client::{Error, Refusal};
+    let http = |status| Error::Http {
+        status,
+        path: "/api/settings".into(),
+        body: String::new(),
+    };
+    let refusal =
+        |refusal: Value| Error::Refused(Refusal(serde_json::from_value(refusal).unwrap()));
+    let connect = Error::Connect {
+        url: "http://plak".into(),
+        source: "no route".into(),
+    };
+    for error in [
+        Error::Auth { status: 401 },
+        Error::Auth { status: 403 },
+        connect,
+        http(400),
+        http(404),
+        http(409),
+        http(422),
+        refusal(json!({"refusal": "malformed", "detail": "no such field"})),
+    ] {
+        let told = error.to_string();
+        assert_eq!(NoAnswer::from(error), NoAnswer::Refused(told));
+    }
+    let told = http(412).to_string();
+    assert_eq!(NoAnswer::from(http(412)), NoAnswer::Outdated(told));
+    for error in [
+        http(408),
+        http(499),
+        http(500),
+        http(502),
+        http(503),
+        http(504),
+        Error::Timeout("the host's answer"),
+        Error::Closed("the connection ended".into()),
+        Error::Decode("not JSON".into()),
+        refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()})),
+    ] {
+        let told = error.to_string();
+        assert_eq!(NoAnswer::from(error), NoAnswer::Unknown(told));
+    }
+}
+
+#[test]
 fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
     let mut client = Client::default();
     let mut link = |event, now| {

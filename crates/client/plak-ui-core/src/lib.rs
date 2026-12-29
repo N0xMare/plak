@@ -152,7 +152,8 @@ pub enum Change {
 /// Why a request has no answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NoAnswer {
-    /// The host refused it: nothing it asked for happened.
+    /// The host refused it or was not reached: nothing it asked for
+    /// happened.
     Refused(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
@@ -162,13 +163,18 @@ pub enum NoAnswer {
 
 impl From<plak_client::Error> for NoAnswer {
     fn from(error: plak_client::Error) -> Self {
+        use plak_client::Error;
         let text = error.to_string();
         match error {
-            plak_client::Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
-            plak_client::Error::Http { status: 412, .. } => Self::Outdated(text),
-            plak_client::Error::Http {
-                status: 400..=499, ..
-            } => Self::Refused(text),
+            Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
+            Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Http { status: 412, .. } => Self::Outdated(text),
+            // A proxy says these two when it stopped waiting for the host.
+            Error::Http { status, .. }
+                if (400..500).contains(&status) && !matches!(status, 408 | 499) =>
+            {
+                Self::Refused(text)
+            }
             _ => Self::Unknown(text),
         }
     }

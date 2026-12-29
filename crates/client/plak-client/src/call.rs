@@ -76,7 +76,7 @@ impl Call {
                     status: reply.status,
                 });
             }
-            200 | 204 if reply.body.is_empty() => Value::Null,
+            204 if self.method != "GET" => Value::Null,
             200 | 503 => json(&self.path, reply, &[200, 503])?,
             412 => {
                 return Err(Error::Http {
@@ -104,7 +104,7 @@ impl Call {
 /// gateway routes answer `503` with one. A `503` without one, such as an
 /// ingress's, is an HTTP error like any other status.
 pub(crate) fn json(path: &str, reply: &Reply, accept: &[u16]) -> Result<Value> {
-    let text = String::from_utf8_lossy(&reply.body).into_owned();
+    let text = String::from_utf8_lossy(&reply.body);
     let http = || Error::Http {
         status: reply.status,
         path: path.to_owned(),
@@ -162,7 +162,7 @@ mod tests {
         };
         assert_eq!(read(200, "{\"a\":1}").unwrap(), body(json!({"a": 1})));
         assert_eq!(read(204, "").unwrap(), body(Value::Null));
-        assert_eq!(read(200, "").unwrap(), body(Value::Null));
+        assert!(matches!(read(200, ""), Err(Error::Decode(_))));
         assert!(matches!(read(403, ""), Err(Error::Auth { status: 403 })));
         for (status, sent, told) in [
             (422, r#"{"error":"invalid","message":"no name"}"#, "no name"),
@@ -178,5 +178,25 @@ mod tests {
             };
             assert_eq!((got, &*body), (status, told));
         }
+    }
+
+    #[test]
+    fn only_a_write_may_have_nothing_to_tell_and_only_the_gateway_tells_with_a_503() {
+        let read = |call: Call, status, body: &str| {
+            let (etag, body) = (None, body.into());
+            call.read(&Reply { status, etag, body })
+                .map(|body| body.value)
+        };
+        let http = |read, expected: u16| {
+            assert!(matches!(read, Err(Error::Http { status, .. }) if status == expected));
+        };
+        let accounts = || Call::get("/api/gateway/accounts");
+        let refresh = || Call::post("/api/gateway/accounts/refresh", json!({}));
+        http(read(accounts(), 204, ""), 204);
+        assert_eq!(read(refresh(), 204, "").unwrap(), Value::Null);
+        let down = json!({"state": "down"});
+        assert_eq!(read(accounts(), 503, &down.to_string()).unwrap(), down);
+        http(read(accounts(), 503, "<html>"), 503);
+        http(read(Call::get("/api/machines"), 503, "{}"), 503);
     }
 }
