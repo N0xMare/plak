@@ -186,9 +186,11 @@ impl Row {
 
 /// `row` of `attachment` with its whole body: a row the host cut is read
 /// slice by slice through `request`, which sends a request and waits for its
-/// answer. The host refuses to read a live row.
+/// answer. `agent` names the transcript of a [`View::beside`]. The host
+/// refuses to read a live row.
 pub async fn whole<F: Future<Output = Result<Answer>>>(
     attachment: u64,
+    agent: Option<&str>,
     row: &Row,
     request: impl Fn(v14::Op) -> F,
 ) -> Result<Row> {
@@ -198,12 +200,20 @@ pub async fn whole<F: Future<Output = Result<Answer>>>(
     let mut text = String::new();
     let mut offset = 0;
     loop {
-        let read = v14::Op::Draft(OpV14::ReadTranscriptRow {
-            attachment,
-            row: row.key,
-            offset,
-        });
-        match request(read).await? {
+        let read = match agent {
+            Some(agent) => OpV14::AgentTranscriptRow {
+                attachment,
+                agent: agent.to_owned(),
+                row: row.key,
+                offset,
+            },
+            None => OpV14::ReadTranscriptRow {
+                attachment,
+                row: row.key,
+                offset,
+            },
+        };
+        match request(v14::Op::Draft(read)).await? {
             Answer::V14(v14::AnswerV14::TranscriptRow {
                 text: slice,
                 end,
@@ -297,6 +307,8 @@ pub struct View {
     /// The node attached.
     pub node: NodeAddress,
     scope: TranscriptScope,
+    /// Whether the transcript is a sub-agent's opened beside the node's own.
+    beside: bool,
     pub(crate) rows: BTreeMap<RowKey, Row>,
     parts: Option<Parts>,
     /// Rows the host keeps before the first row held.
@@ -344,6 +356,7 @@ impl View {
             attachment,
             node,
             scope,
+            beside: false,
             rows: BTreeMap::new(),
             parts: None,
             older_rows: 0,
@@ -363,6 +376,26 @@ impl View {
         }
     }
 
+    /// An empty view of the transcript of sub-agent `agent`, which the host
+    /// opened on `attachment` beside that of `node`. It takes only this
+    /// transcript's rows: what the attachment says of turns, queues and usage
+    /// is of `node`.
+    pub fn beside(attachment: u64, node: NodeAddress, agent: String) -> Self {
+        Self {
+            scope: TranscriptScope::Agent(agent),
+            beside: true,
+            ..Self::new(attachment, node)
+        }
+    }
+
+    /// The sub-agent of a [`View::beside`].
+    pub fn agent(&self) -> Option<&str> {
+        match &self.scope {
+            TranscriptScope::Agent(agent) if self.beside => Some(agent),
+            _ => None,
+        }
+    }
+
     /// The node is attached again, as `attachment`, after its attachment or its
     /// connection ended: from here on the view follows the new one. The rows
     /// held stay, and the first page joins them as any snapshot does. All else
@@ -376,6 +409,8 @@ impl View {
             rows: std::mem::take(&mut self.rows),
             older_rows: self.older_rows,
             older_cursor: self.older_cursor.take(),
+            scope: self.scope.clone(),
+            beside: self.beside,
             ..Self::new(attachment, self.node.clone())
         };
     }
@@ -467,11 +502,14 @@ impl View {
     pub fn resync(&self) -> Result<v14::Op> {
         // `root` is the attached node's own transcript, a child's too: the
         // host refuses an agent's name that was not opened beside it.
+        let scope = if self.beside {
+            self.scope.clone()
+        } else {
+            TranscriptScope::Root
+        };
         crate::wire::op(wire::Op::Intent {
             attachment: self.attachment,
-            intent: SessionIntent::ResyncTranscript {
-                scope: TranscriptScope::Root,
-            },
+            intent: SessionIntent::ResyncTranscript { scope },
             client_id: None,
             blobs: Vec::new(),
         })
@@ -523,9 +561,14 @@ impl View {
             return None;
         }
         self.history = Some(Older::default());
-        Some(v14::Op::Draft(OpV14::OlderHistory {
-            attachment: self.attachment,
-            cursor,
+        let attachment = self.attachment;
+        Some(v14::Op::Draft(match self.agent() {
+            Some(agent) => OpV14::AgentHistory {
+                attachment,
+                agent: agent.to_owned(),
+                cursor,
+            },
+            None => OpV14::OlderHistory { attachment, cursor },
         }))
     }
 
@@ -678,6 +721,15 @@ impl View {
     }
 
     fn observe(&mut self, observation: &v14::Observation) -> Effect {
+        if self.beside {
+            return match observation {
+                v14::Observation::Shared(shared) => match &shared.as_inner().0 {
+                    SessionObservation::TranscriptPatch(patch) => self.patch(patch),
+                    _ => Effect::Ignored,
+                },
+                v14::Observation::Draft(_) => Effect::Ignored,
+            };
+        }
         let observed = match observation {
             v14::Observation::Shared(shared) => &shared.as_inner().0,
             v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
@@ -1854,6 +1906,45 @@ pub(crate) mod tests {
                 serde_json::json!({"op": "intent", "attachment": attachment, "blobs": [],
                     "intent": {"kind": "resync_transcript", "body": {"scope": "root"}}})
             );
+        }
+    }
+
+    #[test]
+    fn a_view_beside_the_root_follows_only_its_agent_and_asks_by_its_name() {
+        let agent = || TranscriptScope::Agent("c1".into());
+        let mut view = View::beside(1, root().node, "c1".into());
+        let mut first = newest(5, 1, &[(5, "five")]);
+        view.apply(&sent(first.clone()));
+        assert!(!view.paged, "the page is the root's");
+        first.scope = agent();
+        view.apply(&sent(first));
+        view.apply(&patch(agent(), (5, 6), &[(6, "six")]));
+        // What else the attachment says is of the root.
+        let busy = v14::Observation::unchanged(SessionObservation::SetBusy(true)).unwrap();
+        for other in [
+            patch(TranscriptScope::Root, (6, 7), &[(7, "root")]),
+            stream(6, 3, " more"),
+            event(1, busy),
+        ] {
+            assert_eq!(view.apply(&other), Effect::Ignored);
+        }
+        assert_eq!(texts(&view), ["five", "six"]);
+        assert_eq!(view.busy, None);
+
+        // Its name stays when the root is attached again.
+        for attachment in [1, 3] {
+            let ops = [view.older().unwrap(), view.resync().unwrap()];
+            assert_eq!(
+                ops.map(|op| serde_json::to_value(op).unwrap()),
+                [
+                    serde_json::json!({"op": "agent_history", "attachment": attachment,
+                        "agent": "c1", "cursor": "before 5"}),
+                    serde_json::json!({"op": "intent", "attachment": attachment, "blobs": [],
+                        "intent": {"kind": "resync_transcript",
+                            "body": {"scope": {"agent": "c1"}}}}),
+                ]
+            );
+            view.attached_again(3);
         }
     }
 }

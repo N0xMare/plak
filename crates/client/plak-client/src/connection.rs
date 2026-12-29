@@ -97,8 +97,8 @@ impl Requests {
 
     /// `row` of `attachment` with its whole body, as [`crate::view::whole`]
     /// reads it.
-    pub async fn whole(&self, attachment: u64, row: &Row) -> Result<Row> {
-        crate::view::whole(attachment, row, |op| self.request(op)).await
+    pub async fn whole(&self, attachment: u64, agent: Option<&str>, row: &Row) -> Result<Row> {
+        crate::view::whole(attachment, agent, row, |op| self.request(op)).await
     }
 
     /// Sends one blob part, before the request that names it.
@@ -574,9 +574,9 @@ mod tests {
         };
         let cut = row.clone();
         let read = tokio::spawn(async move {
-            let whole = requests.whole(4, &cut).await.unwrap();
+            let whole = requests.whole(4, None, &cut).await.unwrap();
             // A row held whole is not read.
-            assert_eq!(requests.whole(4, &whole).await.unwrap(), whole);
+            assert_eq!(requests.whole(4, None, &whole).await.unwrap(), whole);
             whole
         });
         for (offset, text, last) in [(0, "éa", false), (3, "bc", true)] {
