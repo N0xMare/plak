@@ -222,9 +222,8 @@ pub enum Change {
     Skipped,
     /// Another session is open.
     Open,
-    /// [`Open::load`], [`Open::older`], [`Open::outdated`],
-    /// [`Open::running`] or [`Open::refreshes`], of the session or its open
-    /// sub-agent.
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`], [`Open::turn`] or
+    /// [`Open::refreshes`], of the session or its open sub-agent.
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
@@ -254,6 +253,14 @@ pub enum Change {
         session: Option<String>,
         control: Control,
         reason: String,
+    },
+    /// The host gave this queued message of the session this text, as this
+    /// client asked, which adds one to its revision. [`Open::queue`] can show
+    /// it earlier or later, and only the start of a long one.
+    Edited {
+        session: String,
+        id: String,
+        text: String,
     },
     /// This session is still on the list: its work would go on out of sight.
     /// The user decides.
@@ -505,7 +512,7 @@ impl Client {
         let load = |open: &Open| {
             let (older, outdated) = (open.older(), open.outdated());
             let load = (open.load().clone(), older, outdated);
-            (load, open.running(), open.refreshes())
+            (load, open.turn().map(str::to_owned), open.refreshes())
         };
         let loads =
             |client: &Self| [&client.open, &client.agents.open].map(|open| open.as_ref().map(load));
@@ -517,7 +524,9 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
         if let Some(open) = &mut self.open {
-            let ran = before[0].as_ref().is_some_and(|(_, running, _)| *running);
+            let ran = before[0]
+                .as_ref()
+                .is_some_and(|(_, turn, _)| turn.is_some());
             if open.changed_files() || (ran && !open.running()) {
                 self.folder.refresh();
             }
@@ -1004,6 +1013,9 @@ impl Client {
         if runs == Some(false) {
             let archived = true;
             self.act(Action::Control(Control::Archive { session, archived }), now);
+        } else {
+            let known = runs.is_some();
+            self.out.changes.push(Change::StillRuns { session, known });
         }
     }
 
@@ -1017,9 +1029,6 @@ impl Client {
     pub fn offers(&self, cap: &str) -> bool {
         self.caps.iter().any(|offered| offered == cap)
     }
-        } else {
-            let known = runs.is_some();
-            self.out.changes.push(Change::StillRuns { session, known });
 
     pub const fn sessions(&self) -> &Sessions {
         &self.sessions
