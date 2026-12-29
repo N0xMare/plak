@@ -4,77 +4,29 @@
 
 use serde_json::Value;
 
-use crate::transport::{self, Reply};
-use crate::{Error, Host, Result};
-
-/// The body of a `200`, or of a `503` that carries a JSON object: the
-/// gateway routes answer `503` with one. A `503` without one, such as an
-/// ingress's, is an HTTP error like any other status.
-fn json(path: &str, reply: &Reply, accept: &[u16]) -> Result<Value> {
-    let text = String::from_utf8_lossy(&reply.body).into_owned();
-    let http = || Error::Http {
-        status: reply.status,
-        path: path.to_owned(),
-        body: text.chars().take(200).collect(),
-    };
-    if !accept.contains(&reply.status) {
-        return Err(http());
-    }
-    if reply.status == 503 {
-        if !path.starts_with("/api/gateway/") {
-            return Err(http());
-        }
-        return serde_json::from_str::<Value>(&text)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or_else(http);
-    }
-    serde_json::from_str(&text).map_err(|error| Error::Decode(error.into()))
-}
+use crate::call::{json, refusal};
+use crate::transport;
+use crate::{Call, Host, Result};
 
 /// `GET` a JSON route. The gateway routes also answer `503` with a body.
 pub async fn get(host: &Host, path: &str) -> Result<Value> {
-    let reply = transport::http(host, "GET", path, &[], None).await?;
-    json(path, &reply, &[200, 503])
+    Ok(Call::get(path).send(host).await?.value)
 }
 
 /// `POST` a JSON route with `body`.
 pub async fn post(host: &Host, path: &str, body: &Value) -> Result<Value> {
-    let reply =
-        transport::http(host, "POST", path, &[], Some(body.to_string().into_bytes())).await?;
-    json(path, &reply, &[200, 503])
+    Ok(Call::post(path, body.clone()).send(host).await?.value)
 }
 
 /// The settings document and its revision: `{"revision", "document"}`.
 pub async fn settings(host: &Host) -> Result<Value> {
-    let reply = transport::http(host, "GET", "/api/settings", &[], None).await?;
-    json("/api/settings", &reply, &[200])
+    get(host, "/api/settings").await
 }
 
 /// Pushes `document` over `revision`; returns the new revision.
 pub async fn put_settings(host: &Host, revision: &str, document: &Value) -> Result<String> {
-    let reply = transport::http(
-        host,
-        "PUT",
-        "/api/settings",
-        &[("if-match", format!("\"{revision}\""))],
-        Some(document.to_string().into_bytes()),
-    )
-    .await?;
-    match reply.status {
-        200 | 204 => Ok(reply.etag.unwrap_or_default().trim_matches('"').to_owned()),
-        status => Err(Error::Http {
-            status,
-            path: "/api/settings".into(),
-            body: match status {
-                412 => "the settings changed since that revision; read them again".into(),
-                _ => String::from_utf8_lossy(&reply.body)
-                    .chars()
-                    .take(200)
-                    .collect(),
-            },
-        }),
-    }
+    let call = Call::put("/api/settings", revision.to_owned(), document.clone());
+    Ok(call.send(host).await?.revision.unwrap_or_default())
 }
 
 /// The owner's diagnostics read, `GET /admin/diagnostics`.
@@ -106,24 +58,10 @@ pub async fn import(host: &Host, document: Vec<u8>) -> Result<Value> {
     json(path, &reply, &[200, 202])
 }
 
-/// An admin route's refusal: its `{error, message}` body says why.
-fn refusal(path: &str, reply: &Reply) -> Error {
-    let text = String::from_utf8_lossy(&reply.body);
-    let body = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| text.chars().take(200).collect());
-    Error::Http {
-        status: reply.status,
-        path: path.to_owned(),
-        body,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Reply, json};
-    use crate::Error;
+    use super::json;
+    use crate::{Error, Reply};
 
     fn reply(status: u16, body: &str) -> Reply {
         Reply {

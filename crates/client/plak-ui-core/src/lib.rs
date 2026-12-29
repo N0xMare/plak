@@ -7,14 +7,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use plak_client::view::{Mode, Row};
-use plak_client::{Answer, Event, Skipped};
+use plak_client::{Answer, Body, Call, Event, Skipped};
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 
 mod controls;
+mod fetched;
 mod link;
+mod machines;
 mod messages;
 mod open;
 mod sessions;
@@ -24,7 +26,9 @@ use controls::Controls;
 use messages::Outbox;
 
 pub use controls::Control;
+pub use fetched::Fetched;
 pub use link::{Link, LinkEvent};
+pub use machines::{Machine, MachineLoad};
 pub use messages::{Message, SendState};
 pub use open::{Load, Older, Open, Queue};
 pub use sessions::{
@@ -86,6 +90,14 @@ pub enum Action {
     Discard(ClientDraftId),
     /// Ask the host to do this.
     Control(Control),
+    /// The answer to [`Change::Call`], or why there is none. Every call needs
+    /// one.
+    Called {
+        ticket: Ticket,
+        answer: Result<Body, NoAnswer>,
+    },
+    /// Read [`Client::machines`] again.
+    LoadMachines,
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -120,6 +132,11 @@ pub enum Change {
         blobs: Vec<BlobChunk>,
         op: v14::Op,
     },
+    /// Call this route and pass its answer to [`Action::Called`]. It needs no
+    /// connection.
+    Call { ticket: Ticket, call: Call },
+    /// [`Client::machines`].
+    Machines,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -132,6 +149,8 @@ pub enum Change {
 pub enum NoAnswer {
     /// The host refused it: nothing it asked for happened.
     Refused(String),
+    /// Another device changed it first: nothing happened.
+    Outdated(String),
     /// None came in time, or an unreadable one: it may have happened.
     Unknown(String),
 }
@@ -141,6 +160,10 @@ impl From<plak_client::Error> for NoAnswer {
         let text = error.to_string();
         match error {
             plak_client::Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
+            plak_client::Error::Http { status: 412, .. } => Self::Outdated(text),
+            plak_client::Error::Http {
+                status: 400..=499, ..
+            } => Self::Refused(text),
             _ => Self::Unknown(text),
         }
     }
@@ -148,7 +171,7 @@ impl From<plak_client::Error> for NoAnswer {
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused(reason) | Self::Unknown(reason)) = self;
+        let (Self::Refused(reason) | Self::Outdated(reason) | Self::Unknown(reason)) = self;
         formatter.write_str(reason)
     }
 }
@@ -181,6 +204,12 @@ impl Out {
     fn request_with(&mut self, op: v14::Op, blobs: Vec<BlobChunk>) -> Ticket {
         let ticket = self.ticket();
         self.changes.push(Change::Request { ticket, blobs, op });
+        ticket
+    }
+
+    fn call(&mut self, call: Call) -> Ticket {
+        let ticket = self.ticket();
+        self.changes.push(Change::Call { ticket, call });
         ticket
     }
 
@@ -228,6 +257,7 @@ pub struct Client {
     extensions: Option<Ticket>,
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
+    machines: Fetched<Vec<Machine>>,
     out: Out,
 }
 
@@ -405,6 +435,14 @@ impl Client {
                 }
                 None
             }
+            Action::Called { ticket, answer } => {
+                let machines = &mut self.machines;
+                (machines.answered(ticket, &answer, machines::parse)).then_some(Change::Machines)
+            }
+            Action::LoadMachines => {
+                self.machines.read(machines::call(), out);
+                Some(Change::Machines)
+            }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
         out.changes.extend(change);
@@ -420,6 +458,11 @@ impl Client {
 
     pub const fn open(&self) -> Option<&Open> {
         self.open.as_ref()
+    }
+
+    /// The machines, as of the last [`Action::LoadMachines`].
+    pub fn machines(&self) -> &Fetched<Vec<Machine>> {
+        &self.machines
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.

@@ -3,9 +3,9 @@
 //! ([`Connection`]), the host's JSON routes ([`routes`]) and a session API
 //! that attaches, prompts and waits ([`session`]).
 //!
-//! The protocol's bookkeeping ([`wire`]) and the transcript ([`view`]) hold
-//! no socket, timer or file, and are all of the crate a browser builds: a
-//! client there brings its own socket.
+//! The protocol's bookkeeping ([`wire`]), the transcript ([`view`]) and a
+//! route's [`Call`] hold no socket, timer or file, and are all of the crate a
+//! browser builds: a client there brings its own socket and HTTP.
 //!
 //! The client follows the integrating guide's contract: Hello first, answers
 //! correlated by request id, integers kept as `u64`, attach then assemble
@@ -17,6 +17,7 @@
     allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")
 )]
 
+mod call;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,6 +33,7 @@ mod transport;
 pub mod view;
 pub mod wire;
 
+pub use call::{Body, Call, Reply};
 #[cfg(not(target_arch = "wasm32"))]
 pub use config::{Config, Host};
 #[cfg(not(target_arch = "wasm32"))]

@@ -6,5 +6,5 @@ open transcript with its tool groups, display identities and the reading of
 rows the host cut, the messages sent to each session until it shows them, and
 the queue. A UI passes actions and the time in, and gets back what changed and
 what to send. It opens no socket and reads no clock: the UI sends each request
-over its `plak-client` connection, runs each wait, and passes the results
-back. Repository-only; no supported Rust API.
+over its `plak-client` connection, makes each call of a JSON route, runs each
+wait, and passes the results back. Repository-only; no supported Rust API.

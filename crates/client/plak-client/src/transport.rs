@@ -14,7 +14,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::{Error, Host, Result};
+use crate::{Error, Host, Reply, Result};
 
 const DIAL: Duration = Duration::from_secs(15);
 /// One frame is at most 16 MiB of JSON; allow the WebSocket some room.
@@ -113,13 +113,6 @@ pub(crate) async fn websocket(host: &Host) -> Result<WebSocketStream<Stream>> {
         Ok(Err(error)) => Err(failed(host, error)),
         Err(_) => Err(failed(host, timed_out("the upgrade"))),
     }
-}
-
-/// One request's answer: its status, `ETag` and body.
-pub(crate) struct Reply {
-    pub status: u16,
-    pub etag: Option<String>,
-    pub body: Vec<u8>,
 }
 
 /// Sends one request to `path` with `Origin` and the host's credentials.

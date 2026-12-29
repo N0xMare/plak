@@ -332,3 +332,51 @@ fn opening_another_session_replaces_the_open_one() {
     assert_eq!(open("b"), [Change::Open]);
     assert_eq!(client.open().unwrap().session(), "b");
 }
+
+#[test]
+fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
+    let read = |client: &mut Client| {
+        let changes = client.apply(Action::LoadMachines, NOW);
+        let [Change::Call { ticket, call }, Change::Machines] = &changes[..] else {
+            panic!("{changes:?}");
+        };
+        assert_eq!((call.method, &*call.path), ("GET", "/api/runners/status"));
+        *ticket
+    };
+    let told = |name: &str| {
+        let value = json!({"checked_at": 1, "runners": [{"name": name, "runner_id": "m",
+            "online": null, "channels": 0, "channel_cap": null, "load": null, "roots": null}]});
+        Ok(Body {
+            value,
+            revision: None,
+        })
+    };
+    let state = |client: &Client| {
+        let machines = client.machines();
+        let first = machines.value().map(|machines| machines[0].name.clone());
+        (first, machines.error().is_some(), machines.loading())
+    };
+    let mut client = Client::default();
+    let (first, second) = (read(&mut client), read(&mut client));
+    assert_eq!(state(&client), (None, false, true));
+    let mut called =
+        |client: &mut Client, ticket, answer| client.apply(Action::Called { ticket, answer }, NOW);
+    assert_eq!(called(&mut client, first, told("old")), []);
+    assert_eq!(state(&client), (None, false, true));
+    assert_eq!(called(&mut client, second, told("mac")), [Change::Machines]);
+    assert_eq!(state(&client), (Some("mac".into()), false, false));
+
+    let third = read(&mut client);
+    called(&mut client, third, Err(NoAnswer::Unknown("timeout".into())));
+    assert_eq!(state(&client), (Some("mac".into()), true, false));
+    let fourth = read(&mut client);
+    let unreadable = Ok(Body {
+        value: json!({"runners": [{}]}),
+        revision: None,
+    });
+    called(&mut client, fourth, unreadable);
+    assert_eq!(state(&client), (Some("mac".into()), true, false));
+    let fifth = read(&mut client);
+    called(&mut client, fifth, told("tars1"));
+    assert_eq!(state(&client), (Some("tars1".into()), false, false));
+}
