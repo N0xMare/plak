@@ -14,7 +14,8 @@ use std::task::Poll;
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use plakd_runner::remote_vcs::vcs_runner_extension;
-use plakd_runner::{RunnerIdentity, RunnerOptions, RunnerService};
+use plakd_runner::{RunnerIdentity, RunnerOptions, RunnerService, WorkspaceCatalog};
+use plakd_wire_types::projects::Repository;
 use plakous::runner::protocol::VersionTriple;
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use plakous::tools::{
@@ -34,6 +35,8 @@ use crate::orchestration::protocol::{
     StopMode, WorkspaceStatus,
 };
 use crate::orchestration::tree::intents::{VcsStageIntent, VcsStageKind};
+
+mod clone;
 
 const RUNNER: &str = "fixture";
 const MACHINE: &str = "fixture-machine";
@@ -97,13 +100,20 @@ impl RunnerExtension for Counted {
 struct Runner {
     service: RefCell<RunnerService>,
     repo: PathBuf,
+    /// The product home of a runner new enough to serve projects.
+    home: RefCell<Option<PathBuf>>,
     effects: Arc<Mutex<Vec<String>>>,
     script: Script,
     nonce: Cell<u64>,
 }
 
 impl Runner {
-    fn service(repo: &Path, effects: &Arc<Mutex<Vec<String>>>, script: &Script) -> RunnerService {
+    fn service(
+        repo: &Path,
+        home: Option<&Path>,
+        effects: &Arc<Mutex<Vec<String>>>,
+        script: &Script,
+    ) -> RunnerService {
         let scope =
             ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000d1a".parse().unwrap());
         RunnerService::with_options(
@@ -117,6 +127,10 @@ impl Runner {
             },
             RunnerOptions {
                 machine_id: Some(MACHINE.into()),
+                workspace_catalog: home.map(|home| {
+                    let roots = vec![repo.to_owned()];
+                    Arc::new(WorkspaceCatalog::machine(roots, home, false).unwrap())
+                }),
                 extension: Some(Arc::new(Counted {
                     inner: vcs_runner_extension(Arc::new(|_| true), None),
                     effects: Arc::clone(effects),
@@ -129,7 +143,12 @@ impl Runner {
     }
 
     fn restart(&self) {
-        *self.service.borrow_mut() = Self::service(&self.repo, &self.effects, &self.script);
+        *self.service.borrow_mut() = Self::service(
+            &self.repo,
+            self.home.borrow().as_deref(),
+            &self.effects,
+            &self.script,
+        );
     }
 
     fn effects(&self) -> Vec<String> {
@@ -318,16 +337,32 @@ impl Fixture {
         repo: tempfile::TempDir,
         roster: RosterInput,
     ) -> (Self, TreeCoordinator<NativeDatabase>) {
+        let path = repo.path().canonicalize().unwrap();
+        let (fixture, tree) = Self::created(repo, roster, path, None);
+        drain(&tree, &fixture.dir, 10);
+        (fixture, tree)
+    }
+
+    /// A tree whose session was created at `workspace`, where `clone` is
+    /// still to be cloned.
+    fn created(
+        repo: tempfile::TempDir,
+        roster: RosterInput,
+        workspace: PathBuf,
+        clone: Option<Repository>,
+    ) -> (Self, TreeCoordinator<NativeDatabase>) {
         let dir = tempfile::tempdir().unwrap();
         let path = repo.path().canonicalize().unwrap();
         let effects = Arc::new(Mutex::new(Vec::new()));
         let script = Script::default();
+        let home = clone.is_some().then(|| dir.path().to_owned());
         let fixture = Self {
             dir: dir.path().to_owned(),
             _dir: dir,
             runner: Rc::new(Runner {
-                service: RefCell::new(Runner::service(&path, &effects, &script)),
+                service: RefCell::new(Runner::service(&path, home.as_deref(), &effects, &script)),
                 repo: path.clone(),
+                home: RefCell::new(home),
                 effects,
                 script,
                 nonce: Cell::new(0),
@@ -350,11 +385,12 @@ impl Fixture {
             runner: RunnerDisplay {
                 name: RUNNER.to_owned(),
                 runner_id: "fixture-runner".to_owned(),
-                workspace_root: fixture.repo.clone(),
-                workspace_cwd: fixture.repo.clone(),
+                workspace_root: workspace.clone(),
+                workspace_cwd: workspace,
             },
             seed: None,
             imported_rows: Vec::new(),
+            clone,
         };
         send(
             &tree,
@@ -363,7 +399,6 @@ impl Fixture {
             TreeRequest::CreateTree(Box::new(request)),
             10,
         );
-        drain(&tree, &fixture.dir, 10);
         (fixture, tree)
     }
 

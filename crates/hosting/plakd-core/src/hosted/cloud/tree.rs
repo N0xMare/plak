@@ -497,6 +497,10 @@ pub struct CreateTree {
     /// Bounded projected root transcript rows carried into a forked session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_rows: Vec<crate::hosted::sessions::TranscriptRow>,
+    /// The repository to clone to the workspace before the root line is
+    /// created there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<plakd_wire_types::projects::Repository>,
 }
 
 /// Frozen profile passed in Home's create intent.

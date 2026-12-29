@@ -26,6 +26,8 @@ pub(super) fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VcsStageKind {
+    /// Cloning a project's repository before the root's line is created.
+    Clone,
     /// Minting a forked child's copy before its line is created.
     Mint,
     /// Sealing a copy into a candidate pin.

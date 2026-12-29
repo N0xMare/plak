@@ -6,6 +6,7 @@ mod directory;
 mod viewport;
 
 use crate::hosted::cloud::line::QueueEdit;
+use plakd_wire_types::projects::CAPABILITY;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{SessionIntent, wire};
@@ -223,14 +224,15 @@ impl Request {
     }
 }
 
-/// Admits the first protocol frame: the `welcome` frame, or the `refused`
-/// frame to send before closing.
+/// Admits the first protocol frame: the `welcome` frame and whether the
+/// client asked for projects, or the `refused` frame to send before closing.
 pub(super) fn hello(
     home: &Home,
     line: &str,
     binary: &str,
-) -> Result<Result<String, String>, WireError> {
-    let welcome = wire::Welcome {
+) -> Result<Result<(String, bool), String>, WireError> {
+    let mut projects = false;
+    let mut welcome = wire::Welcome {
         extension: None,
         proto: v14::WIRE_VERSION,
         binary_id: binary.to_owned(),
@@ -241,13 +243,19 @@ pub(super) fn hello(
     };
     let admitted = match wire::decode_line::<v14::ClientFrame>(line) {
         Ok(v14::ClientFrame::Shared(frame)) => match frame.into_inner() {
-            wire::ClientFrame::Hello(hello) => wire::admit_hello(&hello, welcome),
+            wire::ClientFrame::Hello(hello) => {
+                projects = hello.caps.iter().any(|cap| cap == CAPABILITY);
+                if projects {
+                    welcome.caps.push(CAPABILITY.to_owned());
+                }
+                wire::admit_hello(&hello, welcome)
+            }
             _ => Err(expected_hello()),
         },
         _ => Err(expected_hello()),
     };
     Ok(match admitted {
-        Ok(welcome) => Ok(text(&Frame::Welcome(welcome))?),
+        Ok(welcome) => Ok((text(&Frame::Welcome(welcome))?, projects)),
         Err(reason) => Err(text(&Frame::Refused(reason))?),
     })
 }
@@ -377,6 +385,16 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
             profile: Some(_),
             model: Some(_),
             ..
+        }
+        | Op::NewProjectSession {
+            profile: Some(_),
+            template: Some(_),
+            ..
+        }
+        | Op::NewProjectSession {
+            profile: Some(_),
+            model: Some(_),
+            ..
         } => {
             let text = malformed(id, "profile cannot be combined with template or model")?;
             return Ok(Request::reply(text, Vec::new()));
@@ -398,6 +416,27 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
                 template,
                 model,
                 accounts,
+                project: None,
+            }));
+        }
+        Op::NewProjectSession {
+            runner,
+            project,
+            profile,
+            template,
+            model,
+            request_id,
+            accounts,
+        } => {
+            return Ok(Request::Create(NewSession {
+                request_id,
+                runner,
+                workspace: String::new(),
+                profile,
+                template,
+                model,
+                accounts,
+                project: Some(project),
             }));
         }
         Op::SessionOptions { workspace } => return Ok(Request::Options { workspace }),

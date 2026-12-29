@@ -38,6 +38,9 @@
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 //! 9. A usage limit in the watched session list until the next prompt, and a
 //!    resync and an attach during a held reply.
+//! 10. Projects over a local bare remote and a scripted `gh`: the machine's
+//!     clones and folder state, a session cloned at its start, and a clone
+//!     that fails.
 
 #![allow(
     clippy::expect_used,
@@ -94,6 +97,8 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/projects.rs"]
+mod projects;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -399,6 +404,7 @@ fn subagents_settings_json(principals: &[&str], may_adopt: bool) -> String {
 struct HttpReply {
     status: u16,
     headers: Vec<(String, String)>,
+    body: Bytes,
 }
 
 impl HttpReply {
@@ -440,11 +446,12 @@ async fn raw_http_request(
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let _bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
     task.abort();
     HttpReply {
         status,
         headers: resp_headers,
+        body,
     }
 }
 
@@ -1588,6 +1595,7 @@ impl Drop for E2eStack {
 enum WorkspaceInit {
     Git,
     ColocatedJj,
+    Projects,
 }
 
 struct E2eStack {
@@ -1618,6 +1626,10 @@ impl E2eStack {
                 let ws = root.join("workspace");
                 init_git_workspace(&ws);
                 (ws.clone(), ws, None)
+            }
+            WorkspaceInit::Projects => {
+                let code = root.join("code");
+                (code.clone(), projects::init(&code), None)
             }
             WorkspaceInit::ColocatedJj => {
                 let parent_root = root.join("workspaces");

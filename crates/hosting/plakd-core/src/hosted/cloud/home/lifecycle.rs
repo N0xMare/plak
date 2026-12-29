@@ -220,6 +220,10 @@ fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
         "DELETE FROM home_new_session WHERE tree_id=?1",
         &[Text(tree_id)],
     )?;
+    tx.run(
+        "DELETE FROM home_session_folder WHERE tree=?1",
+        &[Text(tree_id)],
+    )?;
     redelivery::clear_failure(tx, RedeliveryTable::Home, tree_key)?;
     reconcile_images(tx)?;
     prune_settings(tx)

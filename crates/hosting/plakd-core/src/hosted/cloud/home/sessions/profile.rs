@@ -12,15 +12,17 @@ use plakd_wire_types::CompositionSelection;
 
 /// The native config parser already resolved the template/profile inputs.
 /// Freeze only the root and reachable templates, using the core epoch codec.
+/// `profile` is the profile's name, or none for the default.
 /// The request's inline root template, root account and model, and
 /// per-kind accounts replace the profile's before the epoch is frozen, so
 /// the digest covers exactly what the session binds.
 pub(super) fn freeze_profile(
     settings: &HostedSettings,
     request: &NewSession,
+    profile: Option<&str>,
     runner: &str,
 ) -> Result<(OrchestrationSnapshot, CompositionSelection), HostedSettingsError> {
-    let resolved = resolve_profile(settings, request.profile.as_deref())?;
+    let resolved = resolve_profile(settings, profile)?;
     let (name, root, profile_composition) = if let Some(name) = request.template.as_deref() {
         TemplateName::parse(name)?;
         let root = settings

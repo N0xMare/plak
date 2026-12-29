@@ -31,6 +31,7 @@ pub use history::{
 };
 pub use lifecycle::{MAX_IMAGES_PER_SUBMIT, StagedImageInput, StoredImage, UsageEvent};
 pub use mcp::{McpListingEntry, McpListingReport};
+pub use projects::{ProjectSave, SessionPlace};
 pub use sessions::{
     CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
     SubmitSession,
@@ -45,7 +46,7 @@ const KEY: &str = "home";
 /// runner roots, staged session imports, and redelivery failure counts.
 /// A store at an earlier revision is refused. Revision 7 adds the projects.
 const OLDEST_REVISION: u64 = 6;
-const WRITE_REVISION: u64 = 6;
+const WRITE_REVISION: u64 = 7;
 const READABLE_REVISION: u64 = 7;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
@@ -155,6 +156,11 @@ impl Home {
                         )?;
                     }
                     SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
+                    SchemaStep::MigrateTo(7) => {
+                        for (_, ddl) in projects::V7_SCHEMA {
+                            tx.run(ddl, &[])?;
+                        }
+                    }
                     _ => return Err(Error::Protocol("unsupported home store revision")),
                 }
                 Ok(())
@@ -241,6 +247,15 @@ fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// The fields a directory row carries only for a connection that asked.
+#[derive(Clone, Copy, Debug, Default)]
+struct RowFields {
+    /// Its settings revision and source kind.
+    extended: bool,
+    /// Its project.
+    projects: bool,
 }
 
 /// A Home operation within a single SQL transaction.
@@ -346,21 +361,22 @@ impl<S: Sql> HomeTransaction<'_, S> {
 
     /// Current rows for W15 directory reads. Tombstones, including deleted sessions, are not visible.
     pub fn directory(&self) -> Result<Vec<DirectoryProjection>> {
-        self.directory_rows(None, false)
+        self.directory_rows(None, RowFields::default())
     }
 
     fn directory_rows(
         &self,
         tree: Option<&str>,
-        extended: bool,
+        fields: RowFields,
     ) -> Result<Vec<DirectoryProjection>> {
         let key = tree.map(|tree| format!("tree:{tree}"));
         let mut query = String::from(
             "SELECT d.tree,d.revision,d.row,n.settings_revision,
             json_extract(n.request,'$[1].profile'),json_extract(n.request,'$[1].template'),
-            o.title,CAST(o.title_set AS TEXT),CAST(o.archived AS TEXT)
+            o.title,CAST(o.title_set AS TEXT),CAST(o.archived AS TEXT),f.main,f.cloning
             FROM home_directory d LEFT JOIN home_new_session n ON n.tree_id=substr(d.tree,6)
-            LEFT JOIN home_session_override o ON o.tree=d.tree WHERE d.row IS NOT NULL",
+            LEFT JOIN home_session_override o ON o.tree=d.tree
+            LEFT JOIN home_session_folder f ON f.tree=substr(d.tree,6) WHERE d.row IS NOT NULL",
         );
         if key.is_some() {
             query.push_str(" AND d.tree=?1");
@@ -392,16 +408,35 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     },
                     !row.is_null(7)? && row.text(7)? == "1",
                     !row.is_null(8)? && row.text(8)? == "1",
+                    if row.is_null(9)? {
+                        None
+                    } else {
+                        Some(projects::SessionFolder {
+                            main: row.text(9)?.to_owned(),
+                            cloning: if row.is_null(10)? {
+                                None
+                            } else {
+                                Some(row.text(10)?.to_owned())
+                            },
+                        })
+                    },
                 ));
                 Ok(())
             })?;
         let mut out = Vec::with_capacity(rows.len());
         let mut defaults = BTreeMap::new();
-        for (src, revision, row, settings, profile, template, title, title_set, archived) in rows {
+        let projects = if fields.projects {
+            self.projects()?.projects
+        } else {
+            Vec::new()
+        };
+        for (src, revision, row, settings, profile, template, title, title_set, archived, folder) in
+            rows
+        {
             let mut body: Value = serde_json::from_str(&row)?;
             if let Some(object) = body.as_object_mut() {
                 if let Some(settings) = settings {
-                    if extended {
+                    if fields.extended {
                         object.insert("settings_revision".into(), settings.into());
                         object.insert(
                             "source_kind".into(),
@@ -430,6 +465,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 }
                 if archived {
                     object.insert("archived".to_owned(), Value::Bool(true));
+                }
+                if let Some(project) = projects::of_session(&projects, object, folder.as_ref()) {
+                    object.insert("project".to_owned(), serde_json::to_value(project)?);
                 }
             }
             out.push(DirectoryProjection {

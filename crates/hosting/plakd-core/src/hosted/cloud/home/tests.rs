@@ -254,6 +254,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     let dst = format!("tree:{TREE}");
     let original = operation(&db, &first, |tx| {
@@ -267,7 +268,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             tx.new_session(
                 &identity,
                 &request,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                 TREE,
                 SESSION,
                 0
@@ -290,7 +291,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             tx.new_session(
                 &identity,
                 &request,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                 OTHER_TREE,
                 OTHER_TREE,
                 10
@@ -324,7 +325,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             tx.new_session(
                 &identity,
                 &request,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                 OTHER_TREE,
                 OTHER_TREE,
                 20
@@ -339,7 +340,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             tx.new_session(
                 &identity,
                 &request,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                 OTHER_TREE,
                 OTHER_TREE,
                 20
@@ -378,6 +379,7 @@ fn a_session_is_listed_under_the_profile_or_template_it_was_created_from() {
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     // The default is the named `main`; `other` binds something else.
     let mut named = settings(&["browser"]);
@@ -434,7 +436,7 @@ fn a_session_is_listed_under_the_profile_or_template_it_was_created_from() {
             let created = tx.new_session(
                 &identity,
                 &request,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                 tree,
                 tree,
                 0,
@@ -475,7 +477,13 @@ fn a_session_is_listed_under_the_profile_or_template_it_was_created_from() {
         tx.put_settings(1, &changed)?;
         assert_eq!(listed(&tx)?, expected);
         for (tree, kind) in [(TEMPLATE_TREE, "template"), (OTHER_TREE, "profile")] {
-            let rows = tx.directory_rows(Some(tree), true)?;
+            let rows = tx.directory_rows(
+                Some(tree),
+                RowFields {
+                    extended: true,
+                    projects: false,
+                },
+            )?;
             assert_eq!(rows.len(), 1);
             let body = rows[0].body.as_ref().unwrap();
             assert_eq!(body["source_kind"], kind);
@@ -539,6 +547,7 @@ fn terminal_creation_refusals_settle_and_replay() {
             template: None,
             model: None,
             accounts: Vec::new(),
+            project: None,
         };
         let dst = format!("tree:{TREE}");
         operation(&db, &home, |tx| {
@@ -552,7 +561,7 @@ fn terminal_creation_refusals_settle_and_replay() {
                 tx.new_session(
                     &browser,
                     &request,
-                    &WorkspaceVerdict::Unchecked,
+                    &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                     TREE,
                     SESSION,
                     0
@@ -586,7 +595,7 @@ fn terminal_creation_refusals_settle_and_replay() {
                 tx.new_session(
                     &browser,
                     &request,
-                    &WorkspaceVerdict::Unchecked,
+                    &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                     OTHER_TREE,
                     OTHER_TREE,
                     2
@@ -692,12 +701,13 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
             template: None,
             model: None,
             accounts: Vec::new(),
+            project: None,
         };
         assert_eq!(
             tx.new_session(
                 &browser,
                 &creation,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&creation.workspace, WorkspaceVerdict::Unchecked, None),
                 OTHER_TREE,
                 SESSION,
                 10
@@ -800,22 +810,27 @@ fn a_home_below_revision_six_is_refused_unchanged() {
     assert_eq!(catalog(), before);
 }
 
-/// The build before the one that writes revision 7 serves a store that one
-/// wrote, so a Cloudflare deploy of it can be rolled back.
+/// A revision-6 store gains the project tables in place and keeps the rest.
 #[test]
-fn a_home_at_revision_seven_opens_in_place() {
+fn a_home_at_revision_six_gains_the_project_tables() {
     let db = database();
-    Home::open(&db, "prod-home-id", 0).unwrap();
+    let home = Home::open(&db, "prod-home-id", 0).unwrap();
+    operation(&db, &home, |tx| tx.put_settings(0, &settings(&["browser"])));
     db.transaction(|tx| {
-        for (_, ddl) in projects::V7_SCHEMA {
-            tx.run(ddl, &[])?;
+        for (name, _) in projects::V7_SCHEMA {
+            tx.run(&format!("DROP TABLE {name}"), &[])?;
         }
-        tx.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(7)])
+        tx.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(6)])
             .map_err(Error::from)
     })
     .unwrap();
     let home = Home::open(&db, "ignored-id", 10).unwrap();
     assert_eq!((home.id(), home.schema_revision()), ("prod-home-id", 7));
+    operation(&db, &home, |tx| {
+        assert_eq!(tx.settings()?.revision, 1);
+        assert_eq!(tx.projects()?.projects, []);
+        Ok(())
+    });
 }
 
 #[test]
@@ -1547,6 +1562,7 @@ fn new_session_freezes_inline_account_template_and_model_choices() {
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     let choice = |kind: &str, account: &str| AccountChoice {
         kind: kind.into(),
@@ -1564,7 +1580,7 @@ fn new_session_freezes_inline_account_template_and_model_choices() {
                 tx.new_session(
                     &browser,
                     request,
-                    &WorkspaceVerdict::Unchecked,
+                    &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
                     &request.request_id,
                     SESSION,
                     0
@@ -1656,7 +1672,7 @@ fn new_session_freezes_inline_account_template_and_model_choices() {
             let outcome = tx.new_session(
                 &browser,
                 &refused,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&refused.workspace, WorkspaceVerdict::Unchecked, None),
                 id,
                 SESSION,
                 0,
@@ -1701,6 +1717,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     operation(&db, &home, |tx| {
         tx.put_settings(0, &settings(&["browser"]))?;
@@ -1712,7 +1729,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
         tx.new_session(
             &browser,
             &created,
-            &WorkspaceVerdict::Unchecked,
+            &SessionPlace::folder(&created.workspace, WorkspaceVerdict::Unchecked, None),
             TREE,
             SESSION,
             0,
@@ -1863,11 +1880,13 @@ fn new_session_freezes_settings_bounds_and_refuses_a_workspace_its_runner_refuse
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     let refused = WorkspaceVerdict::Refused {
         refusal: WorkspaceRefusalKind::NotCanonical,
         canonical: Some("/real/work".into()),
     };
+    let refused = SessionPlace::folder("/work", refused, None);
     operation(&db, &home, |tx| {
         tx.put_settings(0, &document)?;
         tx.apply_pairing_proof(
@@ -1894,7 +1913,7 @@ fn new_session_freezes_settings_bounds_and_refuses_a_workspace_its_runner_refuse
             tx.new_session(
                 &browser,
                 &request(REQUEST),
-                &WorkspaceVerdict::Valid,
+                &SessionPlace::folder("/work", WorkspaceVerdict::Valid, None),
                 TREE,
                 SESSION,
                 0
@@ -1953,6 +1972,7 @@ fn default_settings_freeze_the_same_epoch_as_before_the_orchestration_table() {
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     operation(&db, &home, |tx| {
         tx.put_settings(0, &settings(&["browser"]))?;
@@ -1964,7 +1984,7 @@ fn default_settings_freeze_the_same_epoch_as_before_the_orchestration_table() {
         tx.new_session(
             &browser,
             &request,
-            &WorkspaceVerdict::Unchecked,
+            &SessionPlace::folder(&request.workspace, WorkspaceVerdict::Unchecked, None),
             TREE,
             SESSION,
             0,
@@ -2020,6 +2040,7 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
         template: None,
         model: None,
         accounts: Vec::new(),
+        project: None,
     };
     let (history, _, _) = seed_fixture().unwrap();
     let line = line_for_node(TREE, TREE).unwrap();
@@ -2042,7 +2063,7 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
         tx.new_session(
             &browser,
             &created,
-            &WorkspaceVerdict::Unchecked,
+            &SessionPlace::folder(&created.workspace, WorkspaceVerdict::Unchecked, None),
             TREE,
             SESSION,
             0,
@@ -2347,7 +2368,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
         Ok(())
     });
     let reopened = Home::open(&db, "ignored", 6_000).unwrap();
-    assert_eq!(reopened.schema_revision(), 6);
+    assert_eq!(reopened.schema_revision(), 7);
     operation(&db, &reopened, |tx| {
         tx.record_mcp_listing("lebop:abc", &McpListingReport::Listed { listing }, 6_000)?;
         assert!(tx.mcp_listing("lebop:abc", 6_000)?.unwrap().fresh);
@@ -2355,7 +2376,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
     });
     assert_eq!(
         Home::open(&db, "ignored", 6_001).unwrap().schema_revision(),
-        6
+        7
     );
 }
 
@@ -2551,12 +2572,13 @@ fn home_redelivery_failures_persist_and_reset_on_settle_or_delete() {
             template: None,
             model: None,
             accounts: Vec::new(),
+            project: None,
         };
         assert_eq!(
             tx.new_session(
                 &identity("browser"),
                 &create,
-                &WorkspaceVerdict::Unchecked,
+                &SessionPlace::folder(&create.workspace, WorkspaceVerdict::Unchecked, None),
                 TREE,
                 SESSION,
                 11,
