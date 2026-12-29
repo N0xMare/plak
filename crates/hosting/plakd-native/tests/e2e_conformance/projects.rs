@@ -303,6 +303,24 @@ async fn unplaced(stack: &E2eStack, id: &str, repository: &str) {
     assert_eq!(status, 200, "{stored}");
 }
 
+/// Asks for a session of `project` on `devbox`.
+async fn ask(
+    conn: &mut Connection,
+    project: &str,
+) -> Result<plak_client::Answer, plak_client::Error> {
+    let runner = conn.runner("devbox").await?;
+    let new = wire::Op::NewProjectSession {
+        runner,
+        project: project.to_owned(),
+        profile: None,
+        template: None,
+        model: None,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        accounts: Vec::new(),
+    };
+    conn.call(new).await
+}
+
 /// Starts a session of `project` on `devbox` and attaches it.
 async fn start(
     stack: &E2eStack,
@@ -311,19 +329,7 @@ async fn start(
     let mut conn = Connection::open(&stack.client_host, "e2e-client")
         .await
         .unwrap();
-    let runner = conn.runner("devbox").await.unwrap();
-    let created = conn
-        .call(wire::Op::NewProjectSession {
-            runner,
-            project: project.to_owned(),
-            profile: None,
-            template: None,
-            model: None,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            accounts: Vec::new(),
-        })
-        .await
-        .unwrap();
+    let created = ask(&mut conn, project).await.unwrap();
     let plak_client::Answer::Wire(wire::Answer::Created { session, node, .. }) = created else {
         panic!("not created: {created:?}");
     };
@@ -396,8 +402,11 @@ async fn e2e_a_failed_clone_says_why_and_leaves_nothing() {
     let settings = e2e_settings_json(&["alice@example.test"]);
     let stack = E2eStack::start_with(WorkspaceInit::Projects, settings).await;
     let code = stack.workspace.parent().unwrap().to_owned();
-    let missing = format!("file://{}/remotes/missing.git", code.display());
-    unplaced(&stack, PLAK, &missing).await;
+    // git repeats this setting, which it cannot read, in its error.
+    let remote = code.join("remotes/plak.git");
+    let setting = "https://user:it's_private@example.test/remote";
+    git(&remote, &["config", "uploadpack.allowFilter", setting]);
+    unplaced(&stack, PLAK, &format!("file://{}", remote.display())).await;
     // The folder a clone would go to is taken by something else.
     unplaced(&stack, TOOLS, "https://example.test/other/tools.git").await;
 
@@ -410,10 +419,11 @@ async fn e2e_a_failed_clone_says_why_and_leaves_nothing() {
     assert_eq!(rows[0]["name"], "clone_repository", "{rows:?}");
     assert_eq!(rows[0]["state"], "failed");
     let detail = rows[0]["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("does not appear to be a git repository"),
-        "{detail}"
+    let expected = format!(
+        "file://{} could not be cloned: git failed; run `git clone` there to see why",
+        remote.display()
     );
+    assert_eq!(detail, expected);
     assert_eq!(names(&code), ["remotes", "tools", "tools-fix"]);
     let (_, projects) = api(&stack, "GET", "/api/projects", None, None).await;
     assert_eq!(projects["projects"][0]["folders"], json!([]));
@@ -432,20 +442,83 @@ async fn e2e_a_failed_clone_says_why_and_leaves_nothing() {
     )
     .await;
 
-    let runner = conn.runner("devbox").await.unwrap();
-    let refused = conn
-        .call(wire::Op::NewProjectSession {
-            runner,
-            project: TOOLS.to_owned(),
-            profile: None,
-            template: None,
-            model: None,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            accounts: Vec::new(),
-        })
-        .await;
-    let refused = format!("{refused:?}");
+    let refused = format!("{:?}", ask(&mut conn, TOOLS).await);
     assert!(refused.contains("already exists"), "{refused}");
     assert_eq!(stored(&stack), 0);
+    stack.shutdown().await;
+}
+
+/// The machine is asked again each time a project's folder is used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_projects_folder_is_its_repositorys_main_folder_whenever_it_is_used() {
+    let settings = e2e_settings_json(&["alice@example.test"]);
+    let mut stack = E2eStack::start_with(WorkspaceInit::Projects, settings).await;
+    let code = stack.workspace.parent().unwrap().to_owned();
+    let remote = format!("file://{}/remotes/tools.git", code.display());
+    let path = format!("/api/projects/{TOOLS}");
+    let draft = |folder: &Path| {
+        json!({"name": "Tools", "repository": remote,
+            "folders": [{"runner_id": os_machine_id(), "path": folder}]})
+    };
+    let fake = code.join("fake");
+    fs::create_dir_all(fake.join(".git")).unwrap();
+    let config = format!("[remote \"origin\"]\n\turl = {remote}\n");
+    fs::write(fake.join(".git/config"), config).unwrap();
+    let (status, refused) = api(&stack, "PUT", &path, Some(0), Some(&draft(&fake))).await;
+    assert_eq!(
+        (status, &refused["error"]),
+        (422, &json!("not_main_folder"))
+    );
+    let tools = draft(&stack.workspace);
+    let (status, stored) = api(&stack, "PUT", &path, Some(0), Some(&tools)).await;
+    assert_eq!(status, 200, "{stored}");
+
+    // A second clone inside the project's folder is a repository of its own.
+    git(&stack.workspace, &["clone", "-q", &remote, "second"]);
+    let mut conn = Connection::open(&stack.client_host, "e2e-client")
+        .await
+        .unwrap();
+    let runner = conn.runner("devbox").await.unwrap();
+    let (session, _) = conn
+        .create(NewSession {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            runner,
+            workspace: stack.workspace.join("second").display().to_string(),
+            profile: None,
+            template: Some("coder".to_owned()),
+            model: None,
+            accounts: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let rows = listed(&stack, &["projects"]).await;
+    assert_eq!(rows[&session].get("project"), None);
+
+    // Another repository lies in the project's folder now.
+    fs::rename(&stack.workspace, code.join("moved")).unwrap();
+    let plak = format!("file://{}/remotes/plak.git", code.display());
+    git(&code, &["clone", "-q", &plak, "tools"]);
+    let refused = format!("{:?}", ask(&mut conn, TOOLS).await);
+    assert!(
+        refused.contains("a clone of another repository"),
+        "{refused}"
+    );
+    assert_eq!(listed(&stack, &[]).await.len(), 1);
+    assert_eq!(
+        git(&stack.workspace, &["remote", "get-url", "origin"]),
+        plak
+    );
+
+    // Back in place it starts, unless the machine cannot say so.
+    fs::rename(&stack.workspace, code.join("other")).unwrap();
+    fs::rename(code.join("moved"), &stack.workspace).unwrap();
+    assert!(matches!(
+        ask(&mut conn, TOOLS).await.unwrap(),
+        plak_client::Answer::Wire(wire::Answer::Created { .. })
+    ));
+    stack.runner.take().unwrap().stop();
+    let refused = format!("{:?}", ask(&mut conn, TOOLS).await);
+    assert!(refused.contains("did not answer"), "{refused}");
+    assert_eq!(listed(&stack, &[]).await.len(), 2);
     stack.shutdown().await;
 }

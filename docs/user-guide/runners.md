@@ -293,16 +293,20 @@ project deletes no files.
 branch, its number of uncommitted files and how far it is behind its remote
 as last fetched. Plak never fetches, pulls, resets or stashes. A folder whose
 `.git` leads outside the runner's roots, by a link, an `include` or shared
-objects, is answered without these.
+objects, or whose git configuration names an excludes or attributes file by a
+relative path, is answered without these.
 
 `GET /api/runners/<name>/repositories` lists the GitHub repositories of the
 machine's own `gh` login. The login stays on the machine.
 
-A session of a project starts in its folder on the chosen machine. If the
-machine has none, the session first clones the repository into the runner's
+A session of a project starts in its folder on the chosen machine, which must
+be online: it confirms first that the folder is still a clone of the
+repository. If the machine has none, the session first clones the repository into the runner's
 first root, with the machine's own git credentials, and shows the clone as its
 first step. The clone then becomes the project's folder there. If a folder of
 that name already exists, save it as the project's folder or move it away.
+A failed clone leaves nothing behind. If the runner itself is killed during
+one, a hidden `.plak-clone-*` folder stays in the root; delete it by hand.
 
 These answers carry `"kind"`: `answered`, `refused` with the runner's reason,
 `unavailable` when the runner did not answer, or `unsupported` when its build

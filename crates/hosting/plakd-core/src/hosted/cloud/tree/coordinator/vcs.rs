@@ -91,7 +91,7 @@ pub trait VcsHost {
 }
 
 /// A runner answer that ran: its payload, or the runner's refusal.
-enum Ran {
+pub(super) enum Ran {
     Payload(Value),
     Refused(String),
 }
@@ -591,6 +591,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Some(mut intent) = tree.vcs_stage(id) else {
                 return Ok(false);
             };
+            if intent.stage == VcsStageKind::Clone && super::clone::ended(tree)? {
+                self.take_back_clone(tx, tree, id, &intent, now)?;
+                return Ok(false);
+            }
             intent.step = intent.step.saturating_add(1);
             intent.dispatched = None;
             if unknown
@@ -679,7 +683,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// Records stage `id`'s answer and what it finishes.
-    fn record(
+    pub(super) fn record(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,

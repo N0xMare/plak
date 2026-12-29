@@ -986,11 +986,13 @@ attachment loss accounting.
   Directory reads never open a tree or a line.
   On a socket that asked for projects a row's `project` is the id and name of
   the project its session belongs to: the one it is being cloned for, else
-  the project whose folder on the session's machine is or most closely holds
-  the main folder of its checkout. Home asks the runner for that main folder
-  when it creates the session, so a worktree or workspace beside the clone
-  belongs too. The session stores no project: a watch gets its rows again
-  when a project changes.
+  the project whose folder on the session's machine is the main folder of its
+  checkout. Home asks the runner for that main folder when it creates the
+  session, so a worktree or workspace beside the clone belongs too, and a
+  second clone inside the project's folder does not. Only when the runner
+  named none is it the project whose folder most closely holds the session's.
+  The session stores no project: a watch gets its rows again when a project
+  changes.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
   and answers `created` only after the new tree's committed genesis receipt;
@@ -1006,12 +1008,15 @@ attachment loss accounting.
   `request_id` returns its recorded result whatever the verdict.
   `new_project_session {runner, project, profile?, request_id}` is the same
   creation from a stored project. It starts in the project's folder on that
-  machine. Without one, Home asks the runner where a clone goes and the
-  session starts by cloning there (chapter 03 section 14.4); an occupied
-  destination, an offline runner and one too old for projects are refused
-  before anything is reserved. The project's default profile applies when
+  machine, once the runner confirmed again that it is the main folder of a
+  clone of that repository. Without one, Home asks the runner where a clone
+  goes and the session starts by cloning there (chapter 03 section 14.4). A
+  folder that holds something else now, an occupied destination, an offline
+  runner and one too old for projects are refused before anything is
+  reserved. The project's default profile applies when
   the creation names no profile, template or model. Once the clone is there
-  Home stores it as the project's folder on that machine.
+  Home stores it as the project's folder on that machine, unless the project
+  was deleted or given another repository meanwhile.
   `session_options` reads the paired runners with their known presence, the
   profiles, one row per settings template, the gateway's accounts by
   provider kind and an optional workspace probe. A template is ready when the
@@ -1519,7 +1524,11 @@ format cut. The credential gateway and runners stay on owner machines.
   attached agent's own transcript, turn, notices or binding.
 - **Revisions.** On Cloudflare the object protocol and each store change
   revision in two phases. Code that introduces revision N+1 reads N and N+1 but
-  writes N; a later deploy raises the write revision to N+1. A receiver
+  writes N; a later deploy raises the write revision to N+1. The build that
+  reads N+1 also reads every message and stored value that builds writing N+1
+  send or store, such as a new optional field of a create or a new stage
+  kind: a receiver answers a message it cannot decode, and that uses the
+  message up. A receiver
   refuses a revision newer than it reads without writing, and the sender
   retries later. Per stream, new messages clamp the revision the receiver
   admitted in its last receipt to the local range from the previous revision

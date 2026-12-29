@@ -55,8 +55,15 @@ fn keys(row: &Value, kept: Option<&SessionFolder>) -> Vec<String> {
     if let Some(cloning) = kept.and_then(|kept| kept.cloning.as_ref()) {
         return vec![cloning.clone()];
     }
-    let at = kept.map_or_else(|| row["workspace"].as_str(), |kept| Some(&kept.main));
-    let (Some(machine), Some(at)) = (row["runner"]["runner_id"].as_str(), at) else {
+    let Some(machine) = row["runner"]["runner_id"].as_str() else {
+        return Vec::new();
+    };
+    // The runner said where the checkout's main folder is, and only that one
+    // is the project's: a clone inside it is a repository of its own.
+    if let Some(kept) = kept {
+        return vec![folder_key(machine, &kept.main)];
+    }
+    let Some(at) = row["workspace"].as_str() else {
         return Vec::new();
     };
     // Rebuilt from its parts: a client may have named the workspace with a
@@ -132,7 +139,8 @@ pub(super) fn refusal(error: ProjectRefusalKind, message: impl Into<String>) -> 
 impl<S: Sql> HomeTransaction<'_, S> {
     /// Adds to each directory row the project its session belongs to: the one
     /// it is being cloned for, else the one whose folder on the session's
-    /// machine holds its checkout's main folder. The innermost folder wins.
+    /// machine is its checkout's main folder. Without that folder it is the
+    /// one whose folder most closely holds the session's.
     /// The cost follows the rows and the depth of their folders, whatever
     /// number of projects there is.
     pub(super) fn name_projects(&self, rows: &mut [(Value, Option<SessionFolder>)]) -> Result<()> {
@@ -172,18 +180,15 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// Every project, by name.
     pub fn projects(&self) -> Result<ProjectList> {
         let mut projects: Vec<Project> = Vec::new();
-        let mut documents = Vec::new();
         self.object.sql().visit(
             "SELECT document FROM home_project WHERE id<?1",
             &[Text(FOLDERS)],
             |row| {
-                documents.push(row.text(0)?.to_owned());
+                let project = serde_json::from_str(row.text(0)?);
+                projects.push(project.map_err(|_| super::super::sql::Error::Shape)?);
                 Ok(())
             },
         )?;
-        for document in documents {
-            projects.push(serde_json::from_str(&document)?);
-        }
         projects.sort_by(|left, right| {
             let folded = |project: &Project| (project.name.to_lowercase(), project.id.clone());
             folded(left).cmp(&folded(right))
@@ -260,6 +265,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
             updated_at: now,
         };
         let before = current.map_or(&[][..], |project| &project.folders);
+        if current.is_some_and(|project| project.repository.key() != draft.repository.key()) {
+            self.drop_clones(id)?;
+        }
         self.write_project(&project, before)?;
         Ok(ProjectSave::Saved(Box::new(project)))
     }
@@ -310,7 +318,18 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .sql()
             .run("DELETE FROM home_project WHERE id=?1", &[Text(id)])?;
         self.forget_folders(&project.folders)?;
+        self.drop_clones(id)?;
         Ok(Some(ProjectSave::Saved(Box::new(project))))
+    }
+
+    /// Parts the clones under way from the project `id`: what they clone is
+    /// not its repository any more.
+    fn drop_clones(&self, id: &str) -> Result<()> {
+        self.object.sql().run(
+            "UPDATE home_session_folder SET cloning=NULL WHERE cloning=?1",
+            &[Text(id)],
+        )?;
+        Ok(())
     }
 
     /// Keeps the main folder of a new session's checkout and, while its

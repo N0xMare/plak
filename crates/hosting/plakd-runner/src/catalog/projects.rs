@@ -40,8 +40,8 @@ impl WorkspaceCatalog {
     pub(super) fn projects(&self, read: &ProjectsRead) -> serde_json::Result<serde_json::Value> {
         match read {
             ProjectsRead::Clones => serde_json::to_value(Ok::<_, WorkspaceRefusal>(self.clones())),
-            ProjectsRead::Folder { path } => serde_json::to_value(self.folder(path)),
-            ProjectsRead::MainFolder { path } => serde_json::to_value(self.main_folder(path)),
+            ProjectsRead::Folder { path } => serde_json::to_value(self.folder(path, true)),
+            ProjectsRead::MainFolder { path } => serde_json::to_value(self.folder(path, false)),
             ProjectsRead::CloneTarget { repository } => {
                 serde_json::to_value(self.clone_target(repository))
             }
@@ -178,9 +178,15 @@ impl WorkspaceCatalog {
         }
     }
 
-    /// The checkout whose top folder is `path`. JJ's record decides where
-    /// both exist, as it does for a session.
+    /// The checkout whose top folder is `path`.
     fn checkout(&self, path: &Path) -> Option<Checkout> {
+        self.linked(path)
+            .filter(|checkout| contained::is_git_directory(&checkout.common))
+    }
+
+    /// What the files at the top of `path` say it is. JJ's record decides
+    /// where both exist, as it does for a session.
+    fn linked(&self, path: &Path) -> Option<Checkout> {
         let jj = path.join(".jj");
         if jj.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
             let pointer = jj.join("repo");
@@ -262,14 +268,8 @@ impl WorkspaceCatalog {
             })
     }
 
-    fn main_folder(&self, path: &str) -> Result<Option<String>, WorkspaceRefusal> {
-        let path = self.validate(path, false)?;
-        self.holding(&path)
-            .map(|(_, checkout)| utf8(&checkout.main))
-            .transpose()
-    }
-
-    fn folder(&self, path: &str) -> Result<FolderState, WorkspaceRefusal> {
+    /// The folder `path`, with what git makes of its files if `observe`.
+    fn folder(&self, path: &str, observe: bool) -> Result<FolderState, WorkspaceRefusal> {
         let path = self.validate(path, false)?;
         let Some((top, checkout)) = self.holding(&path) else {
             return Ok(FolderState {
@@ -281,7 +281,7 @@ impl WorkspaceCatalog {
                 remote: None,
             });
         };
-        let observed = if self.contained(top, &checkout) {
+        let observed = if observe && self.contained(top, &checkout) {
             folder::observe(top, &checkout.common)
         } else {
             folder::Observed::default()

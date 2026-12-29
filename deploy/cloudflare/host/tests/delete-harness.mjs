@@ -353,6 +353,14 @@ export const projects = {
         check(await listed(fresh) === undefined, "a client that did not ask is not told");
         fresh.socket.close(1000);
 
+        // Another repository lies in the folder now: nothing starts there.
+        await fake.scriptProjects({ main_folder: { Ok: { path: WORK, main: WORK,
+            remotes: [{ name: "origin", repository: "https://github.com/n0xmare/rune" }] } } });
+        const other = await create(client);
+        check(JSON.stringify(other.refused).includes("a clone of another repository"),
+            "a folder that holds another repository is refused", other);
+        await fake.scriptProjects({ clone_target: { Ok: { path: WORK, exists: false } } });
+
         // A failed clone says why; the session still deletes.
         check((await put("2", [])).status === 200, "the folder is forgotten");
         await fake.scriptClone({ Err: { kind: "MintFailed", detail: "repository not found", reclamation_refusal: null } });

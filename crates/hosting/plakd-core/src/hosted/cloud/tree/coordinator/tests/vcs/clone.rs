@@ -180,10 +180,15 @@ fn a_session_is_deleted_while_its_clone_runs() {
     local(async {
         let (fixture, tree) = cloning(true);
         let host = fixture.host(&tree, 100);
-        host.cut.set(Some(VcsCut::Sent));
+        // The runner has the clone, and the tree has no answer yet.
+        host.cut.set(Some(VcsCut::Answered));
         tree.run_vcs(&host).await.unwrap();
         assert!(tree.close_for_delete(100, &[]).unwrap());
-        assert_eq!(tree.lines_after_close(100).unwrap(), None, "the clone runs");
+        assert_eq!(
+            tree.lines_after_close(100).unwrap(),
+            None,
+            "it is unsettled"
+        );
         settle_stages(&tree, &host).await;
         let now = host.now.get();
         assert_eq!(creates(&tree, now), [] as [bool; 0], "no line is created");
@@ -191,4 +196,35 @@ fn a_session_is_deleted_while_its_clone_runs() {
         // The clone the runner finished is whole and stays.
         assert_eq!(names(&fixture), ["plak", "plak.git"]);
     });
+}
+
+/// Whatever the runner was not sent, or can prove it never ran, is not
+/// cloned for a session that is gone.
+#[test]
+fn a_session_deleted_before_its_clone_started_clones_nothing() {
+    // Never dispatched, or dispatched and lost on its way.
+    for lost in [None, Some(VcsCut::Recorded), Some(VcsCut::Sent)] {
+        local(async move {
+            let (fixture, tree) = cloning(true);
+            let host = fixture.host(&tree, 100);
+            host.cut.set(lost);
+            host.offline.set(lost.is_none());
+            tree.run_vcs(&host).await.unwrap();
+            assert_eq!(fixture.runner.effects(), [] as [String; 0]);
+            assert!(tree.close_for_delete(100, &[]).unwrap());
+            if lost.is_none() {
+                assert_eq!(open_stages(&tree), [] as [String; 0]);
+                assert_eq!(tree.vcs_due(i64::MAX).unwrap(), [] as [String; 0]);
+                assert_eq!(transcript(&tree)[0]["state"], "failed");
+                assert!(tree.lines_after_close(100).unwrap().is_some());
+            }
+            host.offline.set(false);
+            host.now.set(1_000_000);
+            settle_stages(&tree, &host).await;
+            assert_eq!(names(&fixture), ["plak.git"], "{lost:?}");
+            let now = host.now.get();
+            assert_eq!(creates(&tree, now), [] as [bool; 0]);
+            assert!(tree.lines_after_close(now).unwrap().is_some());
+        });
+    }
 }

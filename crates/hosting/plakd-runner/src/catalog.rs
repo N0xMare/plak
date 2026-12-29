@@ -1,7 +1,7 @@
 //! Authenticated workspace picker reads; filesystem authority stays on the runner.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -613,29 +613,7 @@ impl WorkspaceCatalog {
 
     fn read_metadata(&self, path: &Path) -> Option<String> {
         let path = self.metadata_path(path)?;
-        #[cfg(unix)]
-        let file = std::fs::File::from(
-            rustix::fs::open(
-                &path,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::NONBLOCK
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::empty(),
-            )
-            .ok()?,
-        );
-        #[cfg(not(unix))]
-        let file = std::fs::File::open(&path).ok()?;
-        if !file.metadata().ok()?.is_file() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.take(65_537).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > 65_536 {
-            return None;
-        }
-        String::from_utf8(bytes).ok()
+        crate::workspace::occupancy_vcs::contained::text(&path)
     }
 }
 

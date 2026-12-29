@@ -3126,19 +3126,23 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   `plakd_wire_types::projects::ProjectsRead`: the clones below the roots by
   git remote, each with its git worktrees and jj workspaces; the branch,
   uncommitted files and distance from the remote of one folder; the main
-  folder a checkout belongs to; where a new clone would go; and the GitHub
-  repositories of the machine's `gh` login. A folder is read as it stands:
+  folder a checkout belongs to, with its remotes; where a new clone would go;
+  and the GitHub repositories of the machine's `gh` login. A folder is a
+  checkout only if its git directory has a `HEAD`, objects and refs. It is
+  read as it stands:
   the runner never fetches, pulls, resets or stashes, so the distance is from
   the remote as last fetched. Reading a jj workspace lets `jj` record the
   working copy in its operation log, as any `jj` command does. A path is read
   and answered only inside the roots, and a search ends at the bounds in
   `crates/hosting/plakd-runner/src/catalog/projects.rs`.
   The tree step `VcsCall::Clone` needs the same capability. It clones a
-  repository beside its destination, the folder named after the repository in
-  the first root, and moves it there whole, so a failed or interrupted clone
-  leaves nothing. It replaces nothing but an empty folder. A clone Plak
-  itself made there of the same address answers success, so the step can be
-  repeated.
+  repository into a new folder of its own beside its destination, the folder
+  named after the repository in the first root, and moves it there whole. It
+  replaces nothing but an empty folder and removes nothing but its own, so a
+  failed clone leaves nothing. A killed runner leaves that hidden
+  `.plak-clone-*` folder, which no later clone uses or removes. A clone Plak
+  itself made there that still has the repository as a remote answers
+  success, so the step can be repeated.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.
 

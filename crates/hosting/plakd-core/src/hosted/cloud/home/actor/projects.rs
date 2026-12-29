@@ -4,6 +4,7 @@ use futures_util::future::{join, join_all};
 use plakd_wire_types::projects::{
     CloneListing, CloneTarget, FolderRequest, FolderState, GithubListing, MAX_CLONES, MachineRead,
     Project, ProjectDraft, ProjectFolder, ProjectRefusal, ProjectRefusalKind, ProjectsRead,
+    Repository,
 };
 use serde::de::DeserializeOwned;
 
@@ -94,7 +95,10 @@ impl<P: HomePlatform> HomeActor<P> {
             .folders
             .iter()
             .filter(|folder| !confirmed(folder))
-            .map(|folder| self.check_folder(&machines, &draft, folder));
+            .map(|folder| {
+                let name = machines.get(&folder.runner_id).map(String::as_str);
+                self.check_folder(name, &draft.repository, folder)
+            });
         if let Some(refused) = join_all(checks).await.into_iter().flatten().next() {
             return saved(&ProjectSave::Refused(refused));
         }
@@ -105,26 +109,23 @@ impl<P: HomePlatform> HomeActor<P> {
         saved(&save)
     }
 
-    /// Why `folder` cannot be the project's main folder on its machine.
+    /// Why `folder`, on the runner paired as `name`, is not the main folder
+    /// of a clone of `repository` now.
     async fn check_folder(
         &self,
-        machines: &BTreeMap<String, String>,
-        draft: &ProjectDraft,
+        name: Option<&str>,
+        repository: &Repository,
         folder: &ProjectFolder,
     ) -> Option<ProjectRefusal> {
         use ProjectRefusalKind as Kind;
         let path = &folder.path;
-        let Some(name) = machines.get(&folder.runner_id) else {
+        let Some(name) = name else {
             return Some(refusal(
                 Kind::UnknownMachine,
                 format!("no paired machine has the id `{}`", folder.runner_id),
             ));
         };
-        let read = ProjectsRead::Folder { path: path.clone() };
-        let (kind, message) = match self
-            .project_read::<FolderState>(name, &folder.runner_id, &read)
-            .await
-        {
+        let (kind, message) = match self.main_checkout(name, &folder.runner_id, path).await {
             MachineRead::Answered(state) => {
                 if state.path != *path || state.main.as_ref() != Some(path) {
                     (
@@ -134,7 +135,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 } else if state
                     .remotes
                     .iter()
-                    .all(|remote| remote.repository.key() != draft.repository.key())
+                    .all(|remote| remote.repository.key() != repository.key())
                 {
                     (
                         Kind::OtherRepository,
@@ -238,6 +239,19 @@ impl<P: HomePlatform> HomeActor<P> {
         .await
     }
 
+    /// The checkout that holds `path`, without the state of its files.
+    async fn main_checkout(
+        &self,
+        name: &str,
+        machine: &str,
+        path: &str,
+    ) -> MachineRead<FolderState> {
+        let read = ProjectsRead::MainFolder {
+            path: path.to_owned(),
+        };
+        self.project_read(name, machine, &read).await
+    }
+
     /// The main folder of the checkout that holds `path`, when the machine
     /// can say.
     pub(super) async fn main_folder(
@@ -246,14 +260,8 @@ impl<P: HomePlatform> HomeActor<P> {
         machine: &str,
         path: &str,
     ) -> Option<String> {
-        let read = ProjectsRead::MainFolder {
-            path: path.to_owned(),
-        };
-        match self
-            .project_read::<Option<String>>(name, machine, &read)
-            .await
-        {
-            MachineRead::Answered(main) => main.filter(|main| absolute_path(main)),
+        match self.main_checkout(name, machine, path).await {
+            MachineRead::Answered(state) => state.main.filter(|main| absolute_path(main)),
             _ => None,
         }
     }
@@ -276,11 +284,17 @@ impl<P: HomePlatform> HomeActor<P> {
                 "this host has no such project".to_owned(),
             ));
         };
-        if let Some(ProjectFolder { path, .. }) = project
+        if let Some(folder) = project
             .folders
             .iter()
             .find(|folder| folder.runner_id == *machine)
         {
+            // Another repository may lie there since the folder was saved.
+            let check = self.check_folder(Some(name), &project.repository, folder);
+            if let Some(refused) = check.await {
+                return Ok(SessionPlace::Refused(refused.message));
+            }
+            let path = &folder.path;
             return Ok(SessionPlace::At {
                 verdict: self.placement(name, machine, path).await,
                 workspace: path.clone(),

@@ -104,6 +104,16 @@ fn remote(name: &str, address: &str) -> CloneRemote {
     }
 }
 
+/// The main folder of the checkout that holds `path`, asked for alone.
+fn main_folder(machine: &Machine, path: &Path) -> Result<Option<String>, WorkspaceRefusal> {
+    let state = machine.catalog().folder(&text(path), false)?;
+    assert_eq!(
+        (state.branch, state.uncommitted, state.remote),
+        (None, None, None)
+    );
+    Ok(state.main)
+}
+
 /// Every file below `path` with its bytes.
 fn contents(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -259,12 +269,9 @@ fn jj_workspaces_belong_to_the_repository_they_came_from() {
             },
         ]
     );
-    let state = machine.catalog().folder(&text(&side)).unwrap();
+    let state = machine.catalog().folder(&text(&side), true).unwrap();
     assert_eq!(state.main, Some(text(&main)));
-    assert_eq!(
-        machine.catalog().main_folder(&text(&side)),
-        Ok(Some(text(&main)))
-    );
+    assert_eq!(main_folder(&machine, &side), Ok(Some(text(&main))));
 }
 
 #[test]
@@ -283,7 +290,7 @@ fn a_folder_reports_its_branch_edits_and_distance_and_changes_nothing() {
     std::fs::write(main.join("new/two"), "2").unwrap();
     let before = contents(&machine.root);
 
-    let state = machine.catalog().folder(&text(&main)).unwrap();
+    let state = machine.catalog().folder(&text(&main), true).unwrap();
     assert_eq!(contents(&machine.root), before);
     let distance = state.remote.unwrap();
     assert_eq!((distance.behind, distance.ahead), (3, 1));
@@ -307,7 +314,7 @@ fn a_folder_reports_its_branch_edits_and_distance_and_changes_nothing() {
             "HEAD~1",
         ],
     );
-    let state = machine.catalog().folder(&text(&topic)).unwrap();
+    let state = machine.catalog().folder(&text(&topic), true).unwrap();
     assert_eq!(state.main, Some(text(&main)));
     assert_eq!(state.branch.as_deref(), Some("topic"));
     assert_eq!(state.uncommitted, Some(0));
@@ -315,21 +322,25 @@ fn a_folder_reports_its_branch_edits_and_distance_and_changes_nothing() {
     assert_eq!((distance.behind, distance.ahead), (3, 0));
     git(&topic, &["checkout", "--quiet", "--detach"]);
     assert_eq!(
-        machine.catalog().folder(&text(&topic)).unwrap().branch,
+        machine
+            .catalog()
+            .folder(&text(&topic), true)
+            .unwrap()
+            .branch,
         None
     );
 
     // Below the top folder the whole checkout is described.
-    let inside = machine.catalog().folder(&text(&main.join("new"))).unwrap();
+    let inside = machine
+        .catalog()
+        .folder(&text(&main.join("new")), true)
+        .unwrap();
     assert_eq!(
         (inside.main, inside.uncommitted),
         (Some(text(&main)), Some(3))
     );
     for folder in [&main, &main.join("new"), &topic] {
-        assert_eq!(
-            machine.catalog().main_folder(&text(folder)),
-            Ok(Some(text(&main)))
-        );
+        assert_eq!(main_folder(&machine, folder), Ok(Some(text(&main))));
     }
 }
 
@@ -342,7 +353,7 @@ fn a_folder_with_filters_reports_no_count_and_runs_none_of_them() {
     git(&main, &["config", "filter.spy.clean", &filter]);
     std::fs::write(main.join(".gitattributes"), "* filter=spy\n").unwrap();
     std::fs::write(main.join("SEED.txt"), "edited").unwrap();
-    let state = machine.catalog().folder(&text(&main)).unwrap();
+    let state = machine.catalog().folder(&text(&main), true).unwrap();
     assert_eq!(
         (state.uncommitted, state.branch.as_deref()),
         (None, Some("main"))
@@ -370,7 +381,7 @@ fn a_jj_folder_reports_its_nearest_bookmark_edits_and_distance() {
         &["bookmark", "set", "main", "-r", "@-", "--allow-backwards"],
     );
     std::fs::write(main.join("edit"), "edit").unwrap();
-    let state = machine.catalog().folder(&text(&main)).unwrap();
+    let state = machine.catalog().folder(&text(&main), true).unwrap();
     assert_eq!(state.branch.as_deref(), Some("main"));
     assert_eq!(state.uncommitted, Some(1));
     let distance = state.remote.unwrap();
@@ -385,14 +396,16 @@ fn a_folder_outside_the_roots_or_a_checkout_is_told_apart() {
     let machine = Machine::new();
     let plain = machine.root.join("notes");
     std::fs::create_dir(&plain).unwrap();
-    let state = machine.catalog().folder(&text(&plain)).unwrap();
+    let state = machine.catalog().folder(&text(&plain), true).unwrap();
     assert_eq!((state.main, state.remotes.len()), (None, 0));
     assert_eq!(
-        machine.catalog().folder(&text(&machine.remote)),
+        machine.catalog().folder(&text(&machine.remote), true),
         Err(WorkspaceRefusal::OutsideRoots)
     );
     assert_eq!(
-        machine.catalog().folder(&text(&machine.root.join("gone"))),
+        machine
+            .catalog()
+            .folder(&text(&machine.root.join("gone")), true),
         Err(WorkspaceRefusal::NotFound)
     );
     // A pointer out of the roots is not followed.
@@ -401,8 +414,11 @@ fn a_folder_outside_the_roots_or_a_checkout_is_told_apart() {
         format!("gitdir: {}\n", machine.remote.display()),
     )
     .unwrap();
-    assert_eq!(machine.catalog().folder(&text(&plain)).unwrap().main, None);
-    assert_eq!(machine.catalog().main_folder(&text(&plain)), Ok(None));
+    assert_eq!(
+        machine.catalog().folder(&text(&plain), true).unwrap().main,
+        None
+    );
+    assert_eq!(main_folder(&machine, &plain), Ok(None));
     assert_eq!(machine.catalog().clones().clones, []);
 }
 
@@ -416,7 +432,7 @@ fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
     std::fs::create_dir(&outside).unwrap();
     let origin = "https://github.com/N0xMare/plak";
     git(&main, &["remote", "set-url", "origin", origin]);
-    let folder = || machine.catalog().folder(&text(&main)).unwrap();
+    let folder = || machine.catalog().folder(&text(&main), true).unwrap();
     let known = folder();
     assert_eq!(
         (known.uncommitted, known.branch.as_deref()),
@@ -452,6 +468,9 @@ fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
             outside.join("ignore").display()
         ),
         format!("[core]\n\tattributesFile = {}\n", secret.display()),
+        // git starts these two at the top folder, not at the configuration.
+        "[core]\n\texcludesFile = ../../outside/ignore\n".to_owned(),
+        "[core]\n\tattributesFile = ../../outside/ignore\n".to_owned(),
         format!("[core]\n\tworktree = {}\n", outside.display()),
     ] {
         std::fs::write(&config, format!("{own}{added}")).unwrap();
@@ -484,14 +503,16 @@ fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
     git(&outside, &["clone", "--quiet", &remote_path, "plak"]);
     std::os::unix::fs::symlink(outside.join("hop"), odd.join("hop")).unwrap();
     std::fs::write(odd.join(".git"), "gitdir: hop/../plak/.git\n").unwrap();
-    let state = machine.catalog().folder(&text(&odd)).unwrap();
+    let state = machine.catalog().folder(&text(&odd), true).unwrap();
     assert_eq!(
         (state.branch, state.uncommitted, state.remote),
         (None, None, None)
     );
 
     // What stays inside is followed.
-    std::fs::write(main.join("shared"), "[core]\n\texcludesFile = shared\n").unwrap();
+    let shared = main.join("shared");
+    let excludes = format!("[core]\n\texcludesFile = {}\n", shared.display());
+    std::fs::write(&shared, excludes).unwrap();
     std::fs::write(&config, format!("{own}[include]\n\tpath = ../shared\n")).unwrap();
     std::os::unix::fs::symlink(main.join("shared"), main.join(".git/hooks/pre-push")).unwrap();
     assert_eq!(folder().uncommitted, Some(2));
@@ -520,12 +541,92 @@ fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
     std::fs::write(machine.root.join("plak/file"), "").unwrap();
     assert_eq!(catalog.clone_target(&repository), Ok(target(true)));
-    // One Plak cloned there is what a session of the repository is given.
-    std::fs::create_dir(machine.root.join("plak/.git")).unwrap();
-    std::fs::write(
-        machine.root.join("plak/.git/plak-clone"),
-        repository.as_str(),
-    )
-    .unwrap();
+    std::fs::remove_dir_all(machine.root.join("plak")).unwrap();
+
+    // One Plak cloned there is what a session of the repository is given,
+    // while it is still that.
+    let main = machine.clone_to("plak");
+    git(
+        &main,
+        &["remote", "set-url", "origin", "git@github.com:n0xmare/plak"],
+    );
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "the user's own"
+    );
+    let marker = main.join(".git/plak-clone");
+    std::fs::write(&marker, "").unwrap();
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
+    git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/N0xMare/rune",
+        ],
+    );
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "another repository"
+    );
+    git(&main, &["remote", "set-url", "origin", repository.as_str()]);
+    assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
+    for (name, at) in [
+        ("the marker", marker),
+        ("the configuration", main.join(".git/config")),
+        ("the git directory", main.join(".git")),
+    ] {
+        let outside = machine.home.path().join("moved");
+        std::fs::rename(&at, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        assert_eq!(
+            catalog.clone_target(&repository),
+            Ok(target(true)),
+            "a link for {name}"
+        );
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&outside, &at).unwrap();
+    }
+    std::fs::remove_file(main.join(".git/HEAD")).unwrap();
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "no repository"
+    );
+}
+
+/// A folder that only looks like a clone is none.
+#[test]
+fn a_configuration_alone_is_no_clone() {
+    let machine = Machine::new();
+    let origin = "https://github.com/N0xMare/plak";
+    let config = format!("[remote \"origin\"]\n\turl = {origin}\n");
+    let fake = machine.root.join("fake");
+    std::fs::create_dir_all(fake.join(".git")).unwrap();
+    std::fs::write(fake.join(".git/config"), config).unwrap();
+    assert_eq!(main_folder(&machine, &fake), Ok(None));
+    let state = machine.catalog().folder(&text(&fake), true).unwrap();
+    assert_eq!((state.main, state.remotes), (None, Vec::new()));
+    assert_eq!(machine.catalog().clones().clones, []);
+
+    let main = machine.clone_to("plak");
+    git(&main, &["remote", "set-url", "origin", origin]);
+    let state = machine.catalog().folder(&text(&main), false).unwrap();
+    assert_eq!(
+        (state.main, state.remotes),
+        (Some(text(&main)), vec![remote("origin", origin)])
+    );
+    // A commit checked out by its id is as good a HEAD as a branch.
+    git(&main, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(main_folder(&machine, &main), Ok(Some(text(&main))));
+    for name in ["HEAD", "objects", "refs"] {
+        let part = main.join(".git").join(name);
+        let aside = machine.root.join("aside");
+        std::fs::rename(&part, &aside).unwrap();
+        assert_eq!(main_folder(&machine, &main), Ok(None), "without {name}");
+        std::fs::rename(&aside, &part).unwrap();
+    }
 }

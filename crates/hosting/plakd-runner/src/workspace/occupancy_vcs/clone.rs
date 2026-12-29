@@ -3,22 +3,23 @@
 //! there, over an address [`Repository`] admitted, and nothing of the login
 //! leaves the machine.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use plakd_wire_types::projects::Repository;
-use rustix::fs::{FlockOperation, Mode, OFlags};
 
-use super::git::{capture_output, git_query, stderr_excerpt, strip_git_environment};
-use super::{VcsError, mint_error};
+use super::git::{capture_output, git_query, strip_git_environment};
+use super::{VcsError, contained, folder, mint_error};
 
 /// How long one clone may take.
 const CLONE_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 /// The most git may print; a clone is quiet, so this is its error text.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
-/// The file in a clone's git directory that names the repository Plak cloned
-/// there, so a repeated clone finds it done.
+/// The file in a clone's git directory that says Plak made it, so a repeated
+/// clone finds it done.
 const MARKER: &str = "plak-clone";
 
 /// Clones `repository` to `path`. The clone is made beside `path` and moved
@@ -33,7 +34,6 @@ pub fn clone_repository(repository: &Repository, path: &Path) -> Result<(), VcsE
             "a clone goes to a folder named as its repository",
         ));
     }
-    let staging = parent.join(format!(".plak-clone-{}", repository.directory()));
     let failed = |error: &dyn std::fmt::Display| {
         VcsError::mint_failed(format!(
             "{} could not be cloned: {error}",
@@ -41,19 +41,20 @@ pub fn clone_repository(repository: &Repository, path: &Path) -> Result<(), VcsE
         ))
     };
     // Held until the end, so two sessions that start at once clone once.
-    let _lock = lock(&staging).map_err(|error| failed(&error))?;
-    let cleaned = Cleanup(&staging);
+    let _turn = Turn::take(path);
     if cloned_before(repository, path) {
         return Ok(());
     }
     if occupied(path) {
         return Err(failed(&format!("{} is already there", path.display())));
     }
-    let inner = staging.join(name);
-    // Left by a runner that stopped partway.
-    if inner.symlink_metadata().is_ok() {
-        std::fs::remove_dir_all(&inner).map_err(|error| failed(&error))?;
-    }
+    // A new folder under a name nobody had, removed on every way out. One left
+    // by a runner that was killed stays: nothing proves whose it is.
+    let staging = tempfile::Builder::new()
+        .prefix(".plak-clone-")
+        .tempdir_in(parent)
+        .map_err(|error| failed(&error))?;
+    let inner = staging.path().join(name);
     let output = capture_output(
         command(repository, parent, &inner),
         CLONE_TIMEOUT,
@@ -62,16 +63,73 @@ pub fn clone_repository(repository: &Repository, path: &Path) -> Result<(), VcsE
     )
     .map_err(|error| failed(&error))?;
     if !output.status.success() {
-        return Err(failed(&stderr_excerpt(
-            without_user_information(&String::from_utf8_lossy(&output.stderr)).as_bytes(),
-        )));
+        return Err(failed(&why(&String::from_utf8_lossy(&output.stderr))));
     }
-    std::fs::write(inner.join(".git").join(MARKER), repository.as_str())
-        .map_err(|error| failed(&error))?;
+    std::fs::write(inner.join(".git").join(MARKER), "").map_err(|error| failed(&error))?;
     // A rename onto anything but an empty directory fails.
-    std::fs::rename(&inner, path).map_err(|error| failed(&error))?;
-    drop(cleaned);
-    Ok(())
+    std::fs::rename(&inner, path).map_err(|error| failed(&error))
+}
+
+/// What kind of failure `stderr` tells of. git's own words never leave the
+/// machine: they repeat its configuration, which may hold a password.
+fn why(stderr: &str) -> &'static str {
+    const KINDS: &[(&[&str], &str)] = &[
+        (
+            &["Host key verification failed"],
+            "this machine does not know the SSH key of its host",
+        ),
+        (
+            &[
+                "epository not found",
+                "' not found",
+                "does not exist",
+                "does not appear to be a git repository",
+            ],
+            "there is no such repository, or this machine's login cannot see it",
+        ),
+        (
+            &[
+                "Authentication failed",
+                "Permission denied",
+                "could not read Username",
+                "could not read Password",
+                "returned error: 401",
+                "returned error: 403",
+            ],
+            "this machine has no login that may read it",
+        ),
+        (
+            &["No space left on device", "Disk quota exceeded"],
+            "the disk is full",
+        ),
+        (
+            &["dubious ownership"],
+            "git does not trust it, because it belongs to another user",
+        ),
+        (
+            &["not allowed"],
+            "git on this machine reaches it in a way Plak does not allow",
+        ),
+        (
+            &[
+                "Could not resolve host",
+                "unable to access",
+                "Failed to connect",
+                "Connection refused",
+                "Connection timed out",
+                "Connection reset",
+                "Network is unreachable",
+            ],
+            "its host could not be reached",
+        ),
+    ];
+    KINDS
+        .iter()
+        .find(|(texts, _)| texts.iter().any(|text| stderr.contains(text)))
+        .map_or(
+            "git failed; run `git clone` there to see why",
+            |(_, why)| why,
+        )
 }
 
 /// Whether something a clone may not replace is at `path`: anything but an
@@ -83,49 +141,48 @@ pub fn occupied(path: &Path) -> bool {
     })
 }
 
-/// Whether `path` is the clone of `repository` Plak made there.
+/// Whether `path` is a clone Plak made there and still one of `repository`.
+/// No link is followed.
 pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
-        && std::fs::read_to_string(path.join(".git").join(MARKER))
-            .is_ok_and(|address| address == repository.as_str())
+    let git = path.join(".git");
+    let config = git.join("config");
+    [path, &git]
+        .iter()
+        .all(|path| path.symlink_metadata().is_ok_and(|kind| kind.is_dir()))
+        && [&config, &git.join(MARKER)]
+            .iter()
+            .all(|path| path.symlink_metadata().is_ok_and(|kind| kind.is_file()))
+        && contained::is_git_directory(&git)
+        && folder::remotes(&config)
+            .iter()
+            .any(|remote| remote.repository.key() == repository.key())
 }
 
-/// Removes the staging directory on every way out.
-struct Cleanup<'a>(&'a Path);
+/// The paths this runner clones to now.
+static CLONING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static CLONED: Condvar = Condvar::new();
 
-impl Drop for Cleanup<'_> {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(self.0) {
-            tracing::warn!(%error, path = %self.0.display(), "a clone's staging directory remains");
-        }
+/// The right to clone to a path, which one clone at a time has.
+struct Turn(PathBuf);
+
+impl Turn {
+    fn take(path: &Path) -> Self {
+        let held = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
+        CLONED
+            .wait_while(held, |held| held.contains(path))
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_owned());
+        Self(path.to_owned())
     }
 }
 
-/// Creates and locks the staging directory, waiting for a clone that holds
-/// it. That one removes the directory when it ends, so the lock counts only
-/// while the path still names what was locked.
-fn lock(staging: &Path) -> std::io::Result<std::fs::File> {
-    loop {
-        match std::fs::create_dir(staging) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
-            _ => {}
-        }
-        let opened = rustix::fs::open(
-            staging,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        );
-        let directory = match opened {
-            Err(rustix::io::Errno::NOENT) => continue,
-            opened => std::fs::File::from(opened?),
-        };
-        rustix::fs::flock(&directory, FlockOperation::LockExclusive)?;
-        let held = rustix::fs::fstat(&directory)?;
-        if rustix::fs::lstat(staging)
-            .is_ok_and(|now| (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino))
-        {
-            return Ok(directory);
-        }
+impl Drop for Turn {
+    fn drop(&mut self) {
+        CLONING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+        CLONED.notify_all();
     }
 }
 
@@ -159,6 +216,8 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
         command.args(["-c", setting]);
     }
     command
+        // The words `why` looks for.
+        .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GIT_SSH_COMMAND", ssh_command(cwd))
@@ -190,24 +249,6 @@ fn ssh_command(cwd: &Path) -> String {
         "{} -o BatchMode=yes",
         configured.as_deref().unwrap_or("ssh")
     )
-}
-
-/// `text` with `user:token@` cut from every URL: the machine's configuration
-/// may rewrite an address into one that holds a token.
-fn without_user_information(text: &str) -> String {
-    let mut parts = text.split("://");
-    let mut plain = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let end = part
-            .find(|character: char| {
-                character == '/' || character == '\'' || character.is_whitespace()
-            })
-            .unwrap_or(part.len());
-        let start = part[..end].rfind('@').map_or(0, |at| at + 1);
-        plain.push_str("://");
-        plain.push_str(&part[start..]);
-    }
-    plain
 }
 
 #[cfg(test)]

@@ -278,8 +278,11 @@ fn a_session_belongs_to_the_project_whose_folder_holds_its_checkout() {
         ] {
             tx.project_directory(&row(tree, 1, machine, workspace, false))?;
         }
-        // The runner said which main folder this worktree belongs to.
+        // The runner said which main folder this worktree belongs to, and
+        // that this clone inside the project's folder has its own.
         tx.keep_folder("linked", "/work/plak", None)?;
+        tx.project_directory(&row("nested", 1, "machine", "/work/plak/second/src", false))?;
+        tx.keep_folder("nested", "/work/plak/second", None)?;
         let own = |tree: &str, project: Value| (tree.to_owned(), project);
         assert_eq!(
             named(&tx),
@@ -290,6 +293,7 @@ fn a_session_belongs_to_the_project_whose_folder_holds_its_checkout() {
                 own("elsewhere", Value::Null),
                 own("innermost", json!(RUNE)),
                 own("linked", json!(PLAK)),
+                own("nested", Value::Null),
             ]
         );
         // Nothing is added for a client that did not ask.
@@ -430,6 +434,58 @@ fn a_finished_clone_becomes_the_projects_folder_on_that_machine() {
         assert_eq!(named(&tx)[0].1, Value::Null);
         Ok(())
     });
+}
+
+#[test]
+fn a_clone_adds_a_machine_beside_the_one_that_has_the_project() {
+    Fixture::new().run(|tx| {
+        let laptop = draft("Plak", PLAK_URL, &[("laptop", "/home/me/plak")]);
+        let project = put(&tx, PLAK, 0, &laptop);
+        let at = place(&project, "/work/plak", true);
+        create(&tx, &start(Some(PLAK)), &at);
+        let cloned = row(TREE, 1, "machine", "/work/plak", true);
+        tx.project_directory(&cloned)?;
+        assert!(tx.settle_clone(&cloned, 8_000)?);
+        let both = [("laptop", "/home/me/plak"), ("machine", "/work/plak")];
+        let stored = tx.projects()?.projects.remove(0);
+        assert_eq!(stored.folders, draft("", PLAK_URL, &both).folders);
+        tx.project_directory(&row(FORK, 1, "laptop", "/home/me/plak", false))?;
+        assert!(named(&tx).iter().all(|(_, project)| project == PLAK));
+        Ok(())
+    });
+}
+
+/// What is being cloned is the repository the session was started for.
+#[test]
+fn a_clone_under_way_never_becomes_the_folder_of_another_repository() {
+    let started = |change: &dyn Fn(&Tx<'_, '_>)| {
+        Fixture::new().run(|tx| {
+            let project = put(&tx, PLAK, 0, &draft("Plak", PLAK_URL, &[]));
+            let at = place(&project, "/work/plak", true);
+            create(&tx, &start(Some(PLAK)), &at);
+            change(&tx);
+            let before = tx.projects()?;
+            let cloned = row(TREE, 2, "machine", "/work/plak", true);
+            tx.project_directory(&cloned)?;
+            let settled = tx.settle_clone(&cloned, 8_000)?;
+            assert_eq!(settled, tx.projects()? != before);
+            Ok((settled, named(&tx).remove(0).1))
+        })
+    };
+    let own = |settled| (settled, json!(PLAK));
+    // A new name, or another address of the same repository, changes nothing.
+    let renamed = draft("Plakous", "git@github.com:n0xmare/plak.git", &[]);
+    assert_eq!(started(&|tx| drop(put(tx, PLAK, 1, &renamed))), own(true));
+    let rune = draft("Rune", "https://example.com/rune", &[]);
+    let nobody = (false, Value::Null);
+    assert_eq!(started(&|tx| drop(put(tx, PLAK, 1, &rune))), nobody);
+    assert_eq!(
+        started(&|tx| {
+            tx.delete_project(PLAK, 1).unwrap();
+            put(tx, PLAK, 0, &rune);
+        }),
+        nobody
+    );
 }
 
 #[test]

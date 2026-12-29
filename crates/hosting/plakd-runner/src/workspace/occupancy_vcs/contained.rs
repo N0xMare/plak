@@ -3,7 +3,10 @@
 //! another git directory or object store, and configuration that names
 //! files. One that leads out is neither cloned nor described.
 
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+
+use rustix::fs::{Mode, OFlags};
 
 use super::git::git_query;
 
@@ -11,6 +14,38 @@ use super::git::git_query;
 /// configuration it reads.
 const ENTRIES: usize = 200_000;
 const CONFIGS: usize = 16;
+
+/// Longest file [`text`] reads, in bytes.
+const TEXT_BYTES: u64 = 65_536;
+
+/// The small text file at `path` itself, never one a link there leads to.
+pub fn text(path: &Path) -> Option<String> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(TEXT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > TEXT_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether `git` holds what git asks of a git directory: a `HEAD`, objects
+/// and refs. No link is followed.
+pub fn is_git_directory(git: &Path) -> bool {
+    let head = text(&git.join("HEAD")).unwrap_or_default();
+    let commit = head.trim_end();
+    (head.starts_with("ref: refs/")
+        || commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && ["objects", "refs"].iter().all(|name| {
+            git.join(name)
+                .symlink_metadata()
+                .is_ok_and(|kind| kind.is_dir())
+        })
+}
 
 /// Whether the repository at `source` is one git finds there and not
 /// elsewhere, and all of it is `admits`ted. git would also try
@@ -129,6 +164,10 @@ fn named(config: &Path) -> Option<Vec<(bool, PathBuf)>> {
         .split_terminator('\0')
         .map(|entry| {
             let (key, value) = entry.split_once('\n')?;
+            // git reads these two from the folder it runs in, not from here.
+            if key.ends_with("file") && !value.starts_with('/') {
+                return None;
+            }
             Some((key.starts_with("include"), join(config.parent()?, value)?))
         })
         .collect()
