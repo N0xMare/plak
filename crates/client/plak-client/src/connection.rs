@@ -464,6 +464,7 @@ mod tests {
     use crate::session::{Mode, Outcome, Until};
     use crate::view::tests::{event, history, newest, sent, stream};
     use plakd_wire_types::SessionObservation;
+    use plakd_wire_types::intent::SessionIntent;
     use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 
     /// The host's end of a connection.
@@ -1484,5 +1485,57 @@ mod tests {
         };
         let (ended, ()) = tokio::join!(client, host);
         assert_eq!(ended, (TurnPhase::Completed, "done".to_owned()));
+    }
+
+    /// The host's word on an edit is the answer of one that has
+    /// [`v14::QUEUE_ANSWERS`], and an event after it of any other.
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_edit_ends_with_the_word_that_was_agreed_on() {
+        let accepted = json!({"ok":{"answer":"accepted","duplicate":false}});
+        let refused = |refusal: &str| json!({"refused":{"refusal":refusal}});
+        let verdict = |applied: bool| {
+            let id = "one".into();
+            let verdict = if applied {
+                SessionObservation::QueueEditApplied { id }
+            } else {
+                SessionObservation::QueueEditRefused { id }
+            };
+            event(2, v14::Observation::unchanged(verdict).unwrap())
+        };
+        for (caps, outcome, word, done) in [
+            (true, accepted.clone(), None, Some(true)),
+            (true, refused("queue_item_changed"), None, Some(false)),
+            (true, refused("unknown_node"), None, None),
+            (false, accepted.clone(), Some(true), Some(true)),
+            (false, accepted.clone(), Some(false), Some(false)),
+        ] {
+            let caps = if caps {
+                vec![v14::QUEUE_ANSWERS]
+            } else {
+                vec![]
+            };
+            let welcome = json!({"frame":"welcome","proto":14,"binary_id":"host",
+                "extension":null,"host_generation":1,"state_key":"k","caps":caps});
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let (connection, mut peer) = open_over(Box::new(near), far, welcome).await;
+            let mut connection = connection.unwrap();
+            let mut view = attach(&mut connection, &mut peer, snapshot(1, "hello", 0)).await;
+            let host = async {
+                let request = asked(&mut peer, "intent").await;
+                peer.send(json!({"frame":"response","id":request["id"],"outcome":outcome}))
+                    .await;
+                if let Some(applied) = word {
+                    peer.frame(&verdict(applied)).await;
+                }
+            };
+            let edit = SessionIntent::DeleteQueued {
+                id: "one".into(),
+                revision: 1,
+            };
+            let start = Instant::now();
+            let (told, ()) = tokio::join!(connection.edit_queue(&mut view, edit, "one"), host);
+            assert_eq!(told.ok(), done, "{caps:?} {outcome} {word:?}");
+            assert!(start.elapsed() < SECOND);
+        }
     }
 }

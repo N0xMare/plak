@@ -972,13 +972,22 @@ impl Connection {
     }
 
     /// Applies a queue edit to item `id`; returns whether the host applied
-    /// it. A stale revision is refused, not applied.
+    /// it. A stale revision is refused, not applied. A host with
+    /// [`v14::QUEUE_ANSWERS`] says so in its answer, any other after it.
     pub async fn edit_queue(
         &mut self,
         view: &mut View,
         intent: SessionIntent,
         id: &str,
     ) -> Result<bool> {
+        let caps = &self.welcome().caps;
+        if caps.iter().any(|cap| cap == v14::QUEUE_ANSWERS) {
+            return match self.control(view, intent).await {
+                Ok(()) => Ok(true),
+                Err(Error::Refused(refusal)) if refusal.outdated() => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
         self.control(view, intent).await?;
         let deadline = Instant::now() + ATTACH_WAIT;
         self.observe(
