@@ -99,6 +99,8 @@ pub struct Open {
     /// The turn that ran when the host last said.
     turn: Option<String>,
     queue: Option<Queue>,
+    /// Whether the host says which queued messages it cut.
+    sized: bool,
     account: RootAccount,
     /// The messages of the prompt rows the host named one for.
     names: BTreeMap<RowKey, ClientDraftId>,
@@ -106,10 +108,9 @@ pub struct Open {
     taken: Vec<ClientDraftId>,
     /// Whether the host withdrew the prompt that had not started.
     withdrawn: bool,
-    /// Whether rows, the queue or the messages named changed since
-    /// [`Open::told`], and what the host had said of the root by then.
-    news: bool,
-    heard: (Option<bool>, Option<String>),
+    /// What the host had said of the root by the last [`Open::told`], unless
+    /// rows, the queue or the messages named changed since.
+    heard: Option<(Option<bool>, Option<String>)>,
     asked: Asked,
     older_error: Option<String>,
 }
@@ -124,12 +125,12 @@ impl Open {
             transcript: Transcript::default(),
             turn: None,
             queue: None,
+            sized: false,
             account: RootAccount::default(),
             names: BTreeMap::new(),
             taken: Vec::new(),
             withdrawn: false,
-            news: true,
-            heard: (None, None),
+            heard: None,
             asked: Asked::default(),
             older_error: None,
         }
@@ -227,18 +228,17 @@ impl Open {
     /// Whether [`Open::told`] says something else than the last time. Most
     /// frames only carry more of a reply.
     pub(crate) fn news(&self) -> bool {
-        let root = self
-            .view
-            .as_ref()
-            .map(|view| (view.busy, view.running_turn()));
-        self.news || root.is_some_and(|root| root != (self.heard.0, self.heard.1.as_deref()))
+        let Some((busy, turn)) = &self.heard else {
+            return true;
+        };
+        let view = self.view.as_ref();
+        view.is_some_and(|view| (view.busy, view.running_turn()) != (*busy, turn.as_deref()))
     }
 
     /// While the session is live: what tells which messages it has.
     pub(crate) fn told(&mut self) -> Option<Told<'_>> {
         let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
-        self.news = false;
-        self.heard = (view.busy, view.running_turn().map(str::to_owned));
+        self.heard = Some((view.busy, view.running_turn().map(str::to_owned)));
         Some(Told {
             view,
             names: &self.names,
@@ -263,6 +263,10 @@ impl Open {
             return;
         };
         let mut items = items.clone();
+        for item in &mut items {
+            // An edit replaces the whole message, so any may be cut.
+            item.truncated |= !self.sized;
+        }
         for item in items.iter_mut().filter(|item| item.truncated) {
             let mut read = self.queue.iter().flat_map(|queue| &queue.items);
             let whole = read.find(|whole| {
@@ -309,7 +313,7 @@ impl Open {
                 }
                 v14::Observation::Draft(_) => return,
             }
-            self.news = true;
+            self.heard = None;
         }
     }
 
@@ -362,8 +366,14 @@ impl Open {
     }
 
     /// Attaches the session unless it is or is about to be. `node` looks its
-    /// address up in the session list.
-    pub(crate) fn attach(&mut self, node: impl Fn(&str) -> Option<NodeAddress>, out: &mut Out) {
+    /// address up in the session list. `sized` is whether the host says which
+    /// queued messages it cut.
+    pub(crate) fn attach(
+        &mut self,
+        node: impl Fn(&str) -> Option<NodeAddress>,
+        sized: bool,
+        out: &mut Out,
+    ) {
         if self.load != Load::Loading || self.attached || self.asked.attach.is_some() {
             return;
         }
@@ -374,6 +384,7 @@ impl Open {
                 retained: None,
             }));
             self.asked.attach = Some((ticket, node, Vec::new()));
+            self.sized = sized;
         }
     }
 
@@ -428,7 +439,7 @@ impl Open {
     fn applied(&mut self, change: view::Change, out: &mut Out) {
         if change == view::Change::Queue {
             self.take_queue(out);
-            self.news = true;
+            self.heard = None;
             return;
         }
         let Some(view) = &self.view else {
@@ -454,7 +465,7 @@ impl Open {
                 more = before.is_empty() && written.is_empty();
                 changed = Some(written.into_iter().filter(differs).collect::<Vec<_>>());
                 self.load = Load::Live;
-                self.news = true;
+                self.heard = None;
             }
         }
         // Until its first page, what the host says of the turn fits rows that

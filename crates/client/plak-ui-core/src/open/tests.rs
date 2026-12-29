@@ -169,6 +169,8 @@ pub(crate) struct App {
     drawn: Vec<Drawn>,
     /// How many entries were drawn again.
     redrawn: usize,
+    /// Whether the host is too old for the extensions.
+    pub plain: bool,
 }
 
 impl App {
@@ -216,7 +218,12 @@ impl App {
             && let Change::Request { ticket, .. } = changes.remove(at)
         {
             // The host answers this at once.
-            let (id, answer) = (None, Ok(accepted()));
+            let answer = if self.plain {
+                refused()
+            } else {
+                Ok(accepted())
+            };
+            let id = None;
             let answered = Action::Answered { ticket, id, answer };
             changes.extend(self.client.apply(answered, NOW));
         }

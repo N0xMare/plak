@@ -365,6 +365,7 @@ impl Client {
                 let row = |session: &str| self.sessions.get(session);
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
+                    self.extended,
                     &mut self.out,
                 );
             }
