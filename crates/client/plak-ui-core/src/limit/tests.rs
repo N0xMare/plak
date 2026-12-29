@@ -609,6 +609,21 @@ fn what_the_gateway_lists_replaces_what_the_host_named_with_the_limit() {
     assert_eq!(app.choices().len(), 2);
     app.accounts(&[("claude/two", two), ("claude/out", json!([]))]);
     assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
+
+    // A gateway that cannot list them says nothing about them, and one that
+    // lists none says that there are none, also once it is gone again.
+    let mut app = App::limited(json!({}));
+    let named = listed(&[("claude/two", "unknown")]);
+    let gone = json!({"gateway": "unreachable", "accounts": null});
+    for (told, choices) in [
+        (gone.clone(), &named[..]),
+        (json!({"gateway": "reachable", "accounts": []}), &[]),
+        (gone, &[]),
+    ] {
+        app.act(Action::RefreshAccounts(None));
+        app.called("accounts", Ok(told.clone()));
+        assert_eq!(app.choices(), choices, "{told}");
+    }
 }
 
 #[test]

@@ -375,8 +375,8 @@ pub(crate) fn choice<'a>(name: &'a str, accounts: &'a Accounts, now: u64) -> Cho
 }
 
 /// The accounts that `root` can move to, those with most left first: the
-/// usable ones of its provider. Until the gateway listed any they are those
-/// that the host named with the limit, which it does only once.
+/// usable ones of its provider. Until the gateway first lists its accounts they
+/// are those that the host named with the limit, which it does only once.
 pub(crate) fn choices<'a>(
     root: &'a RootAccount,
     accounts: &'a Accounts,
@@ -389,7 +389,7 @@ pub(crate) fn choices<'a>(
     let usable = usable.map(|account| &*account.name);
     let usable = usable.filter(|name| name.split('/').next() == Some(&told.kind));
     let offered = told.limit.as_ref().map(|limit| &limit.alternatives);
-    let offered = offered.filter(|_| accounts.all().is_empty());
+    let offered = offered.filter(|_| !accounts.known());
     let offered = offered.into_iter().flatten().map(String::as_str);
     let names = usable.chain(offered).filter(|name| *name != told.account);
     let mut all: Vec<_> = names.map(|name| choice(name, accounts, now)).collect();
