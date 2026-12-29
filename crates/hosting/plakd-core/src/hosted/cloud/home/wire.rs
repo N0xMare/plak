@@ -233,7 +233,12 @@ impl Request {
 
 /// The optional functions this host serves, by the names `hello` and
 /// `welcome` give them.
-const CAPS: &[&str] = &[v14::AGENT_UPDATES, CAPABILITY, v14::ROOT_ACCOUNT_CAP];
+const CAPS: &[&str] = &[
+    v14::AGENT_UPDATES,
+    CAPABILITY,
+    v14::ROOT_ACCOUNT_CAP,
+    v14::QUEUE_ANSWERS,
+];
 
 /// Admits the first protocol frame: the `welcome` frame and the optional
 /// functions both sides named, or the `refused` frame to send before closing.
@@ -775,7 +780,7 @@ pub(super) fn creation(
 
 /// The refusal of a request whose outcome Home cannot tell yet.
 pub(super) fn unknown_outcome(id: RequestId) -> Result<String, WireError> {
-    unavailable(id, "outcome unknown; read state before retrying")
+    unavailable(id, wire::OUTCOME_UNKNOWN)
 }
 
 /// The answer to a control receipt: of a submission (with its client id),

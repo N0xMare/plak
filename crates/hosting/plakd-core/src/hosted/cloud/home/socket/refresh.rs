@@ -663,6 +663,18 @@ where
         true
     }
 
+    /// Whether the newest queue of `line` holds `id` at `revision`.
+    fn queued(&self, line: &str, id: &str, revision: u64) -> bool {
+        let kept = self.wire.live.borrow();
+        let queue = kept.queues.get(&line.to_owned());
+        let queue = queue.and_then(|queue| serde_json::from_str::<Value>(&queue.key).ok());
+        let items = queue.as_ref().and_then(|queue| queue["items"].as_array());
+        items.is_some_and(|items| {
+            let mut items = items.iter();
+            items.any(|item| item["id"] == id && item["revision"] == revision)
+        })
+    }
+
     /// Forgets what a closed `line` of `tree`, or the whole closed tree,
     /// sent.
     pub fn forget_live(&self, tree: &str, line: Option<&str>) {
@@ -1531,8 +1543,10 @@ where
         Ok(())
     }
 
-    /// Applies `edit` to the attached root's queue; the new revisions land
-    /// before the verdict that names them.
+    /// Applies `edit` to the attached root's queue, then sends the queue. For
+    /// a client that takes queue answers the answer follows it and says what
+    /// became of the edit. For another the answer goes first, and a verdict
+    /// that names the item last.
     pub(super) async fn edit_queue(
         &mut self,
         attachment: AttachmentId,
@@ -1545,22 +1559,41 @@ where
             self.refuse(super::root_only())?;
             return Ok(());
         };
-        let Some(applied) = self.sockets.host.edit_queue(&line, &edit).await? else {
+        let item = edited_item(&edit);
+        let applied = match self.sockets.host.edit_queue(&line, &edit).await {
+            Ok(applied) => applied,
+            // The line can have done it.
+            Err(error) => {
+                self.unknown_outcome()?;
+                return Err(error);
+            }
+        };
+        let Some(applied) = applied.filter(|applied| *applied || item.is_some()) else {
             self.refused()?;
             return Ok(());
         };
-        if !applied && edited_item(&edit).is_none() {
-            self.refused()?;
-            return Ok(());
-        }
-        if !self.ok(wire::Answer::Accepted { duplicate: false })? {
+        let answers = self.connection.takes_queue_answers();
+        if !answers && !self.ok(wire::Answer::Accepted { duplicate: false })? {
             return Ok(());
         }
         let published = self.publish_queue(&mut node, true, true).await;
         self.connection.node = Some(node.clone());
+        if answers {
+            if applied {
+                self.ok(wire::Answer::Accepted { duplicate: false })?;
+            } else if published.is_err()
+                || item.is_some_and(|(id, revision)| self.sockets.queued(&line, id, revision))
+            {
+                self.refused()?;
+            } else {
+                let changed = v14::RequestRefusalV14::QueueItemChanged;
+                self.answer(frames::draft_refusal(self.request_id()?, changed)?)?;
+            }
+            return published.map(drop);
+        }
         published?;
         // Resume and recover name no item, so no item verdict follows.
-        let Some(id) = edited_item(&edit) else {
+        let Some((id, _)) = item else {
             return Ok(());
         };
         let seq = node.seq + 1;
@@ -1758,12 +1791,12 @@ fn shrink(tree: &mut TreeView) -> Result<()> {
 }
 
 /// The queued item `edit` names, if it names one.
-fn edited_item(edit: &QueueEdit) -> Option<&str> {
+fn edited_item(edit: &QueueEdit) -> Option<(&str, u64)> {
     match edit {
-        QueueEdit::Edit { id, .. }
-        | QueueEdit::Delete { id, .. }
-        | QueueEdit::SendNow { id, .. }
-        | QueueEdit::Move { id, .. } => Some(id),
+        QueueEdit::Edit { id, revision, .. }
+        | QueueEdit::Delete { id, revision }
+        | QueueEdit::SendNow { id, revision }
+        | QueueEdit::Move { id, revision, .. } => Some((id, *revision)),
         _ => None,
     }
 }

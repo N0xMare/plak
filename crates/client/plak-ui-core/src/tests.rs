@@ -368,6 +368,15 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
     let pending =
         || refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()}));
     assert!(matches!(NoAnswer::from(pending()), NoAnswer::Known(_)));
+    for refused in [
+        json!({"refusal": "creation_pending"}),
+        json!({"refusal": "session_unavailable",
+            "detail": "outcome unknown; read state before retrying"}),
+    ] {
+        let unknown = refusal(refused);
+        let told = unknown.to_string();
+        assert_eq!(NoAnswer::from(unknown), NoAnswer::Unknown(told));
+    }
     // The host has the message, sent another way.
     let bound = plakd_wire_types::wire::REQUEST_ID_BOUND;
     let bound = refusal(json!({"refusal": "malformed", "detail": bound}));

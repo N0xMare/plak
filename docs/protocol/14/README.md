@@ -82,6 +82,15 @@ resets it; retained catch-up patches are still numbered from one.
   Each side ignores a name it doesn't know, and an older host answers an
   empty list. With `agent_updates` the host sends `agent_transcript_stream`
   and `agent_activity` on this connection; without it, it sends neither.
+- `queue_answers` in `hello.caps`: `edit_queued`, `delete_queued`,
+  `move_queued` and `send_queued_now` are answered after the new queue, with
+  what became of them: accepted, or refused, as `queue_item_changed` when the
+  message has another revision or left the queue. No verdict follows. Without
+  it the answer comes first and only says that the request arrived;
+  `queue_edit_applied` or `queue_edit_refused` follows and names the message
+  but not the request, so ask for one change of a message at a time.
+- Refusal `session_unavailable` with the detail `outcome unknown; read state
+  before retrying`: the request may have been done.
 - `observation: agent_transcript_stream`: live text of the sub-agent whose
   transcript is open, in the fields of `transcript_stream` plus `agent`.
   Offset zero starts a live row at `row`; later text appends to it. The

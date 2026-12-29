@@ -3,8 +3,9 @@ use plakd_wire_types::v14::{ObservationV14, QueueItem};
 use serde_json::json;
 
 use super::*;
-use crate::Action;
-use crate::open::tests::{App, accepted, connected, event, lost};
+use crate::open::tests::{App, accepted, attached, connected, event, lost, page};
+use crate::tests::{directory, row};
+use crate::{Action, LinkEvent};
 
 fn queued(id: &str, revision: u64, text: &str, truncated: bool) -> QueueItem {
     serde_json::from_value(json!({"id": id, "revision": revision, "rejected": false,
@@ -30,6 +31,23 @@ fn verdict(applied: bool, id: &str) -> Action {
 fn edit(revision: u64) -> Control {
     let (id, text) = ("one".into(), "new".into());
     Control::EditQueued { id, revision, text }
+}
+
+fn delete(revision: u64) -> Control {
+    let id = "one".into();
+    Control::DeleteQueued { id, revision }
+}
+
+/// `app` has `a` open on a host with these optional functions.
+fn on(mut app: App, caps: &[&str]) -> App {
+    let caps = caps.iter().map(|cap| (*cap).to_owned()).collect();
+    app.act(Action::Link(LinkEvent::Connected(caps)));
+    app.act(directory(true, vec![row("a", json!({}))]));
+    app.act(Action::Open("a".into()));
+    let attach = app.asked();
+    app.answer(attach, Ok(attached(1)));
+    app.act(page(1, 1, 0, &[]));
+    app
 }
 
 fn failed(control: &Control, reason: &str) -> Vec<Change> {
@@ -69,11 +87,64 @@ fn an_edit_against_an_old_revision_fails_and_says_so() {
 }
 
 #[test]
-fn a_cut_queued_message_is_read_whole_before_it_is_edited() {
+fn a_change_is_told_by_its_own_answer() {
+    let live = QueueDrainState::LiveAutoDrain;
+    let mut app = on(App::default(), &[v14::QUEUE_ANSWERS]);
+    app.act(queue(vec![queued("one", 1, "old", false)], live));
+    app.act(Action::Control(edit(1)));
+    let edited = app.asked();
+    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    assert_eq!(told, failed(&edit(1), "timed out"));
+
+    // The next change of the same revision does not wait for the lost one.
+    app.act(Action::Control(delete(1)));
+    let deleted = app.asked();
+    app.act(queue(vec![queued("one", 2, "new", false)], live));
+    let told = app.answer(deleted, Err(NoAnswer::Outdated("changed".into())));
+    assert_eq!(told, failed(&delete(1), CHANGED));
+    // Nothing is left to be told.
+    let told = app.act(lost());
+    assert_eq!(told, [Change::Link, Change::Load]);
+}
+
+#[test]
+fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
+    let live = QueueDrainState::LiveAutoDrain;
     let mut app = App::live(0, &[]);
+    app.act(queue(vec![queued("one", 1, "old", false)], live));
+    app.act(Action::Control(edit(1)));
+    let edited = app.asked();
+    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    assert_eq!(told, failed(&edit(1), "timed out"));
+
+    // The verdict names only the message, so the next change must wait for it.
+    let told = app.act(Action::Control(delete(1)));
+    let waits = "another change of the message is not over";
+    assert_eq!(told, failed(&delete(1), waits));
+    app.quiet();
+    app.act(queue(vec![queued("one", 2, "new", false)], live));
+    assert_eq!(app.act(verdict(true, "one")), []);
+    app.act(Action::Control(delete(2)));
+    app.asked();
+    app.act(queue(vec![queued("one", 3, "theirs", false)], live));
+    let told = app.act(verdict(false, "one"));
+    assert_eq!(told, failed(&delete(2), CHANGED));
+}
+
+#[test]
+fn a_cut_queued_message_is_read_whole_before_it_is_edited() {
+    // An older host cuts it and does not say so.
+    for plain in [false, true] {
+        let mut app = App::default();
+        app.plain = plain;
+        edits_only_what_is_whole(on(app, &[]), !plain);
+    }
+}
+
+fn edits_only_what_is_whole(mut app: App, says: bool) {
     let cut = || {
         queue(
-            vec![queued("one", 1, "lo", true)],
+            vec![queued("one", 1, "lo", says)],
             QueueDrainState::RestoredPaused,
         )
     };
@@ -106,10 +177,15 @@ fn a_cut_queued_message_is_read_whole_before_it_is_edited() {
     }
     // The host still sends the message cut.
     app.act(cut());
-    let queue = app.client.open().unwrap().queue().unwrap();
-    assert_eq!(queue.items, [queued("one", 1, "long", false)]);
+    let shown = |app: &App| app.client.open().unwrap().queue().unwrap().items.clone();
+    assert_eq!(shown(&app), [queued("one", 1, "long", false)]);
     app.act(Action::Control(edit(1)));
     assert_eq!(app.op()["intent"]["kind"], "edit_queued");
+    app.asked();
+    // What was read is not the next revision's text.
+    let next = vec![queued("one", 2, "lo", says)];
+    app.act(queue(next, QueueDrainState::RestoredPaused));
+    assert_eq!(shown(&app), [queued("one", 2, "lo", true)]);
 }
 
 #[test]

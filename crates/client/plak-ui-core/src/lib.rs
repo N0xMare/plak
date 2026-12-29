@@ -56,7 +56,7 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP];
+pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP, v14::QUEUE_ANSWERS];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -157,8 +157,8 @@ pub enum Change {
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
-    /// [`Client::messages`] of the open or an earlier session.
-    Messages,
+    /// [`Client::messages`] of this session, open or not.
+    Messages { session: String },
     /// [`Open::queue`].
     Queue,
     /// [`Open::account`].
@@ -226,6 +226,8 @@ impl From<plak_client::Error> for NoAnswer {
         match error {
             Error::Refused(refusal) if refusal.pending() => Self::Known(text),
             Error::Refused(refusal) if refusal.bound() => Self::Bound(text),
+            Error::Refused(refusal) if refusal.outdated() => Self::Outdated(text),
+            Error::Refused(refusal) if refusal.unknown() => Self::Unknown(text),
             Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 404, .. } => Self::Missing(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
@@ -363,6 +365,7 @@ impl Client {
                 let row = |session: &str| self.sessions.get(session);
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
+                    self.extended,
                     &mut self.out,
                 );
             }
@@ -382,14 +385,13 @@ impl Client {
             self.monitor.ask(&mut self.out);
         }
         let mut changes = std::mem::take(&mut self.out.changes);
-        let mut messages = false;
-        self.outboxes.retain(|_, outbox| {
-            messages |= outbox.changed();
+        self.outboxes.retain(|session, outbox| {
+            if outbox.changed() {
+                let session = session.clone();
+                changes.push(Change::Messages { session });
+            }
             !outbox.is_empty()
         });
-        if messages {
-            changes.push(Change::Messages);
-        }
         if account(&self.open) != account_before && !changes.contains(&Change::Open) {
             changes.push(Change::Account);
         }
@@ -431,6 +433,7 @@ impl Client {
                     {
                         open.forget_account();
                     }
+                    self.controls.answers = caps.iter().any(|cap| cap == v14::QUEUE_ANSWERS);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);

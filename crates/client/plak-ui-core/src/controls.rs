@@ -139,17 +139,28 @@ struct Asked {
     attachment: Option<u64>,
     /// The text read so far.
     text: String,
+    /// Whether it was told that no answer came. The host's word on it still
+    /// can, and must not be taken for that on a later change.
+    told: bool,
 }
 
 /// The controls asked for on this connection.
 #[derive(Debug, Default)]
-pub(crate) struct Controls(Vec<Asked>);
+pub(crate) struct Controls {
+    asked: Vec<Asked>,
+    /// Whether the host answers a change of a queued message with what became
+    /// of it. One that does not says that later, and names only the message.
+    pub answers: bool,
+}
 
 impl Controls {
     pub(crate) fn ask(&mut self, control: Control, open: Option<&Open>, out: &mut Out) {
-        // The host's verdict names only the message.
-        let twice = control.changes().is_some_and(|(id, _)| {
-            let mut asked = self.0.iter().filter_map(|asked| asked.control.changes());
+        let changes = control.changes().filter(|_| !self.answers);
+        let twice = changes.is_some_and(|(id, _)| {
+            let mut asked = self
+                .asked
+                .iter()
+                .filter_map(|asked| asked.control.changes());
             asked.any(|(other, _)| other == id)
         });
         let op = if twice {
@@ -158,11 +169,12 @@ impl Controls {
             control.op(open)
         };
         match op {
-            Ok(op) => self.0.push(Asked {
+            Ok(op) => self.asked.push(Asked {
                 ticket: out.request(op),
                 attachment: open.and_then(Open::live).map(|view| view.attachment),
                 control,
                 text: String::new(),
+                told: false,
             }),
             Err(reason) => out.fail(control, reason),
         }
@@ -170,7 +182,7 @@ impl Controls {
 
     /// The connection is over, and with it what was asked on it.
     pub(crate) fn detach(&mut self, out: &mut Out) {
-        for asked in self.0.drain(..) {
+        for asked in self.asked.drain(..).filter(|asked| !asked.told) {
             let reason = "the connection ended before the host answered; it may be done";
             out.fail(asked.control, reason.into());
         }
@@ -181,9 +193,10 @@ impl Controls {
     pub(crate) fn leave(&mut self, attachment: Option<u64>, out: &mut Out) {
         let left = |asked: &mut Asked| {
             let reads = matches!(asked.control, Control::ReadQueued { .. });
-            (reads || asked.control.changes().is_some()) && asked.attachment != attachment
+            let waits = !self.answers && asked.control.changes().is_some();
+            (reads || waits) && asked.attachment != attachment
         };
-        for asked in self.0.extract_if(.., left) {
+        for asked in self.asked.extract_if(.., left).filter(|asked| !asked.told) {
             out.fail(asked.control, LEFT.into());
         }
     }
@@ -196,10 +209,11 @@ impl Controls {
         open: Option<&mut Open>,
         out: &mut Out,
     ) -> bool {
-        let Some(at) = self.0.iter().position(|asked| asked.ticket == ticket) else {
+        let Some(at) = self.asked.iter().position(|asked| asked.ticket == ticket) else {
             return false;
         };
-        let asked = &mut self.0[at];
+        let asked = &mut self.asked[at];
+        let waits = !self.answers && asked.control.changes().is_some();
         let error = match answer {
             Ok(Answer::Wire(
                 wire::Answer::Accepted { .. }
@@ -207,7 +221,7 @@ impl Controls {
                 | wire::Answer::ArchiveUpdated { .. }
                 | wire::Answer::Renamed { .. },
             )) => {
-                if asked.control.changes().is_some() {
+                if waits {
                     return true;
                 }
                 None
@@ -237,9 +251,15 @@ impl Controls {
                 None
             }
             Ok(_) => Some(UNEXPECTED.into()),
+            Err(NoAnswer::Unknown(reason)) if waits => {
+                asked.told = true;
+                out.fail(asked.control.clone(), reason.clone());
+                return true;
+            }
+            Err(NoAnswer::Outdated(_)) => Some(CHANGED.into()),
             Err(error) => Some(error.to_string()),
         };
-        let asked = self.0.remove(at);
+        let asked = self.asked.remove(at);
         if let Some(reason) = error {
             out.fail(asked.control, reason);
         }
@@ -268,15 +288,15 @@ impl Controls {
             SessionObservation::QueueEditRefused { id } => (id, false),
             _ => return,
         };
-        let found = self.0.iter().enumerate().find_map(|(at, asked)| {
+        let found = self.asked.iter().enumerate().find_map(|(at, asked)| {
             let (changed, revision) = asked.control.changes()?;
             (asked.attachment == Some(*attachment) && changed == id).then_some((at, revision))
         });
         let Some((at, revision)) = found else {
             return;
         };
-        let asked = self.0.remove(at);
-        if !applied {
+        let asked = self.asked.remove(at);
+        if !applied && !asked.told {
             // The host sends the queue as it is before it refuses.
             let mut items = open
                 .and_then(Open::queue)

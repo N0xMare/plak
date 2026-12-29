@@ -967,7 +967,9 @@ fn submission(result: Result<Answer>) -> Result<()> {
     let error = match result {
         Ok(Answer::Wire(wire::Answer::Accepted { .. })) => return Ok(()),
         Ok(other) => unexpected("intent", &other),
-        Err(Error::Refused(reason)) if reason.pending() => Error::Refused(reason),
+        Err(Error::Refused(reason)) if reason.pending() || reason.unknown() => {
+            Error::Refused(reason)
+        }
         Err(error @ Error::Refused(_)) => return Err(error),
         Err(error) => error,
     };
@@ -1266,14 +1268,21 @@ mod tests {
     }
 
     #[test]
-    fn pending_is_not_a_definitive_refusal() {
-        let refusal = wire::RequestRefusal::DraftPending {
-            client_id: ClientDraftId::new(),
+    fn only_a_definitive_refusal_says_that_nothing_was_done() {
+        let client_id = ClientDraftId::new();
+        let unavailable = |detail: &str| wire::RequestRefusal::SessionUnavailable {
+            detail: detail.into(),
         };
-        let result = submission(Err(Error::Refused(crate::Refusal(
-            refusal.try_into().unwrap(),
-        ))));
-        assert!(matches!(result, Err(Error::OutcomeUnknown(_))));
+        for (refusal, unknown) in [
+            (wire::RequestRefusal::DraftPending { client_id }, true),
+            (unavailable(wire::OUTCOME_UNKNOWN), true),
+            (unavailable("the host drains"), false),
+        ] {
+            let refusal = crate::Refusal(refusal.try_into().unwrap());
+            let result = submission(Err(Error::Refused(refusal)));
+            let told = matches!(result, Err(Error::OutcomeUnknown(_)));
+            assert_eq!(told, unknown, "{result:?}");
+        }
     }
 
     #[test]

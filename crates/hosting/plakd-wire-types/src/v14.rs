@@ -32,6 +32,12 @@ pub use crate::wire::WIRE_VERSION;
 /// client that decodes both names it in `hello`, and a host that sends them
 /// answers it in `welcome`.
 pub const AGENT_UPDATES: &str = "agent_updates";
+/// The name in `caps` for a change of a queued message whose answer comes
+/// after the new queue and says what became of it: accepted, or refused, as
+/// [`RequestRefusalV14::QueueItemChanged`] when the message has another revision
+/// or left the queue. Without it the answer comes first and says nothing yet;
+/// `queue_edit_applied` or `queue_edit_refused` follows, naming the message.
+pub const QUEUE_ANSWERS: &str = "queue_answers";
 /// The reviewed schema served by `plak wire schema` without the generator.
 pub const PINNED_SCHEMA: &str = include_str!("../tests/fixtures/protocol-14-wire-schema.json");
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;

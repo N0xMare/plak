@@ -549,6 +549,10 @@ pub enum Answer {
 /// that one.
 pub const REQUEST_ID_BOUND: &str = "request id is already bound to different input";
 
+/// The detail of [`RequestRefusal::SessionUnavailable`] for a request that may
+/// have been done.
+pub const OUTCOME_UNKNOWN: &str = "outcome unknown; read state before retrying";
+
 /// Why a request was refused. Nothing it asked for happened.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

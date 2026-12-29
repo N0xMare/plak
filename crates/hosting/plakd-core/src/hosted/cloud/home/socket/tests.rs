@@ -75,6 +75,7 @@ struct Host {
     root_turns: RefCell<Vec<Option<String>>>,
     /// Whether a queue edit applies, or none when the line refuses it.
     edit_applies: Cell<Option<bool>>,
+    edit_fails: Cell<bool>,
     edits: RefCell<Vec<(String, QueueEdit)>>,
     /// Each Tree request as `kind` and its JSON, answered with `tree_receipt`.
     tree_requests: RefCell<Vec<(String, Value)>>,
@@ -211,6 +212,9 @@ impl HomeHost for Host {
             self.edits
                 .borrow_mut()
                 .push((line.to_owned(), edit.clone()));
+            if self.edit_fails.get() {
+                return Err(Error::Protocol("the line's answer was lost"));
+            }
             Ok(self.edit_applies.get())
         })
     }
@@ -636,6 +640,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         accounts: RefCell::new(None),
         root_turns: RefCell::new(vec![None]),
         edit_applies: Cell::new(Some(true)),
+        edit_fails: Cell::new(false),
         edits: RefCell::new(Vec::new()),
         tree_requests: RefCell::new(Vec::new()),
         tree_receipt: RefCell::new(json!({"kind": "settled", "outcome": "accepted"})),
@@ -3096,6 +3101,53 @@ async fn queue_edits_reach_the_roots_line_and_the_verdict_follows_the_new_queue(
     assert_eq!(
         reply(&child)["outcome"]["refused"]["refusal"],
         "unsupported"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_answer_follows_the_new_queue_and_says_what_became_of_the_edit() {
+    let sockets = sockets(json!({"caps": ["queue_answers"], "extensions": true,
+        "generation": "1", "node": {"tree_id": TREE, "agent_id": TREE,
+        "attachment": 2, "seq": 5, "turn": null, "baselines": 1, "line": "l1"}}));
+    let host = sockets.host();
+    let changed = json!({"refused": {"refusal": "queue_item_changed"}});
+    let unavailable =
+        |detail| json!({"refused": {"refusal": "session_unavailable", "detail": detail}});
+    let refused = unavailable("hosted session operation refused");
+    // The edit names revision 3.
+    for (id, applies, now, outcome) in [
+        (
+            1,
+            true,
+            4,
+            json!({"ok": {"answer": "accepted", "duplicate": false}}),
+        ),
+        (2, false, 4, changed),
+        (3, false, 3, refused),
+    ] {
+        host.edit_applies.set(Some(applies));
+        let mut queue = queue_view(&[("p", 3, "other"), ("q", now, "later")]);
+        queue["mark"] = json!({"generation": "1", "seq": id});
+        host.answer("queue", Some(queue));
+        let edit = intent(id, &edits_intent(), &[]);
+        sockets.route(&0, &edit, false, false).await.unwrap();
+        let frames = sent(&sockets);
+        assert_eq!(tags(&frames), [["event"], ["response"]], "{frames:?}");
+        let queue = &frames[0][0]["observation"];
+        assert_eq!(
+            (&queue["kind"], &queue["body"]["items"][1]["revision"]),
+            (&json!("queue_snapshot"), &json!(now))
+        );
+        assert_eq!(frames[1][0]["outcome"], outcome);
+    }
+    // The line may have done what it did not answer.
+    host.edit_fails.set(true);
+    let edit = intent(4, &edits_intent(), &[]);
+    sockets.route(&0, &edit, false, false).await.unwrap();
+    let outcome = &reply(&sockets)["outcome"];
+    assert_eq!(
+        *outcome,
+        unavailable(plakd_wire_types::wire::OUTCOME_UNKNOWN)
     );
 }
 

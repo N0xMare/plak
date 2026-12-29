@@ -156,6 +156,11 @@ pub(crate) fn connected() -> Action {
     Action::Link(LinkEvent::Connected(Vec::new()))
 }
 
+pub(crate) fn messages_of(session: &str) -> Change {
+    let session = session.to_owned();
+    Change::Messages { session }
+}
+
 type Drawn = (Option<RowId>, String);
 
 /// An app that redraws only what the changes name; every action checks that
@@ -169,6 +174,8 @@ pub(crate) struct App {
     drawn: Vec<Drawn>,
     /// How many entries were drawn again.
     redrawn: usize,
+    /// Whether the host is too old for the extensions.
+    pub plain: bool,
 }
 
 impl App {
@@ -205,7 +212,7 @@ impl App {
     /// Does what the changes say and returns the others.
     pub fn act(&mut self, action: Action) -> Vec<Change> {
         let before = self.state();
-        let messages = self.messages();
+        let messages = ["a", "b"].map(|session| self.messages(session));
         let mut rest = Vec::new();
         let mut splices = 0;
         let mut changes = self.client.apply(action, NOW);
@@ -216,7 +223,12 @@ impl App {
             && let Change::Request { ticket, .. } = changes.remove(at)
         {
             // The host answers this at once.
-            let (id, answer) = (None, Ok(accepted()));
+            let answer = if self.plain {
+                refused()
+            } else {
+                Ok(accepted())
+            };
+            let id = None;
             let answered = Action::Answered { ticket, id, answer };
             changes.extend(self.client.apply(answered, NOW));
         }
@@ -249,15 +261,15 @@ impl App {
             let told = rest.contains(&Change::Load);
             assert_eq!(self.state() != before, told, "{before:?}");
         }
-        let told = rest.contains(&Change::Messages);
-        assert_eq!(self.messages() != messages, told, "{messages:?}");
+        for (session, before) in ["a", "b"].into_iter().zip(messages) {
+            let told = rest.contains(&messages_of(session));
+            assert_eq!(self.messages(session) != before, told, "{before:?}");
+        }
         rest
     }
 
-    fn messages(&self) -> Vec<Message> {
-        let sessions = ["a", "b"].iter();
-        let messages = sessions.flat_map(|session| self.client.messages(session));
-        messages.cloned().collect()
+    fn messages(&self, session: &str) -> Vec<Message> {
+        self.client.messages(session).cloned().collect()
     }
 
     /// The host says that `turn` starts, or ended.
