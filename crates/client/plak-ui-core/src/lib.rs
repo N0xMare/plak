@@ -247,7 +247,13 @@ pub enum Change {
     Account,
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
-    Failed { control: Control, reason: String },
+    Failed {
+        /// The session that was open when it was asked for, which can be
+        /// another one by now.
+        session: Option<String>,
+        control: Control,
+        reason: String,
+    },
     /// This session is still on the list: its work would go on out of sight.
     /// The user decides.
     StillRuns { session: String },
@@ -852,7 +858,8 @@ impl Client {
                     self.controls.ask(control, self.open.as_ref(), out);
                 } else {
                     let reason = "there is no connection to the host".into();
-                    out.changes.push(Change::Failed { control, reason });
+                    let session = self.open.as_ref().map(|open| open.session().to_owned());
+                    out.fail(session, control, reason);
                 }
                 None
             }

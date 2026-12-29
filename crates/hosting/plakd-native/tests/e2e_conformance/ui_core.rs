@@ -218,7 +218,9 @@ impl App {
                         let _ = sender.send(Action::Waited(ticket));
                     });
                 }
-                Change::Failed { control, reason } => self.failed.push((control, reason)),
+                Change::Failed {
+                    control, reason, ..
+                } => self.failed.push((control, reason)),
                 // What the list tells waits to be told, and nobody is here to
                 // tell it to. The transcript must not wait.
                 Change::Wait { .. } if listed => {}
