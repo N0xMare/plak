@@ -109,7 +109,11 @@ impl Archive {
                 return None;
             };
             let archived = rows.iter().filter(|row| row.archived).cloned();
-            Some(archived.map(|row| Arc::new(Session::new(row))).collect())
+            Some(
+                archived
+                    .map(|row| Arc::new(Session::new(row, None)))
+                    .collect(),
+            )
         });
         if read {
             out.changes.push(Change::ArchivedList);

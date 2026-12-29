@@ -155,6 +155,18 @@ export async function testIngress() {
                         calls.push(["projects", identity, op, body && await new Response(body).text(), rest.length]);
                         return Response.json({ kind: op.kind }, { headers: { "set-cookie": "fixture=1" } });
                     },
+                    machines(identity, ...rest) {
+                        calls.push(["machines", identity, rest.length]);
+                        return Response.json({ checked_at: 1733500000000, machines: [{ name: "mac", online: true }] }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
+                    machine(identity, runner, ...rest) {
+                        calls.push(["machine", identity, runner, rest.length]);
+                        return Response.json({ name: runner, online: true }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
                     async runnerDirectories(identity, runner, body, ...rest) {
                         calls.push(["runnerDirectories", identity, runner, body && await new Response(body).text(),
                             rest.length]);
@@ -507,6 +519,45 @@ export async function testIngress() {
     }
     check(requests === settingsAssets && calls.length === 0, "runner status never falls back to assets");
 
+    // Machine readings: every machine, or one by name; read-only like the presence above.
+    const everyMachine = { checked_at: 1733500000000, machines: [{ name: "mac", online: true }] };
+    for (const [path, rpc, answer] of [
+        ["/api/machines", ["machines", { principal: email, exp }, 0], everyMachine],
+        ["/api/machines/mac", ["machine", { principal: email, exp }, "mac", 0], { name: "mac", online: true }],
+    ]) {
+        await expect(route(path, null), 403, path + " without JWT");
+        await expect(route(path, admin), 403, "admin token on " + path);
+        await expect(route(path, browser, { headers: { origin: "https://other.example.test" } }), 403,
+            path + " from wrong Origin");
+        await expect(route(path + "?live=1", browser), 403, path + " rejects query");
+        const write = await expect(route(path, browser, { method: "POST", headers: { origin } }), 405,
+            path + " is read-only");
+        check(write.headers.get("allow") === "GET, HEAD", path + " Allow header");
+        check(calls.length === 0, "a refused request never reached Home: " + path);
+        const read = await expect(route(path, browser), 200, "authenticated " + path);
+        check(JSON.stringify(calls.shift()) === JSON.stringify(rpc), "the signed identity and the name reach Home: " + path);
+        check(JSON.stringify(await read.json()) === JSON.stringify(answer)
+            && read.headers.get("content-type") === "application/json"
+            && read.headers.get("cache-control") === "private, no-store" && !read.headers.has("set-cookie")
+            && !read.headers.has("x-test-extra"), "secured JSON: " + path);
+        const readHead = await expect(route(path, browser, { method: "HEAD" }), 200, path + " HEAD");
+        check(await readHead.text() === "" && calls.shift()[0] === rpc[0], path + " HEAD has no body");
+        for (const [label, reply, code] of [
+            ["unknown machine", () => new Response(null, { status: 404 }), rpc[0] === "machine" ? 404 : 503],
+            ["principal outside the Home allowlist", () => ({ kind: "refused" }), 403],
+            ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503],
+            ["machine RPC failure", () => { throw new Error("fixture"); }, 503],
+        ]) {
+            const refused = await expect(send(path, browser, {}, { HOME: { getByName: () => ({ [rpc[0]]: reply }) } }),
+                code, label + ": " + path);
+            check(await refused.text() === "", label + ": no relayed body: " + path);
+        }
+    }
+    for (const invalid of ["Mac", "1mac", "", "mac/x", "mac%2Fx", "a".repeat(33)]) {
+        await expect(route("/api/machines/" + invalid, browser), 404, "no machine at " + invalid);
+    }
+    check(requests === settingsAssets && calls.length === 0, "machine readings never fall back to assets");
+
     // The workspace picker's listing: a same-Origin POST and nothing else.
     const dirs = "/api/runners/mac/dirs";
     const query = JSON.stringify({ query: "plak", prefix: "/work/dev" });
@@ -596,6 +647,7 @@ export async function testIngress() {
         const answered = await expect(send(projectPath, browser, { method: "PUT", body: "{}", headers: match },
             { HOME: { getByName: () => ({ projects: reply }) } }), code, label);
         check(await answered.text() === (body ? JSON.stringify(body) : ""), label + ": body");
+        check(answered.headers.has("content-type") === !!body, label + ": only a body has a type");
     }
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");

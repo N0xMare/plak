@@ -149,9 +149,10 @@ pub(crate) struct Controls(Vec<Asked>);
 impl Controls {
     pub(crate) fn ask(&mut self, control: Control, open: Option<&Open>, out: &mut Out) {
         // The host's verdict names only the message.
-        let id = |control: &Control| control.changes().map(|(id, _)| id.to_owned());
-        let changes = id(&control);
-        let twice = changes.is_some() && self.0.iter().any(|asked| id(&asked.control) == changes);
+        let twice = control.changes().is_some_and(|(id, _)| {
+            let mut asked = self.0.iter().filter_map(|asked| asked.control.changes());
+            asked.any(|(other, _)| other == id)
+        });
         let op = if twice {
             Err("another change of the message is not over".into())
         } else {

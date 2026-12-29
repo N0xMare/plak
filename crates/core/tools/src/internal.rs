@@ -198,7 +198,7 @@ pub fn live_foreground(sessions: &crate::JoinedProcessSessions) -> Vec<(String, 
 pub struct LiveProcess {
     /// The process leader, whose ID is also its process group.
     pub pid: u32,
-    /// The bounded command text its line shows.
+    /// The start of its command, with secrets redacted.
     pub command: String,
     /// Whether it became a job.
     pub promoted: bool,

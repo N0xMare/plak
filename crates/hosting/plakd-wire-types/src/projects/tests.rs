@@ -44,6 +44,11 @@ fn an_address_git_could_misread_is_refused() {
         "https://github.com",
         "https://github.com/",
         "file://host/srv/r",
+        // git decodes these to `..`, after the path was checked as written.
+        "file:///srv/%2e%2e/r",
+        "file:///srv/%2E%2e%2fr",
+        "@h:o/r",
+        "ssh://@h/o/r",
         "/srv/git/r",
         "./r",
         "github.com:o/r",

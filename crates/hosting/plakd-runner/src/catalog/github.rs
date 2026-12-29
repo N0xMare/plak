@@ -34,7 +34,9 @@ pub(super) fn repositories() -> GithubListing {
 
 fn list(gh: impl Fn() -> Command) -> GithubListing {
     let mut repositories = Vec::new();
-    for page in 1..=MAX_REPOSITORIES.div_ceil(PAGE) {
+    let mut truncated = true;
+    // One page past the limit tells a list that ends there from a longer one.
+    for page in 1..=MAX_REPOSITORIES.div_ceil(PAGE) + 1 {
         let mut command = gh();
         command
             .current_dir("/")
@@ -70,16 +72,14 @@ fn list(gh: impl Fn() -> Command) -> GithubListing {
         let last = listed.len() < PAGE;
         repositories.extend(listed.into_iter().filter_map(admitted));
         if last {
-            return GithubListing::Listed {
-                repositories,
-                truncated: false,
-            };
+            truncated = repositories.len() > MAX_REPOSITORIES;
+            break;
         }
     }
     repositories.truncate(MAX_REPOSITORIES);
     GithubListing::Listed {
         repositories,
-        truncated: true,
+        truncated,
     }
 }
 

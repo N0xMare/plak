@@ -100,14 +100,26 @@ impl RunnerExtension for VcsExtension {
             if let VcsCall::TransferRoot { runner_id, tree_id } = &call {
                 return answer(transfer_root(copies_root.as_deref(), runner_id, tree_id));
             }
-            tokio::task::spawn_blocking(move || serve(call))
-                .await
-                .unwrap_or_else(|error| match error.try_into_panic() {
-                    Ok(panic) => std::panic::resume_unwind(panic),
-                    Err(_) => answer::<()>(Err(VcsError::mint_unavailable(
-                        "the VCS worker was cancelled with its runtime",
-                    ))),
-                })
+            tokio::task::spawn_blocking(move || {
+                if let VcsCall::Clone { repository, .. } = &call
+                    && let Some(source) = repository.local_path()
+                    && !vcs::contained::source(source, &*admits)
+                {
+                    return answer::<()>(Err(VcsError::mint_failed(format!(
+                        "{} could not be cloned: it does not appear to be a git repository \
+                         that lies whole in the folders this runner serves",
+                        repository.as_str()
+                    ))));
+                }
+                serve(call)
+            })
+            .await
+            .unwrap_or_else(|error| match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(_) => answer::<()>(Err(VcsError::mint_unavailable(
+                    "the VCS worker was cancelled with its runtime",
+                ))),
+            })
         })
     }
 }

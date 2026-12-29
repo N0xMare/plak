@@ -21,8 +21,8 @@ neutral = false
 plak-client.workspace = true
 plakd-wire-types.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 time = { version = "0.3", default-features = false, features = ["parsing"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

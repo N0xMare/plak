@@ -298,8 +298,47 @@ fn a_session_belongs_to_the_project_whose_folder_holds_its_checkout() {
                 .iter()
                 .all(|row| row.body.as_ref().unwrap().get("project").is_none())
         );
+        // A folder a project no longer has names it no longer.
+        let mut moved = inner.clone();
+        moved.folders[0].path = "/work/trees".into();
+        put(&tx, RUNE, 1, &moved);
+        assert_eq!(named(&tx)[4], own("innermost", json!(PLAK)));
         tx.delete_project(PLAK, 1)?;
         assert_eq!(named(&tx)[0], own("at", Value::Null));
+        // Nor does one stored anew under the id of a removed project.
+        put(&tx, PLAK, 0, &draft("Plak", PLAK_URL, &[]));
+        assert_eq!(named(&tx)[0], own("at", Value::Null));
+        tx.delete_project(PLAK, 1)?;
+        // The folder is free for another.
+        moved.folders[0].path = "/work/plak".into();
+        put(&tx, RUNE, 2, &moved);
+        assert_eq!(named(&tx)[0], own("at", json!(RUNE)));
+        assert_eq!(tx.projects()?.projects.len(), 1);
+        Ok(())
+    });
+}
+
+/// A row is made without reading a project it does not name, so its cost does
+/// not grow with their number.
+#[test]
+fn a_session_row_reads_no_other_project() {
+    Fixture::new().run(|tx| {
+        let plak = draft("Plak", PLAK_URL, &[("machine", "/work/plak")]);
+        put(&tx, PLAK, 0, &plak);
+        tx.project_directory(&row("at", 1, "machine", "/work/plak/src/", false))?;
+        tx.project_directory(&row("elsewhere", 1, "machine", "/work/other", false))?;
+        tx.object.sql().run(
+            "INSERT INTO home_project VALUES(?1,'r','unreadable')",
+            &[Text(RUNE)],
+        )?;
+        assert!(tx.projects().is_err());
+        assert_eq!(
+            named(&tx),
+            [
+                ("at".to_owned(), json!(PLAK)),
+                ("elsewhere".to_owned(), Value::Null)
+            ]
+        );
         Ok(())
     });
 }

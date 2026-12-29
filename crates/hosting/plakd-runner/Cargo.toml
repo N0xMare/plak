@@ -35,6 +35,9 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+# The process group of any process, which rustix cannot ask for safely: a
+# kernel thread's is 0.
+nix = { workspace = true, features = ["process"] }
 # The machine's own counters, read by the edge uplink.
 sysinfo.workspace = true
 tempfile.workspace = true

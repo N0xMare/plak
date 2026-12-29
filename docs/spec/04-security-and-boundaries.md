@@ -178,13 +178,24 @@ same-id copy/branch/registration before mint.
 A clone of a project's repository is the one git step that uses the machine's
 own git configuration, credential helpers and SSH keys, and for github.com
 its `gh` login. It runs before any session has files there, without hooks,
-prompts or submodules, over HTTPS, SSH and local files only. A repository
+prompts or submodules. An HTTPS or SSH address may use either of the two,
+since the machine's configuration may turn one into the other, and a `file://`
+address only local files. A repository
 address is untrusted input: `plakd_wire_types::projects::Repository` admits
 only plain addresses of those three kinds, without credentials, a query or
 anything `git` could read as an option or a remote helper; every type that
 holds one admits it while decoding, and it follows `--` on the command line.
-A `file://` source lies inside the runner's roots. git's error text is stripped of
-user information before it leaves the machine.
+A `file://` address holds no `%`, which git would decode after the check.
+git's error text is stripped of user information before it leaves the machine.
+
+A repository's own files can send git elsewhere, so a `file://` source is
+cloned, and a folder's branch, edits and distance are read, only while all of
+its git directory stays inside the runner's roots: every link, the include,
+excludes, attributes and worktree paths of its configuration, and no
+`commondir` or alternate object store. A `file://` source is also the git
+directory itself or a folder with one, never a `.git` file. A folder that
+fails the check is answered without its state. Its remotes come from its
+configuration file alone, read without includes and only inside the roots.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes
@@ -277,7 +288,7 @@ readings it sends only its machine's readings (chapter 01 §8.4), after the
 same authentication and consent as a bind. A process is listed by its
 program's name, never its arguments, which can hold secrets. Only a command
 that a line of the asking home runs adds the start of that command, redacted
-as in section 5; another home's looks like any other process. Every
+by the daemon as in section 5; another home's looks like any other process. Every
 principal of a home sees all of that. The minute report, which the relay can
 read, carries no process. Idle carrier probes
 use hibernation auto-response and confer no application or owner
@@ -828,6 +839,14 @@ remain. Redact other strings and keys as text; discard later key collisions.
 Keep safe usage prose/fields. Redaction followed by bounding is a fixed
 point: move any cut that would make a new match. Reapplying to imported/
 stored rows is a no-op; no exhaustive/adversarial guarantee.
+
+A command in a machine's process list passes that redactor and then rules of
+its own, `command` in `crates/core/model/src/redaction.rs`: values of
+variables and flags whose name says secret, quoted or on a continued line, and
+`curl` credentials. The daemon redacts the command as written, before it
+escapes line ends or cuts the text. These rules stay out of the shared
+redactor, because stored rows must remain a fixed point of it. A value whose
+name does not say secret, such as `KEY=` or `-p value`, stays visible.
 
 Explicit private wire capture is separate from normal telemetry and grant no transcript, dispatch or qualification
 authority. See chapter 05 for capture scope, safe extraction and retention.

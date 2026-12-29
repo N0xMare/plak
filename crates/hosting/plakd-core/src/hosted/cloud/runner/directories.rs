@@ -3,12 +3,12 @@
 //! a runner that advertises the capability. The runner owns the roots and the
 //! traversal bounds; this end bounds what it sends and passes on.
 
-use plakous::runner::protocol::{
-    HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, capabilities, verbs,
-};
+use plakd_wire_types::projects::MachineRead;
+use plakous::runner::protocol::{capabilities, verbs};
 use serde::{Deserialize, Serialize};
 
-use super::{Expected, Link, LinkError, RunnerHost, digest};
+use super::read::Read;
+use super::{Expected, LinkError, RunnerHost};
 
 /// Longest query a picker may send, in bytes.
 pub const QUERY_BYTES: usize = 256;
@@ -97,19 +97,6 @@ pub enum Directories {
     Unsupported,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-enum Answer {
-    Ok(DirectoryListing),
-    Err(Refused),
-}
-
-/// A workspace refusal: only its kind is passed on.
-#[derive(Deserialize)]
-struct Refused {
-    kind: String,
-}
-
 /// Keeps what is well formed: an entry outside the listed roots, or with a
 /// path this end would not send back, is dropped rather than passed on.
 fn bounded(mut listing: DirectoryListing) -> Result<Directories, LinkError> {
@@ -132,24 +119,6 @@ fn bounded(mut listing: DirectoryListing) -> Result<Directories, LinkError> {
     Ok(Directories::Listed(listing))
 }
 
-/// Whether `kind` is spelled like a workspace refusal, so it is passed on.
-pub(super) fn refusal_kind(kind: &str) -> bool {
-    (1..=32).contains(&kind.len())
-        && kind
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-}
-
-fn decode(payload: serde_json::Value) -> Result<Directories, LinkError> {
-    match serde_json::from_value(payload) {
-        Ok(Answer::Ok(listing)) => bounded(listing),
-        Ok(Answer::Err(Refused { kind })) if refusal_kind(&kind) => {
-            Ok(Directories::Refused { reason: kind })
-        }
-        _ => Err(LinkError::Refused("malformed directory listing")),
-    }
-}
-
 /// Binds a fresh connection as `expected`, asks the runner for one listing
 /// and closes the connection. A runner that does not advertise the listing
 /// is sent no request.
@@ -162,46 +131,17 @@ pub async fn list_directories(
     expected: Expected,
     query: &DirectoryQuery,
 ) -> Result<Directories, LinkError> {
-    let link = Link::connect(host, expected).await?;
-    let answer = ask(host, &link, query).await;
-    link.close();
-    answer
-}
-
-async fn ask(
-    host: &dyn RunnerHost,
-    link: &Link,
-    query: &DirectoryQuery,
-) -> Result<Directories, LinkError> {
-    let advertised = &link.hello().capabilities;
-    if !advertised
-        .iter()
-        .any(|capability| capability == capabilities::WORKSPACE_DIRECTORIES)
-    {
-        return Ok(Directories::Unsupported);
-    }
-    let operation = Operation {
-        verb: verbs::WORKSPACE_DIRECTORIES.to_owned(),
-        payload: serde_json::json!({"query": query.query, "prefix": query.prefix}),
+    let payload = serde_json::json!({"query": query.query, "prefix": query.prefix});
+    let read = Read {
+        capability: capabilities::WORKSPACE_DIRECTORIES,
+        verb: verbs::WORKSPACE_DIRECTORIES,
+        window_ms: DIRECTORIES_WINDOW_MS,
     };
-    let request = Request {
-        request_id: link.next_id(),
-        class: RequestClass::BuildRead,
-        owner: None,
-        deadline_ms: Some(DIRECTORIES_WINDOW_MS),
-        digest: digest(&operation)?,
-        replay: false,
-        age_ms: None,
-        operation,
-    };
-    let frame = HostFrame::Request(request);
-    match link.exchange(host, frame, DIRECTORIES_WINDOW_MS).await? {
-        RunnerFrame::Result { payload, .. } => decode(payload),
-        RunnerFrame::Refused {
-            refusal: Refusal::Unsupported { .. },
-            ..
-        } => Ok(Directories::Unsupported),
-        _ => Err(LinkError::Refused("runner did not list directories")),
+    match read.ask(host, expected, payload).await? {
+        MachineRead::Answered(listing) => bounded(listing),
+        MachineRead::Refused(reason) => Ok(Directories::Refused { reason }),
+        MachineRead::Unsupported => Ok(Directories::Unsupported),
+        MachineRead::Unavailable => Err(LinkError::Refused("runner did not list directories")),
     }
 }
 

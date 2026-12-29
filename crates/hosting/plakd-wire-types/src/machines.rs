@@ -74,7 +74,8 @@ pub struct Readings {
     pub system: System,
     /// How free the machine is, once it has a reading to judge by.
     pub state: Option<State>,
-    /// Plak commands running on it, for every host.
+    /// Plak commands running on it, for every host, whether an agent waits for
+    /// them or they are background jobs.
     pub jobs: Option<u32>,
     /// CPU in use across all threads since the previous reading.
     pub cpu_percent: Option<f32>,
@@ -261,7 +262,7 @@ pub struct Process {
 pub struct PlakProcess {
     /// The runner line that holds it.
     pub line: String,
-    /// The start of the agent's command.
+    /// The start of the agent's command, with secrets redacted.
     pub command: String,
     /// The session, once the host has matched the line to one.
     pub session: Option<String>,

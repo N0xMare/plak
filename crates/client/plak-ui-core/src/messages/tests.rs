@@ -481,6 +481,33 @@ fn a_taken_message_that_never_shows_does_not_stay_sending() {
 }
 
 #[test]
+fn an_idle_root_is_sent_a_prompt_also_when_the_end_of_its_turn_was_not_told() {
+    // Of a turn and the queued one after it the host tells only the last end.
+    let ended = |app: &mut App| {
+        app.act(lifecycle(1, "queued", false));
+        let idle = SessionObservation::SetBusy(false);
+        app.act(event(1, v14::Observation::unchanged(idle).unwrap()));
+    };
+    for steer in [true, false] {
+        let mut app = App::idle(&[]);
+        app.turn(1, "t", true);
+        ended(&mut app);
+        app.act(send("hi", steer));
+        assert_eq!(app.sent().0, "prompt");
+    }
+
+    // Nor does a steer that never shows wait for that turn.
+    let mut app = App::idle(&[]);
+    app.turn(1, "t", true);
+    app.act(send("left", true));
+    let (_, _, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    app.quiet();
+    ended(&mut app);
+    assert_eq!(app.waits.len(), 1);
+}
+
+#[test]
 fn a_message_the_host_took_is_not_discarded_before_it_shows() {
     let mut app = App::idle(&[]);
     app.act(send("hi", false));

@@ -1,7 +1,8 @@
 //! Projects Home stores (schema revision 7): a repository and its main
 //! folder on each machine.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use plakd_wire_types::projects::{
     MAX_FOLDERS, MAX_PROJECTS, Project, ProjectDraft, ProjectFolder, ProjectList, ProjectRefusal,
@@ -16,7 +17,10 @@ use super::super::{Error, Result};
 use super::{DirectoryProjection, HomeTransaction};
 
 /// The tables schema revision 7 adds. `home_project` keeps each project's
-/// document, one per repository; `home_session_folder` the main folder of a
+/// document, one per repository, and under a [`folder_key`] the id of the
+/// project that has that folder, so a session's project is found by its
+/// folder. Both are in one table because the build that first read revision
+/// 7 admits no other. `home_session_folder` keeps the main folder of a
 /// session's checkout, as its runner reported it, and the project it is
 /// being cloned for until the clone is there.
 pub(super) const V7_SCHEMA: &[(&str, &str)] = &[
@@ -31,6 +35,38 @@ pub(super) const V7_SCHEMA: &[(&str, &str)] = &[
          cloning TEXT) WITHOUT ROWID",
     ),
 ];
+
+/// Where the folder rows of `home_project` start: after every project, whose
+/// id is a UUID.
+const FOLDERS: &str = "folder:";
+
+/// The key of the folder `path` on `machine`, both as its runner spells them.
+fn folder_key(machine: &str, path: &str) -> String {
+    format!("{FOLDERS}{machine}:{path}")
+}
+
+/// The keys one statement looks up. A path is at most 4 KiB, so they fit in
+/// one bound value.
+const KEYS: usize = 256;
+
+/// What may name the project of the session of a directory `row`, first to
+/// last.
+fn keys(row: &Value, kept: Option<&SessionFolder>) -> Vec<String> {
+    if let Some(cloning) = kept.and_then(|kept| kept.cloning.as_ref()) {
+        return vec![cloning.clone()];
+    }
+    let at = kept.map_or_else(|| row["workspace"].as_str(), |kept| Some(&kept.main));
+    let (Some(machine), Some(at)) = (row["runner"]["runner_id"].as_str(), at) else {
+        return Vec::new();
+    };
+    // Rebuilt from its parts: a client may have named the workspace with a
+    // slash at its end.
+    let at: PathBuf = Path::new(at).components().collect();
+    at.ancestors()
+        .filter_map(Path::to_str)
+        .map(|folder| folder_key(machine, folder))
+        .collect()
+}
 
 /// What became of one change to a project.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,48 +129,58 @@ pub(super) fn refusal(error: ProjectRefusalKind, message: impl Into<String>) -> 
     }
 }
 
-/// The project the session of a directory `row` belongs to: the one it is
-/// being cloned for, else the one whose folder on the session's machine
-/// holds its checkout's main folder. The innermost folder wins.
-pub(super) fn of_session(
-    projects: &[Project],
-    row: &serde_json::Map<String, Value>,
-    kept: Option<&SessionFolder>,
-) -> Option<SessionProject> {
-    let project = if let Some(cloning) = kept.and_then(|kept| kept.cloning.as_deref()) {
-        projects.iter().find(|project| project.id == cloning)?
-    } else {
-        let machine = row.get("runner")?.get("runner_id")?.as_str()?;
-        let at = kept.map_or_else(
-            || row.get("workspace").and_then(Value::as_str),
-            |kept| Some(kept.main.as_str()),
-        )?;
-        projects
-            .iter()
-            .flat_map(|project| project.folders.iter().map(move |folder| (project, folder)))
-            .filter(|(_, folder)| {
-                folder.runner_id == machine && Path::new(at).starts_with(&folder.path)
-            })
-            .max_by_key(|(_, folder)| folder.path.len())?
-            .0
-    };
-    Some(SessionProject {
-        id: project.id.clone(),
-        name: project.name.clone(),
-    })
-}
-
 impl<S: Sql> HomeTransaction<'_, S> {
+    /// Adds to each directory row the project its session belongs to: the one
+    /// it is being cloned for, else the one whose folder on the session's
+    /// machine holds its checkout's main folder. The innermost folder wins.
+    /// The cost follows the rows and the depth of their folders, whatever
+    /// number of projects there is.
+    pub(super) fn name_projects(&self, rows: &mut [(Value, Option<SessionFolder>)]) -> Result<()> {
+        let keys: Vec<_> = rows
+            .iter()
+            .map(|(row, kept)| keys(row, kept.as_ref()))
+            .collect();
+        let distinct: BTreeSet<_> = keys.iter().flatten().collect();
+        let distinct: Vec<_> = distinct.into_iter().collect();
+        let mut named = BTreeMap::new();
+        for keys in distinct.chunks(KEYS) {
+            self.object.sql().visit(
+                "SELECT k.value,p.id,json_extract(p.document,'$.name') FROM json_each(?1) k
+                 CROSS JOIN home_project f ON f.id=k.value
+                 CROSS JOIN home_project p ON p.id=iif(f.id<?2,f.id,f.document)",
+                &[Text(&serde_json::to_string(keys)?), Text(FOLDERS)],
+                |row| {
+                    let project = SessionProject {
+                        id: row.text(1)?.to_owned(),
+                        name: row.text(2)?.to_owned(),
+                    };
+                    named.insert(row.text(0)?.to_owned(), project);
+                    Ok(())
+                },
+            )?;
+        }
+        for ((row, _), keys) in rows.iter_mut().zip(&keys) {
+            if let Some(project) = keys.iter().find_map(|key| named.get(key))
+                && let Some(row) = row.as_object_mut()
+            {
+                row.insert("project".to_owned(), serde_json::to_value(project)?);
+            }
+        }
+        Ok(())
+    }
+
     /// Every project, by name.
     pub fn projects(&self) -> Result<ProjectList> {
         let mut projects: Vec<Project> = Vec::new();
         let mut documents = Vec::new();
-        self.object
-            .sql()
-            .visit("SELECT document FROM home_project", &[], |row| {
+        self.object.sql().visit(
+            "SELECT document FROM home_project WHERE id<?1",
+            &[Text(FOLDERS)],
+            |row| {
                 documents.push(row.text(0)?.to_owned());
                 Ok(())
-            })?;
+            },
+        )?;
         for document in documents {
             projects.push(serde_json::from_str(&document)?);
         }
@@ -213,20 +259,41 @@ impl<S: Sql> HomeTransaction<'_, S> {
             created_at: current.map_or(now, |project| project.created_at),
             updated_at: now,
         };
-        self.write_project(&project)?;
+        let before = current.map_or(&[][..], |project| &project.folders);
+        self.write_project(&project, before)?;
         Ok(ProjectSave::Saved(Box::new(project)))
     }
 
-    fn write_project(&self, project: &Project) -> Result<()> {
-        self.object.sql().run(
-            "INSERT INTO home_project VALUES(?1,?2,?3)
-             ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,document=excluded.document",
-            &[
-                Text(&project.id),
-                Text(&project.repository.key()),
-                Text(&serde_json::to_string(project)?),
-            ],
+    /// Writes `project` and its folder rows, in place of those of the
+    /// folders it had `before`.
+    fn write_project(&self, project: &Project, before: &[ProjectFolder]) -> Result<()> {
+        self.forget_folders(before)?;
+        let write = |id: &str, repository: &str, document: &str| {
+            self.object.sql().run(
+                "INSERT INTO home_project VALUES(?1,?2,?3)
+                 ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,document=excluded.document",
+                &[Text(id), Text(repository), Text(document)],
+            )
+        };
+        write(
+            &project.id,
+            &project.repository.key(),
+            &serde_json::to_string(project)?,
         )?;
+        for folder in &project.folders {
+            let key = folder_key(&folder.runner_id, &folder.path);
+            write(&key, &key, &project.id)?;
+        }
+        Ok(())
+    }
+
+    fn forget_folders(&self, folders: &[ProjectFolder]) -> Result<()> {
+        for folder in folders {
+            let key = folder_key(&folder.runner_id, &folder.path);
+            self.object
+                .sql()
+                .run("DELETE FROM home_project WHERE id=?1", &[Text(&key)])?;
+        }
         Ok(())
     }
 
@@ -242,6 +309,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.object
             .sql()
             .run("DELETE FROM home_project WHERE id=?1", &[Text(id)])?;
+        self.forget_folders(&project.folders)?;
         Ok(Some(ProjectSave::Saved(Box::new(project))))
     }
 
@@ -319,7 +387,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .checked_add(1)
             .ok_or(Error::CounterExhausted)?;
         project.updated_at = now.max(0).unsigned_abs();
-        self.write_project(&project)?;
+        self.write_project(&project, &[])?;
         Ok(true)
     }
 }

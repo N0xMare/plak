@@ -128,12 +128,13 @@ impl Repository {
 /// The user, host and path of an address in one of the admitted forms.
 fn split(address: &str) -> Option<(&str, &str, &str)> {
     if let Some(path) = address.strip_prefix("file://") {
-        return path.starts_with('/').then_some(("", "", path));
+        // git decodes `%2e` here, after Plak checked the path as written.
+        return (path.starts_with('/') && !path.contains('%')).then_some(("", "", path));
     }
     if let Some(rest) = address.strip_prefix("https://") {
-        // User information is where a token would be.
+        // User information, where a token would be, is no part of a host.
         let (host, path) = rest.split_once('/')?;
-        return (!host.is_empty() && !host.contains('@')).then_some(("", host, path));
+        return (!host.is_empty()).then_some(("", host, path));
     }
     let (authority, path) = match address.strip_prefix("ssh://") {
         Some(rest) => rest.split_once('/')?,
@@ -145,9 +146,10 @@ fn split(address: &str) -> Option<(&str, &str, &str)> {
             .filter(|(host, _)| host.contains('@'))?,
     };
     let (user, host) = authority.split_once('@').unwrap_or(("", authority));
-    let plain = user
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+    let plain = !authority.starts_with('@')
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
     (plain && !user.starts_with('-') && !host.is_empty() && !path.is_empty())
         .then_some((user, host, path))
 }

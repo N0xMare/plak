@@ -340,7 +340,6 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
         Error::Auth { status: 403 },
         connect,
         http(400),
-        http(404),
         http(409),
         http(422),
         refusal(json!({"refusal": "malformed", "detail": "no such field"})),
@@ -348,6 +347,8 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
         let told = error.to_string();
         assert_eq!(NoAnswer::from(error), NoAnswer::Refused(told));
     }
+    let told = http(404).to_string();
+    assert_eq!(NoAnswer::from(http(404)), NoAnswer::Missing(told));
     let told = http(412).to_string();
     assert_eq!(NoAnswer::from(http(412)), NoAnswer::Outdated(told));
     for error in [
@@ -427,6 +428,31 @@ fn opening_another_session_replaces_the_open_one() {
     assert_eq!(open("a"), []);
     assert_eq!(open("b"), [Change::Open]);
     assert_eq!(client.open().unwrap().session(), "b");
+}
+
+#[test]
+fn the_user_chooses_when_a_session_becomes_inactive() {
+    let mut client = Client::default();
+    let quiet = json!({"updated_at": NOW - 2 * INACTIVE_AFTER});
+    client.apply(directory(true, vec![row("a", quiet)]), NOW);
+    for (after, key, changes) in [
+        (Some(INACTIVE_AFTER), GroupKey::Inactive, vec![]),
+        (None, project("plak"), vec![Change::Sessions]),
+        (
+            Some(2 * INACTIVE_AFTER),
+            GroupKey::Inactive,
+            vec![Change::Sessions],
+        ),
+        (
+            Some(2 * INACTIVE_AFTER + 1),
+            project("plak"),
+            vec![Change::Sessions],
+        ),
+    ] {
+        assert_eq!(client.apply(Action::InactiveAfter(after), NOW), changes);
+        assert_eq!(listed(&client), [(key, vec!["a"])], "{after:?}");
+        assert_eq!(client.sessions().inactive_after(), after);
+    }
 }
 
 #[test]

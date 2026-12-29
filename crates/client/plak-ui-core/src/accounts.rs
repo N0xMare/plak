@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::fetched::UNREADABLE;
-use crate::{Fetched, NoAnswer, Out, Ticket};
+use crate::{Change, Fetched, NoAnswer, Out, Ticket};
 
 /// For how many seconds [`crate::Action::LoadAccounts`] takes what was read as
 /// new.
@@ -20,6 +20,7 @@ pub struct Accounts {
     gateway: Fetched<Gateway>,
     /// When it was last asked for.
     asked_at: Option<u64>,
+    refreshing: bool,
     all: Vec<Account>,
 }
 
@@ -46,15 +47,16 @@ impl Accounts {
             .map(|(name, used)| (name.as_str(), *used))
     }
 
-    /// Whether every account is being refreshed.
-    pub fn refreshing(&self) -> bool {
-        self.gateway.loading() && self.all.iter().all(|account| account.refreshing)
+    /// Whether a refresh of all accounts still runs.
+    pub const fn refreshing(&self) -> bool {
+        self.refreshing
     }
 
     /// Reads the list and then each account, unless that was just done, and
     /// tells whether it does.
     pub(crate) fn load(&mut self, now: u64, out: &mut Out) -> bool {
         let fresh = self.asked_at.is_some_and(|at| now.abs_diff(at) < FRESH);
+        let fresh = fresh || self.refreshing;
         if !fresh {
             self.list(now, out);
         }
@@ -70,50 +72,84 @@ impl Accounts {
     /// logins that are due.
     pub(crate) fn refresh(&mut self, name: Option<&str>, now: u64, out: &mut Out) {
         if name.is_none() {
+            if self.refreshing {
+                return;
+            }
+            self.refreshing = true;
             self.list(now, out);
         }
         for account in &mut self.all {
             if !account.refreshing && name.is_none_or(|name| name == account.name) {
                 account.refreshing = true;
-                account.ask(now, out);
+                account.ask(out);
             }
         }
     }
 
-    /// Takes the answer to one of its calls, and tells whether it was one.
+    /// Takes the answer when it is to one of its calls.
     pub(crate) fn answered(
         &mut self,
         ticket: Ticket,
         answer: &Result<Body, NoAnswer>,
         now: u64,
         out: &mut Out,
-    ) -> bool {
+    ) -> Option<Change> {
+        let mut all = self.all.iter_mut();
+        let change = if let Some(account) = all.find(|account| account.asked == Some(ticket)) {
+            account.answered(answer, now);
+            Change::Allowance
+        } else if self.listed(ticket, answer, out) {
+            Change::Accounts
+        } else {
+            return None;
+        };
+        self.refreshing &= self.gateway.loading() || self.all.iter().any(Account::refreshing);
+        Some(change)
+    }
+
+    fn listed(&mut self, ticket: Ticket, answer: &Result<Body, NoAnswer>, out: &mut Out) -> bool {
+        let used = self.gateway.value().and_then(|told| told.usage.clone());
         let mut listed = None;
         let parse = |body: &Body| {
             listed = Listed::deserialize(&body.value).ok()?.accounts;
-            Gateway::deserialize(&body.value).ok()
+            let mut told = Gateway::deserialize(&body.value).ok()?;
+            // Without its gateway the host may not tell it.
+            told.usage = told.usage.or(used);
+            Some(told)
         };
         if !self.gateway.answered(ticket, answer, parse) {
-            let mut all = self.all.iter_mut();
-            return all.any(|account| account.answered(ticket, answer, now));
+            return false;
         }
         let Some(listed) = listed else {
             return true;
         };
         let held = std::mem::take(&mut self.all).into_iter();
         let mut held: BTreeMap<_, _> = held.map(|held| (held.name.clone(), held)).collect();
-        for row in listed {
+        for row in listed.into_iter().filter(|row| valid(&row.account)) {
             let mut account = held.remove(&row.account).unwrap_or_default();
             account.take(row);
-            // A refresh of all asked for it together with the list.
-            if account.asked.is_none() && account.asked_at < self.asked_at {
-                account.ask(now, out);
+            // One that answered since the list was asked for is as new.
+            if account.asked.is_none() && account.read_at < self.asked_at {
+                account.refreshing = self.refreshing;
+                account.ask(out);
             }
             self.all.push(account);
         }
         self.all.sort_by_key(|account| account.family);
         true
     }
+}
+
+/// Whether `name` is one that a gateway gives, as in `claude/work`. It becomes
+/// part of a route, and of a command that the user runs.
+fn valid(name: &str) -> bool {
+    let part = |part: &str| {
+        part.len() <= 32
+            && part.starts_with(|first: char| first.is_ascii_lowercase())
+            && (part.bytes()).all(|at| matches!(at, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    };
+    let (provider, own) = name.split_once('/').unwrap_or((name, "own"));
+    part(provider) && part(own)
 }
 
 /// What the gateway's status tells.
@@ -125,7 +161,7 @@ pub struct Gateway {
     /// The code of why it lists no accounts, when it said why.
     #[serde(alias = "accounts_error")]
     pub error: Option<String>,
-    /// `None` when the host does not tell.
+    /// As the host last told; `None` when it never did.
     pub usage: Option<Usage>,
 }
 
@@ -216,14 +252,14 @@ pub enum Family {
 }
 
 impl Family {
-    fn of(provider: &str) -> Self {
-        match provider {
+    fn of(row: &Row) -> Self {
+        match &*row.provider {
+            "openrouter" => Self::OpenRouter,
+            "amp" => Self::Amp,
+            _ if row.credential.as_deref() == Some("api_key") => Self::ApiKeys,
             "claude" => Self::Claude,
             "codex" => Self::Codex,
             "grok" => Self::Grok,
-            "openrouter" => Self::OpenRouter,
-            "amp" => Self::Amp,
-            "anthropic" | "openai" | "openai-compat" | "xai-api" => Self::ApiKeys,
             _ => Self::Other,
         }
     }
@@ -243,7 +279,8 @@ pub struct Account {
     limits: Option<Limits>,
     error: Option<String>,
     asked: Option<Ticket>,
-    asked_at: Option<u64>,
+    /// When it last answered.
+    read_at: Option<u64>,
     refreshing: bool,
 }
 
@@ -271,12 +308,11 @@ pub enum Fix {
     Refresh,
     /// This command, on the machine that runs the gateway.
     Run(String),
-    /// The address of its server, in the gateway's configuration.
-    Configure,
 }
 
 impl Account {
-    /// What was read last. It stays while it is read again or cannot be.
+    /// What was read last, `None` before the first read. It stays while it is
+    /// read again or cannot be.
     pub const fn limits(&self) -> Option<&Limits> {
         self.limits.as_ref()
     }
@@ -305,28 +341,26 @@ impl Account {
             (_, Family::Claude | Family::Codex | Family::Grok) => {
                 Some(Fix::Run(format!("plak-gateway login {}", self.name)))
             }
-            _ if self.name == "openai-compat" => Some(Fix::Configure),
             _ => Some(Fix::Run(format!("plak-gateway key set {}", self.name))),
         }
     }
 
     fn take(&mut self, row: Row) {
-        self.family = Family::of(&row.provider);
+        self.family = Family::of(&row);
         self.name = row.account;
         self.status = row.status;
         self.ready = row.ready;
         // Those of a login it no longer has are gone with it. Else the list may
         // not know what the provider told when the account itself was read.
-        if matches!(self.fix(), Some(Fix::Run(_) | Fix::Configure)) {
+        if matches!(self.fix(), Some(Fix::Run(_))) {
             (self.limits, self.email, self.plan) = (None, None, None);
         }
         self.email = row.email.or(self.email.take());
         self.plan = row.plan.or(self.plan.take());
     }
 
-    fn ask(&mut self, now: u64, out: &mut Out) {
+    fn ask(&mut self, out: &mut Out) {
         let path = format!("/api/gateway/account/{}", self.name);
-        self.asked_at = Some(now);
         let method = if self.refreshing { "POST" } else { "GET" };
         self.asked = Some(out.call(Call {
             method,
@@ -334,35 +368,46 @@ impl Account {
         }));
     }
 
-    fn answered(&mut self, ticket: Ticket, answer: &Result<Body, NoAnswer>, now: u64) -> bool {
-        if self.asked.take_if(|asked| *asked == ticket).is_none() {
-            return false;
-        }
+    fn answered(&mut self, answer: &Result<Body, NoAnswer>, now: u64) {
+        self.asked = None;
         self.refreshing = false;
+        self.read_at = Some(now);
         let told = answer.as_ref().map_err(ToString::to_string);
-        match told.and_then(row_of) {
-            Ok(mut row) => {
-                let allowance = row.allowance.take().unwrap_or_default();
-                self.take(row);
-                self.error = allowance.unavailable.as_deref().map(plain);
-                let limits = allowance.limits(now);
-                if self.error.is_none() || !limits.all.is_empty() {
+        let mut row = match told.and_then(|body| row_of(body, &self.name)) {
+            Ok(row) => row,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let allowance = row.allowance.take();
+        self.take(row);
+        self.error = None;
+        match allowance {
+            Some(told) => {
+                self.error = told.unavailable.as_deref().map(plain);
+                let limits = told.limits(now);
+                if self.error.is_none() || !limits.is_empty() {
                     self.limits = Some(limits);
                 }
             }
-            Err(error) => self.error = Some(error),
+            // The gateway reads none of an API key.
+            None if self.ready => self.limits = Some(Limits::default()),
+            None => {}
         }
-        true
     }
 }
 
 /// The account of an answer, or why it has none.
-fn row_of(body: &Body) -> Result<Row, String> {
+fn row_of(body: &Body, name: &str) -> Result<Row, String> {
     let code = |name: &str| body.value[name].as_str().map(plain);
     match (code("gateway"), code("error")) {
         (Some(_), Some(error)) => Err(format!("the gateway refused: {error}")),
         (Some(gateway), None) => Err(format!("the gateway is {gateway}")),
-        _ => Row::deserialize(&body.value["account"]).map_err(|_| UNREADABLE.into()),
+        _ => Row::deserialize(&body.value["account"])
+            .ok()
+            .filter(|row| row.account == name)
+            .ok_or_else(|| UNREADABLE.into()),
     }
 }
 
@@ -375,10 +420,18 @@ fn plain(code: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limits {
     pub all: Vec<Limit>,
-    /// Money and use without a limit.
-    pub figures: Vec<Figure>,
-    /// When the provider told, in Unix seconds.
-    pub told_at: u64,
+    /// Money beside them, such as prepaid credits.
+    pub balances: Vec<Figure>,
+    /// What was spent, by time.
+    pub spent: Vec<Figure>,
+    /// When the provider told, in Unix seconds; `None` when it tells nothing.
+    pub told_at: Option<u64>,
+}
+
+impl Limits {
+    const fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.balances.is_empty() && self.spent.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -427,6 +480,7 @@ struct Listed {
 struct Row {
     account: String,
     provider: String,
+    credential: Option<String>,
     status: AccountStatus,
     ready: bool,
     email: Option<String>,
@@ -470,32 +524,44 @@ impl Allowance {
             amounts: meter.amounts.unwrap_or_default(),
             resets: meter.resets_at.map(Reset::from),
         });
-        let usd = |label: &str, usd: Option<f64>| {
+        let spent = |label: &str, usd: Option<f64>| {
             Some(Figure {
                 label: label.into(),
-                value: format!("${:.2}", usd?),
+                value: dollars(usd?),
             })
         };
         let credit = self.limit_usd.zip(self.remaining_usd);
         let credit = credit.map(|(limit, left)| Limit {
             label: "Credit limit".into(),
             group: None,
-            left: Some(percent(left / limit * 100.0)),
-            amounts: usd("left", Some(left)).into_iter().collect(),
+            left: (limit > 0.0).then(|| percent(left / limit * 100.0)),
+            amounts: vec![Figure {
+                label: format!("of {} left", dollars(limit)),
+                value: dollars(left),
+            }],
             resets: self.limit_reset.map(Reset::from),
         });
         let spent = [
-            usd("Today", self.usage_daily_usd),
-            usd("This week", self.usage_weekly_usd),
-            usd("This month", self.usage_monthly_usd),
-            usd("In total", self.usage_usd),
+            spent("Today", self.usage_daily_usd),
+            spent("This week", self.usage_weekly_usd),
+            spent("This month", self.usage_monthly_usd),
+            spent("In total", self.usage_usd),
         ];
-        let balances = self.balances.into_iter().flatten();
         Limits {
             all: meters.chain(credit).collect(),
-            figures: balances.chain(spent.into_iter().flatten()).collect(),
-            told_at: self.observed_at.map_or(now, |ms| now.min(ms / 1000)),
+            balances: self.balances.unwrap_or_default(),
+            spent: spent.into_iter().flatten().collect(),
+            told_at: Some(self.observed_at.map_or(now, |ms| now.min(ms / 1000))),
         }
+    }
+}
+
+/// To the cent, but what is less than one is not nothing.
+fn dollars(usd: f64) -> String {
+    if usd > 0.0 && usd < 0.01 {
+        "< $0.01".into()
+    } else {
+        format!("${usd:.2}")
     }
 }
 

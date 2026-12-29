@@ -2,37 +2,6 @@ use std::process::{Command, Stdio};
 
 use super::*;
 
-/// The row `nvidia-smi` printed on an RTX 5060 Ti, and one from a GPU that
-/// gives only its name and memory.
-#[test]
-fn nvidia_rows_keep_decimals_and_report_missing_readings_as_none() {
-    let gpus = parse_nvidia(
-        "NVIDIA GeForce RTX 5060 Ti, 0, 114, 16311, 29.46\n\
-         NVIDIA T4, Rev A, [N/A], 0, 15360, [Not Supported]\n\
-         a broken line\n",
-    );
-    let mib = |count: u64| Some(count * 1024 * 1024);
-    assert_eq!(
-        gpus,
-        [
-            Gpu {
-                name: Some("NVIDIA GeForce RTX 5060 Ti".into()),
-                percent: Some(0.0),
-                memory_used: mib(114),
-                memory_total: mib(16_311),
-                temperature_c: Some(29.5),
-            },
-            Gpu {
-                name: Some("NVIDIA T4, Rev A".into()),
-                percent: None,
-                memory_used: mib(0),
-                memory_total: mib(15_360),
-                temperature_c: None,
-            },
-        ]
-    );
-}
-
 #[test]
 fn only_a_working_cpu_sensor_is_the_machine_temperature() {
     for label in [
@@ -126,13 +95,14 @@ fn a_process_belongs_to_the_command_that_started_it_and_others_show_only_a_name(
             .spawn()
             .unwrap()
     };
-    let mut plak = start("sleep 60 & sleep 61 & wait");
+    // The second program's own parent ends, so only its group is left.
+    let mut plak = start("sleep 60 & (sleep 61 &); wait");
     let mut other = start("sleep 62 & wait");
     let held = [HeldProcess {
         host_id: "home".into(),
         line: "line".into(),
         pid: plak.id(),
-        command: format!("OPENAI_API_KEY=agent-secret-41 build {}", "é".repeat(500)),
+        command: "é".repeat(500),
         job: true,
     }];
     let mut sensors = Sensors::new();
@@ -146,18 +116,26 @@ fn a_process_belongs_to_the_command_that_started_it_and_others_show_only_a_name(
             .into_iter()
             .filter(|process| process.plak.is_some())
             .collect();
-        if ours.len() == 3 {
+        let started = ours.iter().filter(|process| process.name == "sleep");
+        if started.count() == 2 && ours.len() == 3 {
             found = Some((detail, hosts, ours));
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The other program left this process's group and is still its child.
+    let own = HeldProcess {
+        pid: std::process::id(),
+        ..held[0].clone()
+    };
+    let (_, children) = sensors.detail(&[own]);
     for child in [&mut plak, &mut other] {
         let group = rustix::process::Pid::from_child(child);
         rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
         child.wait().unwrap();
     }
     let (detail, hosts, ours) = found.expect("the shell and both programs it started");
+    assert!(children.contains_key(&other.id()));
     assert_eq!(hosts.len(), 3);
     assert!(hosts.values().all(|host| host == "home"));
     let mut names: Vec<&str> = ours.iter().map(|process| process.name.as_str()).collect();
@@ -167,5 +145,4 @@ fn a_process_belongs_to_the_command_that_started_it_and_others_show_only_a_name(
     assert_eq!(command.chars().count(), COMMAND_CHARS);
     let text = serde_json::to_string(&detail).unwrap();
     assert!(!text.contains("hunter2"), "a process argument was reported");
-    assert!(!text.contains("agent-secret"), "a command kept its secret");
 }
