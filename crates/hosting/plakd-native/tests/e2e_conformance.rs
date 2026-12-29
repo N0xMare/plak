@@ -3530,6 +3530,7 @@ async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_
         [AttentionReason::UsageLimit {
             account: GATEWAY_ACCOUNT.to_owned(),
             since: limited.updated_at,
+            continue_at: None,
         }]
     );
     assert!((asked..=gw_now_ms() / 1000).contains(&limited.updated_at));

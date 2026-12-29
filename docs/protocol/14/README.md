@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`e0f35a02ee37dfaa7bafdf6f5998bd72c3ac4d860abf31040ff5783fa4886602`.
+`61aff67ea46fadbd4604e272eb700bdf0c79fe5f98b5c909cc23ddc0319dcf3e`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -63,6 +63,9 @@ resets it; retained catch-up patches are still numbered from one.
   it, and with `continue_failed` resubmit the failed turn there. `moving_to`
   shows an accepted move until the root runs on the new account.
 - `refusal: account_choice_refused`: why one of those three changed nothing.
+- Directory row `attention` `usage_limit.continue_at`: the session waits for
+  this time and needs nothing from the user. The host sends it only to a client
+  whose `hello.caps` names `root_account`, and drops it when the wait ends.
 - Profile role `template`: use the exact name; `label` remains display text.
   Template body `resolved_tools`: render the tool names and their origins
   without treating the declared `tools` list as the runtime menu.

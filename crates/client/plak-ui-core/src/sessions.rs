@@ -121,7 +121,9 @@ fn need(row: &SessionRow) -> Option<Need<'_>> {
             AttentionReason::RecoveryRequired { since } => (since, Need::Recovery),
             AttentionReason::RunnerUnavailable { since } => (since, Need::MachineOffline),
             AttentionReason::ChildNeedsOperator { since } => (since, Need::SubAgent),
-            AttentionReason::UsageLimit { account, since } => (since, Need::UsageLimit { account }),
+            AttentionReason::UsageLimit { account, since, .. } => {
+                (since, Need::UsageLimit { account })
+            }
             AttentionReason::InterruptedByUpgrade { .. } => return None,
         })
     });
