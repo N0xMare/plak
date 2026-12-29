@@ -1,4 +1,4 @@
-use plakd_wire_types::machines::{Gpu, Pressure, System, Waiting};
+use plakd_wire_types::machines::{Pressure, System, Waiting};
 
 use super::*;
 
@@ -329,4 +329,96 @@ fn the_open_minute_counts_once_half_of_it_is_seen() {
     last.sampled_at += 30_000;
     hour.add(&last, Duration::from_secs(30));
     assert_eq!(judge(&hour, &last).0, StateKind::Bursts);
+}
+
+/// No CPU reading is not a quiet CPU, neither now nor in between.
+#[test]
+fn a_minute_without_a_reading_is_neither_quiet_nor_heavy() {
+    let nothing = |at: u64| Readings {
+        sampled_at: at * MINUTE_MS,
+        ..Readings::default()
+    };
+    let mut hour = Hour::default();
+    let last = nothing(1);
+    hour.add(&last, Duration::from_secs(40));
+    assert_eq!(hour.state(&last), None);
+
+    // It ends a run of heavy minutes, which five more start again.
+    let mut hour = Hour::default();
+    let mut kinds = Vec::new();
+    for at in 1..=8 {
+        let last = if at == 3 { nothing(at) } else { cpu(at, 90.0) };
+        hour.add(&last, MINUTE);
+        kinds.push(hour.state(&last).map(|state| state.kind));
+    }
+    let bursts = Some(StateKind::Bursts);
+    assert_eq!(kinds[..2], [bursts; 2]);
+    assert_eq!(kinds[2], None, "nothing says how it is now");
+    assert_eq!(kinds[3..7], [bursts; 4]);
+    assert_eq!(kinds[7], Some(StateKind::Busy));
+
+    // A quiet machine is free only as far back as it is known to be.
+    let mut hour = Hour::default();
+    for at in 1..=5 {
+        hour.add(&if at == 3 { nothing(at) } else { cpu(at, 2.0) }, MINUTE);
+    }
+    assert_eq!(
+        judge(&hour, &cpu(5, 2.0)),
+        (
+            StateKind::Free,
+            "Little CPU use in the last 2 minutes".into()
+        )
+    );
+}
+
+/// A sleep of 90 seconds ends the heavy minutes before it at once, and those
+/// after it do not go on with them.
+#[test]
+fn a_gap_in_the_clock_ends_a_run_of_heavy_minutes() {
+    let mut hour = Hour::default();
+    let mut last = cpu(0, 90.0);
+    let mut add = |hour: &mut Hour, asleep: u64, awake: u64, percent| {
+        last.sampled_at += (asleep + awake) * 1_000;
+        last.cpu_percent = Some(percent);
+        hour.add(&last, Duration::from_secs(awake));
+        hour.state(&last).unwrap().kind
+    };
+    for _ in 0..4 {
+        add(&mut hour, 0, 60, 90.0);
+    }
+    assert_eq!(add(&mut hour, 0, 60, 90.0), StateKind::Busy);
+    // A reading that came a little late is no gap.
+    assert_eq!(add(&mut hour, 10, 60, 90.0), StateKind::Busy);
+    assert_eq!(add(&mut hour, 90, 2, 2.0), StateKind::Bursts);
+    assert_eq!(add(&mut hour, 0, 58, 90.0), StateKind::Bursts);
+    for _ in 0..3 {
+        assert_eq!(add(&mut hour, 0, 60, 90.0), StateKind::Bursts);
+    }
+    assert_eq!(add(&mut hour, 0, 60, 90.0), StateKind::Busy);
+}
+
+/// A total without one GPU's memory would show less than is in use. A GPU
+/// that shares the machine's memory has none of its own to add.
+#[test]
+fn gpu_memory_is_a_total_only_when_every_gpu_reports_its_own() {
+    let gpu = |used, total| Gpu {
+        memory_used: used,
+        memory_total: total,
+        ..Gpu::default()
+    };
+    let shared = gpu(None, None);
+    for (gpus, total) in [
+        (vec![gpu(Some(0), Some(9)), gpu(None, Some(9))], None),
+        (vec![gpu(None, Some(9)), gpu(Some(4), Some(9))], None),
+        (vec![gpu(Some(3), Some(9)), gpu(Some(4), Some(9))], Some(7)),
+        (vec![gpu(Some(3), Some(9)), shared.clone()], Some(3)),
+        (vec![shared], None),
+        (vec![], None),
+    ] {
+        let mut hour = Hour::default();
+        let mut reading = cpu(1, 1.0);
+        reading.gpus = Some(gpus);
+        hour.add(&reading, MINUTE);
+        assert_eq!(hour.minutes()[0].gpu_memory_used, total, "{reading:?}");
+    }
 }

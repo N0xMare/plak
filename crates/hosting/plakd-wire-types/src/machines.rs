@@ -72,7 +72,8 @@ pub struct Readings {
     pub sampled_at: u64,
     /// What the machine is.
     pub system: System,
-    /// How free the machine is, once it has a reading to judge by.
+    /// How free the machine is, or `null` while its latest minute has no CPU
+    /// reading to judge by.
     pub state: Option<State>,
     /// Plak commands running on it, for every host, whether an agent waits for
     /// them or they are background jobs.
@@ -282,7 +283,8 @@ pub struct Minute {
     pub memory_used: Option<u64>,
     /// Average use of the busiest GPU.
     pub gpu_percent: Option<f32>,
-    /// GPU memory in use at its end, over all GPUs.
+    /// GPU memory in use at its end, over all GPUs that have their own, or
+    /// `null` when one of them did not report it.
     pub gpu_memory_used: Option<u64>,
     /// The hottest CPU sensor at its end.
     pub temperature_c: Option<f32>,
