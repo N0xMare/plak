@@ -127,6 +127,33 @@ impl Session {
         json!(account.unwrap().unwrap())
     }
 
+    /// Finishes the first move, and returns what its new line is told to run.
+    fn moved_on(&mut self) -> Vec<(u64, Sent)> {
+        self.messages(12_000);
+        self.held(1, &[]);
+        self.messages(12_000);
+        self.on(1, 1, Vec::new());
+        let mut sent = self.messages(600_000);
+        sent.retain(|(_, sent)| matches!(sent, Sent::Command(_)));
+        sent
+    }
+
+    /// Makes the stored limit one of a host that did not keep its turn.
+    fn forget_limited_turn(&self) {
+        let store = &self.tree.store;
+        store
+            .update_with(|tx, _| {
+            let forgot = tx.run(
+                "UPDATE session_views SET state=json_remove(state,'$.directory_attention.quota_turn')
+                 WHERE json_extract(state,'$.directory_attention.quota_turn') IS NOT NULL",
+                &[],
+            )?;
+            assert_eq!(forgot, 1);
+            Ok(())
+            })
+            .unwrap();
+    }
+
     fn warned(&self, words: &str) -> bool {
         let frame = self.tree.attach(ID, None).unwrap().unwrap();
         json!(frame.transcript).to_string().contains(words)
@@ -781,23 +808,88 @@ fn a_limit_ends_with_an_answer_or_a_prompt_and_the_next_one_has_its_own_turn() {
     }
 }
 
-/// A host from before the tree kept the limited turn stored only its time.
+/// The wall clock says nothing about which turn met the limit.
 #[test]
-fn a_limit_stored_without_its_turn_is_the_last_failed_turns() {
-    let session = limited();
-    let shown = session.view();
-    session
-        .tree
-        .store
-        .update_with(|_, tree| {
-            let mut row = tree.operations()["hosted:root-account"].clone();
-            let mut account: Value = serde_json::from_str(&row.canonical_request).unwrap();
-            account.as_object_mut().unwrap().remove("limited");
-            row.canonical_request = account.to_string();
-            tree.put_hosted_operation(row);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(session.view(), shown);
-    assert_eq!(shown["limit"]["turn_id"], json!(turn(1)));
+fn a_limit_belongs_to_its_own_turn_when_the_clock_went_back() {
+    for moves in [false, true] {
+        let mut session = limited();
+        session.messages(2_400);
+        session.fact(2_500, accepted("second", turn(2)));
+        assert_eq!(session.view()["limit"], json!(null));
+        session.fact(2_000, ended("second", turn(2), quota()));
+        session.send(2_001, reset(2, 500));
+        session.tree = reopen(session.dir.path(), 2_500);
+        assert_eq!(
+            session.view()["limit"],
+            json!({"turn_id": turn(2), "since": 2, "resets_at": 500, "alternatives": []})
+        );
+        let none = account_refused("no_failed_turn");
+        assert_eq!(session.continue_at_reset(2, 1), none);
+        assert_eq!(session.ask(3, choose(NEXT, Some(1))), none);
+        let again = Sent::Command(format!("continue:{}", turn(2)));
+        if moves {
+            assert_eq!(session.ask(4, choose(NEXT, Some(2))), "accepted");
+            assert_eq!(session.moved_on(), [(1, again)]);
+        } else {
+            assert_eq!(session.continue_at_reset(4, 2), "accepted");
+            assert_eq!(session.messages(499_999), []);
+            assert_eq!(session.messages(500_000), [(0, again)]);
+        }
+    }
+}
+
+/// A host from before the limited turn was stored kept only the limit's time.
+/// The user's own turn is known while it is the newest, and kept from then on;
+/// after a turn of the host nobody can tell which it was.
+#[test]
+fn a_limit_of_an_older_host_sends_only_a_turn_it_is_sure_of() {
+    let job = "jobs:000000000000000000000002";
+    for upgraded_first in [true, false] {
+        for outcome in [quota(), failed(Some(ModelErrorKind::Transport), None)] {
+            let case = format!("upgraded first: {upgraded_first}, {outcome:?}");
+            let mut session = Session::new();
+            session.fact(1_000, accepted("first", turn(1)));
+            session.fact(2_000, ended("first", turn(1), quota()));
+            if upgraded_first {
+                session.forget_limited_turn();
+                assert_eq!(session.view()["limit"]["turn_id"], json!(turn(1)), "{case}");
+            }
+            session.fact(10_000, woke(job, turn(2)));
+            session.fact(11_000, ended(job, turn(2), outcome));
+            if !upgraded_first {
+                session.forget_limited_turn();
+            }
+            session.tree = reopen(session.dir.path(), 11_001);
+            assert_eq!(
+                session.listed()["attention"][0]["reason"],
+                "usage_limit",
+                "{case}"
+            );
+            let wrong = session.ask(2, choose(NEXT, Some(2)));
+            if upgraded_first {
+                assert_eq!(wrong, account_refused("no_failed_turn"), "{case}");
+                assert_eq!(session.ask(3, choose(NEXT, Some(1))), "accepted", "{case}");
+                let again = Sent::Command(format!("continue:{}", turn(1)));
+                assert_eq!(session.moved_on(), [(1, again)], "{case}");
+                continue;
+            }
+            // No turn is offered, and none is sent whichever is asked for.
+            assert_eq!(session.view()["limit"], json!(null), "{case}");
+            for refused in [
+                wrong,
+                session.ask(3, choose(NEXT, Some(1))),
+                session.continue_at_reset(4, 1),
+                session.continue_at_reset(5, 2),
+            ] {
+                let why = refused["account_refused"]["reason"].as_str().unwrap();
+                assert!(why.contains("does not know which request"), "{case}: {why}");
+            }
+            assert!(!session.warned("does not know which request"), "{case}");
+            // The account can still change, and the transcript says the rest.
+            assert_eq!(session.ask(6, choose(NEXT, None)), "accepted", "{case}");
+            assert_eq!(session.moved_on(), [], "{case}");
+            assert_eq!(session.view()["account"], NEXT, "{case}");
+            assert!(session.warned("does not know which request"), "{case}");
+        }
+    }
 }

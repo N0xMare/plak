@@ -61,6 +61,12 @@ impl TranscriptProjector<'_> {
                 let host_wake = origin == plakous::model::TurnOrigin::HostWake;
                 self.views.state.counters.root_turns += 1;
                 if let Some(turn_id) = turn_id {
+                    // What proves the turn of an older limit goes with the
+                    // last root turn.
+                    let limited = self.views.state.limited_turn().map(str::to_owned);
+                    if let Some(times) = &mut self.views.state.directory_attention {
+                        times.quota_turn = limited;
+                    }
                     // A host wake has no operator prompt to resubmit.
                     self.views.state.last_root_turn = Some(LastRootTurn {
                         turn_id: turn_id.to_string(),

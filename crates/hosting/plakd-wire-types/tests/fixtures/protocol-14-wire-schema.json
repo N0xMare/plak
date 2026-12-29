@@ -7300,7 +7300,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent once the limit is over: a turn got an answer, the user sent a\nprompt, or the root has moved. It stays while a turn the host started\nitself runs, and when that turn fails or is cancelled."
+          "description": "Absent once the limit is over: a turn got an answer, the user sent a\nprompt, or the root has moved. It stays while a turn the host started\nitself runs, and when that turn fails or is cancelled. Absent also when\nan older host stored the limit and nothing proves which turn it stopped:\nthe session list then names the limit alone, and no turn is sent again."
         },
         "moving_to": {
           "description": "The account an accepted move is still taking the root to.",

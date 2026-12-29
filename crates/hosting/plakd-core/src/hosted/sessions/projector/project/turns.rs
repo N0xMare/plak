@@ -38,7 +38,7 @@ impl TranscriptProjector<'_> {
         };
         let completed = matches!(outcome, FeedTurnOutcome::Completed { .. });
         if completed && let Some(times) = &mut self.views.state.directory_attention {
-            times.quota_at_ms = None;
+            times.end_limit();
         }
         self.settle_turn_calls(&turn, interrupted, completed);
         let anchor = self.seq();
@@ -190,9 +190,12 @@ impl TranscriptProjector<'_> {
         }
         if model_kind == Some(plakous::model::ModelErrorKind::QuotaExceeded) {
             let (branch, at) = (self.record.header().branch_id, self.committed_at());
-            let limit = &mut self.views.state.directory_attention_mut().quota_at_ms;
+            let times = self.views.state.directory_attention_mut();
             // A wake that fails again does not restart the limit.
-            limit.get_or_insert((branch, at));
+            if times.quota_at_ms.is_none() {
+                times.quota_at_ms = Some((branch, at));
+                times.quota_turn = Some(turn_id.to_string());
+            }
         }
         Ok(())
     }

@@ -11,8 +11,8 @@ use plakous::sessions::{AgentSessions, SessionOperationId};
 use super::{
     ControlReply, Database, Deserialize, LocalTimerKind, NodeLineId, NoticeScope, ProductAgentTree,
     Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow, TreeCoordinator,
-    TreeStoreError, Value, continue_command, encode, kind_of, limit, read, refuse, rows,
-    starts_now, topology_error, write,
+    TreeStoreError, UNKNOWN_TURN, Value, continue_command, encode, kind_of, not_limited, read,
+    refuse, rows, starts_now, topology_error, write,
 };
 use crate::hosted::cloud::tree::{
     CreatedLine, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts, MovedSession,
@@ -122,16 +122,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         {
             return refuse(Refusal::RootBusy);
         }
+        let state = Self::root_state(tx, tree)?;
         if let Some(turn) = &turn {
             if tree.command(&continue_command(turn)).is_some() {
                 return refuse(Refusal::AlreadyContinued);
             }
             // The user may have seen an earlier limit than the root's.
-            if limit(&account, &Self::root_state(tx, tree)?)
-                .is_none_or(|limit| limit.turn_id != *turn)
-            {
-                return refuse(Refusal::NoFailedTurn);
+            if state.limited_turn() != Some(turn) {
+                return refuse(not_limited(&state));
             }
+        } else if state.is_limited() && state.limited_turn().is_none() {
+            Self::warn(tx, tree, UNKNOWN_TURN.to_owned())?;
         }
         let move_no = account.moves + 1;
         let moving = Moving {
