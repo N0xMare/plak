@@ -27,6 +27,9 @@ mod state;
 mod streams;
 #[cfg(any(test, feature = "test-support"))]
 mod wire;
+#[cfg(any(test, feature = "test-support"))]
+pub use catalog::WorkspaceCatalog;
+#[cfg(not(any(test, feature = "test-support")))]
 use catalog::WorkspaceCatalog;
 #[cfg(all(not(test), feature = "test-support"))]
 pub use fixture::{ClientWindows, Loopback};

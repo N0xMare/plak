@@ -229,22 +229,42 @@ fn jj_workspaces_belong_to_the_repository_they_came_from() {
     for path in [&side, &copy] {
         jj_in(&main, &["workspace", "add", path.to_str().unwrap()]);
     }
+    // jj makes no git worktree for a workspace of a repository that shows no
+    // `.git`, so only the search finds this one.
+    let apart = machine.root.join("apart");
+    jj_in(&machine.root, &["git", "init", "--no-colocate", "apart"]);
+    let origin = "https://github.com/N0xMare/apart";
+    jj_in(&apart, &["git", "remote", "add", "origin", origin]);
+    let apart_side = machine.root.join("apart-side");
+    jj_in(&apart, &["workspace", "add", apart_side.to_str().unwrap()]);
     let workspace = |path: &Path| LinkedCheckout {
         path: text(path),
         kind: CheckoutKind::Workspace,
     };
     assert_eq!(
         machine.catalog().clones().clones,
-        [FoundClone {
-            path: text(&main),
-            remotes: vec![remote("origin", "https://github.com/N0xMare/plak")],
-            // By path, compared one folder name at a time.
-            checkouts: vec![workspace(&copy), workspace(&side)],
-            project: None,
-        }]
+        [
+            FoundClone {
+                path: text(&apart),
+                remotes: vec![remote("origin", origin)],
+                checkouts: vec![workspace(&apart_side)],
+                project: None,
+            },
+            FoundClone {
+                path: text(&main),
+                remotes: vec![remote("origin", "https://github.com/N0xMare/plak")],
+                // By path, compared one folder name at a time.
+                checkouts: vec![workspace(&copy), workspace(&side)],
+                project: None,
+            },
+        ]
     );
     let state = machine.catalog().folder(&text(&side)).unwrap();
     assert_eq!(state.main, Some(text(&main)));
+    assert_eq!(
+        machine.catalog().main_folder(&text(&side)),
+        Ok(Some(text(&main)))
+    );
 }
 
 #[test]
@@ -305,6 +325,12 @@ fn a_folder_reports_its_branch_edits_and_distance_and_changes_nothing() {
         (inside.main, inside.uncommitted),
         (Some(text(&main)), Some(3))
     );
+    for folder in [&main, &main.join("new"), &topic] {
+        assert_eq!(
+            machine.catalog().main_folder(&text(folder)),
+            Ok(Some(text(&main)))
+        );
+    }
 }
 
 #[test]
@@ -376,7 +402,8 @@ fn a_folder_outside_the_roots_or_a_checkout_is_told_apart() {
     )
     .unwrap();
     assert_eq!(machine.catalog().folder(&text(&plain)).unwrap().main, None);
-    assert!(machine.catalog().clones().clones.is_empty());
+    assert_eq!(machine.catalog().main_folder(&text(&plain)), Ok(None));
+    assert_eq!(machine.catalog().clones().clones, []);
 }
 
 #[test]
@@ -393,4 +420,12 @@ fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
     std::fs::write(machine.root.join("plak/file"), "").unwrap();
     assert_eq!(catalog.clone_target(&repository), Ok(target(true)));
+    // One Plak cloned there is what a session of the repository is given.
+    std::fs::create_dir(machine.root.join("plak/.git")).unwrap();
+    std::fs::write(
+        machine.root.join("plak/.git/plak-clone"),
+        repository.as_str(),
+    )
+    .unwrap();
+    assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
 }

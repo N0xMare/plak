@@ -83,7 +83,8 @@ pub fn occupied(path: &Path) -> bool {
     })
 }
 
-fn cloned_before(repository: &Repository, path: &Path) -> bool {
+/// Whether `path` is the clone of `repository` Plak made there.
+pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
         && std::fs::read_to_string(path.join(".git").join(MARKER))
             .is_ok_and(|address| address == repository.as_str())
@@ -138,6 +139,7 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
     for setting in [
         "core.hooksPath=/dev/null",
         "core.fsmonitor=false",
+        "clone.defaultRemoteName=origin",
         "protocol.allow=never",
         "protocol.https.allow=always",
         "protocol.ssh.allow=always",
@@ -155,8 +157,7 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
         .env("GIT_ASKPASS", "")
         .env("GIT_SSH_COMMAND", ssh_command(cwd))
         .env("GH_PROMPT_DISABLED", "1")
-        .args(["clone", "--quiet", "--origin", "origin"])
-        .args(["--no-recurse-submodules", "--"])
+        .args(["clone", "--quiet", "--no-recurse-submodules", "--"])
         .arg(repository.as_str())
         .arg(into);
     command

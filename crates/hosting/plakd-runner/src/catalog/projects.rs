@@ -41,6 +41,7 @@ impl WorkspaceCatalog {
         match read {
             ProjectsRead::Clones => serde_json::to_value(Ok::<_, WorkspaceRefusal>(self.clones())),
             ProjectsRead::Folder { path } => serde_json::to_value(self.folder(path)),
+            ProjectsRead::MainFolder { path } => serde_json::to_value(self.main_folder(path)),
             ProjectsRead::CloneTarget { repository } => {
                 serde_json::to_value(self.clone_target(repository))
             }
@@ -231,10 +232,10 @@ impl WorkspaceCatalog {
         })
     }
 
-    fn folder(&self, path: &str) -> Result<FolderState, WorkspaceRefusal> {
-        let path = self.validate(path, false)?;
-        // The nearest checkout, so a folder inside one is described by it.
-        let found = Path::new(&path)
+    /// The top folder of the nearest checkout that holds `path`, and that
+    /// checkout, so a folder inside one is described by it.
+    fn holding<'a>(&self, path: &'a str) -> Option<(&'a Path, Checkout)> {
+        Path::new(path)
             .ancestors()
             .take_while(|top| self.in_roots(top))
             .find(|top| {
@@ -242,8 +243,19 @@ impl WorkspaceCatalog {
                     .iter()
                     .any(|name| top.join(name).symlink_metadata().is_ok())
             })
-            .and_then(|top| Some((top, self.checkout(top)?)));
-        let Some((top, checkout)) = found else {
+            .and_then(|top| Some((top, self.checkout(top)?)))
+    }
+
+    fn main_folder(&self, path: &str) -> Result<Option<String>, WorkspaceRefusal> {
+        let path = self.validate(path, false)?;
+        self.holding(&path)
+            .map(|(_, checkout)| utf8(&checkout.main))
+            .transpose()
+    }
+
+    fn folder(&self, path: &str) -> Result<FolderState, WorkspaceRefusal> {
+        let path = self.validate(path, false)?;
+        let Some((top, checkout)) = self.holding(&path) else {
             return Ok(FolderState {
                 path,
                 main: None,
@@ -270,7 +282,7 @@ impl WorkspaceCatalog {
         self.validate(&utf8(root)?, true)?;
         let path = root.join(repository.directory());
         Ok(CloneTarget {
-            exists: clone::occupied(&path),
+            exists: clone::occupied(&path) && !clone::cloned_before(repository, &path),
             path: utf8(&path)?,
         })
     }

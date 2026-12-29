@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use plakous_test_support::vcs::git_repo;
 
 use super::*;
@@ -82,7 +80,8 @@ fn a_failed_clone_says_why_and_leaves_nothing() {
 #[test]
 fn a_clone_that_stops_partway_leaves_nothing() {
     let (root, repository) = root();
-    // The refs are served, and then an object turns out to be missing.
+    // An object is a pipe, so git waits in the middle of the clone until the
+    // pipe is written, and then finds the object broken.
     let objects = root.path().join("plak.git/objects");
     let object = Command::new("git")
         .args(["rev-parse", "HEAD^{tree}"])
@@ -91,9 +90,27 @@ fn a_clone_that_stops_partway_leaves_nothing() {
         .unwrap();
     let object = String::from_utf8(object.stdout).unwrap();
     let file = objects.join(&object[..2]).join(object[2..].trim());
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::write(&file, "broken").unwrap();
-    clone_repository(&repository, &root.path().join("plak")).unwrap_err();
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let broken = root.path().join("plak.git/broken");
+    std::fs::write(&broken, "broken").unwrap();
+    std::thread::scope(|scope| {
+        let clone = scope.spawn(|| clone_repository(&repository, &root.path().join("plak")));
+        // Opens once git has opened the other end.
+        let pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        // A runner killed now leaves no folder that looks like a clone.
+        let during = names(root.path());
+        std::fs::rename(&broken, &file).unwrap();
+        drop(pipe);
+        clone.join().unwrap().unwrap_err();
+        assert_eq!(during, [".plak-clone-plak", "plak.git"]);
+    });
     assert_eq!(names(root.path()), ["plak.git"]);
 }
 
@@ -142,6 +159,22 @@ fn git_gets_no_prompt_no_other_transport_and_the_address_as_an_operand() {
 
 #[test]
 fn an_error_never_repeats_a_token_the_machine_configured() {
+    // git repeats a setting it cannot read, address and all.
+    let (root, repository) = root();
+    let configured = Command::new("git")
+        .args([
+            "config",
+            "uploadpack.allowFilter",
+            "https://x:gho_secret@h/r",
+        ])
+        .current_dir(root.path().join("plak.git"))
+        .status()
+        .unwrap();
+    assert!(configured.success());
+    let error = clone_repository(&repository, &root.path().join("plak")).unwrap_err();
+    assert!(error.detail.contains("https://h/r"), "{error}");
+    assert!(!error.detail.contains("gho_secret"), "{error}");
+
     assert_eq!(
         without_user_information(
             "fatal: unable to access 'https://x:gho_secret@github.com/a/b.git/': (403) \
