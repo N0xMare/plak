@@ -118,9 +118,16 @@ impl App {
         self.act(Action::Answered { ticket, id, answer })
     }
 
+    /// The user decides for `step` as things stand.
+    fn choose(&mut self, step: AccountStep) -> Vec<Change> {
+        let account = self.client.open().unwrap().account();
+        let seen = account.map_or_default(RootAccount::seen);
+        self.act(Action::Account(step, seen))
+    }
+
     /// Asks for `step` and gives the request for it.
     fn step(&mut self, step: AccountStep) -> (Ticket, Value) {
-        assert_eq!(self.act(Action::Account(step)), [Change::Account]);
+        assert_eq!(self.choose(step), [Change::Account]);
         assert_eq!(self.asked.len(), 1, "{:?}", self.asked);
         self.asked.remove(0)
     }
@@ -227,7 +234,7 @@ fn listed(choices: &[(&str, &str)]) -> Vec<(String, String)> {
 fn a_host_that_does_not_tell_of_accounts_has_none_to_decide_about() {
     let mut app = App::open();
     assert!(app.client.open().unwrap().account().is_none());
-    assert_eq!(app.act(Action::Account(AccountStep::Wait)), []);
+    assert_eq!(app.choose(AccountStep::Wait), []);
     assert_eq!(app.asked.len(), 0);
     app.tell(limit(json!({})));
     assert_eq!(app.account().name(), "claude/one");
@@ -253,7 +260,7 @@ fn a_wait_names_the_stopped_turn_and_can_be_taken_back() {
     // Until the host answered and told, nothing is asked for twice.
     for step in [AccountStep::Wait, move_to("claude/two")] {
         assert!(app.account().busy());
-        assert_eq!(app.act(Action::Account(step)), []);
+        assert_eq!(app.choose(step), []);
     }
     app.answer(ticket, Ok(accepted()));
     assert!(app.account().busy(), "it did not say that it waits");
@@ -263,7 +270,7 @@ fn a_wait_names_the_stopped_turn_and_can_be_taken_back() {
         (app.account().standing(), app.account().busy()),
         (waits, false)
     );
-    assert_eq!(app.act(Action::Account(AccountStep::Wait)), []);
+    assert_eq!(app.choose(AccountStep::Wait), []);
 
     let (ticket, op) = app.step(AccountStep::Cancel);
     assert_eq!(
@@ -278,24 +285,24 @@ fn a_wait_names_the_stopped_turn_and_can_be_taken_back() {
         (app.account().standing(), app.account().busy()),
         (limited, false)
     );
-    assert_eq!(app.act(Action::Account(AccountStep::Cancel)), []);
+    assert_eq!(app.choose(AccountStep::Cancel), []);
     assert_eq!(app.problem(), None);
     assert_eq!(app.asked.len(), 0);
 }
 
 #[test]
 fn a_move_goes_on_with_a_stopped_turn_and_says_where_it_goes_until_it_is_there() {
-    for (told, go_on) in [(limit(json!({})), true), (json!({}), false)] {
+    for (told, turn) in [(limit(json!({})), Some("t")), (json!({}), None)] {
         let mut app = App::open();
         app.tell(told);
-        assert_eq!(app.act(Action::Account(move_to("claude/one"))), []);
+        assert_eq!(app.choose(move_to("claude/one")), []);
         let (ticket, op) = app.step(move_to("claude/two"));
-        let choice = json!({"kind": "claude", "account": "claude/two", "continue_failed": go_on});
-        assert_eq!(op["op"], "intent");
-        assert_eq!(
-            op["intent"],
-            json!({"kind": "extension", "body": {"choose_account": choice}})
-        );
+        let mut asked = json!({"op": "move_root_account", "attachment": 1,
+            "from": "claude/one", "to": "claude/two"});
+        if let Some(turn) = turn {
+            asked["turn_id"] = json!(turn);
+        }
+        assert_eq!(op, asked);
         let moves = Standing::Moves { to: "claude/two" };
         assert_eq!(
             (app.account().standing(), app.account().busy()),
@@ -307,11 +314,36 @@ fn a_move_goes_on_with_a_stopped_turn_and_says_where_it_goes_until_it_is_there()
             (app.account().standing(), app.account().busy()),
             (moves, true)
         );
-        assert_eq!(app.act(Action::Account(move_to("claude/three"))), []);
+        assert_eq!(app.choose(move_to("claude/three")), []);
         app.tell(json!({"account": "claude/two"}));
         assert_eq!(app.account().standing(), Standing::Free);
         assert_eq!((app.account().name(), app.problem()), ("claude/two", None));
     }
+}
+
+#[test]
+fn a_decision_about_what_no_longer_stands_is_not_asked_for() {
+    for (step, waits) in [
+        (AccountStep::Wait, Value::Null),
+        (AccountStep::Cancel, json!(RESET)),
+        (move_to("claude/two"), Value::Null),
+    ] {
+        let later = limit(json!({"turn_id": "later", "continue_at": waits}));
+        let moved = json!({"account": "claude/three"});
+        for now in [later, moved, json!({})] {
+            let mut app = App::limited(json!({"continue_at": waits}));
+            let seen = app.account().seen();
+            app.tell(now.clone());
+            assert_eq!(app.act(Action::Account(step.clone(), seen)), [], "{now}");
+            assert_eq!(app.asked.len(), 0);
+        }
+    }
+    // What is told again without a change of either is still the same.
+    let mut app = App::limited(json!({}));
+    let seen = app.account().seen();
+    app.tell(limit(json!({"alternatives": []})));
+    app.act(Action::Account(move_to("claude/two"), seen));
+    assert_eq!(app.asked.len(), 1);
 }
 
 #[test]
@@ -367,6 +399,10 @@ fn a_refused_step_says_why_in_words_and_another_can_follow() {
                 "account": "claude/two", "reason": "login required"}),
             "claude/two cannot be used: login required",
         ),
+        (
+            json!({"refusal": "no_failed_turn"}),
+            "another turn came after the stopped one",
+        ),
     ] {
         let (ticket, _) = app.step(move_to("claude/two"));
         let answer = refusal(reason);
@@ -375,7 +411,7 @@ fn a_refused_step_says_why_in_words_and_another_can_follow() {
         assert_eq!(app.problem(), Some((move_to("claude/two"), Some(said))));
         assert!(!app.account().busy());
     }
-    let mut dismiss = || app.act(Action::Account(AccountStep::Dismiss));
+    let mut dismiss = || app.choose(AccountStep::Dismiss);
     assert_eq!([dismiss(), dismiss()], [vec![Change::Account], vec![]]);
     assert_eq!(app.problem(), None);
     let (ticket, _) = app.step(AccountStep::Wait);
@@ -401,7 +437,7 @@ fn a_step_that_was_asked_when_the_connection_ended_is_settled_by_the_next_one() 
         assert_eq!(app.problem(), Some((AccountStep::Wait, Some(ended))));
         // How it stood stays in sight, and nothing can be asked.
         assert_eq!(app.account().name(), "claude/one");
-        app.act(Action::Account(move_to("claude/two")));
+        app.choose(move_to("claude/two"));
         let unloaded = Some("the session is not loaded");
         assert_eq!(app.problem(), Some((move_to("claude/two"), unloaded)));
         assert_eq!(app.asked.len(), 0);
@@ -544,6 +580,7 @@ fn accounts_with_most_left_come_first_and_used_up_ones_last() {
                 group("Sonnet", 3)
             ]),
         ),
+        ("claude/unread", Value::Null),
         // Of another provider, and the one that it runs on.
         ("codex", json!([meter("5h limit", 99, RESET)])),
         ("claude/one", json!([meter("5h limit", 0, RESET)])),
@@ -557,6 +594,21 @@ fn accounts_with_most_left_come_first_and_used_up_ones_last() {
             ("claude/used", "no Weekly limit"),
         ])
     );
+}
+
+#[test]
+fn what_the_gateway_lists_replaces_what_the_host_named_with_the_limit() {
+    // The host had not heard of its gateway when it told of the limit.
+    let mut app = App::limited(json!({"alternatives": []}));
+    assert_eq!(app.choices(), listed(&[]));
+    let two = json!([meter("5h limit", 73, RESET)]);
+    app.accounts(&[("claude/two", two.clone()), ("claude/out", json!([]))]);
+    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
+    // One that it named needs a login by now.
+    let mut app = App::limited(json!({"alternatives": ["claude/two", "claude/out"]}));
+    assert_eq!(app.choices().len(), 2);
+    app.accounts(&[("claude/two", two), ("claude/out", json!([]))]);
+    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
 }
 
 #[test]
@@ -580,7 +632,6 @@ fn without_a_limit_the_usable_accounts_of_the_provider_are_offered() {
         ("claude", json!([meter("5h limit", 20, RESET)])),
         ("claude/one", json!([])),
         ("claude/out", json!([])),
-        ("claude/unread", Value::Null),
         ("codex", json!([])),
     ]);
     assert_eq!(app.choices(), listed(&[("claude", "20%")]));
@@ -596,21 +647,6 @@ fn the_limit_that_stopped_it_is_named_only_without_a_doubt() {
     for (changes, meters, name) in [
         (
             &resets,
-#[test]
-fn what_the_gateway_lists_replaces_what_the_host_named_with_the_limit() {
-    // The host had not heard of its gateway when it told of the limit.
-    let mut app = App::limited(json!({"alternatives": []}));
-    assert_eq!(app.choices(), listed(&[]));
-    let two = json!([meter("5h limit", 73, RESET)]);
-    app.accounts(&[("claude/two", two.clone()), ("claude/out", json!([]))]);
-    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
-    // One that it named needs a login by now.
-    let mut app = App::limited(json!({"alternatives": ["claude/two", "claude/out"]}));
-    assert_eq!(app.choices().len(), 2);
-    app.accounts(&[("claude/two", two), ("claude/out", json!([]))]);
-    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
-}
-
             json!([five(RESET + 40), weekly(41)]),
             Some("5h limit"),
         ),

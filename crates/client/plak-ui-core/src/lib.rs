@@ -38,7 +38,7 @@ pub use accounts::{
 };
 pub use controls::Control;
 pub use fetched::Fetched;
-pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
+pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Seen, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
 pub use machines::{
     Last, Machine, MachineLoad, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight,
@@ -110,9 +110,10 @@ pub enum Action {
     Discard(ClientDraftId),
     /// Ask the host to do this.
     Control(Control),
-    /// Decide about the account of the open session. [`Open::account`] shows how
-    /// it goes.
-    Account(AccountStep),
+    /// Decide about the account of the open session, as [`RootAccount::seen`]
+    /// when the user did. [`Open::account`] shows how it goes. Nothing happens
+    /// when the session stands differently by now.
+    Account(AccountStep, Seen),
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -556,9 +557,9 @@ impl Client {
                 }
                 None
             }
-            Action::Account(step) => {
+            Action::Account(step, seen) => {
                 if let Some(open) = &mut self.open {
-                    open.settle_account(step, out);
+                    open.settle_account(step, seen, out);
                 }
                 None
             }
