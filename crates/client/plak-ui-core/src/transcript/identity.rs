@@ -72,13 +72,21 @@ impl Live {
             .is_some_and(|at| self.is(stored[at]))
     }
 
-    /// Whether it called a tool since it streamed. Only a complete reply does,
-    /// so no later one is this one sent anew. A compaction and what a cell
-    /// calls are tool rows too, but come at any time.
+    /// Whether it called a tool. Only a complete reply does, so no later one is
+    /// this one sent anew. The tools directly below a stored reply are what that
+    /// one called.
     fn called(&self, stored: &[&Row]) -> bool {
-        let since = stored.partition_point(|row| Some(row.key) <= self.after);
-        let mut tools = stored[since..].iter().filter_map(|row| row.row.as_tool());
-        tools.any(|tool| tool.kind != ActivityKind::Compact && tool.cell_id.is_none())
+        let since = stored.partition_point(|row| Some(row.key) < self.after);
+        let mut other = false;
+        stored[since..].iter().any(|row| {
+            let Some(tool) = row.row.as_tool() else {
+                other = reply(&row.row).is_some();
+                return false;
+            };
+            // A compaction and what a cell calls come at any time.
+            let calls = tool.kind != ActivityKind::Compact && tool.cell_id.is_none();
+            calls && !other && Some(row.key) > self.after
+        })
     }
 }
 
@@ -145,6 +153,7 @@ impl Identities {
         // known, before the row that one follows.
         let next: Vec<_> = self.live.iter().skip(1).map(|live| live.after).collect();
         let mut next = next.into_iter();
+        let mut start = None;
         self.live.retain_mut(|held| {
             let end = next.next();
             if let Some((.., text)) = live.filter(|(key, ..)| *key == held.key) {
@@ -157,15 +166,18 @@ impl Identities {
                 return false;
             }
             held.missing = true;
-            let start = held.after;
-            let place =
-                |row: &Row| Some(row.key) > start && end.is_none_or(|end| Some(row.key) <= end);
-            let own = |row: &&Row| place(row) && held.is(row);
-            let Some(at) = fresh.iter().position(own) else {
+            let before = |row: &Row| end.is_none_or(|end| Some(row.key) <= end);
+            // Its own tool can have come first. Then its text still tells it,
+            // unless it is in the place of the reply before.
+            let own = |row: &&Row| Some(row.key) > start && before(row) && held.is(row);
+            let at = fresh.iter().position(own);
+            start = end.flatten();
+            let Some(at) = at else {
                 // A new reply in its place that is not this one may be this one
                 // with its text changed, so holding this one could show it
                 // twice.
-                return !fresh.iter().any(|row| place(row))
+                let place = |row: &&Row| Some(row.key) > held.after && before(row);
+                return !fresh.iter().any(place)
                     && (live.is_none() || held.called(stored))
                     && turn.is_some()
                     && held.turn.as_deref() == turn;
@@ -177,14 +189,21 @@ impl Identities {
             }
             false
         });
+        let newest = stored.last().map(|row| row.key);
         if let Some((key, row, _)) = live
             && self.live.iter().all(|live| live.key != key)
         {
+            // A tool that is new together with a reply is what that one called,
+            // unless the reply before it waits for its first.
+            let known = self.stored.last().copied();
+            let new = stored.partition_point(|row| Some(row.key) <= known);
+            let before = self.live.last();
+            let own = first.is_some() && before.is_none_or(|held| held.called(&stored[..new]));
             self.live.push(Live {
                 key,
                 id: self.unused(key),
                 row: row.clone(),
-                after: None,
+                after: if own { known } else { newest },
                 whole: true,
                 turn: None,
                 missing: false,
@@ -197,7 +216,9 @@ impl Identities {
                 // It is the newest reply, so of two it is the later one.
                 live.stored = fresh.iter().rfind(|row| live.is(row)).map(|row| row.key);
             }
-            live.after = stored.last().map(|row| row.key);
+            if !live.called(stored) {
+                live.after = newest;
+            }
             live.turn = turn.map(str::to_owned);
         }
         self.stored.clear();
