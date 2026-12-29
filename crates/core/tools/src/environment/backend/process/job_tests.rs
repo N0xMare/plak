@@ -595,3 +595,15 @@ fn a_live_process_shows_its_command_redacted_before_line_ends_are_escaped() -> T
     sessions.stop(session, JobStopReason::Model)?;
     join_until_drained(&sessions)
 }
+
+/// Without a shell each argument is one value, so a space does not end it.
+#[test]
+fn a_literal_command_is_redacted_by_its_arguments() -> TestResult {
+    let arguments = ["--password", "demo end", "a b"].map(str::to_owned);
+    let command = JoinedProcessCommand::argv("deploy".to_owned(), arguments)?;
+    assert_eq!(
+        sessions::redacted_command(&command),
+        "deploy --password '[redacted]' 'a b'"
+    );
+    Ok(())
+}

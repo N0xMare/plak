@@ -13,6 +13,10 @@ use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 use regex::Regex;
 use serde_json::Value;
 
+mod command;
+
+pub use command::{arguments, command};
+
 /// What a redacted value or span reads as.
 pub const MARKER: &str = "[redacted]";
 const INDENT_PAD: &str = "                                                                ";
@@ -78,73 +82,6 @@ pub(crate) fn provider_excerpt(input: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// A quoted value and what is joined to it. An unclosed quote runs to the end.
-const QUOTED: &str = r#"(?:\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"?|'[^']*'?)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;|&<>()])*"#;
-/// The rest of a bare value. It ends at a quote, which may close an argument
-/// around it.
-const BARE: &str = r#"(?:\\.|[^\s"'\\;|&<>()])*"#;
-/// A variable, flag or parameter name that says its value is a secret.
-const SECRET_NAME: &str = r"[A-Za-z0-9_.-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|(?:secret|private|access|signing|encryption)[_-]key)";
-
-/// `NAME=value`, where the name may go on, as `API_KEY_PROD` does.
-static COMMAND_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    compile(&format!(
-        r#"(?is)({SECRET_NAME}(?:[_-][A-Za-z0-9_.-]*)?=|[?&]auth=)({QUOTED}|(?:\\.|[^\s"'\\;|&<>()=]){BARE})"#
-    ))
-});
-/// `--password value`, also with the value on a continued line.
-static COMMAND_FLAG: LazyLock<Regex> = LazyLock::new(|| {
-    compile(&format!(
-        r#"(?is)((?:^|[\s"'(])--?{SECRET_NAME}(?:[ \t]|\\\r?\n)+)({QUOTED}|(?:\\[^\r\n]|[^\s"'\\;|&<>()=-]){BARE})"#
-    ))
-});
-/// `curl -u name:value`. Elsewhere `-u` often names a user alone.
-static CURL_USER: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r#"(?s)(\bcurl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user|--proxy-user)[ \t=]*["']?[^\s"':]*:)([^\s"']+)"#,
-    )
-});
-/// The value is only a reference to a variable.
-static VARIABLE: LazyLock<Regex> = LazyLock::new(|| compile(r#"^"?\$(?:\w*|\{\w+\})"?$"#));
-/// Names that go on to say the value is something about the secret.
-const ABOUT_A_SECRET: [&str; 13] = [
-    "file", "path", "dir", "url", "uri", "name", "type", "ttl", "limit", "count", "length", "size",
-    "budget",
-];
-
-/// [`text`] for a shell command as it was written, before its line ends are
-/// escaped. A command names secrets in shapes that are ordinary words in
-/// prose, so these rules stay out of [`text`] and no stored transcript
-/// changes with them.
-#[must_use]
-pub fn command(input: &str) -> String {
-    let secret = |caps: &regex::Captures<'_>| {
-        let (name, value) = (&caps[1], &caps[2]);
-        let last = name.trim_end_matches('=').rsplit(['_', '-']).next();
-        let about = name.ends_with('=')
-            && last.is_some_and(|last| {
-                ABOUT_A_SECRET
-                    .iter()
-                    .any(|word| last.eq_ignore_ascii_case(word))
-            });
-        // `docker build --secret id=...` names a secret and does not hold it.
-        if about || VARIABLE.is_match(value) || value.starts_with("id=") {
-            return caps[0].to_owned();
-        }
-        let quote = ["\\\"", "\"", "'"]
-            .into_iter()
-            .find(|quote| value.starts_with(quote))
-            .unwrap_or_default();
-        format!("{name}{quote}{MARKER}{quote}")
-    };
-    let output = text(input);
-    let output = COMMAND_ASSIGNMENT.replace_all(&output, secret);
-    let output = COMMAND_FLAG.replace_all(&output, secret);
-    CURL_USER
-        .replace_all(&output, format!("${{1}}{MARKER}"))
-        .into_owned()
 }
 
 pub fn text(input: &str) -> String {

@@ -257,7 +257,7 @@ fn a_command_shows_no_value_that_its_name_calls_secret() {
         ),
         (
             "bash -c \"TOKEN=\\\"a hunter2\\\" ./run\"",
-            "bash -c \"TOKEN=\\\"[redacted]\\\" ./run\"",
+            "bash -c \"TOKEN=[redacted]\"",
         ),
         (
             "curl -u admin:hunter2 https://x.test",
@@ -287,6 +287,169 @@ fn a_command_shows_no_value_that_its_name_calls_secret() {
     }
 }
 
+/// Each command holds `demo` and `end` as parts of its secrets.
+#[test]
+fn a_command_hides_whole_arguments_and_every_secret() {
+    let cases = [
+        // One argument, however it is quoted.
+        (
+            "curl -u 'me:demo end' x.test",
+            "curl -u 'me:[redacted]' x.test",
+        ),
+        ("curl -ume:demo\\ end x.test", "curl -ume:[redacted] x.test"),
+        (
+            "curl -sSfu \"me:demo end\" x.test",
+            "curl -sSfu \"me:[redacted]\" x.test",
+        ),
+        (
+            "env PASSWORD=ab'demo-end' prog",
+            "env PASSWORD=[redacted] prog",
+        ),
+        (
+            "deploy --password=demo\"end\"",
+            "deploy --password=[redacted]",
+        ),
+        (
+            "MYSQL_PASSWORD=demo\"end\" run",
+            "MYSQL_PASSWORD=[redacted] run",
+        ),
+        (
+            "deploy --password $'a\\'demo end' -v",
+            "deploy --password $'[redacted]' -v",
+        ),
+        ("TOKEN=$(echo demo end) run", "TOKEN=[redacted] run"),
+        (
+            "TOKENS=1 PASSWORD=(demo end) run",
+            "TOKENS=1 PASSWORD=[redacted] run",
+        ),
+        ("PASSWORD='$demo-end' run", "PASSWORD='[redacted]' run"),
+        ("PASSWORD='$demo' run", "PASSWORD='[redacted]' run"),
+        // Whatever the value looks like.
+        (
+            "deploy --password -demo-end",
+            "deploy --password [redacted]",
+        ),
+        ("deploy --password id=demo", "deploy --password [redacted]"),
+        ("deploy --token id=demo-end", "deploy --token [redacted]"),
+        (
+            "deploy --show-password --token demo",
+            "deploy --show-password [redacted] [redacted]",
+        ),
+        (
+            "docker build --secret demo .",
+            "docker build --secret [redacted] .",
+        ),
+        (
+            "deploy build --secret id=demo",
+            "deploy build --secret [redacted]",
+        ),
+        (
+            "docker build . && deploy --secret id=demo",
+            "docker build . && deploy --secret [redacted]",
+        ),
+        (
+            "aws configure set aws_secret_access_key demo",
+            "aws configure set aws_secret_access_key [redacted]",
+        ),
+        // Every one of them.
+        (
+            "curl -u me:demo --proxy-user you:end x.test",
+            "curl -u me:[redacted] --proxy-user you:[redacted] x.test",
+        ),
+        (
+            "curl -s x.test 2>&1 -u me:demo | tee a; curl --user=me:end x.test",
+            "curl -s x.test 2>&1 -u me:[redacted] | tee a; curl --user=me:[redacted] x.test",
+        ),
+        ("curl -u 'demo:' x.test", "curl -u '[redacted]' x.test"),
+        (
+            "curl -b sid=demo --oauth2-bearer end x.test",
+            "curl -b sid=[redacted] --oauth2-bearer [redacted] x.test",
+        ),
+        (
+            "curl -H 'X-Auth-Token: demo end' x.test",
+            "curl -H 'X-Auth-Token: [redacted]' x.test",
+        ),
+        (
+            "curl -d '{\"password\":\"demo end\"}' x.test",
+            "curl -d '{\"password\":[redacted]' x.test",
+        ),
+        (
+            "git clone 'https://me:demo'\"end@x.test/a\"",
+            "git clone 'https://me:[redacted]'",
+        ),
+        // A script or a document within shows up to its first secret.
+        (
+            "bash -c 'cd a; curl -u \"me:demo end\" b'",
+            "bash -c 'cd a; curl -u \"me:[redacted]'",
+        ),
+        (
+            "echo \"$(curl -u \"me:demo end\" b)\" c",
+            "echo \"$(curl -u \"me:[redacted]\")\" c",
+        ),
+        (
+            "cat > .env <<EOF\nit's PASSWORD=demo\nTOKEN='end'\nEOF",
+            "cat > .env <<EOF\nit's PASSWORD=[redacted]",
+        ),
+        (
+            "python3 - <<'EOF'\ntoken = \"demo end\"\nEOF",
+            "python3 - <<'EOF'\ntoken = \"[redacted]",
+        ),
+        (
+            "ls # don't\ncurl -u 'me:demo end' x",
+            "ls # don't\ncurl -u 'me:[redacted]",
+        ),
+        (
+            "echo 'open\ndeploy --token demo end",
+            "echo 'open\ndeploy --token [redacted]'",
+        ),
+    ];
+    for (input, expected) in cases {
+        let shown = command(input);
+        assert_eq!(shown, expected);
+        assert_eq!(command(&shown), shown, "idempotent: {input}");
+    }
+}
+
+/// Without a shell each argument is one value, whatever it holds.
+#[test]
+fn arguments_keep_their_bounds() {
+    assert_eq!(
+        arguments(["deploy", "--password", "demo end", "--as", "a b"]),
+        "deploy --password '[redacted]' --as 'a b'"
+    );
+    assert_eq!(
+        arguments(["curl", "-u", "me:it's demo; end", "--token", "$demo", ""]),
+        "curl -u 'me:[redacted]' --token '[redacted]' ''"
+    );
+    assert_eq!(arguments(["cargo", "test", "-p", "a"]), "cargo test -p a");
+}
+
+#[test]
+fn a_huge_command_is_read_in_linear_time() {
+    for unit in [
+        "TOKEN=\"",
+        "$(",
+        "a'b\" ",
+        "'\"",
+        "--token \\\n",
+        "curl -u ",
+        "\\",
+        "a_",
+    ] {
+        for (before, after) in [("", ""), ("bash -c '", "'"), ("cat <<EOF\n", "")] {
+            let input = format!("{before}{}{after}", unit.repeat(400_000 / unit.len()));
+            let started = process_cpu_time();
+            let shown = command(&input);
+            let spent = process_cpu_time().saturating_sub(started);
+            assert!(
+                spent < std::time::Duration::from_secs(5),
+                "{before}{unit} used {spent:?} of CPU"
+            );
+            drop(shown);
+        }
+    }
+}
+
 #[test]
 fn an_ordinary_command_is_shown_as_it_is() {
     for input in [
@@ -295,6 +458,7 @@ fn an_ordinary_command_is_shown_as_it_is() {
         "ssh -p 22 host.test uptime",
         "docker run -u 1000:1000 -v \"$PWD:/src\" img make -j8",
         "docker build --secret id=npm,src=.npmrc .",
+        "curl -sSu \"$USER:$PASS\" -o out x.test && psql --no-password app",
         "docker login --username me --password-stdin < pass.txt",
         "git clone https://git@github.com/a/b.git",
         "git commit -m \"Rotate the token: keep password prompts\"",

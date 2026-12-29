@@ -833,24 +833,30 @@ impl JoinedProcessSessions {
     expect(dead_code, reason = "read only by the unix host backend")
 )]
 pub(super) fn displayed_command(command: &JoinedProcessCommand) -> String {
-    crate::internal::displayed_job_command(&command_text(command))
-}
-
-/// The command for a machine's process list. Redaction comes first: escaped
-/// line ends hide where a word starts, and a cut can hide what a secret is.
-pub(super) fn redacted_command(command: &JoinedProcessCommand) -> String {
-    let text = crate::internal::preview::command(&command_text(command));
-    crate::internal::sanitize_job_command(&text)
-}
-
-fn command_text(command: &JoinedProcessCommand) -> String {
-    match command {
+    let text = match command {
         JoinedProcessCommand::Shell { command, .. } => command.to_string(),
         JoinedProcessCommand::Literal {
             executable,
             arguments,
         } => format!("{} {}", executable.display(), arguments.join(" ")),
-    }
+    };
+    crate::internal::displayed_job_command(&text)
+}
+
+/// The command for a machine's process list. Redaction comes first: escaped
+/// line ends hide where a word starts, and a cut can hide what a secret is.
+pub(super) fn redacted_command(command: &JoinedProcessCommand) -> String {
+    let text = match command {
+        JoinedProcessCommand::Shell { command, .. } => crate::internal::preview::command(command),
+        JoinedProcessCommand::Literal {
+            executable,
+            arguments,
+        } => crate::internal::preview::arguments(
+            std::iter::once(&*executable.to_string_lossy())
+                .chain(arguments.iter().map(AsRef::as_ref)),
+        ),
+    };
+    crate::internal::sanitize_job_command(&text)
 }
 
 impl ExecutionEnvironment {
