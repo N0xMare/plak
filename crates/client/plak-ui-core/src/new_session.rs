@@ -70,6 +70,17 @@ pub struct Requirement {
     pub met: Option<bool>,
 }
 
+/// Something the user picked that the host does not have, by its name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Gone {
+    /// Also while [`Plan::saving`].
+    Project(String),
+    Machine(String),
+    Profile(String),
+    /// It is not ready.
+    Account(String),
+}
+
 /// What a session started now would get: the user's picks, and defaults for
 /// the rest.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -95,12 +106,20 @@ pub struct Plan {
     /// The other sessions in the same folder, the last used one first and
     /// archived ones left out.
     pub sharing: Vec<Arc<Session>>,
+    /// Whether the project is still on its way to the host.
+    pub saving: bool,
+    /// The picks that are not possible. Nothing takes their place until the
+    /// user picks again.
+    pub gone: Vec<Gone>,
 }
 
 impl Plan {
     /// Whether a session can start as planned.
     pub const fn starts(&self) -> bool {
-        self.runner.is_some() && (self.path.is_some() || self.clones)
+        self.runner.is_some()
+            && (self.path.is_some() || self.clones)
+            && !self.saving
+            && self.gone.is_empty()
     }
 }
 
@@ -159,14 +178,13 @@ struct Picks {
 /// What a session works on.
 #[derive(Clone, Debug)]
 enum Base {
-    /// By its `id`.
-    Project(String),
+    Project { id: String, name: String },
     Folder(Place),
 }
 
 #[derive(Debug)]
 enum PickedMachine {
-    Named(String),
+    Named(RunnerLabel),
     Any,
 }
 
@@ -259,6 +277,14 @@ impl NewSession {
         &self.projects
     }
 
+    /// Why the picked project was not saved.
+    pub fn not_saved(&self) -> Option<&str> {
+        match &self.picks.base {
+            Some(Base::Project { id, .. }) => self.projects.refused(id),
+            _ => None,
+        }
+    }
+
     /// The host's projects, the one used last first and those never used at
     /// the end, by name.
     pub fn projects_by_use(&self) -> Vec<&Project> {
@@ -302,26 +328,28 @@ impl NewSession {
             let id = id.as_ref()?;
             profiles.rows.iter().find(|row| row.id == *id)
         };
+        if self.picks.profile.is_some() {
+            return named(&self.picks.profile);
+        }
         let project = self.base().and_then(|base| match base {
-            Base::Project(id) => self.projects.get(&id),
+            Base::Project { id, .. } => self.projects.get(&id),
             Base::Folder(_) => None,
         });
-        named(&self.picks.profile)
-            .or_else(|| named(&project?.profile))
+        project
+            .and_then(|project| named(&project.profile))
             .or_else(|| named(&profiles.current))
             .or_else(|| profiles.rows.first())
     }
 
     /// The ready accounts of each kind that the profile uses.
     fn ready(&self) -> impl Iterator<Item = (&str, Vec<&AccountOption>)> {
-        let used = self.profile().map(|row| &row.account_kinds);
-        let kinds = self.options.iter().flat_map(|options| &options.accounts);
-        kinds
-            .filter(move |kind| used.is_some_and(|used| used.contains(&kind.kind)))
-            .map(|kind| {
-                let rows = kind.rows.iter().filter(|row| row.ready);
-                (kind.kind.as_str(), rows.collect())
-            })
+        let used = self.profile().into_iter();
+        used.flat_map(|row| &row.account_kinds).map(|kind| {
+            let kinds = self.options.iter().flat_map(|options| &options.accounts);
+            let rows = kinds.filter(|row| row.kind == *kind);
+            let rows = rows.flat_map(|row| &row.rows).filter(|row| row.ready);
+            (kind.as_str(), rows.collect())
+        })
     }
 
     /// Reads the options again.
@@ -338,10 +366,14 @@ impl NewSession {
 
     /// Picks what the session of `row` was started with.
     pub(crate) fn pick_again(&mut self, row: &SessionRow) {
-        if let Some(project) = &row.project {
-            self.pick(Pick::Project(project.id.clone()));
+        if self.fixed() {
+            return;
         }
-        self.pick(Pick::Machine(row.runner.runner_id.clone()));
+        if let Some(project) = &row.project {
+            let (id, name) = (project.id.clone(), project.name.clone());
+            self.pick_base(Base::Project { id, name });
+        }
+        self.picks.machine = Some(PickedMachine::Named(row.runner.clone()));
         if let Some(profile) = &row.profile {
             self.pick(Pick::Profile(profile.clone()));
         }
@@ -356,9 +388,22 @@ impl NewSession {
             return;
         }
         match pick {
-            Pick::Project(id) => self.pick_base(Base::Project(id)),
+            Pick::Project(id) => {
+                let known = self.projects.get(&id);
+                let name = known.map_or_else(|| id.clone(), |project| project.name.clone());
+                self.pick_base(Base::Project { id, name });
+            }
             Pick::Folder(place) => self.pick_base(Base::Folder(place)),
-            Pick::Machine(id) => self.picks.machine = Some(PickedMachine::Named(id)),
+            Pick::Machine(id) => {
+                let mut rows = self.options.iter().flat_map(|options| &options.runners);
+                let known = rows.find(|row| row.runner.runner_id == id);
+                let named = known.map(|row| row.runner.clone());
+                let named = named.unwrap_or_else(|| RunnerLabel {
+                    name: id.clone(),
+                    runner_id: id,
+                });
+                self.picks.machine = Some(PickedMachine::Named(named));
+            }
             Pick::AnyMachine => self.picks.machine = Some(PickedMachine::Any),
             Pick::Profile(id) => self.picks.profile = Some(id),
             Pick::Account(choice) => {
@@ -372,18 +417,20 @@ impl NewSession {
     fn pick_base(&mut self, base: Base) {
         self.picks.base = Some(base);
         self.picks.machine = None;
+        self.start = None;
+        self.changed = true;
     }
 
     /// What the user picked, else what was used last.
     fn base(&self) -> Option<Base> {
-        let gone =
-            |base: &Base| matches!(base, Base::Project(id) if self.projects.get(id).is_none());
-        let picked = self.picks.base.as_ref().filter(|base| !gone(base));
-        picked.cloned().or_else(|| {
+        self.picks.base.clone().or_else(|| {
             let last = self.recent().into_iter().next()?;
             let project = self.projects.at(&last);
             Some(match project {
-                Some(project) => Base::Project(project.id.clone()),
+                Some(project) => Base::Project {
+                    id: project.id.clone(),
+                    name: project.name.clone(),
+                },
                 None => Base::Folder(last),
             })
         })
@@ -405,16 +452,30 @@ impl NewSession {
         place: Option<Place>,
         out: &mut Out,
     ) {
-        self.projects.add(repository, place, out);
-        self.changed = true;
+        if self.fixed() {
+            return;
+        }
+        let name = repository.directory().to_owned();
+        let machine = place.as_ref().map(|place| place.runner.clone());
+        let id = self.projects.add(repository, place, out);
+        self.pick_base(Base::Project { id, name });
+        self.picks.machine = machine.map(PickedMachine::Named);
     }
 
     pub(crate) fn confirm_folder(&mut self, path: String, out: &mut Out) {
+        if self.fixed() {
+            return;
+        }
         if let (Some(project), Some(runner)) = (&self.plan.project, &self.plan.runner) {
+            let (id, name) = (project.id.clone(), project.name.clone());
             let runner = runner.clone();
-            self.projects
-                .confirm(&project.id, Place { runner, path }, out);
-            self.changed = true;
+            let place = Place {
+                runner: runner.clone(),
+                path,
+            };
+            self.projects.confirm(&id, place, out);
+            self.pick_base(Base::Project { id, name });
+            self.picks.machine = Some(PickedMachine::Named(runner));
         }
     }
 
@@ -628,10 +689,13 @@ impl NewSession {
     ) {
         self.changed |= self.folders.answered(ticket, answer, folders)
             || self.projects.called(ticket, answer, out);
-        if let Some((id, machine)) = self.projects.stored() {
-            self.pick(Pick::Project(id));
-            if let Some(machine) = machine {
-                self.pick(Pick::Machine(machine.runner_id));
+        let stored = self.projects.stored();
+        if let Some(Base::Project { id, name }) = &mut self.picks.base {
+            if let Some((_, has)) = stored.into_iter().find(|(asked, _)| asked == id) {
+                *id = has;
+            }
+            if let Some(project) = self.projects.get(id) {
+                name.clone_from(&project.name);
             }
         }
     }
@@ -680,8 +744,15 @@ impl NewSession {
         now: u64,
     ) -> Plan {
         let base = self.base();
+        let mut gone = Vec::new();
         let (project, folder) = match &base {
-            Some(Base::Project(id)) => (self.projects.get(id), None),
+            Some(Base::Project { id, name }) => {
+                let project = self.projects.get(id);
+                if project.is_none() {
+                    gone.push(Gone::Project(name.clone()));
+                }
+                (project, None)
+            }
             Some(Base::Folder(place)) => (None, Some(place)),
             None => (None, None),
         };
@@ -695,7 +766,8 @@ impl NewSession {
                 return main(project, &row.runner).cloned();
             }
             let Some(folder) = folder else {
-                return row.default_workspace.clone();
+                let first = row.default_workspace.clone();
+                return first.filter(|_| base.is_none());
             };
             if folder.runner.runner_id == row.runner.runner_id {
                 return Some(folder.path.clone());
@@ -738,8 +810,13 @@ impl NewSession {
             (known, Reverse(busy), free)
         };
         let mut suits = None;
-        let chosen = match &self.picks.machine {
-            Some(PickedMachine::Any) => {
+        let picked = match (&self.picks.machine, &self.picks.base) {
+            (Some(PickedMachine::Named(runner)), _) => Some(runner),
+            (None, Some(Base::Folder(place))) => Some(&place.runner),
+            _ => None,
+        };
+        let chosen = match (&self.picks.machine, picked, bound) {
+            (Some(PickedMachine::Any), ..) => {
                 let fits = || {
                     rows().filter(|row| {
                         bound.is_none_or(|bound| row.runner.name == bound)
@@ -768,30 +845,39 @@ impl NewSession {
                     row
                 })
             }
-            Some(PickedMachine::Named(id)) => row(&|runner| runner.runner_id == *id),
-            None => match (&self.picks.base, bound) {
-                (Some(Base::Folder(place)), _) => row(&|runner| *runner == place.runner),
-                (_, Some(bound)) => row(&|runner| runner.name == bound),
-                _ => {
-                    let its = |place: &Place| {
-                        project
-                            .is_none_or(|project| main(project, &place.runner) == Some(&place.path))
-                    };
-                    let last = self.recent().into_iter().find(its);
-                    last.and_then(|last| row(&|runner| *runner == last.runner))
-                        .or_else(|| rows().find(|row| path(row).is_some()))
-                        .or_else(|| rows().next())
-                }
-            },
+            (_, Some(picked), _) => row(&|runner| runner.runner_id == picked.runner_id),
+            (_, None, Some(bound)) => row(&|runner| runner.name == bound),
+            (_, None, None) => {
+                let its = |place: &Place| {
+                    project.map_or(gone.is_empty(), |project| {
+                        main(project, &place.runner) == Some(&place.path)
+                    })
+                };
+                let last = self.recent().into_iter().find(its);
+                last.and_then(|last| row(&|runner| *runner == last.runner))
+                    .or_else(|| rows().find(|row| path(row).is_some()))
+                    .or_else(|| rows().next())
+            }
         };
+        let lost = picked.filter(|_| chosen.is_none());
+        gone.extend(lost.map(|runner| Gone::Machine(runner.name.clone())));
+        let profile = self.profile().map(|row| row.id.clone());
+        let lost = self.picks.profile.clone().filter(|_| profile.is_none());
+        gone.extend(lost.map(Gone::Profile));
+        let accounts = self.accounts(accounts, now, &mut gone);
         let mut plan = Plan {
             runner: chosen.map(|row| row.runner.clone()),
             project: project.cloned(),
-            path: chosen.and_then(path),
+            path: match picked {
+                Some(_) if chosen.is_none() => folder.map(|place| place.path.clone()),
+                _ => chosen.and_then(path),
+            },
             suits,
             needs: chosen.map_or_default(needs),
-            profile: self.profile().map(|row| row.id.clone()),
-            accounts: self.accounts(accounts, now),
+            profile: self.picks.profile.clone().or(profile),
+            accounts,
+            saving: matches!(&base, Some(Base::Project { id, .. }) if self.projects.saves(id)),
+            gone,
             ..Plan::default()
         };
         match (chosen, &plan.path, project) {
@@ -818,10 +904,12 @@ impl NewSession {
     /// The picked account of each kind, else the ready one with the most left.
     /// One whose limits are unknown comes before one with nothing left, and the
     /// host's own default before others like it.
-    fn accounts(&self, accounts: &Accounts, now: u64) -> Vec<AccountChoice> {
+    /// A picked one that is not ready is added to `gone`.
+    fn accounts(&self, accounts: &Accounts, now: u64, gone: &mut Vec<Gone>) -> Vec<AccountChoice> {
         let choose = |(kind, rows): (&str, Vec<&AccountOption>)| {
             let picked = self.picks.accounts.get(kind);
-            let picked = picked.filter(|account| rows.iter().any(|row| row.account == **account));
+            let lost = picked.filter(|account| rows.iter().all(|row| row.account != **account));
+            gone.extend(lost.cloned().map(Gone::Account));
             let order = |row: &AccountOption| {
                 let left = choice(&row.account, accounts, now).left;
                 (left.order(), row.account != kind)
