@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`8427e7604a23043f43577e358e8d0d01337dbd68743054d78b4f89c35f83130b`.
+`617c523a6ab0bf84f9030758c0576403a7d991e3786205f2cdc5b29744f3347d`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -67,8 +67,8 @@ resets it; retained catch-up patches are still numbered from one.
   agent drops the live row, and text still streaming starts again at offset
   zero.
 - `observation: agent_activity`: replaces `live_progress` for the agents it
-  names, null once a turn ended. `tree_snapshot` carries `live_progress` for
-  every client. Ignore an agent the tree does not hold yet.
+  names, null once a turn ended. `topology_navigator_snapshot` carries
+  `live_progress` for every client. Ignore an agent the tree does not hold yet.
 - Intent `mail_topology_node`: messages any agent of the attached root. A
   sub-agent takes it into its running turn or starts a new turn with it, and
   `urgent` has no effect. `client_id` is required and names the message:
@@ -201,7 +201,8 @@ session tier in `root_service_tier`.
 observation at session open or after RefreshTemplates for evaluated readiness:
 `ready` or `not_ready` with a reason.
 
-Every attachment baseline includes `session_usage`, a state: the recorded
+Every attachment baseline includes `session_usage`, and a change of it alone
+is sent alone. It is a state: the recorded
 usage of the attached agent and each agent below it, in tree order, and
 their sum, from the terminals of finished turns. Token counts are
 provider-reported subtotals. `cost_micros` is USD micro-units summed over
