@@ -12,7 +12,7 @@ use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, Observatio
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 
-use crate::limit::{AccountStep, RootAccount, Standing};
+use crate::limit::{AccountStep, RootAccount, Seen, Standing};
 use crate::messages::Told;
 use crate::transcript::{Entry, Shown, Splice, ToolGroup, Transcript, Work, may_write};
 use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED, intent_op};
@@ -242,9 +242,9 @@ impl Open {
         self.account = RootAccount::default();
     }
 
-    pub(crate) fn settle_account(&mut self, step: AccountStep, out: &mut Out) {
+    pub(crate) fn settle_account(&mut self, step: AccountStep, seen: Seen, out: &mut Out) {
         let view = self.view.as_ref().filter(|_| self.load == Load::Live);
-        self.account.ask(step, view, out);
+        self.account.ask(step, seen, view, out);
     }
 
     /// Its ID and when it goes on, while it waits for a limit to reset.

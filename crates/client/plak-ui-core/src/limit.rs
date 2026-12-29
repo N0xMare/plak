@@ -3,12 +3,8 @@
 
 use plak_client::view::View;
 use plak_client::{Answer, Refusal};
-use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::v14::{self, OpV14, RequestRefusalV14, RootAccountView, RootLimit};
-use plakd_wire_types::{AccountChoiceRefusal, SurfaceIntent, Vertical, wire};
-use serde::Deserialize;
-use serde::de::IntoDeserializer;
-use serde::de::value::Error;
+use plakd_wire_types::{AccountChoiceRefusal, wire};
 
 use crate::{Account, Accounts, Limit, NoAnswer, Out, Reset, Ticket, UNEXPECTED};
 
@@ -25,6 +21,14 @@ pub enum AccountStep {
     Move(String),
     /// Forget [`RootAccount::problem`].
     Dismiss,
+}
+
+/// What a decision is about: the account that the user saw, and the turn that
+/// its limit stopped. The host refuses the decision once either is another.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Seen {
+    account: String,
+    turn: Option<String>,
 }
 
 /// How the root agent stands with its account.
@@ -80,6 +84,14 @@ impl RootAccount {
     /// As in `claude/work`.
     pub fn name(&self) -> &str {
         self.told.as_ref().map_or("", |told| &told.account)
+    }
+
+    /// For [`crate::Action::Account`], as of what is on screen.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            account: self.name().to_owned(),
+            turn: self.limit().map(|limit| limit.turn_id.clone()),
+        }
     }
 
     pub fn standing(&self) -> Standing<'_> {
@@ -174,50 +186,53 @@ impl RootAccount {
     }
 
     /// Asks the host for `step`, unless another one is under way or the
-    /// session no longer stands as it did when the user chose it. `view` is
-    /// the session's, while it is live.
-    pub(crate) fn ask(&mut self, step: AccountStep, view: Option<&View>, out: &mut Out) {
+    /// session no longer stands as the user saw it. `view` is the session's,
+    /// while it is live.
+    pub(crate) fn ask(
+        &mut self,
+        step: AccountStep,
+        seen: Seen,
+        view: Option<&View>,
+        out: &mut Out,
+    ) {
         if step == AccountStep::Dismiss {
             self.version += u64::from(self.problem.take().is_some());
             return;
         }
-        let Some(told) = self.told.as_ref().filter(|_| !self.busy()) else {
+        if !self.known() || self.busy() || self.seen() != seen {
+            return;
+        }
+        let waits = matches!(self.standing(), Standing::Waits { .. });
+        let Some(attachment) = view.map(|view| view.attachment) else {
+            self.version += 1;
+            self.refuse(step, "the session is not loaded".into());
             return;
         };
-        let turn = told.limit.as_ref().map(|limit| limit.turn_id.clone());
-        let waits = matches!(self.standing(), Standing::Waits { .. });
-        let op = match (view, &step) {
-            (None, _) => Err("the session is not loaded".to_owned()),
-            (Some(view), AccountStep::Move(to)) if *to != told.account => {
-                choose(view.attachment, &told.kind, to, turn.is_some())
-            }
-            (Some(view), AccountStep::Wait) if !waits && let Some(turn_id) = turn => {
-                Ok(v14::Op::Draft(OpV14::ContinueAtReset {
-                    attachment: view.attachment,
-                    turn_id,
-                }))
-            }
-            (Some(view), AccountStep::Cancel) if waits && let Some(turn_id) = turn => {
-                Ok(v14::Op::Draft(OpV14::CancelContinue {
-                    attachment: view.attachment,
-                    turn_id,
-                }))
-            }
+        let op = match (&step, seen.turn) {
+            (AccountStep::Move(to), turn_id) if *to != seen.account => OpV14::MoveRootAccount {
+                attachment,
+                from: seen.account,
+                to: to.clone(),
+                turn_id,
+            },
+            (AccountStep::Wait, Some(turn_id)) if !waits => OpV14::ContinueAtReset {
+                attachment,
+                turn_id,
+            },
+            (AccountStep::Cancel, Some(turn_id)) if waits => OpV14::CancelContinue {
+                attachment,
+                turn_id,
+            },
             _ => return,
         };
         self.version += 1;
         self.problem = None;
-        match op {
-            Ok(op) => {
-                self.asked = Some(Asked {
-                    ticket: out.request(op),
-                    step,
-                    taken: false,
-                    told: false,
-                });
-            }
-            Err(reason) => self.refuse(step, reason),
-        }
+        self.asked = Some(Asked {
+            ticket: out.request(v14::Op::Draft(op)),
+            step,
+            taken: false,
+            told: false,
+        });
     }
 
     fn refuse(&mut self, step: AccountStep, reason: String) {
@@ -259,24 +274,6 @@ impl RootAccount {
     }
 }
 
-/// The request that moves the root agent to `account`.
-fn choose(attachment: u64, kind: &str, account: &str, go_on: bool) -> Result<v14::Op, String> {
-    let kind: Result<_, Error> = Vertical::deserialize(kind.into_deserializer());
-    let kind = kind.map_err(|_| "this app does not know the account's provider".to_owned())?;
-    let intent = SurfaceIntent::ChooseAccount {
-        kind,
-        account: account.to_owned(),
-        continue_failed: go_on,
-    };
-    let op = wire::Op::Intent {
-        attachment,
-        intent: SessionIntent::Extension(intent),
-        client_id: None,
-        blobs: Vec::new(),
-    };
-    plak_client::wire::op(op).map_err(|error| error.to_string())
-}
-
 /// Why the host refused an [`AccountStep`], for a reader; `None` when it
 /// refused something else.
 pub fn step_refusal(refusal: &Refusal) -> Option<String> {
@@ -288,7 +285,7 @@ pub fn step_refusal(refusal: &Refusal) -> Option<String> {
         AccountChoiceRefusal::RootBusy => {
             "the agent is working; stop its turn or wait for its end".into()
         }
-        AccountChoiceRefusal::NoFailedTurn => "there is no stopped turn to go on with".into(),
+        AccountChoiceRefusal::NoFailedTurn => "another turn came after the stopped one".into(),
         AccountChoiceRefusal::AlreadyContinued => "the stopped turn already goes on".into(),
         AccountChoiceRefusal::NoResetTime => {
             "the provider did not say when the limit resets".into()
@@ -377,8 +374,9 @@ pub(crate) fn choice<'a>(name: &'a str, accounts: &'a Accounts, now: u64) -> Cho
     }
 }
 
-/// The accounts that `root` can move to, those with most left first. With a
-/// limit the host names them; else they are the usable ones of its provider.
+/// The accounts that `root` can move to, those with most left first: the
+/// usable ones of its provider. Until the gateway listed any they are those
+/// that the host named with the limit, which it does only once.
 pub(crate) fn choices<'a>(
     root: &'a RootAccount,
     accounts: &'a Accounts,
@@ -387,16 +385,13 @@ pub(crate) fn choices<'a>(
     let Some(told) = &root.told else {
         return Vec::new();
     };
-    let names: Vec<&str> = if let Some(limit) = &told.limit {
-        limit.alternatives.iter().map(String::as_str).collect()
-    } else {
-        let ready = accounts.all().iter().filter(|account| account.ready);
-        let names = ready.map(|account| &*account.name);
-        names
-            .filter(|name| name.split('/').next() == Some(&told.kind))
-            .collect()
-    };
-    let names = names.into_iter().filter(|name| *name != told.account);
+    let usable = accounts.all().iter().filter(|account| account.ready);
+    let usable = usable.map(|account| &*account.name);
+    let usable = usable.filter(|name| name.split('/').next() == Some(&told.kind));
+    let offered = told.limit.as_ref().map(|limit| &limit.alternatives);
+    let offered = offered.filter(|_| accounts.all().is_empty());
+    let offered = offered.into_iter().flatten().map(String::as_str);
+    let names = usable.chain(offered).filter(|name| *name != told.account);
     let mut all: Vec<_> = names.map(|name| choice(name, accounts, now)).collect();
     all.sort_by_key(|choice| choice.left.order());
     all

@@ -53,7 +53,7 @@ pub use folder::{
     ChangeKind, Content, Diff, File, Folder, FolderAction, FolderPart, Listing, ROOT, Text,
     file_named,
 };
-pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
+pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Seen, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
 pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
@@ -146,9 +146,10 @@ pub enum Action {
     /// Read [`Client::archived`]. It is then read again when sessions left the
     /// list, and on each new connection.
     LoadArchived,
-    /// Decide about the account of the open session. [`Open::account`] shows how
-    /// it goes.
-    Account(AccountStep),
+    /// Decide about the account of the open session, as [`RootAccount::seen`]
+    /// when the user did. [`Open::account`] shows how it goes. Nothing happens
+    /// when the session stands differently by now.
+    Account(AccountStep, Seen),
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -867,9 +868,9 @@ impl Client {
                 self.archive.load(out);
                 None
             }
-            Action::Account(step) => {
+            Action::Account(step, seen) => {
                 if let Some(open) = &mut self.open {
-                    open.settle_account(step, out);
+                    open.settle_account(step, seen, out);
                 }
                 None
             }

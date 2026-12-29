@@ -335,6 +335,12 @@ impl App {
         self.client.open().unwrap().account().unwrap()
     }
 
+    /// The user decides for `step` as this device shows it.
+    fn decide(&mut self, step: AccountStep) {
+        let seen = self.account().seen();
+        self.act(Action::Account(step, seen));
+    }
+
     fn standing(&self) -> Standing<'_> {
         self.account().standing()
     }
@@ -1156,6 +1162,23 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     let choices: Vec<_> = choices.iter().map(|choice| choice.name).collect();
     assert_eq!(choices, [SECOND]);
 
+    // Another device still shows that limit when a later turn meets it again.
+    // What is decided there does not send the later turn once more.
+    let mut late = App::open(&stack.client_host, &session).await;
+    late.until("limit", |app| app.standing() == limited).await;
+    app.send("once more", false);
+    let before = late.account().seen();
+    app.until("later limit", |app| {
+        app.account().seen() != before && app.standing() == limited
+    })
+    .await;
+    late.decide(AccountStep::Move(SECOND.to_owned()));
+    late.until("refusal", |app| app.account().problem().is_some())
+        .await;
+    let refused = late.account().problem().unwrap().reason.as_deref();
+    assert_eq!(refused, Some("another turn came after the stopped one"));
+    assert_eq!(late.account().name(), GATEWAY_ACCOUNT);
+
     // It waits, that is taken back, and it waits again with a message.
     let waits = Standing::Waits { until: resets_at };
     for (step, standing) in [
@@ -1163,7 +1186,7 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
         (AccountStep::Cancel, limited),
         (AccountStep::Wait, waits),
     ] {
-        app.act(Action::Account(step));
+        app.decide(step);
         app.until("step", |app| {
             !app.account().busy() && app.standing() == standing
         })
@@ -1173,19 +1196,18 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     app.until("queued message", |app| app.queue() == ["then this"])
         .await;
 
-    app.act(Action::Account(AccountStep::Move(
-        "openai/third".to_owned(),
-    )));
+    app.decide(AccountStep::Move("openai/third".to_owned()));
     app.until("refusal", |app| app.account().problem().is_some())
         .await;
     assert_eq!(app.standing(), waits);
-    app.act(Action::Account(AccountStep::Move(SECOND.to_owned())));
+    app.decide(AccountStep::Move(SECOND.to_owned()));
     app.until("reply on the new account", |app| {
         app.free_on(SECOND) && app.replied("echo then this")
     })
     .await;
     assert_eq!(app.account().problem(), None);
-    assert_eq!(app.said(), [sent, "sum it up", "sum it up", "then this"]);
+    let said = [sent, "sum it up", "once more", "once more", "then this"];
+    assert_eq!(app.said(), said);
 
     // The sub-agent ran through it all on the first account, and its end wakes
     // the root on the second.
@@ -1196,9 +1218,7 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     })
     .await;
     // Without a limit, a message sent on the way back runs once it is there.
-    app.act(Action::Account(AccountStep::Move(
-        GATEWAY_ACCOUNT.to_owned(),
-    )));
+    app.decide(AccountStep::Move(GATEWAY_ACCOUNT.to_owned()));
     app.send("carry on", false);
     app.until("reply on the first account", |app| {
         app.free_on(GATEWAY_ACCOUNT) && app.said().last() == Some(&"carry on") && !app.running()
