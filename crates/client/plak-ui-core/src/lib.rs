@@ -159,8 +159,10 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
-    /// [`Client::accounts`].
+    /// [`Client::accounts`]: their list, or what Plak used.
     Accounts,
+    /// What was read of one of them.
+    Account,
     /// Tell the user, who looks at none of these sessions. It can show on a
     /// locked screen: [`Session::title`] may be text of the transcript.
     Tell(Notice),
@@ -506,8 +508,7 @@ impl Client {
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
                 } else {
-                    let accounts = &mut self.accounts;
-                    (accounts.answered(ticket, &answer, now, out)).then_some(Change::Accounts)
+                    self.accounts.answered(ticket, &answer, now, out)
                 }
             }
             Action::LoadMachines => {
