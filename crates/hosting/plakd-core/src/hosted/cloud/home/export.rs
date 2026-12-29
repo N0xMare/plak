@@ -59,7 +59,7 @@ pub struct SessionExport {
     pub home_id: String,
     /// The exported session.
     pub session: String,
-    /// The title the session was listed with, for the operator; not restored.
+    /// The title the user gave the session; an import does not restore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The root's committed head, frozen binding, placement and transcript.

@@ -104,11 +104,8 @@ impl<P: HomePlatform> HomeActor<P> {
             return Ok(refuse(404, "unknown_session", "no such session"));
         };
         let title = self
-            .run(|tx| tx.directory_rows(Some(&tree), false))?
-            .into_iter()
-            .next()
-            .and_then(|row| row.body)
-            .and_then(|row| row["title"].as_str().map(str::to_owned));
+            .run(|tx| tx.session_override(&tree))?
+            .and_then(|given| given.title);
         let Some(source) = self.host().fork_source(&tree).await? else {
             return Ok(refuse(
                 409,
