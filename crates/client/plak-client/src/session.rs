@@ -2,7 +2,6 @@
 //! prompts, and waiting for a prompt's turn to end.
 
 use std::collections::HashSet;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
@@ -14,8 +13,8 @@ use plakd_wire_types::views::transcript::{NoticeTone, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
 
-use crate::view::Effect;
-pub use crate::view::{Row, View};
+use crate::view::{Effect, NOT_ADMITTED, WITHDRAWN};
+pub use crate::view::{Mode, Row, View};
 use crate::wire::{Event, unexpected};
 use crate::{Answer, Connection, Error, Result};
 
@@ -26,10 +25,6 @@ const ATTACH_WAIT: Duration = Duration::from_secs(45);
 const RECONNECT_ATTEMPTS: u32 = 8;
 /// The longest pause between two reconnect attempts.
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
-/// The lead of the host's notice for a prompt the session refused.
-const NOT_ADMITTED: &str = "prompt was not admitted";
-/// The lead of the host's notice for a prompt withdrawn before it started.
-const WITHDRAWN: &str = "prompt was withdrawn before it started";
 
 /// Waits until `at`, or forever.
 async fn until(at: Option<Instant>) {
@@ -74,24 +69,6 @@ impl View {
             reconnected: false,
         }
     }
-
-    /// The newest committed key: what a later row is compared against.
-    fn committed_end(&self) -> Option<RowKey> {
-        self.rows
-            .values()
-            .rev()
-            .find(|row| !row.live())
-            .map(|row| row.key)
-    }
-
-    /// Committed rows after `end`.
-    fn after(&self, end: Option<RowKey>) -> impl Iterator<Item = &Row> {
-        let range = match end {
-            Some(end) => self.rows.range((Excluded(end), Unbounded)),
-            None => self.rows.range(..),
-        };
-        range.map(|(_, row)| row).filter(|row| !row.live())
-    }
 }
 
 /// The last assistant prose of `rows`.
@@ -119,17 +96,6 @@ pub fn read_phase(rows: &[&Row]) -> TurnPhase {
         }
     }
     phase
-}
-
-/// How a draft enters the session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Mode {
-    /// Start a turn on an idle session.
-    Prompt,
-    /// Queue a follow-up behind the running turn.
-    FollowUp,
-    /// Steer the running turn.
-    Steer,
 }
 
 /// What a wait for a sent prompt waits for.
@@ -216,29 +182,6 @@ pub struct Sent {
     running: Option<String>,
 }
 
-/// Whether `row` is the row the host builds for prompt `text` with
-/// `images` images: the text, then one `[image: …]` line per image. A row
-/// the page cut must be a prefix of it.
-fn is_prompt(row: &Row, text: &str, images: usize) -> bool {
-    let (TranscriptRow::User { text: body, .. } | TranscriptRow::Steer { text: body, .. }) =
-        &row.row
-    else {
-        return false;
-    };
-    if row.truncated.is_some() {
-        return text.starts_with(body.as_str());
-    }
-    let mut body = body.as_str();
-    for _ in 0..images {
-        let (head, line) = body.rsplit_once('\n').unwrap_or(("", body));
-        if !(line.starts_with("[image: ") && line.ends_with(']')) {
-            return false;
-        }
-        body = head;
-    }
-    body.trim() == text.trim()
-}
-
 /// The state of one wait: which turn is the prompt's, and when it ended.
 /// A prompt never starts more than one turn and is never sent again.
 #[derive(Debug)]
@@ -287,7 +230,7 @@ impl Tracker {
         if self.row.is_none() {
             self.row = view
                 .after(sent.end)
-                .find(|row| is_prompt(row, &sent.text, sent.images))
+                .find(|row| row.shows(&sent.text, sent.images))
                 .map(|row| row.key);
         }
         if self.row.is_some() {
@@ -1024,12 +967,7 @@ fn submission(result: Result<Answer>) -> Result<()> {
     let error = match result {
         Ok(Answer::Wire(wire::Answer::Accepted { .. })) => return Ok(()),
         Ok(other) => unexpected("intent", &other),
-        Err(Error::Refused(reason))
-            if matches!(&reason.0, v14::RequestRefusal::Shared(shared)
-            if matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })) =>
-        {
-            Error::Refused(reason)
-        }
+        Err(Error::Refused(reason)) if reason.pending() => Error::Refused(reason),
         Err(error @ Error::Refused(_)) => return Err(error),
         Err(error) => error,
     };
@@ -1038,7 +976,7 @@ fn submission(result: Result<Answer>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use plakd_wire_types::observation::QueueItem;
+    use plakd_wire_types::v14::QueueItem;
     use plakd_wire_types::views::transcript::{Lane, NoticeScope};
 
     use super::*;
@@ -1347,6 +1285,8 @@ mod tests {
             images,
             revision: 1,
             text: "same".into(),
+            truncated: false,
+            image_count: 0,
         };
         view.queue = Some((
             vec![item("old", false, vec![])],
@@ -1407,6 +1347,8 @@ mod tests {
             revision: 1,
             text: "next".into(),
             images: Vec::new(),
+            truncated: false,
+            image_count: 0,
         };
         // Idle between a turn and the follow-up the session starts next.
         view.busy = Some(false);
@@ -1446,6 +1388,8 @@ mod tests {
             revision: 1,
             text: "next".into(),
             images: Vec::new(),
+            truncated: false,
+            image_count: 0,
         };
         view.queue = Some((vec![item(true)], QueueDrainState::LiveAutoDrain));
         assert!(!view.draining());
@@ -1467,15 +1411,15 @@ mod tests {
             "look\n[image: png 1280x720 412 KB]\n[image: gif 1x1 1 KB]",
             None,
         );
-        assert!(is_prompt(&two, "look", 2));
-        assert!(!is_prompt(&two, "look", 1));
-        assert!(!is_prompt(&two, "look", 0));
+        assert!(two.shows("look", 2));
+        assert!(!two.shows("look", 1));
+        assert!(!two.shows("look", 0));
         // With no text the row is the image lines alone.
-        assert!(is_prompt(&row("[image: a.png]", None), "", 1));
-        assert!(!is_prompt(&row("look again", None), "look", 0));
+        assert!(row("[image: a.png]", None).shows("", 1));
+        assert!(!row("look again", None).shows("look", 0));
         // A row the page cut is a prefix of the prompt.
-        assert!(is_prompt(&row("long pro", Some(9)), "long prompt text", 0));
-        assert!(!is_prompt(&row("other", Some(9)), "long prompt text", 0));
+        assert!(row("long pro", Some(9)).shows("long prompt text", 0));
+        assert!(!row("other", Some(9)).shows("long prompt text", 0));
     }
 
     #[test]

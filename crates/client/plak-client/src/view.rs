@@ -4,13 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
-use plakd_wire_types::observation::{QueueDrainState, QueueItem, TurnPhase};
+use plakd_wire_types::observation::{QueueDrainState, TurnPhase};
 use plakd_wire_types::v14::{
-    self, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14, TranscriptStream,
+    self, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14, QueueItem,
+    TranscriptStream,
 };
 use plakd_wire_types::views::transcript::{
     Lane, RowKey, TranscriptPatch, TranscriptRow, TranscriptScope,
@@ -24,6 +26,27 @@ use crate::wire::{Answer, Skipped, unexpected};
 const LIVE_START: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 /// The wait after a failed resync before the next.
 const RESYNC_PAUSE: Duration = Duration::from_secs(10);
+/// The lead of the host's notice for a prompt the session refused.
+pub(crate) const NOT_ADMITTED: &str = "prompt was not admitted";
+/// The lead of the host's notice for a prompt withdrawn before it started.
+pub(crate) const WITHDRAWN: &str = "prompt was withdrawn before it started";
+/// What the notice for a refused message says of its mode, if anything.
+const REFUSED_MODES: [(&str, Mode); 3] = [
+    ("another turn is running", Mode::Prompt),
+    ("queue is full", Mode::FollowUp),
+    ("the turn it steers", Mode::Steer),
+];
+
+/// How a draft enters the session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    /// Start a turn on an idle session.
+    Prompt,
+    /// Queue a follow-up behind the running turn.
+    FollowUp,
+    /// Steer the running turn.
+    Steer,
+}
 
 /// What a frame did to a [`View`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,6 +119,41 @@ impl Row {
     /// host's provisional ones, and a committed row replaces it.
     pub fn live(&self) -> bool {
         self.key >= LIVE_START
+    }
+
+    /// Whether this is the row the host builds for a message of `text` with
+    /// `images` images: the text, then one `[image: …]` line per image. A row
+    /// the page cut must be a prefix of it.
+    pub fn shows(&self, text: &str, images: usize) -> bool {
+        let (TranscriptRow::User { text: body, .. } | TranscriptRow::Steer { text: body, .. }) =
+            &self.row
+        else {
+            return false;
+        };
+        if self.truncated.is_some() {
+            return text.starts_with(body.as_str());
+        }
+        let mut body = body.as_str();
+        for _ in 0..images {
+            let (head, line) = body.rsplit_once('\n').unwrap_or(("", body));
+            if !(line.starts_with("[image: ") && line.ends_with(']')) {
+                return false;
+            }
+            body = head;
+        }
+        body.trim() == text.trim()
+    }
+
+    /// Why the host dropped a message it had accepted, when this is its notice
+    /// for one that can have been sent as `mode`. The notice names no message.
+    pub fn refuses(&self, mode: Mode) -> Option<&str> {
+        let TranscriptRow::Notice(notice) = &self.row else {
+            return None;
+        };
+        let text = notice.text.as_str();
+        let refusal = text.starts_with(NOT_ADMITTED) || text.starts_with(WITHDRAWN);
+        let of = REFUSED_MODES.iter().find(|(why, _)| text.contains(why));
+        (refusal && of.is_none_or(|(_, of)| *of == mode)).then_some(text)
     }
 
     /// The row with `text` as its body.
@@ -634,6 +692,10 @@ impl View {
                 self.session_usage = Some((**usage).clone());
                 return Effect::Applied(Change::State);
             }
+            v14::Observation::Draft(ObservationV14::QueueSnapshot { items, drain }) => {
+                self.queue = Some((items.clone(), *drain));
+                return Effect::Applied(Change::State);
+            }
             v14::Observation::Draft(_) => return Effect::Ignored,
         };
         match observed {
@@ -657,7 +719,16 @@ impl View {
                 }
             }
             SessionObservation::QueueSnapshot { items, drain } => {
-                self.queue = Some((items.clone(), *drain));
+                let items = items.iter().cloned().map(|item| QueueItem {
+                    id: item.id,
+                    revision: item.revision,
+                    rejected: item.rejected,
+                    text: item.text,
+                    images: item.images,
+                    truncated: false,
+                    image_count: 0,
+                });
+                self.queue = Some((items.collect(), *drain));
             }
             _ => return Effect::Ignored,
         }
@@ -728,6 +799,19 @@ impl View {
     /// The row at `key`.
     pub fn row(&self, key: RowKey) -> Option<&Row> {
         self.rows.get(&key)
+    }
+
+    /// The newest committed key: what a later row is compared against.
+    pub fn committed_end(&self) -> Option<RowKey> {
+        let mut rows = self.rows.values().rev();
+        rows.find(|row| !row.live()).map(|row| row.key)
+    }
+
+    /// Committed rows after `end`.
+    pub fn after(&self, end: Option<RowKey>) -> impl Iterator<Item = &Row> {
+        let start = end.map_or(Unbounded, Excluded);
+        let rows = self.rows.range((start, Unbounded)).map(|(_, row)| row);
+        rows.filter(|row| !row.live())
     }
 
     /// The id of the turn the host last reported admitted and not yet ended.

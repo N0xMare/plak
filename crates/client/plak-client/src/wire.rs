@@ -54,6 +54,16 @@ impl Refusal {
         )
     }
 
+    /// Whether the host holds the message and has no verdict on it yet, which
+    /// is no refusal.
+    pub fn pending(&self) -> bool {
+        matches!(
+            &self.0,
+            v14::RequestRefusal::Shared(shared)
+                if matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })
+        )
+    }
+
     fn fields(&self) -> serde_json::Map<String, Value> {
         match serde_json::to_value(&self.0) {
             Ok(Value::Object(fields)) => fields,

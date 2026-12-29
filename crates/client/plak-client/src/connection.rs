@@ -102,7 +102,7 @@ impl Requests {
     }
 
     /// Sends one blob part, before the request that names it.
-    pub(crate) async fn blob(&self, chunk: BlobChunk) -> Result<()> {
+    pub async fn blob(&self, chunk: BlobChunk) -> Result<()> {
         self.write(Command::Blob(chunk)).await.map(drop)
     }
 
