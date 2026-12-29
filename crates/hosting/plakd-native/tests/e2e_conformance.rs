@@ -56,7 +56,7 @@
     reason = "end-to-end integration tests"
 )]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fs;
 use std::net::{SocketAddr, TcpListener as StdTcpListener};

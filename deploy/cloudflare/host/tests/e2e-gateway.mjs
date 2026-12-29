@@ -132,7 +132,9 @@ function script(input) {
         return result && (typeof result.output === "string" ? result.output : JSON.stringify(result.output));
     };
     if (users.join("\n").includes("Result schema:")) {
-        // A child: find its parent, mail it, then submit its result.
+        // A child: find its parent, mail it, then submit its result. It says
+        // when the user's own message reached it.
+        if (prompt.endsWith("hi child")) return { text: "heard hi child" };
         if (!calls.length) return { call: { name: "list_agents", args: {} } };
         if (lastCall.name === "list_agents") {
             const ids = [...(outputOf("list_agents") ?? "").matchAll(/"agent_id":"([^"]+)"/g)].map(match => match[1]);
