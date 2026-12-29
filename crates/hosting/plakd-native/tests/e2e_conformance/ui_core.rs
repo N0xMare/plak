@@ -192,14 +192,19 @@ impl App {
                         let _ = sender.send(Action::Answered { ticket, id, answer });
                     });
                 }
-                Change::ReadRow { attachment, row } => {
+                Change::ReadRow {
+                    attachment,
+                    agent,
+                    row,
+                } => {
                     let requests = requests.unwrap();
                     let session = self.client.open().unwrap().session().to_owned();
                     tokio::spawn(async move {
-                        let whole = requests.whole(attachment, &row).await;
+                        let whole = requests.whole(attachment, agent.as_deref(), &row).await;
                         let whole = whole.map_err(|error| error.to_string());
                         let _ = sender.send(Action::RowRead {
                             session,
+                            agent,
                             key: row.key,
                             row: Box::new(whole),
                         });
@@ -549,7 +554,7 @@ async fn cut_turn(
     when: impl Fn(&App) -> bool,
 ) -> Option<At> {
     let (mut control, session, node) = session(stack).await;
-    let mut app = App::open(&stack.client_host, &session).await;
+    let mut app = Box::new(App::open(&stack.client_host, &session).await);
     while app.step().await {}
     app.redraws = 0;
 

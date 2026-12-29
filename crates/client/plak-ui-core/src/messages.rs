@@ -30,7 +30,8 @@ pub struct Message {
     pub text: String,
     pub images: Vec<DraftImage>,
     /// How it goes to the root agent. Until it leaves, the root's state can
-    /// still change this.
+    /// still change this. One to a sub-agent is always a steer, which also
+    /// starts one that finished.
     pub mode: Mode,
     pub state: SendState,
 }
@@ -114,10 +115,8 @@ impl Held {
     }
 
     /// Whether it steers a turn that still runs, and so may wait for a tool.
-    fn steers(&self, view: &View) -> bool {
-        self.message.mode == Mode::Steer
-            && self.turn.is_some()
-            && view.running_turn() == self.turn.as_deref()
+    fn steers(&self, turn: Option<&str>) -> bool {
+        self.message.mode == Mode::Steer && turn.is_some() && turn == self.turn.as_deref()
     }
 
     fn unsure(&mut self, reason: String) {
@@ -147,6 +146,7 @@ impl Held {
     fn dropped<'a>(
         &self,
         view: &'a View,
+        turn: Option<&str>,
         told: &BTreeSet<RowKey>,
         foreign: impl Fn(&Row) -> bool,
     ) -> Option<(RowKey, &'a str, bool)> {
@@ -161,7 +161,7 @@ impl Held {
                 let sure = !reason.contains("another turn") || rows.any(foreign);
                 Some((key, reason, sure))
             }
-            Mode::Steer if self.steers(view) => None,
+            Mode::Steer if self.steers(turn) => None,
             Mode::Steer | Mode::FollowUp => Some((key, reason, true)),
         }
     }
@@ -170,6 +170,12 @@ impl Held {
 /// What the live session tells of the messages sent to it.
 pub(crate) struct Told<'a> {
     pub view: &'a View,
+    /// Whether its agent works, once that is known.
+    pub busy: Option<bool>,
+    /// The turn it runs.
+    pub turn: Option<&'a str>,
+    /// Whether the session waits for its account.
+    pub holds: bool,
     /// The rows whose messages the host named.
     pub names: &'a BTreeMap<RowKey, ClientDraftId>,
     /// The messages the host said it has.
@@ -334,10 +340,10 @@ impl Outbox {
 
     /// Sends the next message that waits, once the one before is answered:
     /// how a message goes depends on those before it, and so does its order.
-    /// `holds` is whether the session waits for its account.
-    pub(crate) fn send(&mut self, view: &View, holds: bool, out: &mut Out) {
+    pub(crate) fn send(&mut self, told: &Told<'_>, out: &mut Out) {
+        let view = told.view;
         // After an attach the host tells last whether the root works.
-        let Some(busy) = view.busy else {
+        let Some(busy) = told.busy else {
             return;
         };
         if self.held.iter().any(Held::asked) {
@@ -353,10 +359,12 @@ impl Outbox {
         let held = &mut self.held[at];
         // The host tells of a turn just before it tells whether the root works,
         // and steers only a turn.
-        let turn = view.running_turn().is_some();
+        let turn = told.turn.is_some();
         let mode = match held.steer {
+            // A sub-agent gets all of them the same way.
+            _ if view.agent().is_some() => Mode::Steer,
             true if turn => Mode::Steer,
-            _ if busy || turn || queue || holds => Mode::FollowUp,
+            _ if busy || turn || queue || told.holds => Mode::FollowUp,
             _ => Mode::Prompt,
         };
         if held.tries == 0 {
@@ -367,14 +375,19 @@ impl Outbox {
         // time. Without a turn it does not look a steer up.
         let idle = held.first == Mode::Steer && !turn;
         held.message.mode = if idle { mode } else { held.first };
-        held.turn = view.running_turn().map(str::to_owned);
+        held.turn = told.turn.map(str::to_owned);
         held.tries += 1;
         let message = &held.message;
         let draft = Draft::new(message.text.clone(), message.images.clone());
-        let mut intent = match message.mode {
-            Mode::Prompt => SessionIntent::Prompt(draft),
-            Mode::FollowUp => SessionIntent::FollowUp(draft),
-            Mode::Steer => SessionIntent::Steer(draft),
+        let mut intent = match (view.agent(), message.mode) {
+            (Some(agent), _) => SessionIntent::MailTopologyNode {
+                agent_id: agent.to_owned(),
+                message: message.text.clone(),
+                urgent: true,
+            },
+            (None, Mode::Prompt) => SessionIntent::Prompt(draft),
+            (None, Mode::FollowUp) => SessionIntent::FollowUp(draft),
+            (None, Mode::Steer) => SessionIntent::Steer(draft),
         };
         // The host can still hold parts of an image from the time before.
         let blobs = format!("{}.{}", message.id, held.tries);
@@ -438,7 +451,7 @@ impl Outbox {
                 TranscriptRow::AutoContinue(_) => true,
                 _ => false,
             };
-            let dropped = held.dropped(view, &self.told, foreign);
+            let dropped = held.dropped(view, told.turn, &self.told, foreign);
             let held = &mut self.held[at];
             if held.has == Has::Bound && row.is_some() {
                 // Either this one or another device's.
@@ -459,7 +472,7 @@ impl Outbox {
             } else if held.withdrawn {
                 let reason = "it was stopped before it started".into();
                 held.message.state = SendState::Refused { reason };
-            } else if view.busy.is_none() || held.steers(view) {
+            } else if told.busy.is_none() || held.steers(told.turn) {
                 held.wait = Wait::Not;
             } else if held.sending() {
                 match held.wait {

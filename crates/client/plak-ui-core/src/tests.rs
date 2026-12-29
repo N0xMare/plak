@@ -417,7 +417,7 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
     let told = unknown.to_string();
     assert_eq!(NoAnswer::from(unknown), NoAnswer::Unknown(told));
     // The host has the message, sent another way.
-    let bound = plakd_wire_types::wire::REQUEST_ID_BOUND;
+    let bound = wire::REQUEST_ID_BOUND;
     let bound = refusal(json!({"refusal": "malformed", "detail": bound}));
     let told = bound.to_string();
     assert_eq!(NoAnswer::from(bound), NoAnswer::Bound(told));

@@ -6,7 +6,7 @@ use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::wire;
 
-use crate::{Change, NoAnswer, Open, Out, Ticket, UNEXPECTED};
+use crate::{Change, NoAnswer, Open, Out, Ticket, UNEXPECTED, intent_op};
 
 /// Something to do for the open session or, where it names one, for any
 /// session. Success shows in what it changes; [`Change::Failed`] tells the
@@ -45,6 +45,12 @@ pub enum Control {
     Stop,
     /// Stop every background process of the session. Its turn goes on.
     StopProcesses,
+    /// Stop one background process of the agent that owns it, as
+    /// [`Client::processes`](crate::Client::processes) names both.
+    StopProcess {
+        id: String,
+        owner: String,
+    },
     /// Take a session off the list, or put it back. What runs in it goes on,
     /// see [`Session::runs`](crate::Session::runs), and it takes no messages.
     Archive {
@@ -116,15 +122,21 @@ impl Control {
                 id: None,
                 interrupt: false,
             },
+            Self::StopProcess { id, owner } if owner == ROOT => SessionIntent::StopProcesses {
+                id: Some(id),
+                interrupt: false,
+            },
+            Self::StopProcess { id, owner } => SessionIntent::StopTopologyNodeProcesses {
+                agent_id: owner,
+                id: Some(id),
+            },
         };
-        op(wire::Op::Intent {
-            attachment: live()?.attachment,
-            intent,
-            client_id: None,
-            blobs: Vec::new(),
-        })
+        intent_op(live()?.attachment, intent)
     }
 }
+
+/// What the host calls the root agent where it names the owner of a process.
+const ROOT: &str = "root";
 
 fn op(op: wire::Op) -> Result<v14::Op, String> {
     plak_client::wire::op(op).map_err(|error| error.to_string())

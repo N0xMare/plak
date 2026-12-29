@@ -863,7 +863,7 @@ impl Connection {
     pub async fn whole(&mut self, view: &mut View, row: &Row) -> Result<Row> {
         let mut attempt = 1;
         loop {
-            match self.requests.whole(view.attachment, row).await {
+            match self.requests.whole(view.attachment, None, row).await {
                 Err(error) if error.disconnected() && attempt < RECONNECT_ATTEMPTS => {
                     *view = self.reattach(&view.node.clone()).await?;
                     attempt += 1;

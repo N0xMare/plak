@@ -139,10 +139,19 @@ pub(crate) fn attached(attachment: u64) -> Answer {
 }
 
 pub(crate) fn accepted() -> Answer {
-    Answer::Wire(plakd_wire_types::wire::Answer::Accepted { duplicate: false })
+    Answer::Wire(wire::Answer::Accepted { duplicate: false })
 }
 
 const STARTED: Answer = Answer::V14(AnswerV14::HistoryStarted);
+
+/// The answer that request `id` asks for an older page.
+fn started(ticket: Ticket, id: u64) -> Action {
+    Action::Answered {
+        ticket,
+        id: Some(id),
+        answer: Ok(STARTED),
+    }
+}
 
 fn refused() -> Result<Answer, NoAnswer> {
     Err(NoAnswer::Refused("refused".into()))
@@ -158,7 +167,8 @@ pub(crate) fn connected() -> Action {
 
 pub(crate) fn messages_of(session: &str) -> Change {
     let session = session.to_owned();
-    Change::Messages { session }
+    let agent = None;
+    Change::Messages { session, agent }
 }
 
 type Drawn = (Option<RowId>, String);
@@ -477,7 +487,8 @@ fn a_session_without_rows_is_loaded_and_empty() {
 fn older_rows_outlive_a_host_that_restarted_and_go_on_from_there() {
     let mut app = App::live(9, &[user(10, "ten")]);
     app.act(Action::LoadOlder);
-    app.asked();
+    let asked = app.asked();
+    app.act(started(asked, 1));
     app.act(history(1, 1, 7, &[user(8, "eight"), user(9, "nine")]));
     assert_eq!(app.texts(), ["eight", "nine", "ten"]);
     app.act(connected());
@@ -495,13 +506,15 @@ fn older_rows_outlive_a_host_that_restarted_and_go_on_from_there() {
     let asked = app.asked();
     assert_eq!(app.answer(asked, refused()), []);
     assert_eq!(app.op()["cursor"], "before 10");
-    app.asked();
+    let asked = app.asked();
+    app.act(started(asked, 8));
     assert_eq!(
         app.act(history(1, 8, 7, &[user(8, "eight"), user(9, "nine")])),
         []
     );
     assert_eq!(app.op()["cursor"], "older");
-    app.asked();
+    let asked = app.asked();
+    app.act(started(asked, 9));
     app.act(history(1, 9, 6, &[user(7, "seven")]));
     assert_eq!(app.texts(), ["seven", "eight", "nine", "ten"]);
     assert_eq!(app.open().older(), Older::More);
@@ -672,24 +685,17 @@ fn older_pages_load_one_at_a_time_before_or_after_their_answer() {
     assert_eq!(app.texts(), ["three", "four"]);
     assert_eq!(app.open().older(), Older::More);
 
-    // The page comes first, and the next one is asked for before the answer.
-    app.act(Action::LoadOlder);
-    let second = app.asked();
-    app.act(history(1, 8, 1, &[user(2, "two")]));
-    app.act(Action::LoadOlder);
-    let third = app.asked();
-    app.act(Action::Answered {
-        ticket: second,
-        id: Some(8),
-        answer: Ok(STARTED),
-    });
-    assert_eq!(app.open().older(), Older::Loading);
-    app.act(history(1, 9, 0, &[user(1, "one")]));
-    app.act(Action::Answered {
-        ticket: third,
-        id: Some(9),
-        answer: Ok(STARTED),
-    });
+    // The page comes first: whose it is, only the answer tells.
+    for (id, older, text) in [(8, 1, "two"), (9, 0, "one")] {
+        app.act(Action::LoadOlder);
+        let asked = app.asked();
+        app.act(history(1, id, older, &[user(older + 1, text)]));
+        assert_eq!(app.open().older(), Older::Loading);
+        app.act(Action::LoadOlder);
+        app.quiet();
+        app.act(started(asked, id));
+        assert_eq!(app.texts()[0], text);
+    }
     assert_eq!(app.texts(), ["one", "two", "three", "four"]);
     assert_eq!(app.open().older(), Older::None);
     app.act(Action::LoadOlder);
@@ -725,11 +731,7 @@ fn an_older_page_that_does_not_come_says_why_and_can_be_asked_for_again() {
         assert_eq!(app.open().older(), Older::Loading);
         let asked = app.asked();
         let id = told.then_some(number);
-        let answer = Action::Answered {
-            ticket: asked,
-            id: Some(number),
-            answer: Ok(STARTED),
-        };
+        let answer = started(asked, number);
         if answered {
             app.act(answer.clone());
         }
@@ -752,6 +754,8 @@ fn an_older_page_that_does_not_come_says_why_and_can_be_asked_for_again() {
         });
     }
     app.act(Action::LoadOlder);
+    let asked = app.asked();
+    app.act(started(asked, 12));
     app.act(history(1, 12, 2, &[user(3, "three")]));
     assert_eq!(app.texts(), ["three", "four"]);
     assert_eq!(app.open().older(), Older::More);
@@ -759,38 +763,30 @@ fn an_older_page_that_does_not_come_says_why_and_can_be_asked_for_again() {
 
 #[test]
 fn the_page_of_a_request_given_up_before_its_number_is_known_never_joins() {
-    let unnamed = |id| skipped(None, None, id);
-    let answer = |ticket, id| Action::Answered {
-        ticket,
-        id: Some(id),
-        answer: Ok(STARTED),
-    };
     // The message names no request, or another one.
     for named in [None, Some(3)] {
         for page_first in [false, true] {
             let mut app = App::live(4, &[user(5, "five")]);
             app.act(Action::LoadOlder);
             let first = app.asked();
-            app.act(unnamed(named));
+            app.act(skipped(None, None, named));
             app.act(page(1, 2, 19, &[user(20, "twenty")]));
-            // Until its number is known, its page could be taken for the next.
-            assert_eq!(app.open().older(), Older::Loading);
-            app.act(Action::LoadOlder);
-            app.quiet();
-            let late = || history(1, 7, 0, &[user(4, "four")]);
-            if page_first {
-                app.act(late());
-            }
-            app.act(answer(first, 7));
             assert!(matches!(app.open().older(), Older::Failed { .. }));
+            // The next one need not wait for what becomes of it.
             app.act(Action::LoadOlder);
             let second = app.asked();
-            if !page_first {
-                app.act(late());
+            let late = history(1, 7, 0, &[user(4, "four")]);
+            let steps = if page_first {
+                [late, started(first, 7)]
+            } else {
+                [started(first, 7), late]
+            };
+            for step in steps {
+                app.act(step);
+                assert_eq!(app.texts(), ["twenty"]);
             }
-            assert_eq!(app.texts(), ["twenty"]);
             app.act(history(1, 8, 18, &[user(19, "nineteen")]));
-            app.act(answer(second, 8));
+            app.act(started(second, 8));
             assert_eq!(app.texts(), ["nineteen", "twenty"]);
             assert_eq!(app.open().older(), Older::More);
         }
@@ -912,7 +908,14 @@ fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
     };
     let mut app = App::live(0, &[user(1, "go"), cut]);
     let changes = app.act(Action::ReadRow(key(2)));
-    let [Change::ReadRow { attachment: 1, row }] = &changes[..] else {
+    let [
+        Change::ReadRow {
+            attachment: 1,
+            agent: None,
+            row,
+        },
+    ] = &changes[..]
+    else {
         panic!("{changes:?}");
     };
     assert_eq!(
@@ -934,6 +937,7 @@ fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
     assert_eq!(read(&app), Some(ReadState::Reading));
     let answer = |session: &str| Action::RowRead {
         session: session.into(),
+        agent: None,
         key: key(2),
         row: Box::new(Ok(Row {
             row: TranscriptRow::assistant("All of it"),
@@ -972,6 +976,7 @@ fn a_cut_row_is_read_only_from_an_attachment_the_host_sends_to() {
     app.act(shared(json!({"frame": "detached", "attachment": 4})));
     app.act(Action::RowRead {
         session: "a".into(),
+        agent: None,
         key: key(2),
         row: Box::new(Err("cut".into())),
     });

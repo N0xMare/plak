@@ -569,7 +569,7 @@ fn only_a_frame_that_can_tell_of_a_message_costs_a_look_at_them() {
         let (_, _, ticket) = app.sent();
         app.answer(ticket, Ok(accepted()));
         // Only a look can find this out.
-        app.client.outboxes.get_mut("a").unwrap().held[0].withdrawn = true;
+        app.client.outbox().unwrap().held[0].withdrawn = true;
         app.client.apply(event(1, busy()), 0);
         assert_eq!(app.outbox(), [("left", "sending")]);
         app.client.apply(frame(), 0);
@@ -588,7 +588,7 @@ fn a_host_that_names_no_message_does_not_keep_one_waiting_for_that() {
         app.act(page(1, 2, 0, &[user(1, "hi")]));
         app.answer(ticket, Ok(accepted()));
         assert_eq!(app.outbox(), []);
-        assert_eq!(app.client.outboxes.contains_key("a"), extended);
+        assert_eq!(!app.client.outboxes.is_empty(), extended);
     }
 }
 

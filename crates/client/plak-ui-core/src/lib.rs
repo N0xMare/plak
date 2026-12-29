@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use plak_client::view::Row;
 use plak_client::{Answer, Body, Call, Event, Skipped};
-use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::projects::{CAPABILITY, Repository};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
+use plakd_wire_types::wire::{self, BlobChunk, ClientDraftId};
 
 mod accounts;
+mod agents;
 mod controls;
 mod fetched;
 mod limit;
@@ -25,6 +26,7 @@ mod messages;
 mod new_session;
 mod notices;
 mod open;
+mod processes;
 mod projects;
 mod sessions;
 pub mod settings;
@@ -33,12 +35,14 @@ mod transcript;
 use controls::Controls;
 use messages::Outbox;
 use notices::Notices;
+use processes::Processes;
 use settings::{Settings, SettingsAction};
 
 pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
     Period, Reset, Usage, Used,
 };
+pub use agents::{Agent, AgentAction, AgentState, Agents};
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
@@ -48,6 +52,7 @@ pub use messages::{Message, SendState};
 pub use new_session::{Folder, Folders, NewSession, Pick, Place, Plan, Requirement, Start, Suits};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
+pub use processes::ProcessList;
 pub use projects::{Found, Projects};
 pub use sessions::{
     GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
@@ -59,7 +64,12 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP, v14::QUEUE_ANSWERS, CAPABILITY];
+pub const CAPS: &[&str] = &[
+    v14::ROOT_ACCOUNT_CAP,
+    v14::QUEUE_ANSWERS,
+    v14::AGENT_UPDATES,
+    CAPABILITY,
+];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -95,6 +105,8 @@ pub enum Action {
     RowRead {
         /// The session that was open when the read was sent.
         session: String,
+        /// That of the change.
+        agent: Option<String>,
         key: RowKey,
         row: Box<Result<Row, String>>,
     },
@@ -111,6 +123,11 @@ pub enum Action {
     SendAgain(ClientDraftId),
     /// Forget a message of the open session, unless it is on its way.
     Discard(ClientDraftId),
+    /// Do this with the sub-agents of the open session.
+    Agent(AgentAction),
+    /// Whether to read [`Client::processes`] every few seconds: say so while
+    /// the user looks at them. Another session starts without.
+    WatchProcesses(bool),
     /// Ask the host to do this.
     Control(Control),
     /// Decide about the account of the open session. [`Open::account`] shows how
@@ -187,12 +204,24 @@ pub enum Change {
     /// Another session is open.
     Open,
     /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
-    /// [`Open::running`].
+    /// [`Open::running`], of the session or its open sub-agent.
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
-    /// [`Client::messages`] of this session, open or not.
-    Messages { session: String },
+    /// Another sub-agent's transcript is open, or none is.
+    Agent,
+    /// The same as [`Change::Transcript`], of the open sub-agent's.
+    AgentTranscript(Splice),
+    /// [`Client::agents`], apart from the open transcript.
+    Agents,
+    /// [`Client::processes`] or [`Client::stopping`].
+    Processes,
+    /// [`Client::messages`] of this session, open or not, or
+    /// [`Client::agent_messages`] of this sub-agent of it.
+    Messages {
+        session: String,
+        agent: Option<String>,
+    },
     /// [`Open::queue`].
     Queue,
     /// [`Open::account`].
@@ -230,7 +259,12 @@ pub enum Change {
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
     /// result to [`Action::RowRead`].
-    ReadRow { attachment: u64, row: Box<Row> },
+    ReadRow {
+        attachment: u64,
+        /// The sub-agent whose row it is.
+        agent: Option<String>,
+        row: Box<Row>,
+    },
 }
 
 /// Why a request has no answer.
@@ -293,6 +327,17 @@ impl std::fmt::Display for NoAnswer {
 
 const UNEXPECTED: &str = "the host answered something else";
 
+/// The request to do `intent` on `attachment`.
+fn intent_op(attachment: u64, intent: SessionIntent) -> Result<v14::Op, String> {
+    let intent = wire::Op::Intent {
+        attachment,
+        intent,
+        client_id: None,
+        blobs: Vec::new(),
+    };
+    plak_client::wire::op(intent).map_err(|error| error.to_string())
+}
+
 /// Which request or wait an action belongs to. One the client no longer
 /// needs, as after the connection dropped, is ignored.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -335,19 +380,22 @@ impl Out {
         }
     }
 
-    /// Notes that entries were replaced. The caller sees only the last ones, so
-    /// all that was replaced becomes one splice.
-    fn redraw(&mut self, splice: Option<Splice>) {
+    /// Notes that entries were replaced, of the open sub-agent's transcript or
+    /// the session's. The caller sees only the last ones, so all that was
+    /// replaced becomes one splice.
+    fn redraw(&mut self, agent: bool, splice: Option<Splice>) {
         let Some(splice) = splice else {
             return;
         };
         let mut changes = self.changes.iter_mut();
         let held = changes.find_map(|change| match change {
-            Change::Transcript(held) => Some(held),
+            Change::Transcript(held) if !agent => Some(held),
+            Change::AgentTranscript(held) if agent => Some(held),
             _ => None,
         });
         match held {
             Some(held) => *held = held.then(splice),
+            None if agent => self.changes.push(Change::AgentTranscript(splice)),
             None => self.changes.push(Change::Transcript(splice)),
         }
     }
@@ -374,7 +422,10 @@ pub struct Client {
     extensions: Option<Ticket>,
     /// Whether the host tells it.
     extended: bool,
-    outboxes: BTreeMap<String, Outbox>,
+    /// By session, and sub-agent of it.
+    outboxes: BTreeMap<(String, Option<String>), Outbox>,
+    agents: Agents,
+    processes: Processes,
     controls: Controls,
     accounts: Accounts,
     notices: Notices,
@@ -392,7 +443,9 @@ impl Client {
             let (older, outdated) = (open.older(), open.outdated());
             (open.load().clone(), older, outdated, open.running())
         };
-        let before = self.open.as_ref().map(load);
+        let loads =
+            |client: &Self| [&client.open, &client.agents.open].map(|open| open.as_ref().map(load));
+        let before = loads(self);
         let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());
         let account_before = account(&self.open);
         self.act(action, now);
@@ -409,14 +462,19 @@ impl Client {
                 );
             }
             open.pause(&mut self.out);
-            let holds = open.root_account().holds();
-            let outbox = self.outboxes.get_mut(open.session());
+            self.agents.follow(open, &mut self.out);
+            if self.link == Link::Connected {
+                self.processes.follow(open.session(), &mut self.out);
+            }
+        }
+        for open in self.open.iter_mut().chain(&mut self.agents.open) {
+            let outbox = self.outboxes.get_mut(&address(open));
             if (open.news() || outbox.as_ref().is_some_and(|outbox| outbox.touched()))
                 && let Some(told) = open.told()
                 && let Some(outbox) = outbox
             {
                 outbox.settle(&told, self.extended, &mut self.out);
-                outbox.send(told.view, holds, &mut self.out);
+                outbox.send(&told, &mut self.out);
             }
         }
         self.notices.seen(self.open.as_ref().map(Open::session));
@@ -424,10 +482,13 @@ impl Client {
             self.monitor.ask(&mut self.out);
         }
         let mut changes = std::mem::take(&mut self.out.changes);
-        self.outboxes.retain(|session, outbox| {
+        if changes.iter().any(|change| self.processes.note(change)) {
+            changes.push(Change::Processes);
+        }
+        self.outboxes.retain(|(session, agent), outbox| {
             if outbox.changed() {
-                let session = session.clone();
-                changes.push(Change::Messages { session });
+                let (session, agent) = (session.clone(), agent.clone());
+                changes.push(Change::Messages { session, agent });
             }
             !outbox.is_empty()
         });
@@ -438,7 +499,7 @@ impl Client {
         if self.sessions.wait(waits, now) && !changes.contains(&Change::Sessions) {
             changes.push(Change::Sessions);
         }
-        if self.open.as_ref().map(load) != before && !changes.contains(&Change::Open) {
+        if loads(self) != before && !changes.contains(&Change::Open) {
             changes.push(Change::Load);
         }
         changes
@@ -448,7 +509,7 @@ impl Client {
     fn prepare(&mut self, now: u64) {
         let out = &mut self.out;
         if let Some((session, text)) = self.new.created() {
-            let outbox = self.outboxes.entry(session.clone()).or_default();
+            let outbox = self.outboxes.entry((session.clone(), None)).or_default();
             outbox.add(text, Vec::new(), false);
             self.open = Some(Open::new(session));
             out.changes.extend([Change::Started, Change::Open]);
@@ -477,8 +538,53 @@ impl Client {
 
     /// The messages of the open session, made when there is one.
     fn outbox(&mut self) -> Option<&mut Outbox> {
-        let session = self.open.as_ref()?.session();
-        Some(self.outboxes.entry(session.to_owned()).or_default())
+        let address = address(self.open.as_ref()?);
+        Some(self.outboxes.entry(address).or_default())
+    }
+
+    /// The messages to sub-agent `agent` of the open session, made when there
+    /// is one.
+    fn agent_outbox(&mut self, agent: String) -> Option<&mut Outbox> {
+        let session = self.open.as_ref()?.session().to_owned();
+        Some(self.outboxes.entry((session, Some(agent))).or_default())
+    }
+
+    fn act_on_agent(&mut self, action: AgentAction) {
+        let out = &mut self.out;
+        match action {
+            AgentAction::Watch => self.agents.watch(),
+            AgentAction::Open(agent) => {
+                if let Some(open) = &self.open {
+                    self.agents.show(open.session(), agent, out);
+                }
+            }
+            AgentAction::Close => self.agents.close(out),
+            AgentAction::LoadOlder => {
+                if let Some(open) = &mut self.agents.open {
+                    open.load_older(out);
+                }
+            }
+            AgentAction::ReadRow(key) => {
+                if let Some(open) = &mut self.agents.open {
+                    open.read(key, out);
+                }
+            }
+            AgentAction::Send { agent, text } => {
+                if let Some(outbox) = self.agent_outbox(agent) {
+                    outbox.add(text, Vec::new(), true);
+                }
+            }
+            AgentAction::SendAgain { agent, id } => {
+                if let Some(outbox) = self.agent_outbox(agent) {
+                    outbox.again(id);
+                }
+            }
+            AgentAction::Discard { agent, id } => {
+                if let Some(outbox) = self.agent_outbox(agent) {
+                    outbox.discard(id);
+                }
+            }
+        }
     }
 
     fn act(&mut self, action: Action, now: u64) {
@@ -489,6 +595,7 @@ impl Client {
                 if let Some(open) = &mut self.open {
                     open.detach();
                 }
+                self.agents.detach();
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
                 self.monitor.detach();
@@ -532,14 +639,17 @@ impl Client {
                     }
                 }
                 self.controls.event(&frame, self.open.as_ref(), out);
-                if let Some(open) = &mut self.open {
-                    open.event(Event::Frame(frame), out);
+                self.agents.event(&frame, self.open.as_ref(), out);
+                let event = Event::Frame(frame);
+                for open in self.open.iter_mut().chain(&mut self.agents.open) {
+                    open.event(&event, out);
                 }
                 None
             }
             Action::Skipped(skipped) => {
-                if let Some(open) = &mut self.open {
-                    open.event(Event::Skipped(skipped), out);
+                let event = Event::Skipped(skipped);
+                for open in self.open.iter_mut().chain(&mut self.agents.open) {
+                    open.event(&event, out);
                 }
                 (!std::mem::replace(&mut self.skipped, true)).then_some(Change::Skipped)
             }
@@ -550,35 +660,49 @@ impl Client {
                 } else if !outboxes.any(|outbox| outbox.answered(ticket, &answer))
                     && !self.new.answered(ticket, &answer)
                     && !(self.controls).answered(ticket, &answer, self.open.as_mut(), out)
-                    && let Some(open) = &mut self.open
+                    && !self.agents.answered(ticket, &answer, out)
                 {
-                    open.answered(ticket, id, answer, out);
+                    if let Some(open) = &mut self.agents.open {
+                        open.answered(ticket, id, answer.clone(), out);
+                    }
+                    if let Some(open) = &mut self.open {
+                        open.answered(ticket, id, answer, out);
+                    }
                 }
                 None
             }
             Action::Waited(ticket) => {
-                let open = self.open.as_ref().filter(|open| open.live().is_some());
-                let live = open.map(Open::session);
-                for (session, outbox) in &mut self.outboxes {
-                    outbox.waited(ticket, live == Some(session));
+                let opens = [&self.open, &self.agents.open].into_iter().flatten();
+                let live: Vec<_> = (opens.filter(|open| open.live().is_some()))
+                    .map(address)
+                    .collect();
+                for (address, outbox) in &mut self.outboxes {
+                    outbox.waited(ticket, live.contains(address));
                 }
                 self.monitor.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
                     && !self.new.waited(ticket, out)
-                    && let Some(open) = &mut self.open
                 {
-                    open.waited(ticket, out);
+                    for open in self.open.iter_mut().chain(&mut self.agents.open) {
+                        open.waited(ticket, out);
+                    }
                 }
+                self.processes.waited(ticket);
                 None
             }
             Action::GroupBy(by) => self.sessions.group_by(by, now).then_some(Change::Sessions),
             Action::Open(session) => match &mut self.open {
                 Some(open) if open.session() == session => {
                     open.retry();
+                    if let Some(open) = &mut self.agents.open {
+                        open.retry();
+                    }
                     None
                 }
                 open => {
-                    *open = Some(Open::new(session));
+                    *open = Some(Open::new(session, None));
+                    self.agents = Agents::default();
+                    self.processes = Processes::default();
                     Some(Change::Open)
                 }
             },
@@ -594,9 +718,20 @@ impl Client {
                 }
                 None
             }
-            Action::RowRead { session, key, row } => {
-                let open = self.open.as_mut();
-                if let Some(open) = open.filter(|open| open.session() == session) {
+            Action::RowRead {
+                session,
+                agent,
+                key,
+                row,
+            } => {
+                let open = match agent {
+                    Some(_) => &mut self.agents.open,
+                    None => &mut self.open,
+                };
+                let same = |open: &&mut Open| {
+                    open.session() == session && open.agent() == agent.as_deref()
+                };
+                if let Some(open) = open.as_mut().filter(same) {
                     open.row_read(key, *row, out);
                 }
                 None
@@ -623,7 +758,16 @@ impl Client {
                 }
                 return;
             }
+            Action::Agent(action) => return self.act_on_agent(action),
+            Action::WatchProcesses(watched) => {
+                self.processes.watch(watched);
+                None
+            }
             Action::Control(control) => {
+                if let Control::StopProcess { id, .. } = &control {
+                    self.processes.stop(id.clone());
+                    out.changes.push(Change::Processes);
+                }
                 if self.link == Link::Connected {
                     self.controls.ask(control, self.open.as_ref(), out);
                 } else {
@@ -649,6 +793,10 @@ impl Client {
                     .or_else(|| {
                         let changed = self.settings.answered(ticket, &answer, out);
                         changed.then_some(Change::Settings)
+                    })
+                    .or_else(|| {
+                        let changed = self.processes.answered(ticket, &answer, out);
+                        changed.then_some(Change::Processes)
                     })
             }
             Action::Settings(action) => {
@@ -743,6 +891,24 @@ impl Client {
         self.open.as_ref()
     }
 
+    /// The sub-agents of the open session, once [`AgentAction::Watch`] or
+    /// [`AgentAction::Open`] asked for them.
+    pub const fn agents(&self) -> &Agents {
+        &self.agents
+    }
+
+    /// The background processes of the open session, as last read while
+    /// [`Action::WatchProcesses`] was on.
+    pub const fn processes(&self) -> &Fetched<ProcessList> {
+        &self.processes.list
+    }
+
+    /// Whether process `id` was stopped with [`Control::StopProcess`] and the
+    /// host did not say yet what became of it.
+    pub fn stopping(&self, id: &str) -> bool {
+        self.processes.stopping(id)
+    }
+
     /// The accounts, as of the last [`Action::LoadAccounts`] and
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
@@ -801,10 +967,20 @@ impl Client {
     /// The messages sent to `session` that it does not show yet, oldest first.
     /// They stay while other sessions are open.
     pub fn messages(&self, session: &str) -> impl Iterator<Item = &Message> {
-        self.outboxes
-            .get(session)
-            .into_iter()
-            .flat_map(Outbox::shown)
+        self.sent(session, None)
+    }
+
+    /// The same as [`Client::messages`], for sub-agent `agent` of the open
+    /// session.
+    pub fn agent_messages(&self, agent: &str) -> impl Iterator<Item = &Message> {
+        let session = self.open.as_ref().map_or("", Open::session);
+        self.sent(session, Some(agent))
+    }
+
+    fn sent(&self, session: &str, agent: Option<&str>) -> impl Iterator<Item = &Message> {
+        let address = (session.to_owned(), agent.map(str::to_owned));
+        let outbox = self.outboxes.get(&address);
+        outbox.into_iter().flat_map(Outbox::shown)
     }
 
     /// Whether the host sent something on this connection that this client
@@ -813,6 +989,11 @@ impl Client {
     pub const fn skipped(&self) -> bool {
         self.skipped
     }
+}
+
+/// Where the messages sent to the agent of `open` are kept.
+fn address(open: &Open) -> (String, Option<String>) {
+    (open.session().to_owned(), open.agent().map(str::to_owned))
 }
 
 #[cfg(test)]
