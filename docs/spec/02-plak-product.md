@@ -2000,9 +2000,10 @@ The meter projection is owned by `crates/hosting/plakd-accounts/src/usage.rs`.
 The primary meter of a vertical sits at the vertical's own level, and every
 extra metered feature names itself as a group, so two windows can never be
 confused for one. Balances show as amounts, not bars. Unknown resets are
-omitted. Observation and reset times are read against the operator's own
-clock: render them in the local offset, wall-clock time before day, and in
-UTC labelled as UTC when the offset cannot be determined. A named account
+omitted. The gateway sends a reset as an RFC 3339 instant. Observation and
+reset times are read against the operator's own clock: show them in the
+local offset, a reset's wall-clock time before its day, and in UTC labelled
+as UTC when the offset cannot be determined. A named account
 is labelled by its own name and a default by its route's label. Show an
 account line only when the authenticated endpoint reported an email or
 plan.
