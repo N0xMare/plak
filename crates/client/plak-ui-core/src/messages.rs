@@ -226,7 +226,8 @@ impl Outbox {
 
     /// Sends the next message that waits, once the one before is answered:
     /// how a message goes depends on those before it, and so does its order.
-    pub(crate) fn send(&mut self, view: &View, out: &mut Out) {
+    /// `holds` is whether the session waits for its account.
+    pub(crate) fn send(&mut self, view: &View, holds: bool, out: &mut Out) {
         if self.held.iter().any(Held::asked) {
             return;
         }
@@ -244,7 +245,7 @@ impl Outbox {
             held.message.mode = match (busy, held.steer) {
                 (true, true) => Mode::Steer,
                 (true, false) => Mode::FollowUp,
-                (false, _) if queue => Mode::FollowUp,
+                (false, _) if queue || holds => Mode::FollowUp,
                 (false, _) => Mode::Prompt,
             };
         }

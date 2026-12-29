@@ -16,6 +16,7 @@ use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 mod accounts;
 mod controls;
 mod fetched;
+mod limit;
 mod link;
 mod machines;
 mod messages;
@@ -32,6 +33,7 @@ pub use accounts::{
 };
 pub use controls::Control;
 pub use fetched::Fetched;
+pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
 pub use machines::{Machine, MachineLoad};
 pub use messages::{Message, SendState};
@@ -46,7 +48,7 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[];
+pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -100,6 +102,9 @@ pub enum Action {
     Discard(ClientDraftId),
     /// Ask the host to do this.
     Control(Control),
+    /// Decide about the account of the open session. [`Open::account`] shows how
+    /// it goes.
+    Account(AccountStep),
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -138,6 +143,8 @@ pub enum Change {
     Messages,
     /// [`Open::queue`].
     Queue,
+    /// [`Open::account`].
+    Account,
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
     Failed { control: Control, reason: String },
@@ -177,7 +184,11 @@ pub enum NoAnswer {
 impl From<plak_client::Error> for NoAnswer {
     fn from(error: plak_client::Error) -> Self {
         use plak_client::Error;
-        let text = error.to_string();
+        let refusal = match &error {
+            Error::Refused(refusal) => step_refusal(refusal),
+            _ => None,
+        };
+        let text = refusal.unwrap_or_else(|| error.to_string());
         match error {
             Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
             Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
@@ -296,6 +307,8 @@ impl Client {
             (open.load().clone(), older, outdated, open.running())
         };
         let before = self.open.as_ref().map(load);
+        let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());
+        let account_before = account(&self.open);
         let messages = self.shown();
         self.act(action, now);
         if let Some(open) = &mut self.open {
@@ -307,17 +320,25 @@ impl Client {
                 );
             }
             open.pause(&mut self.out);
+            let holds = open.root_account().holds();
             if let Some(outbox) = self.outboxes.get_mut(open.session())
                 && let Some((view, names, taken)) = open.told()
             {
                 outbox.settle(view, names, &taken);
-                outbox.send(view, &mut self.out);
+                outbox.send(view, holds, &mut self.out);
             }
         }
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
         let mut changes = std::mem::take(&mut self.out.changes);
         if self.shown() != messages {
             changes.push(Change::Messages);
+        }
+        if account(&self.open) != account_before && !changes.contains(&Change::Open) {
+            changes.push(Change::Account);
+        }
+        let waits = self.open.as_ref().and_then(Open::waits);
+        if self.sessions.wait(waits, now) && !changes.contains(&Change::Sessions) {
+            changes.push(Change::Sessions);
         }
         if self.open.as_ref().map(load) != before && !changes.contains(&Change::Open) {
             changes.push(Change::Load);
@@ -353,6 +374,11 @@ impl Client {
                 if let LinkEvent::Connected(caps) = &event {
                     changed = self.caps != *caps;
                     self.caps.clone_from(caps);
+                    if let Some(open) = &mut self.open
+                        && !self.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP)
+                    {
+                        open.forget_account();
+                    }
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);
@@ -468,6 +494,12 @@ impl Client {
                 }
                 None
             }
+            Action::Account(step) => {
+                if let Some(open) = &mut self.open {
+                    open.settle_account(step, out);
+                }
+                None
+            }
             Action::Called { ticket, answer } => {
                 let machines = &mut self.machines;
                 if machines.answered(ticket, &answer, machines::parse) {
@@ -519,6 +551,18 @@ impl Client {
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    /// The accounts that the open session can move to, those with most left
+    /// first. What is left of them is as of the last [`Action::LoadAccounts`].
+    pub fn choices(&self, now: u64) -> Vec<Choice<'_>> {
+        let root = self.open.as_ref().map(Open::root_account);
+        root.map_or_default(|root| limit::choices(root, &self.accounts, now))
+    }
+
+    /// Which limit stopped the open session, once [`Client::accounts`] tells.
+    pub fn reached(&self) -> Option<&Limit> {
+        limit::reached(self.open.as_ref()?.root_account(), &self.accounts)
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.
