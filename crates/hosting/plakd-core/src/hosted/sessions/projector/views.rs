@@ -364,7 +364,8 @@ impl SessionViewState {
     }
 
     /// Why the directory says the session needs its operator: the queue's
-    /// joined pause cause, then a usage limit of `account`. A pause stored
+    /// joined pause cause, then a usage limit of `account`, with the time the
+    /// host goes on by itself when the user asked for it. A pause stored
     /// without its time dates from `updated_at_ms`.
     #[must_use]
     pub fn attention(
@@ -372,6 +373,7 @@ impl SessionViewState {
         intents: &ProductIntents,
         account: &str,
         updated_at_ms: u64,
+        continue_at: Option<u64>,
     ) -> Vec<AttentionReason> {
         let times = self.directory_attention.as_deref();
         let paused_at = times.and_then(|times| times.pause_at_ms.as_ref());
@@ -391,7 +393,7 @@ impl SessionViewState {
                 .map(|(_, at)| AttentionReason::UsageLimit {
                     account: account.to_owned(),
                     since: at / 1000,
-                    continue_at: None,
+                    continue_at,
                 });
         pause.into_iter().chain(limit).collect()
     }

@@ -6,6 +6,7 @@ mod directory;
 mod viewport;
 
 use crate::hosted::cloud::line::QueueEdit;
+use crate::hosted::cloud::tree::RootAccountRequest;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{SessionIntent, wire};
@@ -18,7 +19,7 @@ use super::{
 };
 
 pub(super) use directory::DirectoryWatch;
-pub use directory::{DirectoryRead, GatewayAccount, RunnerPresence, list, options, watch};
+pub use directory::{DirectoryRead, GatewayAccount, RunnerPresence, kind_of, list, options, watch};
 pub(crate) use viewport::draft_accepted;
 pub(in crate::hosted::cloud) use viewport::{
     AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,
@@ -202,6 +203,11 @@ pub(super) enum Request {
         attachment: AttachmentId,
         target: String,
     },
+    /// Act on the attached root's account.
+    RootAccount {
+        attachment: AttachmentId,
+        request: RootAccountRequest,
+    },
     /// Close every non-root node that has not ended.
     StopAll {
         attachment: AttachmentId,
@@ -223,13 +229,14 @@ impl Request {
     }
 }
 
-/// Admits the first protocol frame: the `welcome` frame, or the `refused`
-/// frame to send before closing.
+/// Admits the first protocol frame: the `welcome` frame and whether the
+/// client named [`v14::ROOT_ACCOUNT_CAP`], or the `refused` frame to send
+/// before closing.
 pub(super) fn hello(
     home: &Home,
     line: &str,
     binary: &str,
-) -> Result<Result<String, String>, WireError> {
+) -> Result<Result<(String, bool), String>, WireError> {
     let welcome = wire::Welcome {
         extension: None,
         proto: v14::WIRE_VERSION,
@@ -241,13 +248,18 @@ pub(super) fn hello(
     };
     let admitted = match wire::decode_line::<v14::ClientFrame>(line) {
         Ok(v14::ClientFrame::Shared(frame)) => match frame.into_inner() {
-            wire::ClientFrame::Hello(hello) => wire::admit_hello(&hello, welcome),
+            wire::ClientFrame::Hello(hello) => wire::admit_hello(&hello, welcome).map(|welcome| {
+                (
+                    welcome,
+                    hello.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP),
+                )
+            }),
             _ => Err(expected_hello()),
         },
         _ => Err(expected_hello()),
     };
     Ok(match admitted {
-        Ok(welcome) => Ok(text(&Frame::Welcome(welcome))?),
+        Ok((welcome, account)) => Ok((text(&Frame::Welcome(welcome))?, account)),
         Err(reason) => Err(text(&Frame::Refused(reason))?),
     })
 }
@@ -343,9 +355,22 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
             return Ok((Some(id), Request::Status { attachment }));
         }
-        Op::Draft(OpV14::ContinueAtReset { .. } | OpV14::CancelContinue { .. }) => {
-            Request::reply(not_supported(id)?, Vec::new())
-        }
+        Op::Draft(OpV14::ContinueAtReset {
+            attachment,
+            turn_id: turn,
+        }) => Request::RootAccount {
+            attachment,
+            request: RootAccountRequest::ContinueAtReset { turn },
+        },
+        Op::Draft(OpV14::CancelContinue {
+            attachment,
+            turn_id,
+        }) => Request::RootAccount {
+            attachment,
+            request: RootAccountRequest::CancelContinue {
+                turn: Some(turn_id),
+            },
+        },
         Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
     Ok((Some(id), request))
@@ -747,11 +772,49 @@ pub(super) fn control(
             },
         ),
         SessionStop::Rejected { code, message } => tree_refusal(id, code, Some(&message)),
+        SessionStop::AccountRefused { reason } => account_refused(id, reason),
         SessionStop::Settled {
             outcome: ControlReply::OutcomeUnknown,
         } => unknown_outcome(id),
         _ => reply_refused(id),
     }
+}
+
+/// Names the accounts the root could move to in `frame`, which shows a limit
+/// of its account: the ready ones of the same provider.
+pub(super) fn offer_accounts(
+    frame: &str,
+    accounts: &[GatewayAccount],
+) -> Result<String, WireError> {
+    let mut frame: v14::HostFrame = wire::decode_line(frame)?;
+    if let v14::HostFrame::Draft(draft) = &mut frame
+        && let v14::HostFrameV14::Event { observation, .. } = &mut **draft
+        && let v14::Observation::Draft(v14::ObservationV14::RootAccount(view)) = &mut **observation
+        && let Some(limit) = &mut view.limit
+    {
+        limit.alternatives = accounts
+            .iter()
+            .filter(|row| {
+                row.ready
+                    && row.account != view.account
+                    && kind_of(&row.account).as_ref() == Some(&view.kind)
+            })
+            .map(|row| row.account.clone())
+            .collect();
+    }
+    text(&frame)
+}
+
+pub(super) fn account_refused(
+    id: RequestId,
+    reason: plakd_wire_types::AccountChoiceRefusal,
+) -> Result<String, WireError> {
+    draft_refusal(
+        id,
+        v14::RequestRefusalV14::AccountChoiceRefused {
+            reason: Box::new(reason),
+        },
+    )
 }
 
 /// End an attachment whose session a fork replaced; the client attaches the

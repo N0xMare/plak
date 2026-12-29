@@ -344,6 +344,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         &intents,
                         &root.account,
                         session.updated_at,
+                        super::account::continue_at(tree)?,
                     ))
                 })
                 .transpose()?

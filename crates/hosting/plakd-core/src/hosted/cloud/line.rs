@@ -48,7 +48,7 @@ use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
     Result, RevisionCodec, Settlement, Timer,
 };
-use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
+use crate::hosted::product::{CommandEffect, EffectOutcome, QueueStep, line_object};
 use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
@@ -889,7 +889,10 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
     // behind the turn still settling, as does a host wake the tree staged
     // once the root went idle, unless the operator paused the drain; any
     // other start needs an idle line.
+    let step = effect.root.as_ref().and_then(|root| root.queue);
+    let running = state.turn.as_ref().is_some_and(|turn| !turn.held);
     let queued_behind = match &effect.root {
+        Some(root) if root.queue == Some(QueueStep::Resume) => running,
         Some(root) => match root.kind {
             SubmissionKind::RootStart => root.target_turn_id.is_some(),
             SubmissionKind::HostWake => !state.paused && state.turn.is_some(),
@@ -900,7 +903,7 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
             AgentCommandKind::Corrective | AgentCommandKind::Followup
         ),
     };
-    if !queued_behind && state.turn.as_ref().is_some_and(|turn| !turn.held) {
+    if !queued_behind && running {
         return Ok(false);
     }
     tx.run(
@@ -917,6 +920,8 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
              UPDATE line_turn SET ord=held.next FROM held WHERE line_turn.command=held.command",
             &[Text(id)],
         )?;
+    } else if step == Some(QueueStep::Hold) {
+        pause_drain_now(tx)?;
     } else if state.paused {
         // Start a live batch when no earlier follow-up is still held.
         tx.run(
@@ -925,6 +930,9 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
                 AND command<>?1 AND command<>coalesce(line_drain.admit,''))",
             &[Text(id)],
         )?;
+    }
+    if step == Some(QueueStep::Resume) {
+        tx.run("DELETE FROM line_drain", &[])?;
     }
     let instruction = match &effect.root {
         Some(root) => root.kind == SubmissionKind::HostWake,
@@ -952,10 +960,13 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
 /// tree drives their turns.
 fn pause_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, state: &LineState) -> Result<()> {
     if !state.binding.spawned_child {
-        protocol
-            .sql()
-            .run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
+        pause_drain_now(protocol.sql())?;
     }
+    Ok(())
+}
+
+fn pause_drain_now(tx: &impl Sql) -> Result<()> {
+    tx.run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
     Ok(())
 }
 
@@ -2078,6 +2089,34 @@ fn publish_notices<S: Sql>(
         notices,
     });
     match enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS) {
+        Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Tells the tree once when the usage limit that failed `turn` resets.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn publish_limit_reset<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    turn: &str,
+    resets_at: u64,
+    now: i64,
+) -> Result<()> {
+    let state = require_state(protocol)?;
+    let request = TreeRequest::LimitReset {
+        turn: turn.to_owned(),
+        resets_at,
+    };
+    let msg_id = format!("line-limit-reset:{turn}");
+    match enqueue(
+        protocol,
+        &state.tree,
+        &msg_id,
+        request,
+        now + FIRST_RETRY_MS,
+    ) {
         Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
         Err(error) => Err(error),
     }

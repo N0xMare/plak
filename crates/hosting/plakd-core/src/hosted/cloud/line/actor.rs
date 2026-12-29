@@ -1528,7 +1528,21 @@ impl<H: LineHost> LineActor<H> {
                     self.serve_tools(),
                     self.serve_steers(agent, turn_id),
                 ));
-                if let Either::Left((_, serve)) = select(result, serve).await {
+                if let Either::Left((ended, serve)) = select(result, serve).await {
+                    // Only this live error says when a limit resets, so a
+                    // line that dies before this never offers it.
+                    let resets_at = ended.ok().and_then(|ended| {
+                        ended
+                            .error()
+                            .and_then(plakous::agent::AgentError::model_error)
+                            .and_then(plakous::model::ModelError::quota_resets_at)
+                    });
+                    if let Some(at) = resets_at.filter(|_| !state.binding.spawned_child) {
+                        let now = self.host.now_ms();
+                        self.transaction(|protocol| {
+                            super::publish_limit_reset(protocol, &turn_text, at, now)
+                        })?;
+                    }
                     self.finish_steer(serve).await;
                 }
             }

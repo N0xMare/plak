@@ -82,6 +82,19 @@ pub struct RootCommandSubmission {
     pub kind: SubmissionKind,
     /// The exact turn targeted by a steer, if any.
     pub target_turn_id: Option<String>,
+    /// What the command does to the line's paused queue, when not the usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueStep>,
+}
+
+/// How a root command treats the follow-ups a paused queue holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStep {
+    /// Joins the held follow-ups, also as the first of them.
+    Hold,
+    /// Runs ahead of the held follow-ups, which then run after it.
+    Resume,
 }
 
 /// Results of dispatch distinct from the eventual terminal turn result.

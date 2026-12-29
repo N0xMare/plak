@@ -452,3 +452,191 @@ fn an_unnamed_session_is_listed_with_the_start_of_its_first_message() {
         assert_eq!(session.listed()["title"], title);
     }
 }
+
+/// A session whose root's first turn a usage limit stopped at second 2; the
+/// provider named second 100 for its reset.
+fn limited() -> Session {
+    let mut session = Session::new();
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(2_000, ended("first", turn(1), quota()));
+    session.send(2_001, reset(1, 100));
+    session
+}
+
+fn reset(n: u8, resets_at: u64) -> TreeRequest {
+    let turn = turn(n).to_string();
+    TreeRequest::LimitReset { turn, resets_at }
+}
+
+impl Session {
+    /// Sends the user's `request` about the root's account as Home does.
+    fn ask(&self, seq: i64, request: RootAccountRequest) -> Value {
+        let request = TreeRequest::RootAccount(request);
+        let Settlement::Applied(reply) = send(&self.tree, "home", seq, request, 3_000).settlement
+        else {
+            panic!("the request was not applied")
+        };
+        reply
+    }
+
+    fn continue_at_reset(&self, seq: i64, n: u8) -> Value {
+        let turn = turn(n).to_string();
+        self.ask(seq, RootAccountRequest::ContinueAtReset { turn })
+    }
+
+    fn cancel(&self, seq: i64) -> Value {
+        let turn = Some(turn(1).to_string());
+        self.ask(seq, RootAccountRequest::CancelContinue { turn })
+    }
+
+    /// The limit the row names, whose `continue_at` is null without a wait.
+    fn waits_until(&self) -> Value {
+        let reason = &self.listed()["attention"][0];
+        assert_eq!(reason["reason"], "usage_limit");
+        reason["continue_at"].clone()
+    }
+
+    /// The root commands due at `ms`, which its line accepts.
+    fn started(&self, ms: i64) -> Vec<CommandEffect> {
+        let mut effects = Vec::new();
+        // What a timer stages is sent by the alarm after it.
+        for _ in 0..2 {
+            for delivery in self.tree.alarm(ms).unwrap() {
+                effects.extend(decode::<CommandEffect>(&delivery.envelope.body).ok());
+                let receipt = fake_line(self.dir.path(), &delivery, true, false);
+                self.tree.acknowledge(&receipt, ms).unwrap();
+            }
+        }
+        effects
+    }
+}
+
+fn account_refused(reason: &str) -> Value {
+    json!({"account_refused": {"refusal": reason}})
+}
+
+#[test]
+fn a_limited_session_goes_on_once_at_the_reset_also_after_a_restart() {
+    let mut session = limited();
+    assert_eq!(session.waits_until(), json!(null));
+    assert_eq!(session.continue_at_reset(2, 1), "accepted");
+    assert_eq!(session.waits_until(), 100);
+    assert_eq!(
+        session.continue_at_reset(3, 1),
+        account_refused("already_continued")
+    );
+    assert_eq!(session.started(99_999).len(), 0);
+
+    session.tree = reopen(session.dir.path(), 99_999);
+    assert_eq!(session.waits_until(), 100);
+    assert_eq!(session.started(99_999).len(), 0);
+    let mut started = session.started(100_000);
+    started.extend(session.started(100_001));
+    let [start] = &started[..] else {
+        panic!("not one start: {started:?}")
+    };
+    let root = start.root.as_ref().unwrap();
+    assert_eq!(root.kind, SubmissionKind::RootStart);
+    assert_eq!(root.queue, Some(QueueStep::Resume));
+    // The row shows the wait until the turn runs, and it is too late to
+    // cancel.
+    assert_eq!(session.waits_until(), 100);
+    assert_eq!(session.cancel(4), account_refused("already_continued"));
+    let command = start.command.command_id.clone();
+    let row = session.fact(101_000, accepted(&command, turn(2)));
+    assert_eq!(row["attention"], json!([]));
+
+    // The next limit is a new one: nobody asked to wait for it.
+    session.fact(102_000, ended(&command, turn(2), quota()));
+    session.send(102_001, reset(2, 200));
+    assert_eq!(session.waits_until(), json!(null));
+    session.tree = reopen(session.dir.path(), 300_000);
+    assert_eq!(session.started(300_000).len(), 0);
+}
+
+#[test]
+fn a_cancelled_wait_leaves_the_list_and_nothing_starts() {
+    let session = limited();
+    session.continue_at_reset(2, 1);
+    assert_eq!(session.cancel(3), "accepted");
+    assert_eq!(session.waits_until(), json!(null));
+    assert_eq!(session.cancel(4), "accepted", "nothing waits any more");
+    assert_eq!(session.started(200_000).len(), 0);
+    // The user may change their mind again.
+    assert_eq!(session.continue_at_reset(5, 1), "accepted");
+    assert_eq!(session.waits_until(), 100);
+}
+
+#[test]
+fn only_a_limit_with_a_known_reset_can_be_waited_for() {
+    let mut session = Session::new();
+    let first = root_submission("first", "hello");
+    send(&session.tree, "home", 2, first, 500);
+    session.started(500);
+    session.fact(1_000, accepted("first", turn(1)));
+    assert_eq!(
+        session.continue_at_reset(3, 1),
+        account_refused("root_busy")
+    );
+    session.fact(2_000, ended("first", turn(1), quota()));
+    assert_eq!(
+        session.continue_at_reset(4, 1),
+        account_refused("no_reset_time")
+    );
+    session.send(2_001, reset(1, 100));
+    assert_eq!(
+        session.continue_at_reset(5, 9),
+        account_refused("no_failed_turn")
+    );
+    session.fact(3_000, accepted("second", turn(2)));
+    session.fact(4_000, ended("second", turn(2), failed(None, None)));
+    assert_eq!(
+        session.continue_at_reset(6, 2),
+        account_refused("no_failed_turn"),
+        "that turn met no limit"
+    );
+}
+
+#[test]
+fn a_prompt_ends_the_wait_and_a_follow_up_joins_it() {
+    let session = limited();
+    session.continue_at_reset(2, 1);
+    let mut follow_up = root_submission("later", "and then this");
+    if let TreeRequest::Submit { submission } = &mut follow_up {
+        submission.target_turn_id = Some("queue".to_owned());
+    }
+    send(&session.tree, "home", 3, follow_up, 4_000);
+    let held = session.started(4_000).remove(0);
+    assert_eq!(held.root.unwrap().queue, Some(QueueStep::Hold));
+    assert_eq!(session.waits_until(), 100);
+
+    let prompt = root_submission("now", "do this instead");
+    send(&session.tree, "home", 4, prompt, 5_000);
+    assert_eq!(session.waits_until(), json!(null));
+    let prompt = session.started(5_000).remove(0);
+    assert_eq!(prompt.root.unwrap().queue, None);
+    assert_eq!(session.started(200_000).len(), 0);
+}
+
+/// A background job that ends starts a turn of its own on the limited root.
+#[test]
+fn a_turn_the_host_starts_keeps_the_wait_and_its_success_ends_it_early() {
+    let job = "jobs:000000000000000000000002";
+    let mut session = limited();
+    session.continue_at_reset(2, 1);
+    session.fact(10_000, woke(job, turn(2)));
+    assert_eq!(session.waits_until(), 100);
+    session.fact(11_000, ended(job, turn(2), quota()));
+    session.send(11_001, reset(2, 500));
+    assert_eq!(session.waits_until(), 500, "that turn met a later limit");
+    assert_eq!(session.started(499_999).len(), 0);
+    assert_eq!(session.started(500_000).len(), 1);
+
+    let mut session = limited();
+    session.continue_at_reset(2, 1);
+    session.fact(10_000, woke(job, turn(2)));
+    session.fact(11_000, ended(job, turn(2), completed()));
+    let start = session.started(11_000).remove(0);
+    assert!(start.command.command_id.starts_with("continue:"));
+    assert_eq!(session.started(200_000).len(), 0);
+}

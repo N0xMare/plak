@@ -24,6 +24,9 @@ use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 pub struct AttachmentRead {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::hosted::cloud::home) extensions: bool,
+    /// The client takes the root's account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::hosted::cloud::home) root_account: bool,
     pub(in crate::hosted::cloud::home) attachment: AttachmentId,
     pub(in crate::hosted::cloud::home) generation: String,
     pub(in crate::hosted::cloud::home) id: Option<String>,
@@ -37,6 +40,11 @@ pub struct AttachmentRead {
 }
 
 impl AttachmentRead {
+    /// Whether the client asked to be shown the root's account.
+    pub(in crate::hosted::cloud) const fn root_account(&self) -> bool {
+        self.root_account
+    }
+
     /// Scoped history continuation requested by this attachment read, if any.
     #[must_use]
     pub(in crate::hosted::cloud) const fn history(&self) -> Option<&HistoryRead> {
@@ -108,6 +116,10 @@ pub struct AttachmentView {
     terminal: Option<String>,
     baseline: bool,
     live_bytes: Option<u64>,
+    /// The frame, by its place, that names a limit of the root's account.
+    /// Home adds the accounts the root could move to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limited: Option<usize>,
     frames: Vec<String>,
 }
 
@@ -125,6 +137,8 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
     /// The recorded usage of the node and its descendants; sent with each
     /// baseline, which every committed change brings.
     pub usage: Option<v14::SessionUsageView>,
+    /// The root's account, sent with each baseline to a client that takes it.
+    pub account: Option<v14::RootAccountView>,
 }
 
 impl Viewport<'_> {
@@ -166,6 +180,7 @@ impl Viewport<'_> {
         let mut seq = read.seq;
         let mut frames = Vec::new();
         let mut baseline = false;
+        let mut limited = None;
         let terminal = self.latest.filter(|latest| latest.outcome.is_some());
         if let Some(history) = &read.history {
             frames = self.history(
@@ -263,6 +278,20 @@ impl Viewport<'_> {
                         v14::Observation::Draft(v14::ObservationV14::SessionUsage(Box::new(usage))),
                     )?);
                 }
+                // Ahead of the turn's own frames: a client learns that a
+                // limit is over no later than that a turn runs again.
+                if let Some(account) = self.account {
+                    seq += 1;
+                    limited = account.limit.is_some().then_some(frames.len());
+                    frames.push(event_frame(
+                        read.attachment,
+                        seq,
+                        ObservationClass::State,
+                        v14::Observation::Draft(v14::ObservationV14::RootAccount(Box::new(
+                            account,
+                        ))),
+                    )?);
+                }
             }
             // Initial attach seeds the terminal watermark from the baseline.
             // A repair reports a new terminal once, even if admission and
@@ -308,6 +337,7 @@ impl Viewport<'_> {
                 .or_else(|| read.terminal.clone()),
             baseline,
             live_bytes: live.map(|seed| seed.text.len() as u64),
+            limited,
             frames,
         })
     }
@@ -1136,6 +1166,7 @@ mod tests {
                 effective_presentation: "A".into(),
             }),
             usage: Some(v14::SessionUsageView::default()),
+            account: None,
         };
         let token = view.token("2", "committed").unwrap();
         let read=serde_json::from_value(json!({"extensions":true,"attachment":1,"generation":"2","seq":0,"id":"1","retained":{"host_generation":2,"revision":3,"token":token}})).unwrap();
@@ -1166,6 +1197,7 @@ mod tests {
             rows: BTreeMap::new(),
             binding: None,
             usage: None,
+            account: None,
         };
         let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":"7",
             "seed":{"kind":"text","turn":"wrong","text":"é"}});
@@ -1212,6 +1244,7 @@ mod tests {
             rows: rows.clone(),
             binding: None,
             usage: None,
+            account: None,
         };
         let render = |value: Value| {
             viewport()
@@ -1288,6 +1321,7 @@ mod tests {
             rows,
             binding: None,
             usage: None,
+            account: None,
         }
         .render_agent(&read(seq, mark), at)
         .unwrap()

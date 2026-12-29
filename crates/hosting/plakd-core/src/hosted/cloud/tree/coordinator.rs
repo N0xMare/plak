@@ -23,6 +23,7 @@ use crate::hosted::cloud::{
     Receipt, RevisionCodec, Settlement, Stream,
 };
 
+mod account;
 mod genesis;
 mod navigator;
 mod projection;
@@ -120,6 +121,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 coordinator.rebuild_wait_timers(tx, tree)?;
                 coordinator.rebuild_child_start_timers(tx, tree)?;
                 coordinator.rebuild_vcs_timers(tx, tree, now)?;
+                coordinator.rebuild_limit_timer(tx, tree)?;
                 Ok(())
             })?;
         }
@@ -195,6 +197,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 // reclamation; it is recorded in the same transaction.
                 if let Some(tree) = tree.as_mut() {
                     self.settle_vcs(tx, tree, now)?;
+                    self.settle_root_account(tx, tree, now)?;
                     date_refusal(tx, baseline, tree, now)?;
                 }
                 Ok(delivery)
@@ -233,7 +236,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if frame.stream.src == "home" {
             let close = matches!(request, TreeRequest::CloseNode { .. });
             return match request {
-                TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
+                TreeRequest::Submit { submission } => {
+                    if submission.kind == SubmissionKind::RootStart
+                        && submission.target_turn_id.is_none()
+                    {
+                        self.prompted(tx, tree)?;
+                    }
+                    self.submit(tx, tree, &submission, now)
+                }
                 TreeRequest::InterruptRoot { turn } => {
                     self.interrupt_root(tx, tree, turn, &frame.msg_id, now)
                 }
@@ -249,6 +259,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TreeRequest::StopAll { caller } => {
                     self.stop_all(tx, tree, &caller, &frame.msg_id, now)
                 }
+                TreeRequest::RootAccount(request) => self.root_account(tx, tree, request),
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -383,6 +394,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 command,
                 reason,
             } => Self::line_deferred(tx, tree, &line, &waiting, &command, &reason),
+            TreeRequest::LimitReset { turn, resets_at } => {
+                self.limit_reset(tx, tree, &line, turn, resets_at)
+            }
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }?;
         // A refusal, withdrawal or fact may have ended a prompt's wait.
@@ -519,7 +533,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Ok(())
             })?;
-            if let Some(tree) = draft.as_ref() {
+            if let Some(tree) = draft.as_mut() {
+                self.settle_root_account(tx, tree, now)?;
                 date_refusal(tx, Some(baseline), tree, now)?;
             }
             if ack == Acknowledgement::Settled {
@@ -556,6 +571,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     kind: LocalTimerKind::ChildStart,
                     key,
                 } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
+                DueTimer::Local {
+                    kind: LocalTimerKind::LimitReset,
+                    ..
+                } => self.limit_is_over(&timer, now)?,
                 // A VCS step runs from `run_vcs`, outside this transaction.
                 DueTimer::Local {
                     kind: LocalTimerKind::VcsStep,
@@ -779,6 +798,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     }
                     views
                 };
+            let root_account = if baseline && read.root_account() && node == tree.root_agent_id {
+                account::view(tree, &state)?
+            } else {
+                None
+            };
             Viewport {
                 scope: if node == tree.root_agent_id {
                     TranscriptScope::Root
@@ -798,6 +822,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 usage: baseline
                     .then(|| Self::session_usage(tx, tree, node))
                     .transpose()?,
+                account: root_account,
             }
             .render(read)
             .map(Some)
@@ -941,6 +966,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 rows,
                 binding: None,
                 usage: None,
+                account: None,
             }
             .render_agent(read, at)
             .map(Some)

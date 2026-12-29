@@ -10,7 +10,7 @@ use super::super::{
 use super::{
     HomeActor, HomePlatform, HomeResponse, IngressIdentity, LocalFuture, RETRY_MS, Result,
 };
-use crate::hosted::cloud::tree::ForkSource;
+use crate::hosted::cloud::tree::{ForkSource, RootAccountRequest};
 
 trait Reservation: Sized {
     const REFUSAL: Self;
@@ -342,6 +342,25 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
                             NodeRequest::StopAll => tx.stop_all(identity, request, self.now()),
                         })
                     },
+                )
+                .await
+                .0)
+        })
+    }
+
+    fn root_account<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        id: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move {
+            Ok(self
+                .send_tree_request(
+                    tree,
+                    || self.allowed(identity).unwrap_or(false),
+                    || self.run(|tx| tx.root_account(identity, id, tree, request, self.now())),
                 )
                 .await
                 .0)

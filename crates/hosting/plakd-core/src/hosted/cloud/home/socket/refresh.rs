@@ -227,6 +227,8 @@ pub(super) struct View {
     #[serde(default)]
     live_bytes: Option<u64>,
     #[serde(default)]
+    limited: Option<usize>,
+    #[serde(default)]
     pub(super) frames: Vec<String>,
 }
 
@@ -1004,6 +1006,7 @@ where
     pub(super) fn read(&self, node: &Attached) -> AttachmentRead {
         AttachmentRead {
             extensions: self.connection.extended(),
+            root_account: self.connection.takes_root_account(),
             attachment: node.attachment,
             generation: self.connection.generation.clone().unwrap_or_default(),
             id: None,
@@ -1029,7 +1032,14 @@ where
             .host
             .wire_attach(&node.tree_id, &node.agent_id, &read)
             .await?;
-        Ok(view.map(|view| serde_json::from_str(&view)).transpose()?)
+        let mut view: Option<View> = view.map(|view| serde_json::from_str(&view)).transpose()?;
+        if let Some(view) = &mut view
+            && let Some(frame) = view.limited.and_then(|at| view.frames.get_mut(at))
+            && let Some(accounts) = self.sockets.option_accounts().await?
+        {
+            *frame = frames::offer_accounts(frame, &accounts)?;
+        }
+        Ok(view)
     }
 
     /// Sends `view` and keeps what it moved; false when it was not sent.

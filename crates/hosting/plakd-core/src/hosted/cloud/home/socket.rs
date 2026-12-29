@@ -13,7 +13,7 @@ pub use refresh::{Changed, Noted};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::v14::{self, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -21,13 +21,13 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, NewSession, SessionCreation, SessionStop, StagedImageInput,
-    StopSession, SubmitMode, SubmitSession,
+    CloseNode, DirectoryProjection, IngressIdentity, NewSession, SessionCreation, SessionStop,
+    StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
-use crate::hosted::cloud::tree::ControlReply;
+use crate::hosted::cloud::tree::{ControlReply, RootAccountRequest};
 use crate::hosted::cloud::{Error, Result};
 
 /// The most bytes one send, or a socket's buffer, may hold.
@@ -210,6 +210,16 @@ pub trait HomeBinding {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>>;
 
+    /// Reserves and delivers a request about the account `tree`'s root runs
+    /// on, under `id`.
+    fn root_account<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        id: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>>;
+
     /// Asks each line of `tree`, or of its node `agent`, to stop its
     /// processes, or the one `process`; answers the wire reply kind.
     fn stop_processes<'a>(
@@ -330,6 +340,27 @@ pub struct Connection {
 impl Connection {
     fn extended(&self) -> bool {
         self.rest.get("extensions") == Some(&Value::Bool(true))
+    }
+
+    /// The client named [`v14::ROOT_ACCOUNT_CAP`] in its hello.
+    fn takes_root_account(&self) -> bool {
+        self.rest.get(v14::ROOT_ACCOUNT_CAP) == Some(&Value::Bool(true))
+    }
+
+    /// Rows refuse fields they do not know, so only a client that asked is
+    /// told when a session goes on by itself.
+    fn shown(&self, mut rows: Vec<DirectoryProjection>) -> Vec<DirectoryProjection> {
+        if !self.takes_root_account() {
+            for reason in rows
+                .iter_mut()
+                .filter_map(|row| row.body.as_mut()?.get_mut("attention")?.as_array_mut())
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                reason.remove("continue_at");
+            }
+        }
+        rows
     }
 }
 
@@ -536,8 +567,13 @@ where
 
     fn hello(&self, socket: &H::Socket, connection: &mut Connection, line: &str) -> Result<()> {
         match frames::hello(&self.home, line, &self.binary)? {
-            Ok(welcome) => {
+            Ok((welcome, account)) => {
                 if self.send(socket, connection, &[welcome])? {
+                    if account {
+                        connection
+                            .rest
+                            .insert(v14::ROOT_ACCOUNT_CAP.into(), Value::Bool(true));
+                    }
                     connection.generation = Some(self.home.generation().to_string());
                     connection.hello_by = None;
                 }
@@ -662,7 +698,7 @@ where
                     .run(|home| home.directory_rows(Some(&tree), true))?;
                 self.answer(frames::list(
                     self.request_id()?,
-                    rows,
+                    self.connection.shown(rows),
                     &frames::DirectoryRead {
                         runner: None,
                         workspace: None,
@@ -778,6 +814,16 @@ where
                     self.node_request(NodeRequest::Close, node, target).await?;
                 }
             }
+            Request::RootAccount {
+                attachment,
+                request,
+            } => {
+                if let Some(node) = self.root(attachment)? {
+                    let result = self.root_account(&node.tree_id, &request).await?;
+                    let frame = frames::control(self.request_id()?, result, false, None, false)?;
+                    self.answer(frame)?;
+                }
+            }
             Request::StopAll { attachment } => {
                 if let Some(node) = self.root(attachment)? {
                     let target = node.agent_id.clone();
@@ -880,6 +926,7 @@ where
                 let directory = self
                     .sockets
                     .run(|home| home.directory_rows(None, self.connection.extended()))?;
+                let directory = self.connection.shown(directory);
                 let frame = frames::list(self.request_id()?, directory, &read)?;
                 self.send(&[frame])?;
             }
@@ -953,6 +1000,12 @@ where
                         archived,
                     } => {
                         let reply = self.ok(wire::Answer::ArchiveUpdated { session, archived });
+                        // An archived session runs nothing, so it does not
+                        // go on by itself either.
+                        if archived {
+                            let cancel = RootAccountRequest::CancelContinue { turn: None };
+                            let _ = self.root_account(&tree_id, &cancel).await;
+                        }
                         self.sockets.publish_lifecycle(&tree_id).await?;
                         reply?;
                     }
@@ -1454,6 +1507,13 @@ where
         Ok(())
     }
 
+    async fn root_account(&self, tree: &str, request: &RootAccountRequest) -> Result<SessionStop> {
+        let id = self.operation_id()?;
+        self.sockets
+            .root_account(&self.identity(), &id, tree, request)
+            .await
+    }
+
     /// A request id is scoped to its connection; this UUID names the
     /// request durably, so a retry on the same connection names the same
     /// operation. Client-supplied creation and draft ids are wider already.
@@ -1606,7 +1666,7 @@ where
             }
         })?;
         match frames::watch(
-            directory,
+            self.connection.shown(directory),
             &DirectoryWatch {
                 attachment: watch.attachment,
                 seq: watch.seq + 1,

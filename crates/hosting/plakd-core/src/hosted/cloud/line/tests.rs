@@ -482,6 +482,12 @@ fn terminal_fact(command: &str) -> Value {
     }}])
 }
 
+fn completed_fact(command: &str) -> Value {
+    let mut fact = terminal_fact(command);
+    fact[0]["turn_terminal"]["outcome"] = serde_json::json!({"completed": {"finish": "stop"}});
+    fact
+}
+
 fn rejected_fact(command: &str) -> Value {
     serde_json::json!([{"command_rejected": {
         "command_id": command,
@@ -1737,6 +1743,7 @@ fn a_host_wake_queues_behind_a_settling_turn_unless_the_drain_is_paused() {
                 session_id: "sess".into(),
                 kind,
                 target_turn_id: None,
+                queue: None,
             }),
         })
         .unwrap()
@@ -1797,6 +1804,7 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
                 session_id: "sess".into(),
                 kind,
                 target_turn_id: target.map(str::to_owned),
+                queue: None,
             }),
         })
         .unwrap()
@@ -1963,9 +1971,75 @@ fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
             session_id: "sess".into(),
             kind: SubmissionKind::RootStart,
             target_turn_id: target.map(str::to_owned),
+            queue: None,
         }),
     })
     .unwrap()
+}
+
+/// A follow-up sent while the root waits for its account's reset runs after
+/// the resubmitted turn; without that wait it would run at once.
+#[test]
+fn a_held_follow_up_runs_after_the_resubmitted_turn() {
+    use crate::hosted::product::QueueStep;
+
+    let step = |mut effect: Value, step: Option<QueueStep>| {
+        effect["root"]["queue"] = serde_json::to_value(step).unwrap();
+        effect
+    };
+    let accepted = Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap());
+    for held in [true, false] {
+        let mut line = Line::new();
+        line.create();
+        let first = root_effect("first", "one", None);
+        assert_eq!(line.send("m1", Expectations::default(), first), accepted);
+        line.tx(|p| record_turn(p, "first", "turn-1"));
+        publish(&line, 2, terminal_fact("first"));
+        line.tx(|p| settle_turn(p, "first", Some("turn-1")));
+        assert!(line.state().paused);
+
+        let hold = held.then_some(QueueStep::Hold);
+        let later = step(root_effect("later", "two", Some("queue")), hold);
+        assert_eq!(line.send("m2", Expectations::default(), later), accepted);
+        assert_eq!(line.state().turn.unwrap().held, held);
+        assert_eq!(line.tx(|p| queue(p)).paused, held);
+        if !held {
+            continue;
+        }
+        assert_eq!(queued(&line), [item("later", 1, "two")]);
+
+        let again = step(root_effect("again", "one", None), Some(QueueStep::Resume));
+        assert_eq!(line.send("m3", Expectations::default(), again), accepted);
+        let turn = line.state().turn.unwrap();
+        assert_eq!((turn.command.as_str(), turn.held), ("again", false));
+        assert_eq!(queued(&line), [item("later", 1, "two")]);
+        line.tx(|p| record_turn(p, "again", "turn-2"));
+        publish(&line, 3, completed_fact("again"));
+        line.tx(|p| settle_turn(p, "again", Some("turn-2")));
+        let turn = line.state().turn.unwrap();
+        assert_eq!((turn.command.as_str(), turn.held), ("later", false));
+    }
+}
+
+/// The host can start a turn just before the resubmission arrives.
+#[test]
+fn a_resubmitted_turn_waits_for_the_running_one() {
+    let mut line = Line::new();
+    line.create();
+    let first = root_effect("wake", "one", None);
+    line.send("m1", Expectations::default(), first);
+    line.tx(|p| record_turn(p, "wake", "turn-1"));
+    let mut again = root_effect("again", "two", None);
+    again["root"]["queue"] = serde_json::json!("resume");
+    assert_eq!(
+        line.send("m2", Expectations::default(), again),
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    assert_eq!(line.state().turn.unwrap().command, "wake");
+    publish(&line, 2, completed_fact("wake"));
+    line.tx(|p| settle_turn(p, "wake", Some("turn-1")));
+    let turn = line.state().turn.unwrap();
+    assert_eq!((turn.command.as_str(), turn.held), ("again", false));
 }
 
 fn queued(line: &Line) -> Vec<(String, u64, String)> {

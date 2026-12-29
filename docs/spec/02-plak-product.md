@@ -965,6 +965,8 @@ attachment loss accounting.
   A row's `attention` follows its root. `usage_limit` names the root's
   account and its first quota failure; a prompt or a completed turn ends it,
   and a wake that starts or fails again leaves it as it was.
+  Its `continue_at` says when the host goes on by itself (section 4.4.1) and
+  is sent only to a client whose Hello names `root_account`.
   `context_capacity` and `recovery_required` are the joined pause cause
   (section 2.6) at the time of the pause. A refused root line is also
   `recovery_required`, at the row's `updated_at`, and a row carries at most
@@ -1035,6 +1037,29 @@ account must be of the template's kind. A session fork binds its source's
 frozen epoch and refuses another account. The hosted host refuses every
 `ChooseAccount` or profile-apply request as `unsupported`, and it never falls
 back to another account or route.
+
+**A limit.** A client whose Hello names `root_account` is shown the root's
+account with a root attachment: the limit that stopped its last turn, the
+failed turn, the ready accounts of the same kind and, if the provider said
+so, when the limit resets. The reset time is a fact of the live error only.
+No runtime record stores it; the line tells the tree once, in a durable
+message, so a line that dies before that never offers a continue.
+
+**Continue at the reset.** `continue_at_reset` names the failed turn and is
+refused while the root runs a turn, without that failed turn, without a known
+reset, or once that turn was resubmitted. The tree records the wait and arms a
+timer for the reset, which every activation of the tree arms again. When it is
+due, the tree submits one command whose identity derives from the failed turn,
+so a turn is resubmitted at most once, whatever asks for it. The command
+carries the failed turn's exact prompt when nothing was committed after that
+prompt; otherwise it tells the root to go on from what its history holds, so no
+tool that ran is asked for again.
+
+`cancel_continue`, archiving the session and a plain prompt end the wait. A
+follow-up sent during the wait is held in the queue and runs after the
+resubmitted turn. A turn the host starts itself keeps the wait: another limit
+moves it to that limit's reset, and a completed turn makes the resubmission
+due at once.
 
 The hosted creation path keeps its account choices in the frozen epoch;
 the product session record holds none. The last-root-turn

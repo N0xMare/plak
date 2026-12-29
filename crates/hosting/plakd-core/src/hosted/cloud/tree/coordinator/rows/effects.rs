@@ -110,6 +110,7 @@ pub(in super::super) fn command_effect(
                 Some(RootCommandSubmission {
                     session_id: root.to_owned(),
                     kind: submission.kind,
+                    queue: super::super::account::queue_step(tree, &submission)?,
                     target_turn_id: submission.target_turn_id,
                 }),
             )

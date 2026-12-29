@@ -30,6 +30,8 @@ pub enum LocalTimerKind {
     VcsStep,
     /// Ask a line's runner whether a promoted job ended while it was idle.
     JobWatch,
+    /// Resubmit a root turn once its account's usage limit resets.
+    LimitReset,
 }
 
 impl LocalTimerKind {
@@ -45,6 +47,7 @@ impl LocalTimerKind {
             Self::LineDrive => "line_drive",
             Self::VcsStep => "vcs_step",
             Self::JobWatch => "job_watch",
+            Self::LimitReset => "limit_reset",
         }
     }
 
@@ -60,6 +63,7 @@ impl LocalTimerKind {
             "line_drive" => Ok(Self::LineDrive),
             "vcs_step" => Ok(Self::VcsStep),
             "job_watch" => Ok(Self::JobWatch),
+            "limit_reset" => Ok(Self::LimitReset),
             _ => Err(sql::Error::Shape),
         }
     }

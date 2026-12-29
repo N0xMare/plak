@@ -7,8 +7,8 @@ use super::super::runner::workspace::WorkspaceVerdict;
 use super::super::sql::Bind::{I64, Text, U64};
 use super::super::sql::Sql;
 use super::super::tree::{
-    ControlReply, CreateTree, CreateTreeReceipt, ForkSource, HistorySeed, TopologyReply,
-    TreeProfile, TreeRequest,
+    ControlReply, CreateTree, CreateTreeReceipt, ForkSource, HistorySeed, RootAccountRefused,
+    RootAccountRequest, TopologyReply, TreeProfile, TreeRequest,
 };
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
@@ -170,6 +170,11 @@ pub enum SessionStop {
         /// Tree's explanation of the refusal.
         message: String,
     },
+    /// Tree did not change the root's account or its continue.
+    AccountRefused {
+        /// The reason the client is given.
+        reason: plakd_wire_types::AccountChoiceRefusal,
+    },
     /// Home or the stream fence refused the request.
     Refused,
     /// The same operation ID already binds a different request.
@@ -306,6 +311,7 @@ enum CreateReply {
 #[serde(untagged)]
 enum InterruptReply {
     Control(ControlReply),
+    Account(RootAccountRefused),
     Topology(TopologyReply),
 }
 
@@ -853,6 +859,26 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )
     }
 
+    /// Route a request about the root's account through the same outbox.
+    pub fn root_account(
+        &self,
+        identity: &IngressIdentity,
+        id: &str,
+        tree: &str,
+        request: &RootAccountRequest,
+        now: i64,
+    ) -> Result<SessionStop> {
+        self.control(
+            identity,
+            id,
+            tree,
+            &("root_account", tree, request),
+            now,
+            false,
+            || TreeRequest::RootAccount(request.clone()),
+        )
+    }
+
     /// Only route browser operations to a non-deleted tree already registered in Home.
     pub fn owns_tree(&self, tree_id: &str) -> Result<bool> {
         if self.tree_deleted(tree_id)? {
@@ -950,10 +976,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     TreeRequest::InterruptRoot { .. }
                     | TreeRequest::CloseNode { .. }
                     | TreeRequest::InterruptNode { .. }
+                    | TreeRequest::RootAccount(_)
                     | TreeRequest::StopAll { .. } => {
                         let result = match &receipt.settlement {
                             Settlement::Applied(body) => match InterruptReply::deserialize(body) {
                                 Ok(InterruptReply::Control(outcome)) => SessionStop::Settled { outcome },
+                                Ok(InterruptReply::Account(refused)) => SessionStop::AccountRefused {
+                                    reason: refused.account_refused,
+                                },
                                 Ok(InterruptReply::Topology(TopologyReply::Refused { code, message })) => {
                                     SessionStop::Rejected { code, message }
                                 }

@@ -189,7 +189,7 @@ fn a_continued_lost_turn_ends_its_listed_recovery() {
         };
         let since = feed.records.last().unwrap().header().committed_at_ms / 1000;
         let listed = [AttentionReason::RecoveryRequired { since }];
-        assert_eq!(stopped.state.attention(&feed.intents, "a", 0), listed);
+        assert_eq!(stopped.state.attention(&feed.intents, "a", 0, None), listed);
         feed.intents.root_continuations.push(AnchoredIntent {
             anchor: feed.seq,
             ordinal: 0,
@@ -222,7 +222,7 @@ fn a_continued_lost_turn_ends_its_listed_recovery() {
         let attention = project_all(&feed)
             .views
             .state
-            .attention(&feed.intents, "a", 0);
+            .attention(&feed.intents, "a", 0, None);
         assert_eq!(attention, if continued { &[][..] } else { &listed[..] });
     }
 }

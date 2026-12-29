@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
 use rusqlite::Connection as Sqlite;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::{Database, NativeDatabase, Sql as _};
+use crate::hosted::cloud::tree::RootAccountRequest;
 use crate::hosted::cloud::{Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -56,6 +58,9 @@ struct Host {
     /// Work spawned and not yet run.
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
     presence: BTreeMap<String, wire::RunnerPresence>,
+    /// The gateway's accounts the next read answers, and whether each is
+    /// ready.
+    accounts: RefCell<Option<Vec<(&'static str, bool)>>>,
     /// The root turn each read answers, the last one repeating;
     /// [`UNREADABLE`] fails the read.
     root_turns: RefCell<Vec<Option<String>>>,
@@ -241,6 +246,7 @@ impl HomeHost for Host {
                 rows,
                 binding: None,
                 usage: None,
+                account: request.root_account().then(limited_account),
             };
             Ok(Some(serde_json::to_string(
                 &view.render(&request).unwrap(),
@@ -349,7 +355,16 @@ impl HomeBinding for HomeSockets<Host> {
     }
 
     fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<GatewayAccount>>>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async {
+            Ok(self.host.accounts.take().map(|rows| {
+                rows.into_iter()
+                    .map(|(account, ready)| GatewayAccount {
+                        account: account.to_owned(),
+                        ready,
+                    })
+                    .collect()
+            }))
+        })
     }
 
     fn submit_session<'a>(
@@ -399,6 +414,16 @@ impl HomeBinding for HomeSockets<Host> {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>> {
         Box::pin(async move { self.host.tree_request(&format!("{kind:?}"), request) })
+    }
+
+    fn root_account<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        _: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move { self.host.tree_request("root_account", &(tree, request)) })
     }
 
     fn stop_processes<'a>(
@@ -544,6 +569,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
             "away": {"runner_id":"m-away", "online":false, "roots":["/work"]}
         }))
         .unwrap(),
+        accounts: RefCell::new(None),
         root_turns: RefCell::new(vec![None]),
         edit_applies: Cell::new(Some(true)),
         edits: RefCell::new(Vec::new()),
@@ -772,14 +798,14 @@ async fn check_oversized_directory(count: usize) {
     settle(&sockets).await;
     let end = reply(&sockets);
     assert_eq!(end, json!({"frame":"detached","attachment":1}));
-    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(end).unwrap();
+    serde_json::from_value::<v14::HostFrame>(end).unwrap();
     sockets.route(&0, &watch, false, false).await.unwrap();
     let refusal = reply(&sockets);
     assert_eq!(
         refusal["outcome"]["refused"]["refusal"],
         "session_unavailable"
     );
-    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(refusal).unwrap();
+    serde_json::from_value::<v14::HostFrame>(refusal).unwrap();
     assert!(saved(&sockets)["watch"].is_null());
     assert_eq!(saved(&sockets)["next"], 2);
     assert!(sockets.host().closed.borrow().is_none());
@@ -3650,6 +3676,175 @@ async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everythi
     assert_eq!(state["checked"], sockets.home.generation().to_string());
     assert_eq!(state["node"]["cursor"], "3");
     assert!(!sockets.refreshed(&0, Noted::default()).await.unwrap());
+}
+
+fn limited_account() -> v14::RootAccountView {
+    v14::RootAccountView {
+        kind: "codex".to_owned(),
+        account: "codex".to_owned(),
+        moving_to: None,
+        limit: Some(v14::RootLimit {
+            turn_id: "t1".to_owned(),
+            since: 5,
+            resets_at: Some(9),
+            alternatives: Vec::new(),
+            continue_at: None,
+        }),
+    }
+}
+
+/// Rows and attachments refuse what a client does not know, so one that does
+/// not name the capability sees what it saw before there was any.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
+    let asked = json!({"frame": "hello", "proto": 14, "binary_id": "c", "caps": ["root_account"]});
+    for (hello, asked) in [(hello(), false), (asked.to_string(), true)] {
+        let sockets = sockets(json!({}));
+        let publish = |revision, reason: &Value| {
+            let row = DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: format!("tree:{TREE}"),
+                    dst: "home".into(),
+                },
+                revision,
+                body: Some(json!({
+                    "session": "s1", "node": {"tree_id": TREE, "agent_id": TREE},
+                    "title": null, "workspace": "/work", "profile": null, "status": "completed",
+                    "runner": {"name": "r", "runner_id": "m", "workspace_root": "/work",
+                        "workspace_cwd": "/work"},
+                    "attention": [reason], "created_at": 1_000, "updated_at": 2_000,
+                })),
+            };
+            sockets.run(|home| home.project_directory(&row)).unwrap();
+        };
+        let limit = json!({"reason": "usage_limit", "account": "codex", "since": 5});
+        let mut waiting = limit.clone();
+        waiting["continue_at"] = json!(9);
+        let shown = if asked { &waiting } else { &limit };
+        publish(1, &waiting);
+
+        sockets.route(&0, &hello, true, false).await.unwrap();
+        assert_eq!(reply(&sockets)["frame"], "welcome");
+        for op in [
+            json!({"op": "list_sessions", "include_archived": true}),
+            json!({"op": "session_lookup", "session": "s1"}),
+        ] {
+            sockets
+                .route(&0, &request(1, &op), false, false)
+                .await
+                .unwrap();
+            let rows = reply(&sockets)["outcome"]["ok"]["rows"].take();
+            assert_eq!(rows[0]["attention"], json!([shown]), "{op}");
+        }
+        let watch = json!({"op": "watch_sessions", "include_archived": true});
+        sockets
+            .route(&0, &request(2, &watch), false, false)
+            .await
+            .unwrap();
+        let frames = sent(&sockets);
+        assert_eq!(frames[1][0]["rows"][0]["attention"], json!([shown]));
+        // The wait ends, and starts again.
+        for (revision, reason, shown) in [(2, &limit, &limit), (3, &waiting, shown)] {
+            publish(revision, reason);
+            let noted = Noted {
+                changed: Some(super::refresh::Changed::Tree(TREE.to_owned())),
+                ..Noted::default()
+            };
+            sockets.refreshed(&0, noted).await.unwrap();
+            assert_eq!(reply(&sockets)["rows"][0]["attention"], json!([shown]));
+        }
+
+        *sockets.host().tree.borrow_mut() = Some((3, BTreeMap::new()));
+        *sockets.host().accounts.borrow_mut() = Some(vec![
+            ("codex", true),
+            ("codex/work", true),
+            ("codex/broken", false),
+            ("claude/work", true),
+        ]);
+        let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+        sockets
+            .route(&0, &request(3, &attach), false, false)
+            .await
+            .unwrap();
+        let frames: Vec<Value> = sent(&sockets).into_iter().flatten().collect();
+        let account = frames
+            .iter()
+            .position(|frame| frame["observation"]["kind"] == "root_account");
+        assert_eq!(account.is_some(), asked);
+        if let Some(at) = account {
+            assert_eq!(
+                frames[at]["observation"]["body"]["limit"],
+                json!({"turn_id": "t1", "since": 5, "resets_at": 9,
+                    "alternatives": ["codex/work"]})
+            );
+            let busy = frames
+                .iter()
+                .position(|frame| frame["observation"]["kind"] == "set_busy");
+            assert!(busy > Some(at), "{frames:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_continue_reaches_the_tree_and_its_refusal_says_why() {
+    let sockets = attached(None);
+    let attachment = saved(&sockets)["node"]["attachment"].clone();
+    let op = |op: &str| json!({"op": op, "attachment": attachment, "turn_id": "t1"});
+    for (name, sent) in [
+        ("continue_at_reset", "continue_at_reset"),
+        ("cancel_continue", "cancel_continue"),
+    ] {
+        sockets
+            .route(&0, &request(3, &op(name)), false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply(&sockets)["outcome"],
+            json!({"ok": {"answer": "accepted", "duplicate": false}})
+        );
+        assert_eq!(
+            sockets.host().tree_requests.take(),
+            [(
+                "root_account".to_owned(),
+                json!([TREE, {"request": sent, "turn": "t1"}])
+            )]
+        );
+    }
+    *sockets.host().tree_receipt.borrow_mut() =
+        json!({"kind": "account_refused", "reason": {"refusal": "no_reset_time"}});
+    sockets
+        .route(&0, &request(4, &op("continue_at_reset")), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"refused": {"refusal": "account_choice_refused",
+            "reason": {"refusal": "no_reset_time"}}})
+    );
+}
+
+/// An archived session runs nothing, so it must not go on by itself.
+#[tokio::test(flavor = "current_thread")]
+async fn archiving_a_session_withdraws_its_wait() {
+    let sockets = sockets(json!({"generation": "1"}));
+    project(&sockets);
+    let cancel = json!([TREE, {"request": "cancel_continue", "turn": null}]);
+    for (archived, sent) in [
+        (true, vec![("root_account".to_owned(), cancel)]),
+        (false, vec![]),
+    ] {
+        let op = json!({"op": "archive_session", "session": "s1", "archived": archived});
+        sockets
+            .route(&0, &request(5, &op), false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply(&sockets)["outcome"],
+            json!({"ok": {"answer": "archive_updated", "session": "s1", "archived": archived}})
+        );
+        assert_eq!(sockets.host().tree_requests.take(), sent);
+    }
 }
 
 fn hello() -> String {

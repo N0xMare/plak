@@ -400,6 +400,16 @@ pub enum TreeRequest {
         /// The recovered line.
         line: NodeLineId,
     },
+    /// The provider said when the usage limit that failed a root turn resets.
+    /// The feed does not carry it, so the line sends it once per turn.
+    LimitReset {
+        /// The failed turn.
+        turn: String,
+        /// The reset, in whole Unix seconds.
+        resets_at: u64,
+    },
+    /// What the user asked about the root's account.
+    RootAccount(RootAccountRequest),
     /// Append an explicit profile epoch from Home.
     Epoch {
         /// Frozen profile and roster.
@@ -447,6 +457,30 @@ pub enum TreeRequest {
         /// Redacted reason of the latest failure.
         reason: String,
     },
+}
+
+/// A user's request about the account the root runs on.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum RootAccountRequest {
+    /// Resubmit the turn a usage limit stopped, once, when the limit resets.
+    ContinueAtReset {
+        /// The failed root turn.
+        turn: String,
+    },
+    /// Withdraw that before the tree acted on it.
+    CancelContinue {
+        /// The failed root turn; none withdraws whichever is waiting.
+        turn: Option<String>,
+    },
+}
+
+/// Why the tree did not do what a [`RootAccountRequest`] asked.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootAccountRefused {
+    /// The reason the client is given.
+    pub account_refused: plakd_wire_types::AccountChoiceRefusal,
 }
 
 /// An attachment baseline or a latest-wins frame. A skipped revision is
