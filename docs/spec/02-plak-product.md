@@ -1193,7 +1193,9 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   however many views ask; until the first live report, and without a
   request, the readings are the last minute report. Home stores none of
   them. It names the session and agent of each process one of its lines
-  started. A session works on a
+  started. For a line it does not know yet it asks the machine's sessions, a
+  bounded number for each report and those at work first, until all were
+  asked; then it starts again after a growing pause. A session works on a
   machine while an agent's turn or the session's clone runs there, which its
   directory row names; a turn on another machine does not count. Home adds
   these sessions to the reason of a free or bursting machine. The bodies are
