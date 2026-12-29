@@ -689,6 +689,8 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         let segment = delta["segment"].as_u64().unwrap();
         let text = delta["text"].as_str().unwrap();
         let settled = delta["settled"] == serde_json::json!(true);
+        let first = segments.last().is_none_or(|last| last.0 != segment);
+        assert_eq!(delta["first"], first, "a segment names its start: {live:?}");
         match segments.last_mut() {
             Some(last) if last.0 == segment => {
                 assert!(!last.2, "no text follows a settled segment: {live:?}");

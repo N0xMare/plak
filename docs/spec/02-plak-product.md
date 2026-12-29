@@ -1496,7 +1496,10 @@ format cut. The credential gateway and runners stay on owner machines.
   ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
   commit or a resync, carries the reply streamed so far, and later text goes
-  on from there. Live text names the feed position its response started from,
+  on from there. Batches can be lost or overtake each other: a Line marks the
+  one that starts a response, and Home sends only text it holds from that
+  start on. What follows a gap waits for the missing batch, or for the saved
+  reply. Live text names the feed position its response started from,
   so a baseline that already holds the saved reply leaves the live one out.
   A commit brings an attachment a new baseline only when it moved the
   attached agent's own transcript, turn, notices or binding.

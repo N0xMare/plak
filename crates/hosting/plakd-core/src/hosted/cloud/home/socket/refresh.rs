@@ -10,7 +10,7 @@ use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use super::intake::Change;
@@ -92,6 +92,13 @@ impl<K: PartialEq, V> Recent<K, V> {
             .map(|(_, value)| value)
     }
 
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.0
+            .iter_mut()
+            .find(|(held, _)| held == key)
+            .map(|(_, value)| value)
+    }
+
     fn remove(&mut self, key: &K) {
         self.0.retain(|(held, _)| held != key);
     }
@@ -112,6 +119,9 @@ impl<K: PartialEq, V> Recent<K, V> {
 pub(super) struct Live {
     /// Each line's newest live batch, by tree and line.
     streams: Recent<(String, String), Stream>,
+    /// Each line's live text that does not follow what `streams` holds, as
+    /// the batch before it is late or lost, by revision.
+    early: Recent<(String, String), BTreeMap<u64, String>>,
     /// Each line's newest model request wait, by tree and line.
     waits: Recent<(String, String), Wait>,
     /// Each root line's newest queue view, by line.
@@ -287,6 +297,8 @@ struct Chunk {
     turn: Option<Value>,
     text: Option<Value>,
     segment: Option<Value>,
+    /// Whether it starts its segment; none from a Line that does not say.
+    first: Option<bool>,
     settled: Option<Value>,
     after: Option<u64>,
     slots: Option<Value>,
@@ -407,8 +419,32 @@ where
     }
 
     /// Keeps a line's live batch (`deltas`, JSON) of `revision` unless a
-    /// later one is held; answers as [`Self::deltas_changed`].
+    /// later one is held, and then the waiting ones that follow it; answers
+    /// as [`Self::deltas_changed`].
     pub(super) fn keep_deltas(
+        &self,
+        tree: &str,
+        line: &str,
+        revision: u64,
+        deltas: &str,
+    ) -> Result<&'static str> {
+        let kind = self.keep_batch(tree, line, revision, deltas)?;
+        let key = (tree.to_owned(), line.to_owned());
+        let next = || {
+            let mut kept = self.wire.live.borrow_mut();
+            let held = kept.streams.get(&key)?.revision;
+            let early = kept.early.get_mut(&key)?;
+            early.retain(|revision, _| *revision > held);
+            let next = held.checked_add(1)?;
+            Some((next, early.remove(&next)?))
+        };
+        while let Some((revision, deltas)) = next() {
+            self.keep_batch(tree, line, revision, &deltas)?;
+        }
+        Ok(kind)
+    }
+
+    fn keep_batch(
         &self,
         tree: &str,
         line: &str,
@@ -449,22 +485,32 @@ where
             kept.waits.insert(key, wait, LIVE_STREAM_LIMIT);
             return Ok("applied");
         }
-        let previous = kept
-            .streams
-            .0
-            .iter_mut()
-            .find(|(k, _)| k == &key)
-            .map(|(_, v)| v);
-        if previous
-            .as_ref()
-            .is_some_and(|held| revision <= held.revision)
-        {
+        let held = kept.streams.get(&key);
+        if held.is_some_and(|held| revision <= held.revision) {
             return Ok("unchanged");
         }
         let oversized = deltas.len() > LIVE_BATCH_BYTES;
         let text = first
             .as_ref()
             .filter(|chunk| chunks.len() == 1 && chunk.kind.as_deref() == Some("text"));
+        // Batches can be lost or overtake each other. Text without all that
+        // comes before it in its segment is never shown: it waits for the
+        // rest, and the saved reply stands in for what never comes.
+        if text.is_some_and(|chunk| chunk.first == Some(false))
+            && held.is_none_or(|held| held.revision.checked_add(1) != Some(revision))
+        {
+            if kept.early.get(&key).is_none() {
+                kept.early
+                    .insert(key.clone(), BTreeMap::new(), LIVE_STREAM_LIMIT);
+            }
+            if let Some(early) = kept.early.get_mut(&key)
+                && early.values().map(String::len).sum::<usize>() < LIVE_BATCH_BYTES
+            {
+                early.insert(revision, deltas.to_owned());
+            }
+            return Ok("unchanged");
+        }
+        let previous = kept.streams.get_mut(&key);
         let prefix = text.and_then(|chunk| {
             let text = chunk.text.as_ref()?.as_str()?;
             let turn = chunk.turn.as_ref()?.as_str()?;
@@ -584,7 +630,7 @@ where
     fn preview(&self, view: QueueView) -> Result<String> {
         use crate::hosted::cloud::sql::{Sql, sql_i64};
         let counts = self.run(|home| {
-            let mut counts = std::collections::BTreeMap::new();
+            let mut counts = BTreeMap::new();
             home.protocol().sql().visit(
                 concat!(
                     "SELECT command_id,",
@@ -625,6 +671,9 @@ where
             held_tree == tree && line.is_none_or(|line| line == held_line)
         };
         kept.streams
+            .0
+            .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
+        kept.early
             .0
             .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
         kept.waits
