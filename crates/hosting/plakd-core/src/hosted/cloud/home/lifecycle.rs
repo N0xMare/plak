@@ -365,6 +365,10 @@ pub struct AccountUsageTotals {
     pub cache_write_tokens: u64,
     /// Total reported cost in micro-USD, when any turn reported cost.
     pub cost_micros: Option<u64>,
+    /// How many turns reported cost; with fewer than `turns` the total is a
+    /// lower bound.
+    #[serde(default)]
+    pub costed_turns: u64,
 }
 
 /// Per-window recorded usage rollups exposed in `/api/gateway/status`.
@@ -839,6 +843,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     if let Some(micros) = cost {
                         entry.cost_micros =
                             Some(entry.cost_micros.unwrap_or(0).saturating_add(micros));
+                        entry.costed_turns = entry.costed_turns.saturating_add(1);
                     }
                 };
                 add(&mut rollups.d30);

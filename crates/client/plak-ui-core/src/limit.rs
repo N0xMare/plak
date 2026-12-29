@@ -312,7 +312,7 @@ pub struct Choice<'a> {
 /// What is left of an account.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Left<'a> {
-    /// The least that one of its limits leaves, in percent.
+    /// The least that one of its limits leaves, as [`Limit::left`].
     Percent(u8),
     /// This limit is used up.
     Nothing(&'a Limit),
@@ -336,7 +336,7 @@ impl Left<'_> {
 /// Whether `limit` is used up at `now`. What was read before a reset does not
 /// count after it.
 fn used_up(limit: &Limit, now: u64) -> bool {
-    limit.left == Some(0) && !matches!(limit.resets, Some(Reset::At(at)) if at <= now)
+    limit.used_up && !matches!(limit.resets, Some(Reset::At(at)) if at <= now)
 }
 
 /// What is left of the account `name`.
@@ -354,7 +354,7 @@ pub(crate) fn choice<'a>(name: &'a str, accounts: &'a Accounts, now: u64) -> Cho
         .filter(|limit| used_up(limit, now))
         .max_by_key(resets);
     let least = whole()
-        .filter(|limit| limit.left != Some(0))
+        .filter(|limit| !limit.used_up)
         .filter_map(|limit| limit.left);
     let left = match (nothing, least.min()) {
         (Some(limit), _) => Left::Nothing(limit),
@@ -413,7 +413,7 @@ pub(crate) fn reached<'a>(root: &RootAccount, accounts: &'a Accounts) -> Option<
         _ => true,
     };
     let limits = &find(accounts, root.name())?.limits()?.all;
-    let used = limits.iter().filter(|limit| limit.left == Some(0));
+    let used = limits.iter().filter(|limit| limit.used_up);
     let mut found = used.filter(same);
     found.next().filter(|_| found.next().is_none())
 }

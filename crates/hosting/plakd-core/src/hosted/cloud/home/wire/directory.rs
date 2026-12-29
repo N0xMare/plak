@@ -66,6 +66,8 @@ struct ProjectionRow {
     // Home adds it for a connection that asked for projects.
     #[serde(default)]
     project: Option<plakd_wire_types::projects::SessionProject>,
+    // Also absent for a connection that did not ask for it.
+    account: Option<String>,
 }
 
 fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<SessionRow> {
@@ -108,6 +110,7 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                     runner_id: row.runner.runner_id,
                 },
                 project: row.project,
+                account: row.account,
                 runner_status: v14::RunnerStatus::Unknown,
                 attention: row.attention,
                 preview: None,

@@ -1,27 +1,17 @@
 //! Allowlisted presentation fields. Never forward a gateway object wholesale.
 
+use plakd_wire_types::valid_account;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-fn identifier(text: &str, limit: usize, extra: &[u8]) -> bool {
-    text.len() <= limit
-        && text.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || extra.contains(&b))
-}
-
-pub(super) fn valid_account(account: &str) -> bool {
-    let (provider, name) = account
-        .split_once('/')
-        .map_or((account, None), |(a, b)| (a, Some(b)));
-    identifier(provider, 32, b"-") && name.is_none_or(|n| identifier(n, 32, b"-"))
-}
-
 pub(super) fn code(value: &Value, hyphen: bool) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|s| identifier(s, 64, if hyphen { b"_-" } else { b"_" }))
+    value.as_str().filter(|text| {
+        text.len() <= 64
+            && text.starts_with(|first: char| first.is_ascii_lowercase())
+            && text
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_') || (hyphen && b == b'-'))
+    })
 }
 
 fn text(value: &Value, limit: usize) -> Option<&str> {

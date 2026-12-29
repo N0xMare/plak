@@ -74,6 +74,10 @@ resets it; retained catch-up patches are still numbered from one.
 - Directory row `attention` `usage_limit.continue_at`: the session waits for
   this time and needs nothing from the user. The host sends it only to a client
   whose `hello.caps` names `root_account`, and drops it when the wait ends.
+- Directory row `account`: the account the session's root runs on. The host
+  sends it only to a client whose `hello.caps` names `root_account`. A row
+  without it belongs to a session that has not changed since the host learned
+  to tell it: treat its account as unknown.
 - Profile role `template`: use the exact name; `label` remains display text.
   Template body `resolved_tools`: render the tool names and their origins
   without treating the declared `tools` list as the runtime menu.

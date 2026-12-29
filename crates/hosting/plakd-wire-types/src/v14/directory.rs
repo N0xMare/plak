@@ -55,6 +55,11 @@ pub struct SessionRow {
     /// capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::projects::SessionProject>,
+    /// Full reference of the account the root runs on. Sent only to a client
+    /// whose `Hello.caps` names `root_account`; absent as well when the
+    /// session last changed on a host that did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub differences: Vec<ProfileDifference>,
     pub created_at: u64,
     pub updated_at: u64,

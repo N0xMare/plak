@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use plak_client::{Body, Call};
+use plakd_wire_types::valid_account;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -81,7 +82,7 @@ impl Accounts {
         for account in &mut self.all {
             if !account.refreshing && name.is_none_or(|name| name == account.name) {
                 account.refreshing = true;
-                account.ask(out);
+                account.ask("POST", out);
             }
         }
     }
@@ -96,7 +97,7 @@ impl Accounts {
     ) -> Option<Change> {
         let mut all = self.all.iter_mut();
         let change = if let Some(account) = all.find(|account| account.asked == Some(ticket)) {
-            account.answered(answer, now);
+            account.answered(ticket, answer, now, out);
             Change::Allowance
         } else if self.listed(ticket, answer, out) {
             Change::Accounts
@@ -125,31 +126,24 @@ impl Accounts {
         };
         let held = std::mem::take(&mut self.all).into_iter();
         let mut held: BTreeMap<_, _> = held.map(|held| (held.name.clone(), held)).collect();
-        for row in listed.into_iter().filter(|row| valid(&row.account)) {
+        for row in listed.into_iter().filter(|row| valid_account(&row.account)) {
             let mut account = held.remove(&row.account).unwrap_or_default();
-            account.take(row);
-            // One that answered since the list was asked for is as new.
-            if account.asked.is_none() && account.read_at < self.asked_at {
+            // What it answered to a later call is newer than the list.
+            if account.told < Some(ticket) {
+                account.told = Some(ticket);
+                account.take(row);
+            }
+            if account.asked.is_none() && account.read < Some(ticket) {
+                // A refresh of all asked for those it knew itself.
+                let new = self.refreshing && account.read.is_none();
                 account.refreshing = self.refreshing;
-                account.ask(out);
+                account.ask(if new { "POST" } else { "GET" }, out);
             }
             self.all.push(account);
         }
         self.all.sort_by_key(|account| account.family);
         true
     }
-}
-
-/// Whether `name` is one that a gateway gives, as in `claude/work`. It becomes
-/// part of a route, and of a command that the user runs.
-fn valid(name: &str) -> bool {
-    let part = |part: &str| {
-        part.len() <= 32
-            && part.starts_with(|first: char| first.is_ascii_lowercase())
-            && (part.bytes()).all(|at| matches!(at, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-    };
-    let (provider, own) = name.split_once('/').unwrap_or((name, "own"));
-    part(provider) && part(own)
 }
 
 /// What the gateway's status tells.
@@ -214,15 +208,21 @@ impl Usage {
     /// What all accounts used, also those that are gone.
     pub fn total(&self, period: Period) -> Option<Used> {
         let all = self.0.get(period.key())?.values();
-        Some(all.fold(Used::default(), |sum, used| Used {
-            turns: sum.turns + used.turns,
-            input_tokens: sum.input_tokens + used.input_tokens,
-            cached_input_tokens: sum.cached_input_tokens + used.cached_input_tokens,
-            output_tokens: sum.output_tokens + used.output_tokens,
-            cost_micros: match (sum.cost_micros, used.cost_micros) {
-                (Some(sum), Some(cost)) => Some(sum + cost),
-                (sum, cost) => sum.or(cost),
-            },
+        Some(all.fold(Used::default(), |sum, used| {
+            Used {
+                turns: sum.turns + used.turns,
+                input_tokens: sum.input_tokens + used.input_tokens,
+                cached_input_tokens: sum.cached_input_tokens + used.cached_input_tokens,
+                output_tokens: sum.output_tokens + used.output_tokens,
+                cost_micros: match (sum.cost_micros, used.cost_micros) {
+                    (Some(sum), Some(cost)) => Some(sum + cost),
+                    (sum, cost) => sum.or(cost),
+                },
+                costed_turns: sum
+                    .costed()
+                    .zip(used.costed())
+                    .map(|(sum, used)| sum + used),
+            }
         }))
     }
 }
@@ -236,6 +236,17 @@ pub struct Used {
     pub output_tokens: u64,
     /// Millionths of a dollar, of the turns whose cost is known.
     pub cost_micros: Option<u64>,
+    /// How many those are, when the host tells.
+    costed_turns: Option<u64>,
+}
+
+impl Used {
+    /// How many turns [`Self::cost_micros`] is of; `None` when only some of
+    /// them may be and the host does not tell.
+    pub fn costed(&self) -> Option<u64> {
+        self.costed_turns
+            .or(self.cost_micros.is_none().then_some(0))
+    }
 }
 
 /// Who an account is with, in the order they are listed.
@@ -279,8 +290,10 @@ pub struct Account {
     limits: Option<Limits>,
     error: Option<String>,
     asked: Option<Ticket>,
-    /// When it last answered.
-    read_at: Option<u64>,
+    /// Its last call that was answered.
+    read: Option<Ticket>,
+    /// The latest call that told of it, which can be that of the list.
+    told: Option<Ticket>,
     refreshing: bool,
 }
 
@@ -359,19 +372,30 @@ impl Account {
         self.plan = row.plan.or(self.plan.take());
     }
 
-    fn ask(&mut self, out: &mut Out) {
+    fn ask(&mut self, method: &'static str, out: &mut Out) {
         let path = format!("/api/gateway/account/{}", self.name);
-        let method = if self.refreshing { "POST" } else { "GET" };
         self.asked = Some(out.call(Call {
             method,
             ..Call::get(path)
         }));
     }
 
-    fn answered(&mut self, answer: &Result<Body, NoAnswer>, now: u64) {
+    fn answered(
+        &mut self,
+        ticket: Ticket,
+        answer: &Result<Body, NoAnswer>,
+        now: u64,
+        out: &mut Out,
+    ) {
         self.asked = None;
+        self.read = Some(ticket);
+        // A list that was asked for later came first. Which of them is newer
+        // only another read tells.
+        if self.told > Some(ticket) {
+            self.ask("GET", out);
+            return;
+        }
         self.refreshing = false;
-        self.read_at = Some(now);
         let told = answer.as_ref().map_err(ToString::to_string);
         let mut row = match told.and_then(|body| row_of(body, &self.name)) {
             Ok(row) => row,
@@ -381,6 +405,7 @@ impl Account {
             }
         };
         let allowance = row.allowance.take();
+        self.told = Some(ticket);
         self.take(row);
         self.error = None;
         match allowance {
@@ -440,8 +465,10 @@ pub struct Limit {
     pub label: String,
     /// The model or function it is for, when it is not for all.
     pub group: Option<String>,
-    /// Percent.
+    /// Percent, rounded down: 0 can still be a part of one.
     pub left: Option<u8>,
+    /// Whether nothing is left.
+    pub used_up: bool,
     /// What is left or used in money, when the provider counts that.
     pub amounts: Vec<Figure>,
     pub resets: Option<Reset>,
@@ -510,6 +537,7 @@ struct Allowance {
 struct Meter {
     label: String,
     group: Option<String>,
+    percent_used: Option<f64>,
     percent_left: Option<f64>,
     amounts: Option<Vec<Figure>>,
     resets_at: Option<String>,
@@ -521,6 +549,11 @@ impl Allowance {
             label: meter.label,
             group: meter.group,
             left: meter.percent_left.map(percent),
+            // The gateway rounds both down, so 99.6 used is 99 and leaves 0.
+            used_up: match meter.percent_used {
+                Some(used) => used >= 100.0,
+                None => meter.percent_left == Some(0.0),
+            },
             amounts: meter.amounts.unwrap_or_default(),
             resets: meter.resets_at.map(Reset::from),
         });
@@ -535,6 +568,7 @@ impl Allowance {
             label: "Credit limit".into(),
             group: None,
             left: (limit > 0.0).then(|| percent(left / limit * 100.0)),
+            used_up: left <= 0.0,
             amounts: vec![Figure {
                 label: format!("of {} left", dollars(limit)),
                 value: dollars(left),

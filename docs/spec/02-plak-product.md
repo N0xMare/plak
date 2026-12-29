@@ -980,8 +980,11 @@ attachment loss accounting.
   A row's `attention` follows its root. `usage_limit` names the root's
   account and its first quota failure; a prompt or a completed turn ends it,
   and a wake that starts or fails again leaves it as it was.
-  Its `continue_at` says when the host goes on by itself (section 4.4.1) and
-  is sent only to a client whose Hello names `root_account`.
+  Its `continue_at` says when the host goes on by itself (section 4.4.1). A
+  row's `account` is the account its root runs on, also after a move. A row
+  that its tree last published before trees sent it has none until the
+  session changes. Both are sent only to a client whose Hello names
+  `root_account`.
   `context_capacity` and `recovery_required` are the joined pause cause
   (section 2.6) at the time of the pause. A refused root line is also
   `recovery_required`, at the row's `updated_at`, and a row carries at most

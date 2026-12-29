@@ -287,6 +287,21 @@ impl Sessions {
         self.held.values().filter(needs).count()
     }
 
+    /// The listed sessions by the account their root agent runs on, those the
+    /// host does not tell it of under `None`. In each the ones that need the
+    /// user or work come first, and then what was active last.
+    pub fn by_account(&self) -> BTreeMap<Option<String>, Vec<Arc<Session>>> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for session in self.held.values() {
+            let on = all.entry(session.row.account.clone()).or_default();
+            on.push(Arc::clone(session));
+        }
+        for sessions in all.values_mut() {
+            sessions.sort_by_key(|session| session.order());
+        }
+        all
+    }
+
     /// The listed sessions by ID.
     pub(crate) const fn all(&self) -> &BTreeMap<String, Arc<Session>> {
         &self.held
