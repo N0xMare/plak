@@ -1,19 +1,18 @@
-//! Whether a repository keeps to the folders the runner serves. A
-//! repository's own files can send `git` anywhere: links, pointers to
-//! another git directory or object store, and configuration that names
-//! files. One that leads out is neither cloned nor described.
+//! Whether a repository keeps to itself. Its own files can send `git`
+//! anywhere: links, pointers to another git directory or object store, and
+//! configuration that names files. One with any of them is neither cloned
+//! nor described.
 
-use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::io::{ErrorKind, Read as _};
+use std::path::Path;
 
 use rustix::fs::{Mode, OFlags};
 
 use super::git::git_query;
+use crate::catalog::WorkspaceRefusal;
 
-/// Entries of a git directory one check examines, and files of
-/// configuration it reads.
-const ENTRIES: usize = 200_000;
-const CONFIGS: usize = 16;
+/// Entries below one folder that a search for links examines.
+const ENTRIES: usize = 1_000_000;
 
 /// Longest file [`text`] reads, in bytes.
 const TEXT_BYTES: u64 = 65_536;
@@ -47,156 +46,137 @@ pub fn is_git_directory(git: &Path) -> bool {
         })
 }
 
-/// Whether the repository at `source` is one git finds there and not
-/// elsewhere, and all of it is `admits`ted. git would also try
-/// `<source>.git`, and follow a `.git` file.
-pub fn source(source: &Path, admits: &dyn Fn(&Path) -> bool) -> bool {
+/// Refuses the repository at `source` unless it is one git finds there and
+/// not elsewhere, and it keeps to itself. git would also try `<source>.git`,
+/// and follow a `.git` file.
+pub fn source(source: &Path) -> Result<(), WorkspaceRefusal> {
+    let source = source
+        .canonicalize()
+        .map_err(|_| WorkspaceRefusal::NotFound)?;
     let own = source.join(".git");
-    let git = if own.symlink_metadata().is_ok() {
-        own
-    } else {
-        source.to_path_buf()
+    let git = match own.symlink_metadata() {
+        Ok(kind) if kind.is_dir() => own,
+        Ok(_) => return Err(WorkspaceRefusal::LinkedGit),
+        Err(_) => source,
     };
-    let found = |git: &Path| {
-        let git = git.to_str()?;
-        let output = git_query(Path::new("/"), &["rev-parse", "--resolve-git-dir", git]).ok()?;
-        output.status.success().then_some(())
-    };
-    git.is_dir()
-        && admits(&git)
-        && git
-            .canonicalize()
-            .is_ok_and(|git| git_directory(&git, admits) && found(&git).is_some())
+    git_directory(&git, &git)?;
+    let found = git
+        .to_str()
+        .and_then(|git| git_query(Path::new("/"), &["rev-parse", "--resolve-git-dir", git]).ok());
+    match found {
+        Some(output) if output.status.success() => Ok(()),
+        _ => Err(WorkspaceRefusal::NotFound),
+    }
 }
 
-/// Whether everything git reads through the canonical git directory `git`
-/// is `admits`ted.
-pub fn git_directory(git: &Path, admits: &dyn Fn(&Path) -> bool) -> bool {
-    let exists = |name: &str| git.join(name).symlink_metadata().is_ok();
-    if exists("commondir") || exists("objects/info/alternates") || !links(git, admits) {
-        return false;
+/// Refuses the git directory `common`, and `own` of the checkout git runs
+/// for, if a link, a pointer or a setting there leads git elsewhere. No
+/// ordinary clone has one, so none is followed to see where it goes.
+pub fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> {
+    let exists = |path: &Path| path.symlink_metadata().is_ok();
+    if ["commondir", "objects/info/alternates"]
+        .iter()
+        .any(|name| exists(&common.join(name)))
+    {
+        return Err(WorkspaceRefusal::LinkedGit);
     }
-    let mut pending = vec![git.join("config"), git.join("config.worktree")];
-    if let Ok(worktrees) = std::fs::read_dir(git.join("worktrees")) {
-        pending.extend(worktrees.flatten().filter_map(|entry| {
-            let config = entry.path().join("config.worktree");
-            config.symlink_metadata().is_ok().then_some(config)
-        }));
+    // Plak's git steps run no hook, and a linked one is common.
+    links(common, &common.join("hooks"))?;
+    let mut configs = vec![common.join("config"), common.join("config.worktree")];
+    if own != common {
+        configs.push(own.join("config.worktree"));
     }
-    let mut read = 0;
-    while let Some(config) = pending.pop() {
-        if !admits(&config) {
-            return false;
-        }
-        if !config.exists() {
-            continue;
-        }
-        read += 1;
-        let Some(named) = (read <= CONFIGS).then(|| named(&config)).flatten() else {
-            return false;
-        };
-        for (include, path) in named {
-            if include {
-                pending.push(path);
-            } else if !admits(&path) {
-                return false;
-            }
-        }
-    }
-    true
+    configs
+        .iter()
+        .filter(|config| exists(config))
+        .try_for_each(|config| configuration(config))
 }
 
-/// Whether every link below `directory` leads to an `admits`ted place.
-pub fn links(directory: &Path, admits: &dyn Fn(&Path) -> bool) -> bool {
+/// Refuses `directory` if there is a link below it, other than in `except`.
+pub fn links(directory: &Path, except: &Path) -> Result<(), WorkspaceRefusal> {
     let mut left = ENTRIES;
     let mut pending = vec![directory.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return false;
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            // git tidies its folders while others work.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(WorkspaceRefusal::UncheckedGit),
         };
         for entry in entries {
-            let Some((entry, kind)) = entry
-                .ok()
-                .and_then(|entry| Some((entry.path(), entry.file_type().ok()?)))
-                .filter(|_| left > 0)
-            else {
-                return false;
-            };
-            left -= 1;
+            let entry = entry.map_err(|_| WorkspaceRefusal::UncheckedGit)?;
+            let kind = entry
+                .file_type()
+                .map_err(|_| WorkspaceRefusal::UncheckedGit)?;
+            left = left.checked_sub(1).ok_or(WorkspaceRefusal::UncheckedGit)?;
+            let path = entry.path();
+            if path == except {
+                continue;
+            }
+            if kind.is_symlink() {
+                return Err(WorkspaceRefusal::LinkedGit);
+            }
             if kind.is_dir() {
-                pending.push(entry);
-            } else if kind.is_symlink() && !admits(&entry) {
-                return false;
+                pending.push(path);
             }
         }
     }
-    true
+    Ok(())
 }
 
-/// The files and folders the configuration `config` names, each with
-/// whether it is more configuration. None when it cannot be read, or names
-/// one in a way only git resolves.
-fn named(config: &Path) -> Option<Vec<(bool, PathBuf)>> {
-    // Its folder may be reached by a link, and git starts from the real one.
-    let config = config.canonicalize().ok().filter(|path| path.is_file())?;
-    let output = git_query(
-        Path::new("/"),
-        &[
-            "config",
-            "--file",
-            config.to_str()?,
-            "--no-includes",
-            "--null",
-            "--get-regexp",
-            r"^(include(if\..*)?\.path|core\.(worktree|excludesfile|attributesfile))$",
-        ],
-    )
-    .ok()?;
-    // 1: it names none.
-    if output.status.code() == Some(1) {
-        return Some(Vec::new());
-    }
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()?
-        .split_terminator('\0')
-        .map(|entry| {
-            let (key, value) = entry.split_once('\n')?;
-            // git reads these two from the folder it runs in, not from here.
-            if key.ends_with("file") && !value.starts_with('/') {
-                return None;
-            }
-            Some((key.starts_with("include"), join(config.parent()?, value)?))
+/// Refuses the configuration file `config` if it names more configuration,
+/// a working folder, a list of patterns or a store of branches.
+fn configuration(config: &Path) -> Result<(), WorkspaceRefusal> {
+    let output = config
+        .to_str()
+        .and_then(|config| {
+            let names = concat!(
+                r"^(include(if\..*)?\.path|core\.(worktree|excludesfile|attributesfile)",
+                r"|extensions\.refstorage)$"
+            );
+            let args = ["config", "--file", config, "--no-includes", "--null"];
+            git_query(
+                Path::new("/"),
+                &[&args[..], &["--get-regexp", names]].concat(),
+            )
+            .ok()
         })
-        .collect()
+        .ok_or(WorkspaceRefusal::UncheckedGit)?;
+    let plain = |entry: &[u8]| {
+        // `files` or `reftable`; with an address the branches are elsewhere.
+        entry.starts_with(b"extensions.refstorage\n") && !entry.contains(&b':')
+    };
+    match output.status.code() {
+        // It names none.
+        Some(1) => Ok(()),
+        Some(0)
+            if output
+                .stdout
+                .split(|byte| *byte == 0)
+                .all(|entry| entry.is_empty() || plain(entry)) =>
+        {
+            Ok(())
+        }
+        Some(0) => Err(WorkspaceRefusal::RedirectedGit),
+        _ => Err(WorkspaceRefusal::UncheckedGit),
+    }
 }
 
-/// `value` as git reads it from `base`. None for one that starts from a home
-/// or install folder, or that turns back after a folder that may be a link.
-fn join(base: &Path, value: &str) -> Option<PathBuf> {
-    if value.starts_with(['~', '%', ':']) {
-        return None;
-    }
-    let mut path = base.to_path_buf();
-    let mut entered = false;
-    for part in Path::new(value).components() {
-        match part {
-            Component::ParentDir if entered => return None,
-            Component::ParentDir => {
-                path.pop();
-            }
-            Component::Normal(name) => {
-                entered = true;
-                path.push(name);
-            }
-            Component::RootDir => {
-                entered = true;
-                path = PathBuf::from("/");
-            }
-            Component::CurDir | Component::Prefix(_) => {}
-        }
-    }
-    Some(path)
+/// Refuses `top` unless git, run there, finds a checkout whose top folder it
+/// is and whose git directory is `common`. A bare repository has none.
+pub fn checkout(top: &Path, common: &Path) -> Result<(), WorkspaceRefusal> {
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    git_query(top, &args)
+        .ok()
+        .filter(|output| {
+            let found = format!("{}\n{}\n", top.display(), common.display());
+            output.status.success() && output.stdout == found.as_bytes()
+        })
+        .map(drop)
+        .ok_or(WorkspaceRefusal::NoCheckout)
 }

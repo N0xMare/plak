@@ -177,6 +177,15 @@ pub enum WorkspaceRefusal {
     ProductHome,
     /// Filesystem permissions prevent validation.
     PermissionDenied,
+    /// The checkout's git data is, or holds, a link or a pointer elsewhere.
+    LinkedGit,
+    /// Its git configuration names other files or another working folder.
+    RedirectedGit,
+    /// Its git data is too large, or cannot be read, to rule those out.
+    UncheckedGit,
+    /// git finds no checkout there: the repository is bare, or git does not
+    /// trust its owner.
+    NoCheckout,
 }
 
 /// Runner-owned policy and five-second discovery cache: the machine's

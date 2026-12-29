@@ -147,7 +147,12 @@ impl<P: HomePlatform> HomeActor<P> {
             }
             MachineRead::Refused(kind) => (
                 Kind::FolderRefused,
-                format!("`{name}` does not serve `{path}`: {kind}"),
+                match git_refusal(&kind) {
+                    Some(why) => {
+                        format!("`{path}` on `{name}` cannot be a project's folder: {why}")
+                    }
+                    None => format!("`{name}` does not serve `{path}`: {kind}"),
+                },
             ),
             MachineRead::Unsupported => (Kind::MachineUnsupported, outdated(name)),
             MachineRead::Unavailable => (
@@ -253,7 +258,8 @@ impl<P: HomePlatform> HomeActor<P> {
     }
 
     /// The main folder of the checkout that holds `path`, when the machine
-    /// can say.
+    /// can say. A folder it refuses is kept as its own: it is no part of the
+    /// project whose folder it may lie in.
     pub(super) async fn main_folder(
         &self,
         name: &str,
@@ -262,7 +268,8 @@ impl<P: HomePlatform> HomeActor<P> {
     ) -> Option<String> {
         match self.main_checkout(name, machine, path).await {
             MachineRead::Answered(state) => state.main.filter(|main| absolute_path(main)),
-            _ => None,
+            MachineRead::Refused(_) => Some(path.to_owned()),
+            MachineRead::Unsupported | MachineRead::Unavailable => None,
         }
     }
 
@@ -342,6 +349,19 @@ impl<P: HomePlatform> HomeActor<P> {
         };
         Ok(SessionPlace::Refused(reason))
     }
+}
+
+/// Why a machine refuses a checkout for its git data, in words.
+fn git_refusal(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "linked_git" => {
+            "its git data is linked, shared with another clone, or kept in another folder"
+        }
+        "redirected_git" => "its git configuration names other files or another working folder",
+        "unchecked_git" => "its git data is too large to check, or cannot be read",
+        "no_checkout" => "git finds no checkout there, or does not trust its owner",
+        _ => return None,
+    })
 }
 
 fn outdated(name: &str) -> String {
