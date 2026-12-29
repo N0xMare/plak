@@ -189,6 +189,14 @@ async function run(port) {
     }
     assert.ok(Number.isSafeInteger(load?.sampled_at), "the report is stamped", load);
     assert.deepEqual({ ...load, sampled_at: 0 }, { jobs: 2, load1: 0.5, mem_used: 3, mem_total: 8, sampled_at: 0 });
+    // A newer runner adds its machine's readings, which pass through whole.
+    const readings = { sampled_at: 9, cpu_percent: 12.5, temperature_c: null, system: { cpu: "a processor".repeat(200) } };
+    runner.send("edge-load-v1:" + JSON.stringify({ jobs: 0, load1: null, mem_used: null, mem_total: null, readings }));
+    for (let n = 0; n < 60 && !load.readings; n++) {
+        load = (await (await hostedStatus()).json()).load;
+        if (!load.readings) await delay(50);
+    }
+    assert.deepEqual(load.readings, readings);
     // Reconciliation is initiated by fresh endpoint traffic, not by replay
     // from the relay. The fake runner still holds its application evidence.
     const retained = Buffer.from("retained-job-fixture");

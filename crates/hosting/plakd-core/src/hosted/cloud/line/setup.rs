@@ -49,6 +49,7 @@ use super::{LineBinding, composition, construct};
 use crate::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
 use crate::hosted::line_settings::{Followed, api_row_mode};
 use crate::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
+use crate::orchestration::tree::tool_surface::MACHINES_TOOL;
 use plakd_wire_types::CompositionSelection;
 
 /// What a host gives line setup: the line object's own database and wall
@@ -273,9 +274,23 @@ pub async fn configure<H: SetupHost>(
     } else {
         &mut tools
     };
-    for registration in
-        topology::topology_registrations(&binding.tools, topology).map_err(refused)?
-    {
+    // Every agent's contracts end with the machines tool, which Home answers.
+    // A line created before it has none and keeps the tools it was given.
+    let (machines, granted): (Vec<_>, Vec<_>) = binding
+        .tools
+        .iter()
+        .cloned()
+        .partition(|contract| contract.name == MACHINES_TOOL);
+    for contract in &machines {
+        let registration = history::machines_registration(contract, history).map_err(refused)?;
+        nested.push(
+            NestedTool::from_json_registration(&registration)
+                .map_err(refused)?
+                .replay_safe(),
+        );
+        line_registry.register(registration).map_err(refused)?;
+    }
+    for registration in topology::topology_registrations(&granted, topology).map_err(refused)? {
         nested.push(super::codemode::topology_tool(
             registration.definition(),
             topology,

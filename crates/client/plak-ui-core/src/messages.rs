@@ -7,8 +7,9 @@
 //! to have, or to be answering for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use plak_client::view::Mode;
+use plak_client::view::{Mode, Row};
 use plak_client::{Answer, View};
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
 use plakd_wire_types::v14::BlobRefusal;
@@ -16,6 +17,11 @@ use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId};
 
 use crate::{NoAnswer, Out, Ticket, UNEXPECTED};
+
+/// How long the session may take to show a message it has, while idle or after
+/// the host dropped one like it. One that another device stopped before it
+/// started never shows, and the host does not say so.
+const SHOWN_WITHIN: Duration = Duration::from_secs(30);
 
 /// A message the transcript and the queue do not show yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +55,15 @@ pub enum SendState {
     Refused { reason: String },
 }
 
+/// The wait for an idle session to show a message it has.
+#[derive(Debug, Default)]
+enum Wait {
+    #[default]
+    Not,
+    For(Ticket),
+    Over,
+}
+
 /// A message and what is known of it.
 #[derive(Debug)]
 struct Held {
@@ -59,6 +74,7 @@ struct Held {
     ticket: Option<Ticket>,
     /// Whether the host said that it has it.
     taken: bool,
+    wait: Wait,
     /// Whether it was sent before, so a refusal says nothing of that time.
     again: bool,
     /// The newest stored row and the running turn when it first left.
@@ -67,7 +83,7 @@ struct Held {
     /// The row that seems to be this message.
     row: Option<RowKey>,
     /// Why the host refused one of its images.
-    image: Option<BlobRefusal>,
+    image: Option<&'static str>,
 }
 
 impl Held {
@@ -95,33 +111,49 @@ impl Held {
     fn is(&self, row: &TranscriptRow) -> bool {
         match row {
             TranscriptRow::User { .. } => true,
-            TranscriptRow::Steer { .. } => self.message.mode == Mode::Steer,
+            TranscriptRow::Steer { .. } => self.steer,
             _ => false,
         }
     }
 
-    /// Why the host dropped it after it was taken, and the row that says so.
-    /// That row names no message, so it counts only once this one could no
-    /// longer be on its way.
-    fn dropped(&self, view: &View, told: &BTreeSet<RowKey>) -> Option<(RowKey, String)> {
+    /// The row that says why the host dropped a message like this one after it
+    /// was taken, and whether it was this one. The row names no message: of two
+    /// devices' prompts one runs, and this is the other only if a prompt that
+    /// is `foreign` shows. A steer can count only once its turn is over.
+    fn dropped<'a>(
+        &self,
+        view: &'a View,
+        told: &BTreeSet<RowKey>,
+        foreign: impl Fn(&Row) -> bool,
+    ) -> Option<(RowKey, &'a str, bool)> {
         let mode = self.message.mode;
         let mut rows = view.after(self.after);
         let (key, reason) = rows
             .filter(|row| !told.contains(&row.key))
-            .find_map(|row| Some((row.key, row.refuses(mode)?.to_owned())))?;
+            .find_map(|row| Some((row.key, row.refuses(mode)?)))?;
         rows = view.after(self.after);
-        let over = match mode {
-            // Of two devices' prompts one runs, and this can be that one.
+        match mode {
             Mode::Prompt => {
-                view.busy == Some(true)
-                    || !reason.contains("another turn")
-                    || rows.any(|row| matches!(row.row, TranscriptRow::User { .. }))
+                let sure = !reason.contains("another turn") || rows.any(foreign);
+                Some((key, reason, sure))
             }
-            Mode::Steer => view.running_turn() != self.turn.as_deref(),
-            Mode::FollowUp => true,
-        };
-        over.then_some((key, reason))
+            Mode::Steer if view.running_turn() == self.turn.as_deref() => None,
+            Mode::Steer | Mode::FollowUp => Some((key, reason, true)),
+        }
     }
+}
+
+/// What the live session tells of the messages sent to it.
+pub(crate) struct Told<'a> {
+    pub view: &'a View,
+    /// Whether its agent works, once that is known.
+    pub busy: Option<bool>,
+    /// The rows whose messages the host named.
+    pub names: &'a BTreeMap<RowKey, ClientDraftId>,
+    /// The messages the host said it has.
+    pub taken: Vec<ClientDraftId>,
+    /// Whether the prompt that had not started will not.
+    pub withdrawn: bool,
 }
 
 /// The messages of one session, in the order they were sent.
@@ -155,6 +187,7 @@ impl Outbox {
             steer,
             ticket: None,
             taken: false,
+            wait: Wait::Not,
             again: false,
             after: None,
             turn: None,
@@ -173,6 +206,8 @@ impl Outbox {
         {
             held.again = true;
             held.ticket = None;
+            held.taken = false;
+            held.wait = Wait::Not;
             held.image = None;
             held.message.state = SendState::Sending;
         }
@@ -183,6 +218,15 @@ impl Outbox {
             .retain(|held| held.message.id != id || held.asked());
     }
 
+    /// The time of a wait is over. It counts only if the session was `live`.
+    pub(crate) fn waited(&mut self, ticket: Ticket, live: bool) {
+        for held in &mut self.held {
+            if matches!(held.wait, Wait::For(wait) if wait == ticket) {
+                held.wait = if live { Wait::Over } else { Wait::Not };
+            }
+        }
+    }
+
     /// The connection is over, and with it what was asked on it.
     pub(crate) fn detach(&mut self) {
         for held in self.held.iter_mut().filter(|held| held.asked()) {
@@ -191,12 +235,19 @@ impl Outbox {
     }
 
     /// The host refused the image `blob`, named by its message and position.
+    /// This can come before or after it refuses the message.
     pub(crate) fn blob_refused(&mut self, blob: &str, reason: BlobRefusal) {
         let id = blob.split_once('.').and_then(|(id, _)| id.parse().ok());
         if reason != BlobRefusal::Discarded
             && let Some(held) = id.and_then(|id| self.find(id))
         {
-            held.image.get_or_insert(reason);
+            let why = *held.image.get_or_insert(match reason {
+                BlobRefusal::TooLarge => "an image is too large",
+                _ => "the host did not take an image",
+            });
+            if let SendState::Refused { reason } = &mut held.message.state {
+                why.clone_into(reason);
+            }
         }
     }
 
@@ -209,14 +260,12 @@ impl Outbox {
         };
         held.ticket = None;
         match answer {
-            Ok(Answer::Wire(wire::Answer::Accepted { .. })) => held.take(),
+            Ok(Answer::Wire(wire::Answer::Accepted { .. })) | Err(NoAnswer::Known(_)) => {
+                held.take();
+            }
             Ok(_) => held.unsure(UNEXPECTED.into()),
             Err(NoAnswer::Refused(reason)) if !held.again => {
-                let reason = match held.image {
-                    Some(BlobRefusal::TooLarge) => "an image is too large".into(),
-                    Some(_) => "the host did not take an image".into(),
-                    None => reason.clone(),
-                };
+                let reason = held.image.unwrap_or(reason).to_owned();
                 held.row = None;
                 held.message.state = SendState::Refused { reason };
             }
@@ -227,7 +276,12 @@ impl Outbox {
 
     /// Sends the next message that waits, once the one before is answered:
     /// how a message goes depends on those before it, and so does its order.
-    pub(crate) fn send(&mut self, view: &View, out: &mut Out) {
+    pub(crate) fn send(&mut self, told: &Told<'_>, out: &mut Out) {
+        let view = told.view;
+        // After an attach the host tells last whether the root works.
+        let Some(busy) = told.busy else {
+            return;
+        };
         if self.held.iter().any(Held::asked) {
             return;
         }
@@ -237,20 +291,15 @@ impl Outbox {
         };
         // A prompt the host took runs soon, though no row says so yet.
         let queue = self.held[..at].iter().any(Held::sending);
-        let busy = view.busy == Some(true);
         let held = &mut self.held[at];
-        // The host answers for the same message, so it goes as it did before,
-        // unless that is impossible now.
-        if view.agent().is_some() {
-            held.message.mode = Mode::Steer;
-        } else if !held.again || held.message.mode == Mode::Steer && !busy {
-            held.message.mode = match (busy, held.steer) {
-                (true, true) => Mode::Steer,
-                (true, false) => Mode::FollowUp,
-                (false, _) if queue => Mode::FollowUp,
-                (false, _) => Mode::Prompt,
-            };
-        }
+        held.message.mode = match (busy, held.steer) {
+            // It gets all of them the same way.
+            _ if view.agent().is_some() => Mode::Steer,
+            (true, true) => Mode::Steer,
+            (true, false) => Mode::FollowUp,
+            (false, _) if queue => Mode::FollowUp,
+            (false, _) => Mode::Prompt,
+        };
         if !held.again {
             held.after = view.committed_end();
             held.turn = view.running_turn().map(str::to_owned);
@@ -284,20 +333,15 @@ impl Outbox {
         }
     }
 
-    /// Lets go of the messages that `view` shows. `names` are the rows whose
-    /// messages the host named, and `taken` the messages it said it has.
-    pub(crate) fn settle(
-        &mut self,
-        view: &View,
-        names: &BTreeMap<RowKey, ClientDraftId>,
-        taken: &[ClientDraftId],
-    ) {
+    /// Lets go of the messages that the session shows.
+    pub(crate) fn settle(&mut self, told: &Told<'_>, out: &mut Out) {
+        let (view, names) = (told.view, told.names);
         let queued = view.queue.iter().flat_map(|(items, _)| items);
         let queued: BTreeSet<_> = queued.filter_map(|item| item.id.parse().ok()).collect();
         let known: BTreeSet<_> = names.values().chain(&queued).copied().collect();
         self.held.retain(|held| !known.contains(&held.message.id));
         for held in &mut self.held {
-            if taken.contains(&held.message.id) {
+            if told.taken.contains(&held.message.id) {
                 held.take();
             }
         }
@@ -307,7 +351,8 @@ impl Outbox {
         }
         for at in 0..self.held.len() {
             let held = &self.held[at];
-            if held.row.is_some() || !(held.taken || held.asked()) || !held.sending() {
+            let refused = matches!(held.message.state, SendState::Refused { .. });
+            if held.row.is_some() || refused || !(held.taken || held.asked()) {
                 continue;
             }
             let (text, images) = (&held.message.text, held.message.images.len());
@@ -320,14 +365,41 @@ impl Outbox {
             let row =
                 rows.find(|row| held.is(&row.row) && free(&row.key) && row.shows(text, images));
             let row = row.map(|row| row.key);
-            let dropped = held.dropped(view, &self.told).filter(|_| held.taken);
+            let foreign = |row: &Row| match row.row {
+                TranscriptRow::User { .. } => !free(&row.key) || !row.shows(text, images),
+                TranscriptRow::AutoContinue(_) => true,
+                _ => false,
+            };
+            let dropped = held.dropped(view, &self.told, foreign);
+            let prompt = held.message.mode == Mode::Prompt;
             let held = &mut self.held[at];
             held.row = row;
-            if row.is_none()
-                && let Some((key, reason)) = dropped
-            {
-                held.message.state = SendState::Refused { reason };
+            if row.is_some() || !held.taken {
+                continue;
+            }
+            if let Some((key, reason, true)) = dropped {
+                let reason = reason.to_owned();
                 self.told.insert(key);
+                if reason.contains("outcome is unknown") {
+                    held.unsure(reason);
+                } else {
+                    held.message.state = SendState::Refused { reason };
+                }
+            } else if told.withdrawn && prompt {
+                let reason = "it was stopped before it started".into();
+                held.message.state = SendState::Refused { reason };
+            } else if told.busy != Some(false) && dropped.is_none() {
+                // A steer can wait as long as the turn runs.
+                held.wait = Wait::Not;
+            } else if held.sending() {
+                match held.wait {
+                    Wait::Not => held.wait = Wait::For(out.wait(SHOWN_WITHIN)),
+                    Wait::For(_) => {}
+                    Wait::Over => {
+                        let hidden = "the host has it, but the session does not show it";
+                        held.unsure(dropped.map_or(hidden, |(_, reason, _)| reason).into());
+                    }
+                }
             }
         }
         // The host still names the newest prompt, so its message waits for
@@ -342,3 +414,7 @@ impl Outbox {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests;

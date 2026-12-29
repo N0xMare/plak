@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::projects::Repository;
 use crate::topology::{ConflictPath, WorkspaceMode};
 
 /// One `snapshot(path)` result. For git `content` is the written
@@ -593,6 +594,13 @@ pub enum VcsCall {
         repo: PathBuf,
         reference: String,
     },
+    /// Clones a project's repository, sent only to a runner that advertises
+    /// `workspace-projects`. It answers `()` once the whole clone is at
+    /// `path`, and leaves nothing there otherwise.
+    Clone {
+        repository: Repository,
+        path: PathBuf,
+    },
 }
 
 impl VcsCall {
@@ -634,6 +642,10 @@ impl VcsCall {
             }
             Self::MintHook { cwd, .. } => vec![cwd],
             Self::Unmint { launch, path, .. } => vec![launch, path],
+            // A repository on the machine itself is read, so it is admitted too.
+            Self::Clone { repository, path } => std::iter::once(path.as_path())
+                .chain(repository.local_path())
+                .collect(),
         }
     }
 
@@ -658,6 +670,7 @@ impl VcsCall {
                 | Self::BundleWrite { .. }
                 | Self::BundleApply { .. }
                 | Self::SweepTransfers { .. }
+                | Self::Clone { .. }
         )
     }
 }

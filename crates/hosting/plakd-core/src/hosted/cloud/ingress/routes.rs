@@ -32,8 +32,46 @@ pub enum BrowserApiRoute {
     },
     /// Read paired runner availability.
     RunnersStatus,
+    /// Read what every paired machine is doing.
+    Machines,
+    /// Read what one paired machine is doing, with detail.
+    Machine {
+        /// Logical runner name.
+        runner: String,
+    },
     /// Browse one runner's workspace roots.
     RunnerDirectories {
+        /// Logical runner name.
+        runner: String,
+    },
+    /// List the projects.
+    ListProjects,
+    /// Create or replace a project conditionally.
+    PutProject {
+        /// Project uuid.
+        project: String,
+        /// Canonical decimal revision without quotes; 0 creates.
+        expected_revision: String,
+    },
+    /// Forget a project conditionally.
+    DeleteProject {
+        /// Project uuid.
+        project: String,
+        /// Canonical decimal revision without quotes.
+        expected_revision: String,
+    },
+    /// Find the clones on one runner.
+    RunnerClones {
+        /// Logical runner name.
+        runner: String,
+    },
+    /// Read the state of one folder on one runner.
+    RunnerFolder {
+        /// Logical runner name.
+        runner: String,
+    },
+    /// List the GitHub repositories of one runner's `gh` login.
+    RunnerRepositories {
         /// Logical runner name.
         runner: String,
     },
@@ -130,7 +168,14 @@ pub(super) enum Endpoint<'a> {
     Accounts,
     Account(&'a str),
     Runners,
+    Machines,
+    Machine(&'a str),
     Directories(&'a str),
+    Clones(&'a str),
+    Folder(&'a str),
+    Repositories(&'a str),
+    Projects,
+    Project(&'a str),
     Read(&'a str, &'a str),
     Other,
 }
@@ -152,18 +197,36 @@ pub(super) fn browser(path: &str) -> Endpoint<'_> {
     {
         return Endpoint::Read(id, route);
     }
-    if let Some((runner, "dirs")) = path
+    if let Some((runner, read)) = path
         .strip_prefix("/api/runners/")
         .and_then(|p| p.split_once('/'))
         && name(runner)
     {
-        return Endpoint::Directories(runner);
+        match read {
+            "dirs" => return Endpoint::Directories(runner),
+            "clones" => return Endpoint::Clones(runner),
+            "folder" => return Endpoint::Folder(runner),
+            "repositories" => return Endpoint::Repositories(runner),
+            _ => {}
+        }
+    }
+    if let Some(id) = path.strip_prefix("/api/projects/")
+        && uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+    {
+        return Endpoint::Project(id);
+    }
+    if let Some(runner) = path.strip_prefix("/api/machines/")
+        && name(runner)
+    {
+        return Endpoint::Machine(runner);
     }
     match path {
         "/api/settings" => Endpoint::Settings,
         "/api/gateway/status" => Endpoint::Status,
         "/api/gateway/accounts" => Endpoint::Accounts,
         "/api/runners/status" => Endpoint::Runners,
+        "/api/machines" => Endpoint::Machines,
+        "/api/projects" => Endpoint::Projects,
         _ => Endpoint::Other,
     }
 }
@@ -171,7 +234,8 @@ pub(super) fn browser(path: &str) -> Endpoint<'_> {
 impl Endpoint<'_> {
     pub(super) fn check_method(&self, verb: &str) -> Verdict<()> {
         let allow = match self {
-            Self::Directories(_) | Self::Read(..) => "POST",
+            Self::Directories(_) | Self::Folder(_) | Self::Read(..) => "POST",
+            Self::Project(_) => "PUT, DELETE",
             Self::Settings => "GET, HEAD, PUT",
             Self::Status | Self::Account(_) => "GET, HEAD, POST",
             _ => "GET, HEAD",
@@ -195,8 +259,30 @@ impl Endpoint<'_> {
                 refresh,
             },
             Self::Runners => Api::RunnersStatus,
+            Self::Machines => Api::Machines,
+            Self::Machine(runner) => Api::Machine {
+                runner: runner.into(),
+            },
             Self::Directories(runner) => Api::RunnerDirectories {
                 runner: runner.into(),
+            },
+            Self::Clones(runner) => Api::RunnerClones {
+                runner: runner.into(),
+            },
+            Self::Folder(runner) => Api::RunnerFolder {
+                runner: runner.into(),
+            },
+            Self::Repositories(runner) => Api::RunnerRepositories {
+                runner: runner.into(),
+            },
+            Self::Projects => Api::ListProjects,
+            Self::Project(project) if req.method == "PUT" => Api::PutProject {
+                project: project.into(),
+                expected_revision: expected(req)?,
+            },
+            Self::Project(project) => Api::DeleteProject {
+                project: project.into(),
+                expected_revision: expected(req)?,
             },
             Self::Read(session, route) => Api::SessionRead {
                 session: session.into(),

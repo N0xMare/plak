@@ -30,13 +30,25 @@ async fn ps_inspects_an_unpaired_daemon_only_on_the_same_protocol() {
     };
     let inspect = |bind| async {
         let (client, daemon) = tokio::net::UnixStream::pair().unwrap();
-        let (result, ()) = tokio::join!(list_lines(client, bind), service.serve_connection(daemon));
+        let ask = HostFrame::Lines {
+            request_id: "ps".into(),
+        };
+        let (result, ()) = tokio::join!(
+            ask_daemon(client, bind, ask),
+            service.serve_connection(daemon)
+        );
         result
     };
     bind.version.source_revision = "different".into();
     assert_eq!(
         inspect(bind.clone()).await.unwrap(),
-        (version(), Vec::new())
+        (
+            version(),
+            RunnerFrame::Lines {
+                request_id: "ps".into(),
+                lines: Vec::new()
+            }
+        )
     );
     bind.version.protocol += 1;
     assert!(

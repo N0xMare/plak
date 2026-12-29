@@ -151,6 +151,10 @@ export async function testIngress() {
                             { name: "mac", runner_id: "machine", online: true, channels: 0 },
                         ] }, { headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" } });
                     },
+                    async projects(identity, op, body, ...rest) {
+                        calls.push(["projects", identity, op, body && await new Response(body).text(), rest.length]);
+                        return Response.json({ kind: op.kind }, { headers: { "set-cookie": "fixture=1" } });
+                    },
                     async runnerDirectories(identity, runner, body, ...rest) {
                         calls.push(["runnerDirectories", identity, runner, body && await new Response(body).text(),
                             rest.length]);
@@ -554,6 +558,45 @@ export async function testIngress() {
         check(await refused.text() === "", label + ": no relayed body");
     }
     check(requests === settingsAssets && calls.length === 0, "a listing never falls back to assets");
+
+    // Every project operation reaches Home as the kind the policy decided.
+    const project = "00000000-0000-4000-8000-0000000000a1";
+    const projectPath = "/api/projects/" + project;
+    const match = { origin, "if-match": '"3"' };
+    for (const [method, path, headers, op, sends] of [
+        ["GET", "/api/projects", {}, { kind: "listProjects" }],
+        ["PUT", projectPath, match, { kind: "putProject", project, expectedRevision: "3" }, "{}"],
+        ["DELETE", projectPath, match, { kind: "deleteProject", project, expectedRevision: "3" }],
+        ["GET", "/api/runners/mac/clones", {}, { kind: "runnerClones", runner: "mac" }],
+        ["POST", "/api/runners/mac/folder", { origin }, { kind: "runnerFolder", runner: "mac" }, "{}"],
+        ["GET", "/api/runners/mac/repositories", {}, { kind: "runnerRepositories", runner: "mac" }],
+    ]) {
+        const reply = await expect(route(path, browser, { method, headers, body: sends }), 200, op.kind);
+        check(JSON.stringify(calls.shift()) === JSON.stringify(
+            ["projects", { principal: email, exp }, op, sends ?? null, 0]), "Home is asked for " + op.kind);
+        check((await reply.json()).kind === op.kind && !reply.headers.has("set-cookie"), "secured JSON: " + op.kind);
+    }
+    await expect(route(projectPath, browser, { method: "DELETE", headers: { "if-match": '"3"' } }), 403,
+        "deleting a project needs Origin");
+    await expect(route(projectPath, browser, { method: "PUT", body: "{}", headers: { origin } }), 428,
+        "a project write needs If-Match");
+    check(calls.length === 0, "a refused project write does not reach Home");
+    const refusal = { error: "folder_taken", message: "taken" };
+    for (const [label, reply, code, body] of [
+        ["refused save", () => Response.json(refusal, { status: 409 }), 409, refusal],
+        ["refused draft", () => Response.json(refusal, { status: 400 }), 400, refusal],
+        ["refused folder", () => Response.json(refusal, { status: 422 }), 422, refusal],
+        ["malformed read", () => new Response(null, { status: 400 }), 400],
+        ["deleted", () => new Response(null, { status: 204 }), 204],
+        ["unknown project", () => new Response(null, { status: 404 }), 404],
+        ["stale project", () => new Response(null, { status: 412 }), 412],
+        ["Home retry later", () => ({ kind: "retry_later" }), 503],
+        ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503],
+    ]) {
+        const answered = await expect(send(projectPath, browser, { method: "PUT", body: "{}", headers: match },
+            { HOME: { getByName: () => ({ projects: reply }) } }), code, label);
+        check(await answered.text() === (body ? JSON.stringify(body) : ""), label + ": body");
+    }
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");
     await expect(route("/admin/settings", await jwt({ ...service, aud: [service.aud, human.aud] })), 403, "admin both audiences");

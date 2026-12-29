@@ -62,6 +62,9 @@ struct GenesisContext {
     settings_revision: u64,
     profile_name: Option<String>,
     seed: Option<HistorySeed>,
+    /// Whether the workspace is cloned before the root line is created.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clone: bool,
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -79,6 +82,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             || request.settings_revision == 0
             || runner.validate().is_err()
             || !epoch.digest_matches()
+            || (request.clone.is_some() && request.seed.is_some())
         {
             return refusal(TopologyErrorCode::SchemaMismatch, "invalid tree genesis");
         }
@@ -143,6 +147,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 settings_revision: request.settings_revision,
                 profile_name: request.profile.name.clone(),
                 seed: request.seed.clone(),
+                clone: request.clone.is_some(),
             })?
             .to_string(),
             terminal_response: None,
@@ -189,7 +194,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
             }
         }
-        self.enqueue_create(tx, &tree, id, now)?;
+        match &request.clone {
+            Some(repository) => self.begin_clone(tx, &mut tree, repository, runner, now)?,
+            None => self.enqueue_create(tx, &tree, id, now)?,
+        }
         *slot = Some(tree);
         encode(CreateTreeReceipt::Created)
     }
@@ -366,7 +374,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     // A child's turn keeps the session busy too, so its
                     // runner cannot be unpaired under it, nor can any other
                     // runner an open child was placed on.
-                    "busy": tree.nodes().values().any(|node| node.active_turn),
+                    // A clone holds its runner the same way.
+                    "busy": tree.cloning()
+                        || tree.nodes().values().any(|node| node.active_turn),
+                    "cloned": context.clone && root.session_locator.is_some(),
                     "attention": attention,
                     "working_children": tree.hosted_working_children(),
                     "remote_runners": tree.hosted_remote_runner_ids(),

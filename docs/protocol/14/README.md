@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`0071f44117483b5728f0a6a713f363259b1bc6f2d58a121d8a66200cddc54690`.
+`fceade6088aea088ec10561d16ab368a4341d0ef36fefabd0894e4aa9e4cb3c1`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -49,12 +49,55 @@ resets it; retained catch-up patches are still numbered from one.
   status frame includes `request_id`.
 - `frame: blob_refused`: discard that staged blob and don't use its ID in
   an intent.
+- `projects` in `hello.caps`: a host that serves projects answers it in
+  `welcome.caps`, and that socket's directory rows then carry `project`, the
+  id and name of the session's project. Without it no row does.
+- `op: new_project_session`: create a session from a stored project on one
+  machine. It needs no capability and is answered as `new_session` is. Send
+  it only to a host that answers `projects`.
 - Directory row `preview`, `cost_root`, `cost_tree` and `superseded_by`:
   display the available facts and use the successor ID instead of treating a
   predecessor as the current session.
+- `observation: root_account` (state, root attachments): the root's account, a
+  move under way and the usage limit that stopped its last turn. The host sends
+  it only to a client whose `hello.caps` names `root_account`; its own
+  `welcome.caps` names it when it serves this and the three requests below.
+- `op: continue_at_reset` and `op: cancel_continue`: schedule or withdraw one
+  resubmission of the failed turn `root_account.limit.turn_id`. Offer it only
+  with a `resets_at`; `continue_at` shows that it is scheduled.
+- `intent: choose_account` with an account of the root's kind: move the root to
+  it, and with `continue_failed` resubmit the failed turn there. `moving_to`
+  shows an accepted move until the root runs on the new account.
+- `refusal: account_choice_refused`: why one of those three changed nothing.
+- Directory row `attention` `usage_limit.continue_at`: the session waits for
+  this time and needs nothing from the user. The host sends it only to a client
+  whose `hello.caps` names `root_account`, and drops it when the wait ends.
 - Profile role `template`: use the exact name; `label` remains display text.
   Template body `resolved_tools`: render the tool names and their origins
   without treating the declared `tools` list as the runtime menu.
+- `hello.caps` and `welcome.caps`: optional functions by name. A client
+  names those it decodes, and the host answers with the ones it serves too.
+  Each side ignores a name it doesn't know, and an older host answers an
+  empty list. With `agent_updates` the host sends `agent_transcript_stream`
+  and `agent_activity` on this connection; without it, it sends neither.
+- `observation: agent_transcript_stream`: live text of the sub-agent whose
+  transcript is open, in the fields of `transcript_stream` plus `agent`.
+  Offset zero starts a live row at `row`; later text appends to it. The
+  patch that saves or drops the text deletes the key. A snapshot of that
+  agent drops the live row, and text still streaming starts again at offset
+  zero.
+- `observation: agent_activity`: replaces `live_progress` for the agents it
+  names, null once a turn ended. `tree_snapshot` carries `live_progress` for
+  every client. Ignore an agent the tree does not hold yet.
+- Intent `mail_topology_node`: messages any agent of the attached root. A
+  sub-agent takes it into its running turn or starts a new turn with it, and
+  `urgent` has no effect. `client_id` is required and names the message:
+  after a lost answer, send the same request again with the same `client_id`
+  and it is accepted once, with `duplicate` true.
+- In a sub-agent's transcript only a `user` or `steer` row of the user's own
+  message carries `sent_at_ms`; the assignment and other agents' messages do
+  not.
+- Process `command` keeps the command's line breaks.
 
 ## Reading the stream
 
@@ -114,9 +157,10 @@ the end from how many bytes arrived. An attachment status report is sent
 every 10 seconds while its values are changing and on request.
 `seq_gaps` counts sender-visible sequence discontinuities, not losses
 detected only by the client. Queue bytes and length are current gauges;
-the other four fields are cumulative for the attachment. Unkeyed text
-previews, including child and agent previews, are not sent or numbered;
-their transcript still advances through patches and baselines.
+the other four fields are cumulative for the attachment. A
+sub-agent's text streams only on a connection whose `welcome` answered
+`agent_updates`;
+on any other its transcript advances through patches and baselines.
 `since` is host Unix seconds in UTC; `seconds_remaining` is an advisory
 monotonic duration. Show `interrupted_by_upgrade` quietly. Preserve missing
 money and unknown cost separately from measured zero. Do not retry a draft

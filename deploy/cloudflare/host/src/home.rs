@@ -650,8 +650,8 @@ impl HomeActivation {
     pub fn index_history(&self, batch: &str) -> JsResult<usize> {
         Ok(self.actor()?.index_history(batch)?)
     }
-    pub fn history_tool(&self, call: &str) -> JsResult<String> {
-        Ok(self.actor()?.history_tool(call)?)
+    pub async fn history_tool(&self, call: String) -> JsResult<String> {
+        Ok(self.actor()?.line_tool(&call).await?)
     }
     pub fn catalog(&self, kind: &str, key: &str) -> Option<String> {
         self.actor().ok()?.catalog(kind, key)

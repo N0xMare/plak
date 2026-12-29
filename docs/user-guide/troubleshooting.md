@@ -224,10 +224,11 @@ cut** to SQLite-only storage. A redeploy on the old state cannot fix it.
    `If-Match: "0"`. Expect `204`, then read it back. Re-establish runner
    pins separately. A `412` means someone already changed settings.
 
-Home storage revision 6, Tree storage revision 3 and Line storage revision 10
+Home storage revision 7, Tree storage revision 3 and Line storage revision 10
 are forward-only: once an object runs on a Worker that writes them, an older
-Worker answers `retry_later` and refuses to open it. Home, Tree and Line
-objects stored at an earlier revision are refused, not migrated. Roll forward.
+Worker answers `retry_later` and refuses to open it. A Home at revision 6 is
+migrated when it opens; Home, Tree and Line objects stored at an earlier
+revision are refused, not migrated. Roll forward.
 Keep a settings export (`GET /admin/settings`) before deploying a schema
 change.
 

@@ -178,7 +178,20 @@ impl<P: HomePlatform> HomeActor<P> {
         frame: &DirectoryProjection,
         closed: &[String],
     ) -> Result<ProjectionResult> {
-        let result = self.run(|tx| tx.project_directory(frame))?;
+        let (result, project) = self.run(|tx| {
+            let result = tx.project_directory(frame)?;
+            let current = matches!(
+                result,
+                ProjectionResult::Applied | ProjectionResult::Current
+            );
+            Ok((
+                result,
+                current && tx.settle_clone(frame, self.host().now_ms())?,
+            ))
+        })?;
+        if project {
+            self.projects_changed()?;
+        }
         let tree = &frame.stream.src;
         publication(
             result,

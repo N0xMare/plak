@@ -16,10 +16,10 @@ use crate::hosted::cloud::line::actor::{HostError, LocalFuture};
 type Answer = dyn Fn(&Request) -> Option<RunnerFrame>;
 
 /// A runner that answers the handshake and then each request with `answer`.
-struct FakeRunner {
+pub(in super::super) struct FakeRunner {
     capabilities: Vec<String>,
     answer: Box<Answer>,
-    requests: RefCell<Vec<Request>>,
+    pub(in super::super) requests: RefCell<Vec<Request>>,
     binds: RefCell<Vec<String>>,
     reader: RefCell<FrameReader>,
     started: Cell<bool>,
@@ -29,7 +29,7 @@ struct FakeRunner {
 }
 
 impl FakeRunner {
-    fn new(
+    pub(in super::super) fn new(
         capabilities: &[&str],
         answer: impl Fn(&Request) -> Option<RunnerFrame> + 'static,
     ) -> Rc<Self> {
@@ -115,7 +115,7 @@ impl RunnerChannel for FakeRunner {
     }
 }
 
-struct Host(Option<Rc<FakeRunner>>);
+pub(in super::super) struct Host(pub(in super::super) Option<Rc<FakeRunner>>);
 
 impl RunnerHost for Host {
     fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
@@ -139,7 +139,7 @@ impl RunnerHost for Host {
     }
 }
 
-fn expected() -> Expected {
+pub(in super::super) fn expected() -> Expected {
     Expected {
         home: "home-1".into(),
         instance: "home:picker".into(),
@@ -152,7 +152,7 @@ fn expected() -> Expected {
     }
 }
 
-fn result(payload: Value) -> impl Fn(&Request) -> Option<RunnerFrame> {
+pub(in super::super) fn result(payload: Value) -> impl Fn(&Request) -> Option<RunnerFrame> {
     move |request| {
         Some(RunnerFrame::Result {
             request_id: request.request_id.clone(),

@@ -310,6 +310,7 @@ fn create_envelope(seq: i64) -> (Stream, Envelope) {
         },
         seed: None,
         imported_rows: Vec::new(),
+        clone: None,
     };
     let envelope = Envelope {
         proto: 1,

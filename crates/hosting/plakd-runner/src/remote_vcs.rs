@@ -215,7 +215,8 @@ fn serve(call: VcsCall) -> Result<Value, ServeFailure> {
     }
 }
 
-/// [`serve`] for the calls that carry copies between runners.
+/// [`serve`] for the calls that carry copies between runners, or a
+/// repository to one.
 fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
     match call {
         VcsCall::TransferRoot { .. } => answer::<PathBuf>(Err(VcsError::mint_unavailable(
@@ -257,6 +258,9 @@ fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
         } => answer(transfer::bundle_apply(
             &repo, &id, &digest, &namespace, &fetch, &pins,
         )),
+        VcsCall::Clone { repository, path } => {
+            answer(vcs::clone::clone_repository(&repository, &path))
+        }
         VcsCall::RefCommit { repo, reference } => answer(transfer::ref_commit(&repo, &reference)),
         VcsCall::SweepTransfers { repo, max_age_secs } => answer(transfer::sweep(
             &repo,

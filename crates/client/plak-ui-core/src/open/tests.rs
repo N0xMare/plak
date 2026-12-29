@@ -14,23 +14,23 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::tests::{NOW, directory, row};
-use crate::{Action, Client, LinkEvent, ReadState, RowId, Splice, StepKind};
+use crate::{Action, Client, LinkEvent, Message, ReadState, RowId, Splice, StepKind};
 
 const LIVE: u64 = 1 << 63;
 
-fn key(anchor: u64) -> RowKey {
+pub(crate) fn key(anchor: u64) -> RowKey {
     RowKey::new(anchor, Lane::Runtime, 0)
 }
 
-fn user(anchor: u64, text: &str) -> PageItem {
+pub(crate) fn user(anchor: u64, text: &str) -> PageItem {
     item(anchor, TranscriptRow::user(text))
 }
 
-fn reply(anchor: u64, text: &str) -> PageItem {
+pub(crate) fn reply(anchor: u64, text: &str) -> PageItem {
     item(anchor, TranscriptRow::assistant(text))
 }
 
-fn item(anchor: u64, row: TranscriptRow) -> PageItem {
+pub(crate) fn item(anchor: u64, row: TranscriptRow) -> PageItem {
     PageItem {
         key: key(anchor),
         row: FramedTranscriptRow(row),
@@ -38,12 +38,12 @@ fn item(anchor: u64, row: TranscriptRow) -> PageItem {
     }
 }
 
-fn draft(frame: HostFrameV14) -> Action {
+pub(crate) fn draft(frame: HostFrameV14) -> Action {
     Action::Frame(HostFrame::Draft(Box::new(frame)))
 }
 
 /// The newest rows, with `older` before them on the host.
-fn page(attachment: u64, revision: u64, older: u64, items: &[PageItem]) -> Action {
+pub(crate) fn page(attachment: u64, revision: u64, older: u64, items: &[PageItem]) -> Action {
     draft(HostFrameV14::Snapshot(Baseline {
         attachment,
         scope: TranscriptScope::Root,
@@ -78,7 +78,7 @@ fn history(attachment: u64, id: u64, older: u64, items: &[PageItem]) -> Action {
     })
 }
 
-fn event(attachment: u64, observation: v14::Observation) -> Action {
+pub(crate) fn event(attachment: u64, observation: v14::Observation) -> Action {
     draft(HostFrameV14::Event {
         attachment,
         seq: 1,
@@ -116,14 +116,14 @@ fn skipped(kind: Option<&str>, attachment: Option<u64>, id: Option<u64>) -> Acti
     })
 }
 
-fn attached(attachment: u64) -> Answer {
+pub(crate) fn attached(attachment: u64) -> Answer {
     Answer::V14(AnswerV14::Attached {
         attachment,
         transcript: v14::AttachTranscript::FirstPage,
     })
 }
 
-fn accepted() -> Answer {
+pub(crate) fn accepted() -> Answer {
     Answer::Wire(wire::Answer::Accepted { duplicate: false })
 }
 
@@ -142,11 +142,11 @@ fn refused() -> Result<Answer, NoAnswer> {
     Err(NoAnswer::Refused("refused".into()))
 }
 
-fn lost() -> Action {
+pub(crate) fn lost() -> Action {
     Action::Link(LinkEvent::Lost("cut".into()))
 }
 
-fn connected() -> Action {
+pub(crate) fn connected() -> Action {
     Action::Link(LinkEvent::Connected(Vec::new()))
 }
 
@@ -155,11 +155,11 @@ type Drawn = (Option<RowId>, String);
 /// An app that redraws only what the changes name; every action checks that
 /// it then shows what the client holds.
 #[derive(Default)]
-struct App {
-    client: Client,
+pub(crate) struct App {
+    pub client: Client,
     /// The requests and waits asked for and not taken yet.
-    asked: Vec<(Ticket, Value)>,
-    waits: Vec<(Ticket, Duration)>,
+    pub asked: Vec<(Ticket, Value)>,
+    pub waits: Vec<(Ticket, Duration)>,
     drawn: Vec<Drawn>,
     /// How many entries were drawn again.
     redrawn: usize,
@@ -178,7 +178,7 @@ impl App {
     }
 
     /// [`App::attached`], with `items` and `older` rows before them.
-    fn live(older: u64, items: &[PageItem]) -> Self {
+    pub fn live(older: u64, items: &[PageItem]) -> Self {
         let mut app = Self::attached();
         app.act(page(1, 1, older, items));
         assert_eq!(*app.open().load(), Load::Live);
@@ -197,8 +197,9 @@ impl App {
     }
 
     /// Does what the changes say and returns the others.
-    fn act(&mut self, action: Action) -> Vec<Change> {
+    pub fn act(&mut self, action: Action) -> Vec<Change> {
         let before = self.state();
+        let messages = self.messages();
         let mut rest = Vec::new();
         let mut splices = 0;
         let mut changes = self.client.apply(action, NOW);
@@ -242,11 +243,19 @@ impl App {
             let told = rest.contains(&Change::Load);
             assert_eq!(self.state() != before, told, "{before:?}");
         }
+        let told = rest.contains(&Change::Messages);
+        assert_eq!(self.messages() != messages, told, "{messages:?}");
         rest
     }
 
+    fn messages(&self) -> Vec<Message> {
+        let sessions = ["a", "b"].iter();
+        let messages = sessions.flat_map(|session| self.client.messages(session));
+        messages.cloned().collect()
+    }
+
     /// The host says that `turn` starts, or ended.
-    fn turn(&mut self, attachment: u64, turn: &str, runs: bool) {
+    pub fn turn(&mut self, attachment: u64, turn: &str, runs: bool) {
         let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
             turn_id: turn.into(),
             phase: if runs {
@@ -263,20 +272,20 @@ impl App {
         }
     }
 
-    fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {
+    pub fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {
         let id = Some(7);
         self.act(Action::Answered { ticket, id, answer })
     }
 
     /// The one request asked for since the last look.
-    fn asked(&mut self) -> Ticket {
+    pub fn asked(&mut self) -> Ticket {
         let asked = std::mem::take(&mut self.asked);
         assert_eq!(asked.len(), 1, "{asked:?}");
         asked[0].0
     }
 
     /// The one request asked for, as the host reads it.
-    fn op(&self) -> &Value {
+    pub fn op(&self) -> &Value {
         assert_eq!(self.asked.len(), 1, "{:?}", self.asked);
         &self.asked[0].1
     }
@@ -288,7 +297,7 @@ impl App {
         waits[0].0
     }
 
-    fn quiet(&self) {
+    pub fn quiet(&self) {
         assert!(self.asked.is_empty(), "{:?}", self.asked);
         assert!(self.waits.is_empty(), "{:?}", self.waits);
     }
@@ -317,7 +326,7 @@ impl App {
             .collect()
     }
 
-    fn texts(&self) -> Vec<&str> {
+    pub fn texts(&self) -> Vec<&str> {
         self.drawn.iter().map(|(_, text)| &**text).collect()
     }
 

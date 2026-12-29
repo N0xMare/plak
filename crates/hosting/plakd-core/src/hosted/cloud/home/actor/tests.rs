@@ -33,6 +33,8 @@ struct Mock {
     peak: Cell<usize>,
     active: Cell<usize>,
     fail_sockets: Cell<bool>,
+    presence: RefCell<String>,
+    routes: Cell<u32>,
 }
 
 fn actor() -> Rc<HomeActor<Mock>> {
@@ -52,6 +54,8 @@ fn actor() -> Rc<HomeActor<Mock>> {
         peak: Cell::new(0),
         active: Cell::new(0),
         fail_sockets: Cell::new(false),
+        presence: RefCell::new(String::new()),
+        routes: Cell::new(0),
     })
     .unwrap();
     actor
@@ -231,6 +235,7 @@ impl HomePlatform for Mock {
         None
     }
     fn runner_config(&self) -> Option<Arc<RunnerConfig>> {
+        self.routes.set(self.routes.get() + 1);
         None
     }
     fn runner_opener(&self) -> Option<Rc<dyn RelayLegOpener>> {
@@ -247,7 +252,7 @@ impl HomePlatform for Mock {
         _: &'a str,
         _: &'a str,
     ) -> LocalFuture<'a, Option<RunnerRelayStatus>> {
-        Box::pin(async { None })
+        Box::pin(async { RunnerRelayStatus::read(&self.presence.borrow()) })
     }
     fn deliver_to_tree<'a>(
         &'a self,
@@ -505,6 +510,54 @@ async fn process_groups_require_every_machine_and_bound_the_combined_reply() {
         "unknown_node"
     );
     assert_eq!(actor.host().stops.borrow().len(), 14);
+}
+
+/// An older runner would only close a readings channel, so none is opened to
+/// it, and it is still listed with what is known.
+#[tokio::test]
+async fn a_view_opens_a_readings_channel_only_to_a_runner_that_reported_readings() {
+    let actor = actor();
+    let load = |more: &str| {
+        format!(
+            r#"{{"online":true,"channels":0,"load":{{"jobs":0,"load1":0.5,"mem_used":3,"mem_total":8,"sampled_at":5{more}}}}}"#
+        )
+    };
+    for (presence, online, has_readings, routes) in [
+        (String::new(), None, false, 0),
+        (
+            r#"{"online":true,"channels":0}"#.into(),
+            Some(true),
+            false,
+            0,
+        ),
+        (load(""), Some(true), false, 0),
+        (
+            load(r#","readings":"from a later build""#),
+            Some(true),
+            false,
+            0,
+        ),
+        (load(r#","readings":{"sampled_at":5}"#), Some(true), true, 1),
+    ] {
+        actor.host().presence.replace(presence.clone());
+        let rows = actor.machine_rows(true).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "remote");
+        assert_eq!(rows[0].online, online, "{presence}");
+        assert_eq!(rows[0].readings.is_some(), has_readings, "{presence}");
+        assert_eq!(actor.host().routes.get(), routes, "{presence}");
+    }
+    // Readings it cannot decode do not cost the load beside them.
+    let later = RunnerRelayStatus::read(&load(r#","readings":"from a later build""#)).unwrap();
+    assert_eq!(later.load.unwrap().load1, Some(0.5));
+    // The tool opens no channel, and says null for what was not reported.
+    let answer = actor.machines_tool().await.unwrap();
+    assert_eq!(actor.host().routes.get(), 1);
+    let machine = &answer["machines"][0];
+    assert_eq!(machine["machine"], "remote");
+    for reading in ["state", "cpu_busy_percent", "memory_free_gib", "gpus"] {
+        assert_eq!(machine.get(reading), Some(&Value::Null), "{reading}");
+    }
 }
 
 #[tokio::test]

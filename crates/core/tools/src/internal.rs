@@ -178,6 +178,21 @@ pub fn live_foreground(sessions: &crate::JoinedProcessSessions) -> Vec<(String, 
     sessions.live_foreground()
 }
 
+/// One command that still runs, for a machine's process list.
+pub struct LiveProcess {
+    /// The process leader, whose ID is also its process group.
+    pub pid: u32,
+    /// The bounded command text its line shows.
+    pub command: String,
+    /// Whether it became a job.
+    pub promoted: bool,
+}
+
+/// Every command these sessions still run.
+pub fn live_processes(sessions: &crate::JoinedProcessSessions) -> Vec<LiveProcess> {
+    sessions.live_processes()
+}
+
 /// Stops only the unpromoted process whose starting call and PID both match.
 pub fn stop_matching_foreground(
     sessions: &crate::JoinedProcessSessions,

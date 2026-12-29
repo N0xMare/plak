@@ -1,0 +1,554 @@
+//! What this machine's own counters say. `sysinfo` reads them; a counter the
+//! machine does not have, or one that needs an earlier reading to compare
+//! with, is none.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use plakd_wire_types::machines::{
+    Detail, Disk, Gpu, MemoryPressure, Network, PROCESS_LIMIT, PlakProcess, Pressure, Process,
+    Readings, System,
+};
+use plakous::runner::protocol::HeldProcess;
+use sysinfo::{
+    CpuRefreshKind, DiskRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate,
+};
+
+use tokio::sync::{mpsc, oneshot};
+
+use super::tenth;
+
+/// Most disks and network interfaces one report lists.
+const DEVICE_LIMIT: usize = 32;
+/// Characters of an agent's command one report passes on.
+const COMMAND_CHARS: usize = 200;
+/// Two CPU readings closer than this say nothing.
+const LEAST_GAP: Duration = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
+
+/// The host each listed Plak process belongs to, by process ID.
+pub(super) type Hosts = HashMap<u32, String>;
+/// The readings, with the detail of a watched machine.
+pub(super) type Taken = (Readings, Option<(Detail, Hosts)>);
+
+/// The thread that owns the counters: reading them blocks, and the system
+/// handles behind them stay on one thread.
+pub(super) struct Reader(mpsc::Sender<(Option<Vec<HeldProcess>>, oneshot::Sender<Taken>)>);
+
+/// Starts the reader. It ends when its handle drops.
+pub(super) fn start() -> Reader {
+    let (ask, mut asked) = mpsc::channel::<(Option<Vec<HeldProcess>>, oneshot::Sender<Taken>)>(1);
+    // Without the thread every read answers none.
+    let _ = std::thread::Builder::new()
+        .name("machine-readings".to_owned())
+        .spawn(move || {
+            let mut sensors = Sensors::new();
+            while let Some((held, reply)) = asked.blocking_recv() {
+                let readings = sensors.readings();
+                // An unwatched machine neither reads nor holds the rest.
+                let detail = held.map(|held| sensors.detail(&held));
+                if detail.is_none() {
+                    sensors.detail = None;
+                }
+                let _ = reply.send((readings, detail));
+            }
+        });
+    Reader(ask)
+}
+
+impl Reader {
+    /// The readings now, with the detail of a watched machine, whose lines
+    /// run the `held` commands.
+    pub(super) async fn read(&self, held: Option<Vec<HeldProcess>>) -> Option<Taken> {
+        let (reply, taken) = oneshot::channel();
+        self.0.send((held, reply)).await.ok()?;
+        taken.await.ok()
+    }
+}
+
+struct Sensors {
+    system: Option<sysinfo::System>,
+    components: Option<sysinfo::Components>,
+    gpus: Option<sysinfo::Gpus>,
+    about: System,
+    read: Option<Instant>,
+    cpu_percent: Option<f32>,
+    /// Kept only while someone watches.
+    detail: Option<Watched>,
+}
+
+/// The counters only a watched machine reads.
+struct Watched {
+    processes: Option<sysinfo::System>,
+    disks: Option<sysinfo::Disks>,
+    networks: Option<sysinfo::Networks>,
+    read: Option<Instant>,
+    seen: HashSet<Pid>,
+}
+
+impl Sensors {
+    fn new() -> Self {
+        let mut system = sysinfo::System::new().ok();
+        if let Some(system) = &mut system {
+            system.refresh_cpu_list(CpuRefreshKind::nothing());
+        }
+        let count = |n: usize| u32::try_from(n).ok().filter(|n| *n > 0);
+        let about = System {
+            // sysinfo names macOS by its kernel, Darwin.
+            os: if cfg!(target_os = "macos") {
+                Some("macOS".to_owned())
+            } else {
+                sysinfo::System::name().ok()
+            },
+            os_version: sysinfo::System::os_version().ok(),
+            arch: Some(sysinfo::System::cpu_arch()).filter(|arch| !arch.is_empty()),
+            cpu: system
+                .as_ref()
+                .and_then(|system| system.cpus().first())
+                .map(|cpu| cpu.brand().trim().to_owned())
+                .filter(|brand| !brand.is_empty()),
+            cores: sysinfo::System::physical_core_count().ok().and_then(count),
+            threads: system
+                .as_ref()
+                .and_then(|system| count(system.cpus().len())),
+        };
+        let mut sensors = Self {
+            system,
+            components: sysinfo::Components::new().ok(),
+            gpus: sysinfo::Gpus::new().ok(),
+            about,
+            read: None,
+            cpu_percent: None,
+            detail: None,
+        };
+        sensors.refresh_cpu();
+        sensors
+    }
+
+    fn refresh_cpu(&mut self) {
+        // Too soon after the last reading, the last one still stands.
+        if self.read.is_some_and(|read| read.elapsed() < LEAST_GAP) {
+            return;
+        }
+        if let Some(system) = &mut self.system {
+            system.refresh_cpu_usage();
+            let compared = self.read.replace(Instant::now()).is_some();
+            self.cpu_percent = (compared && !system.cpus().is_empty())
+                .then(|| percent(system.global_cpu_usage()))
+                .flatten();
+        }
+    }
+
+    /// The readings every view shows, but for the GPUs `nvidia-smi` reports
+    /// and macOS's memory pressure level.
+    fn readings(&mut self) -> Readings {
+        self.refresh_cpu();
+        let memory = self.system.as_mut().and_then(|system| {
+            system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+            let total = system.total_memory();
+            (total > 0).then(|| (system.used_memory(), total))
+        });
+        let temperature_c = self.components.as_mut().and_then(|components| {
+            components.refresh(true);
+            components
+                .iter()
+                .filter(|sensor| is_cpu_sensor(sensor.label()))
+                .filter_map(|sensor| celsius(sensor.temperature()?))
+                .reduce(f32::max)
+        });
+        let gpus = self.gpus.as_mut().map(|gpus| {
+            gpus.refresh(true);
+            gpus.iter()
+                .map(|gpu| Gpu {
+                    name: gpu.model().or_else(|| gpu.vendor()).map(str::to_owned),
+                    percent: gpu.usage().and_then(percent),
+                    memory_used: gpu.total_memory().and_then(|_| gpu.used_memory()),
+                    memory_total: gpu.total_memory().filter(|total| *total > 0),
+                    temperature_c: None,
+                })
+                .collect()
+        });
+        Readings {
+            sampled_at: super::now_ms(),
+            system: self.about.clone(),
+            cpu_percent: self.cpu_percent,
+            load: sysinfo::System::load_average()
+                .ok()
+                .map(|load| [load.one, load.five, load.fifteen]),
+            memory_used: memory.map(|(used, _)| used),
+            memory_total: memory.map(|(_, total)| total),
+            temperature_c,
+            gpus,
+            pressure: pressure(),
+            ..Readings::default()
+        }
+    }
+
+    /// The readings one machine's own view adds, and the host each listed
+    /// Plak process belongs to. `held` are the commands Plak's lines run here.
+    fn detail(&mut self, held: &[HeldProcess]) -> (Detail, Hosts) {
+        let mut hosts = HashMap::new();
+        let watched = self.detail.get_or_insert_with(|| Watched {
+            processes: sysinfo::System::new().ok(),
+            disks: sysinfo::Disks::new().ok(),
+            networks: sysinfo::Networks::new().ok(),
+            read: None,
+            seen: HashSet::new(),
+        });
+        let since = watched
+            .read
+            .replace(Instant::now())
+            .map(|read| read.elapsed().as_secs_f64())
+            .filter(|seconds| *seconds > 0.0);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a byte rate needs no more precision"
+        )]
+        let rate = |bytes: u64| since.map(|seconds| (bytes as f64 / seconds) as u64);
+        let disks = watched.disks.as_mut().map(|disks| {
+            disks.refresh_specifics(
+                true,
+                DiskRefreshKind::nothing().with_storage().with_io_usage(),
+            );
+            let mut rows: Vec<Disk> = disks
+                .iter()
+                .filter(|disk| disk.total_space() > 0)
+                .map(|disk| {
+                    let moved = moved(&disk.usage());
+                    Disk {
+                        name: disk.name().to_string_lossy().into_owned(),
+                        mount: disk.mount_point().to_string_lossy().into_owned(),
+                        total: Some(disk.total_space()),
+                        available: Some(disk.available_space()),
+                        read_rate: moved.and_then(|(read, _)| rate(read)),
+                        write_rate: moved.and_then(|(_, written)| rate(written)),
+                    }
+                })
+                .collect();
+            // One row per device, at its shortest mount.
+            rows.sort_by(|left, right| {
+                (&left.name, left.mount.len(), &left.mount).cmp(&(
+                    &right.name,
+                    right.mount.len(),
+                    &right.mount,
+                ))
+            });
+            rows.dedup_by(|later, first| later.name == first.name);
+            rows.truncate(DEVICE_LIMIT);
+            rows
+        });
+        let networks = watched.networks.as_mut().map(|networks| {
+            networks.refresh(true);
+            let mut rows: Vec<Network> = networks
+                .iter()
+                .map(|(name, counters)| Network {
+                    name: name.to_string_lossy().into_owned(),
+                    receive_rate: rate(counters.received()),
+                    send_rate: rate(counters.transmitted()),
+                })
+                .filter(|row| !matches!(row.name.as_str(), "lo" | "lo0"))
+                .collect();
+            rows.sort_by(|left, right| left.name.cmp(&right.name));
+            rows.truncate(DEVICE_LIMIT);
+            rows
+        });
+        let mut detail = Detail {
+            // The per-thread use the last CPU refresh compared.
+            cpu_threads: self.cpu_percent.and(self.system.as_ref()).map(|system| {
+                system
+                    .cpus()
+                    .iter()
+                    .filter_map(|cpu| percent(cpu.usage()))
+                    .collect()
+            }),
+            disks,
+            networks,
+            ..Detail::default()
+        };
+        if let Some(system) = &mut watched.processes {
+            // Arguments, environments and paths are never read, so none can
+            // be reported.
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .without_tasks(),
+            );
+            let processes = system.processes();
+            detail.process_count = u32::try_from(processes.len()).ok();
+            detail.processes = Some(listed(processes, held, &watched.seen, &mut hosts));
+            watched.seen = processes.keys().copied().collect();
+        }
+        (detail, hosts)
+    }
+}
+
+/// Bytes read and written since the last look, or none for a disk whose
+/// counters were not found, such as Linux's `/dev/root`, which they name
+/// otherwise. `sysinfo` calls those zero, but a mounted disk was read once.
+fn moved(usage: &sysinfo::DiskUsage) -> Option<(u64, u64)> {
+    (usage.total_read_bytes > 0 || usage.total_written_bytes > 0)
+        .then_some((usage.read_bytes, usage.written_bytes))
+}
+
+/// Every process a held command started, then the others that use the most
+/// CPU or memory.
+fn listed(
+    processes: &HashMap<Pid, sysinfo::Process>,
+    held: &[HeldProcess],
+    seen: &HashSet<Pid>,
+    hosts: &mut Hosts,
+) -> Vec<Process> {
+    // A command may hold a credential, so redact it whole before the cut.
+    let leaders: HashMap<u32, (&HeldProcess, String)> = held
+        .iter()
+        .map(|command| {
+            let text = plakous::tools::preview_redaction::text(&command.command);
+            let text = text.chars().take(COMMAND_CHARS).collect();
+            (command.pid, (command, text))
+        })
+        .collect();
+    // A command leads its own process group. A program that left the group
+    // is still found through its parents.
+    let owner = |pid: Pid| {
+        let mut at = Some(pid);
+        for _ in 0..64 {
+            let pid = at?;
+            if let Some(command) = [Some(pid.as_u32()), process_group(pid)]
+                .into_iter()
+                .flatten()
+                .find_map(|id| leaders.get(&id))
+            {
+                return Some(command);
+            }
+            at = processes.get(&pid).and_then(sysinfo::Process::parent);
+        }
+        None
+    };
+    let mut rows: Vec<Process> = processes
+        .iter()
+        .map(|(pid, process)| Process {
+            pid: pid.as_u32(),
+            name: process.name().to_string_lossy().into_owned(),
+            // Its first reading has nothing to compare with.
+            cpu_percent: seen
+                .contains(pid)
+                .then(|| tenth(process.cpu_usage()))
+                .filter(|percent| percent.is_finite()),
+            memory: Some(process.memory()).filter(|bytes| *bytes > 0),
+            started_at: process.start_time().checked_mul(1000).filter(|at| *at > 0),
+            plak: (!leaders.is_empty())
+                .then(|| owner(*pid))
+                .flatten()
+                .map(|(command, text)| {
+                    hosts.insert(pid.as_u32(), command.host_id.clone());
+                    PlakProcess {
+                        line: command.line.clone(),
+                        command: text.clone(),
+                        ..PlakProcess::default()
+                    }
+                }),
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .plak
+            .is_some()
+            .cmp(&left.plak.is_some())
+            .then(
+                right
+                    .cpu_percent
+                    .unwrap_or(0.0)
+                    .total_cmp(&left.cpu_percent.unwrap_or(0.0)),
+            )
+            .then(right.memory.cmp(&left.memory))
+            .then(left.pid.cmp(&right.pid))
+    });
+    if rows.len() > PROCESS_LIMIT {
+        // Half of the room goes to the largest programs, which may be idle.
+        let kept = rows.iter().take_while(|row| row.plak.is_some()).count();
+        let room = PROCESS_LIMIT.saturating_sub(kept);
+        let mut rest = rows.split_off(kept.min(PROCESS_LIMIT));
+        let mut large: Vec<(Option<u64>, u32)> =
+            rest.iter().map(|row| (row.memory, row.pid)).collect();
+        large.sort_by(|left, right| right.cmp(left));
+        let mut chosen: BTreeSet<u32> = large
+            .into_iter()
+            .take(room / 2)
+            .map(|(_, pid)| pid)
+            .collect();
+        for row in &rest {
+            if chosen.len() >= room {
+                break;
+            }
+            chosen.insert(row.pid);
+        }
+        rest.retain(|row| chosen.contains(&row.pid));
+        rows.extend(rest);
+    }
+    rows
+}
+
+/// The process group of `pid`, or none for the kernel's own threads and for
+/// a group this process cannot see.
+#[cfg(target_os = "linux")]
+fn process_group(pid: Pid) -> Option<u32> {
+    // `getpgid` answers 0 for those, which rustix takes for a broken kernel.
+    let process = procfs::process::Process::new(i32::try_from(pid.as_u32()).ok()?).ok()?;
+    u32::try_from(process.stat().ok()?.pgrp)
+        .ok()
+        .filter(|group| *group > 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_group(pid: Pid) -> Option<u32> {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid.as_u32()).ok()?)?;
+    let group = rustix::process::getpgid(Some(pid)).ok()?;
+    u32::try_from(group.as_raw_nonzero().get()).ok()
+}
+
+/// Whether a sensor reads a CPU, by the names Linux drivers and Apple
+/// silicon give theirs.
+fn is_cpu_sensor(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    [
+        "cpu",
+        "coretemp",
+        "k10temp",
+        "zenpower",
+        "package id",
+        "x86_pkg",
+        "tctl",
+        "tdie",
+        "acc mtr",
+    ]
+    .iter()
+    .any(|name| label.contains(name))
+}
+
+/// A sensor that is off reads zero or nonsense.
+fn celsius(value: f32) -> Option<f32> {
+    (value > 0.0 && value < 150.0).then(|| tenth(value))
+}
+
+fn percent(value: f32) -> Option<f32> {
+    value.is_finite().then(|| tenth(value.clamp(0.0, 100.0)))
+}
+
+/// Linux's pressure readings, on a kernel that has them.
+#[cfg(target_os = "linux")]
+fn pressure() -> Option<Pressure> {
+    use plakd_wire_types::machines::Waiting;
+    use procfs::Current as _;
+    let waiting = |record: procfs::PressureRecord| Waiting {
+        ten_seconds: record.avg10,
+        one_minute: record.avg60,
+        five_minutes: record.avg300,
+    };
+    let pressure = Pressure {
+        cpu: procfs::CpuPressure::current().ok().map(|p| waiting(p.some)),
+        memory: procfs::MemoryPressure::current()
+            .ok()
+            .map(|p| waiting(p.some)),
+        disk: procfs::IoPressure::current().ok().map(|p| waiting(p.some)),
+    };
+    (pressure != Pressure::default()).then_some(pressure)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pressure() -> Option<Pressure> {
+    None
+}
+
+/// Where NVIDIA's driver installs its reader, for a service whose `PATH`
+/// does not name it.
+const NVIDIA_SMI: &[&str] = &[
+    "/usr/bin/nvidia-smi",
+    "/run/current-system/sw/bin/nvidia-smi",
+];
+
+/// NVIDIA's GPUs as its driver's `nvidia-smi` reads them, or none without
+/// that program or its answer. A static binary cannot load the driver's
+/// library itself.
+pub(super) async fn nvidia_gpus() -> Option<Vec<Gpu>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let candidates: Vec<&Path> = NVIDIA_SMI.iter().map(Path::new).collect();
+    let path = crate::environment::inherited_path();
+    let program = crate::machine::find_program(&candidates, path.as_deref().map(AsRef::as_ref))?;
+    let text = output(
+        &program,
+        &[
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ],
+    )
+    .await?;
+    let gpus = parse_nvidia(&text);
+    (!gpus.is_empty()).then_some(gpus)
+}
+
+/// `nvidia-smi`'s rows: name, percent, MiB used, MiB in total, Celsius. A
+/// reading the GPU lacks is `[N/A]`.
+fn parse_nvidia(text: &str) -> Vec<Gpu> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.rsplitn(5, ',').map(str::trim);
+            let temperature = fields.next()?;
+            let mib = |field: &str| field.parse::<u64>().ok()?.checked_mul(1024 * 1024);
+            let (total, used) = (mib(fields.next()?), mib(fields.next()?));
+            let busy = fields.next()?;
+            let name = fields.next().filter(|name| !name.is_empty())?;
+            Some(Gpu {
+                name: Some(name.to_owned()),
+                percent: busy.parse().ok().and_then(percent),
+                memory_used: used,
+                memory_total: total,
+                temperature_c: temperature.parse().ok().and_then(celsius),
+            })
+        })
+        .collect()
+}
+
+/// macOS's own judgment of its memory.
+pub(super) async fn memory_pressure() -> Option<MemoryPressure> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let text = output(
+        Path::new("/usr/sbin/sysctl"),
+        &["-n", "kern.memorystatus_vm_pressure_level"],
+    )
+    .await?;
+    match text.trim() {
+        "1" => Some(MemoryPressure::Normal),
+        "2" => Some(MemoryPressure::Warning),
+        "4" => Some(MemoryPressure::Critical),
+        _ => None,
+    }
+}
+
+/// A command's standard output, or none when it fails or hangs.
+async fn output(program: &Path, args: &[&str]) -> Option<String> {
+    let run = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests;

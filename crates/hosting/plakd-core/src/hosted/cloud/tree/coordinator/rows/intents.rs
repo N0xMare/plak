@@ -207,6 +207,22 @@ pub(in super::super) fn remove_notice(tx: &impl Sql, id: &str, notice_id: &str) 
     Ok(())
 }
 
+/// Changes the row of `notice_id`, which keeps its place.
+pub(in super::super) fn update_notice(
+    tx: &impl Sql,
+    id: &str,
+    notice_id: &str,
+    update: impl FnOnce(&mut TranscriptRow),
+) -> Result<()> {
+    let mut held = notices(tx, id)?
+        .into_iter()
+        .find(|notice| notice.notice_id == notice_id)
+        .ok_or_else(|| TreeStoreError::corrupt("missing notice"))?;
+    update(&mut held.row);
+    remove_notice(tx, id, notice_id)?;
+    notice(tx, id, &held)
+}
+
 pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntents> {
     let mut intents = host_intents(tx, id)?;
     intents.notices = notices(tx, id)?;

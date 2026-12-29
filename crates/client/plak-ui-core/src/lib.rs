@@ -13,6 +13,7 @@ use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{self, BlobChunk, ClientDraftId};
 
+mod accounts;
 mod agents;
 mod controls;
 mod fetched;
@@ -28,6 +29,10 @@ use controls::Controls;
 use messages::Outbox;
 use processes::Processes;
 
+pub use accounts::{
+    Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
+    Period, Reset, Usage, Used,
+};
 pub use agents::{Agent, AgentAction, AgentState, Agents};
 pub use controls::Control;
 pub use fetched::Fetched;
@@ -115,6 +120,12 @@ pub enum Action {
     },
     /// Read [`Client::machines`] again.
     LoadMachines,
+    /// Read [`Client::accounts`] again when they were not read for a minute.
+    /// Pass it all the time while they are shown.
+    LoadAccounts,
+    /// Read this account again now, or all of them, and renew logins that are
+    /// due.
+    RefreshAccounts(Option<String>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -162,6 +173,8 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
+    /// [`Client::accounts`].
+    Accounts,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -182,6 +195,8 @@ pub enum NoAnswer {
     Refused(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
+    /// It has the message already, or did not decide on it yet.
+    Known(String),
     /// None came in time, or an unreadable one: it may have happened.
     Unknown(String),
 }
@@ -191,8 +206,10 @@ impl From<plak_client::Error> for NoAnswer {
         use plak_client::Error;
         let text = error.to_string();
         match error {
-            Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
-            Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Refused(refusal) if refusal.pending() || text.contains(BOUND) => {
+                Self::Known(text)
+            }
+            Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
             Error::Http { status, .. }
@@ -207,11 +224,16 @@ impl From<plak_client::Error> for NoAnswer {
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused(reason) | Self::Outdated(reason) | Self::Unknown(reason)) = self;
+        let (Self::Refused(reason)
+        | Self::Outdated(reason)
+        | Self::Known(reason)
+        | Self::Unknown(reason)) = self;
         formatter.write_str(reason)
     }
 }
 
+/// What the host says of a message it has when that is sent another way.
+const BOUND: &str = "already bound to different input";
 const UNEXPECTED: &str = "the host answered something else";
 
 /// The request to do `intent` on `attachment`.
@@ -313,6 +335,7 @@ pub struct Client {
     processes: Processes,
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
+    accounts: Accounts,
     out: Out,
 }
 
@@ -328,6 +351,8 @@ impl Client {
         let before = loads(self);
         let messages = self.shown();
         self.act(action, now);
+        let attachment = self.open.as_ref().and_then(Open::attachment);
+        self.controls.leave(attachment, &mut self.out);
         if let Some(open) = &mut self.open {
             if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
@@ -344,10 +369,10 @@ impl Client {
         }
         for open in self.open.iter_mut().chain(&mut self.agents.open) {
             if let Some(outbox) = self.outboxes.get_mut(&address(open))
-                && let Some((view, names, taken)) = open.told()
+                && let Some(told) = open.told()
             {
-                outbox.settle(view, names, &taken);
-                outbox.send(view, &mut self.out);
+                outbox.settle(&told, &mut self.out);
+                outbox.send(&told, &mut self.out);
             }
         }
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
@@ -495,6 +520,13 @@ impl Client {
                 None
             }
             Action::Waited(ticket) => {
+                let opens = [&self.open, &self.agents.open].into_iter().flatten();
+                let live: Vec<_> = (opens.filter(|open| open.live().is_some()))
+                    .map(address)
+                    .collect();
+                for (address, outbox) in &mut self.outboxes {
+                    outbox.waited(ticket, live.contains(address));
+                }
                 for open in self.open.iter_mut().chain(&mut self.agents.open) {
                     open.waited(ticket, out);
                 }
@@ -591,14 +623,21 @@ impl Client {
                 let machines = &mut self.machines;
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
+                } else if self.processes.answered(ticket, &answer, out) {
+                    Some(Change::Processes)
                 } else {
-                    let read = self.processes.answered(ticket, &answer, out);
-                    read.then_some(Change::Processes)
+                    let accounts = &mut self.accounts;
+                    (accounts.answered(ticket, &answer, now, out)).then_some(Change::Accounts)
                 }
             }
             Action::LoadMachines => {
                 self.machines.read(machines::call(), out);
                 Some(Change::Machines)
+            }
+            Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
+            Action::RefreshAccounts(name) => {
+                self.accounts.refresh(name.as_deref(), now, out);
+                Some(Change::Accounts)
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
@@ -645,6 +684,12 @@ impl Client {
     /// host did not say yet what became of it.
     pub fn stopping(&self, id: &str) -> bool {
         self.processes.stopping(id)
+    }
+
+    /// The accounts, as of the last [`Action::LoadAccounts`] and
+    /// [`Action::RefreshAccounts`].
+    pub const fn accounts(&self) -> &Accounts {
+        &self.accounts
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.

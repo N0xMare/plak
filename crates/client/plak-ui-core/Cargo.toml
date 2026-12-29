@@ -1,7 +1,7 @@
 [package]
 name = "plak-ui-core"
 publish = false
-description = "Internal Plak client rules without a UI: session list, connection status, one open transcript and sending"
+description = "Internal Plak client rules without a UI: session list, connection status, one open transcript, sending and accounts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ neutral = false
 plak-client.workspace = true
 plakd-wire-types.workspace = true
 serde = { workspace = true, features = ["derive"] }
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 serde_json.workspace = true
 
 [lints]

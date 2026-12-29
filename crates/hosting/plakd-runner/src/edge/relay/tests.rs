@@ -135,6 +135,72 @@ fn auth_headers_support_bearer_and_access_and_refuse_malformed() {
     }
 }
 
+/// A relay closes a leg on text it does not know, so each hears only what its
+/// upgrade response asked for.
+#[tokio::test]
+async fn a_relay_gets_the_readings_only_if_it_asks_for_them() {
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    const HOME: &str = "00000000-0000-4000-8000-000000000001";
+    let machine = "a".repeat(64);
+    for (asks, hears) in [
+        (None, None),
+        (Some("1"), Some("edge-load-v1:brief")),
+        (Some("2"), Some("edge-load-v1:full")),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let relay = Relay::parse(&format!("ws://127.0.0.1:{port}/v1/test/{machine}/{HOME}"));
+        let server = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            #[allow(
+                clippy::result_large_err,
+                reason = "tungstenite accept_hdr_async callback fixes Err = ErrorResponse"
+            )]
+            let answer = |_: &Request, mut response: Response| {
+                if let Some(asks) = asks {
+                    let value = HeaderValue::from_static(asks);
+                    response.headers_mut().insert("plak-runner-load", value);
+                }
+                Ok(response)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async(tcp, answer)
+                .await
+                .unwrap();
+            let report = async {
+                loop {
+                    let message = ws.next().await.unwrap().unwrap();
+                    if message != Message::Text(PROBE.into()) {
+                        return message;
+                    }
+                }
+            };
+            let heard = timeout(Duration::from_millis(500), report).await.ok();
+            ws.send(Message::Text(READY.into())).await.unwrap();
+            heard
+        };
+        let (samples, load) = watch::channel(None);
+        samples.send_replace(Some(Load {
+            brief: "brief".into(),
+            full: "full".into(),
+        }));
+        let relay = relay.unwrap();
+        let leg = open_leg(
+            &relay,
+            Role::Runner,
+            b"local-bearer-token\n",
+            false,
+            None,
+            None,
+            Some(load),
+        );
+        let (heard, leg) = tokio::join!(server, leg);
+        assert!(leg.is_ok());
+        assert_eq!(heard, hears.map(|text| Message::Text(text.into())));
+    }
+}
+
 #[tokio::test]
 async fn dial_loopback_ws_sends_bearer_or_access_and_runs_ed25519_carrier() {
     use sha2::Digest as _;

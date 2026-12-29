@@ -160,7 +160,7 @@ export function wireClient(socket) {
     return {
         socket, frames, all,
         req(id, op) { socket.send(JSON.stringify({ frame: "request", id, op })); },
-        hello() { socket.send(JSON.stringify({ frame: "hello", proto: 14, binary_id: "e2e", caps: [] })); },
+        hello(caps = []) { socket.send(JSON.stringify({ frame: "hello", proto: 14, binary_id: "e2e", caps })); },
         async read(predicate, what, timeout = 30_000) {
             const end = Date.now() + timeout;
             for (;;) {

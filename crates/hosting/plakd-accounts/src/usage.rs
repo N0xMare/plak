@@ -197,7 +197,7 @@ fn native_meters(
                 },
                 resets_at: window
                     .ends_at()
-                    .map(|timestamp| format_reset_wall_clock(timestamp.seconds())),
+                    .and_then(|timestamp| reset_instant(timestamp.seconds())),
             });
         }
     }
@@ -305,7 +305,7 @@ fn format_percent(value: f64) -> String {
 
 /// Formats a Unix second count as an operator-facing wall-clock timestamp.
 ///
-/// Spec 02 §7.2: a reset time is read against the operator's own clock, so it is
+/// Spec 02 §7.2: an observation is read against the operator's own clock, so it is
 /// rendered in the local offset. When the process cannot determine that offset
 /// the value is rendered in UTC and says so, rather than presenting a UTC
 /// instant as if it were local time.
@@ -332,33 +332,14 @@ pub fn format_unix_seconds(seconds: u64) -> String {
 
 const WALL_CLOCK_FORMAT: &str = "[year]-[month]-[day] [hour]:[minute]";
 
-/// Formats a reset instant the way an operator reads it: the wall-clock time
-/// first, then the day it falls on (spec 02 §7.2). Local offset, and UTC with a
-/// label when the process cannot determine the offset, exactly as
-/// [`format_unix_seconds`].
-#[must_use]
-pub fn format_reset_wall_clock(seconds: u64) -> String {
-    let Ok(seconds) = i64::try_from(seconds) else {
-        return seconds.to_string();
-    };
-    let Ok(timestamp) = time::OffsetDateTime::from_unix_timestamp(seconds) else {
-        return seconds.to_string();
-    };
-    let (timestamp, suffix) = match time::UtcOffset::current_local_offset() {
-        Ok(offset) => (timestamp.to_offset(offset), ""),
-        Err(_) => (timestamp, " UTC"),
-    };
-    let Ok(description) = time::format_description::parse_borrowed::<2>(RESET_CLOCK_FORMAT) else {
-        return seconds.to_string();
-    };
-    timestamp.format(&description).map_or_else(
-        |_| seconds.to_string(),
-        |rendered| format!("{rendered}{suffix}"),
-    )
+/// Formats a reset as the RFC 3339 instant a client counts down from and
+/// shows on its own clock. `None` for one past the years that form can name.
+fn reset_instant(seconds: u64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).ok()?)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
 }
-
-const RESET_CLOCK_FORMAT: &str =
-    "[hour]:[minute] on [day padding:none] [month repr:short case_sensitive:false]";
 
 /// Title-cases a provider plan token for display: `pro` becomes `Pro`;
 /// `ChatGPT Pro` is left alone because only a leading lowercase letter of each
@@ -373,4 +354,33 @@ fn title_case(plan: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plakous::model::{
+        SubscriptionUsageMeter, SubscriptionUsagePercent, SubscriptionUsageWindow, Timestamp,
+    };
+
+    /// A client counts down from a reset, so it leaves here as an instant
+    /// with its zone and year, not as this machine's wall clock.
+    #[test]
+    fn a_reset_is_sent_as_an_instant() -> Result<(), Box<dyn std::error::Error>> {
+        let window = SubscriptionUsageWindow::new(
+            Some("five_hour".to_owned()),
+            SubscriptionUsagePercent::new(12.0)?,
+            None,
+            Some(Timestamp::new(1_799_983_800, 0)?),
+        )?;
+        let meter = SubscriptionUsageMeter::new("claude".to_owned(), None, vec![window])?;
+        let snapshot =
+            SubscriptionUsageSnapshot::new(Timestamp::new(1_799_970_000, 0)?, None, vec![meter])?;
+        let vertical = usage_vertical(&"claude".parse()?).ok_or("claude reports usage")?;
+        let VerticalUsageState::Ready { meters } = project_native(vertical, &snapshot).state else {
+            return Err("a snapshot is ready".into());
+        };
+        assert_eq!(meters[0].resets_at.as_deref(), Some("2027-01-15T03:30:00Z"));
+        Ok(())
+    }
 }

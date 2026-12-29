@@ -141,6 +141,11 @@ pub enum AttentionReason {
     UsageLimit {
         account: String,
         since: u64,
+        /// When the host resubmits the failed turn, while the user has asked
+        /// it to. Sent only to a client whose `Hello.caps` names
+        /// `root_account`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continue_at: Option<u64>,
     },
     /// Quiet notice; not an operator-action badge.
     InterruptedByUpgrade {

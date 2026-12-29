@@ -193,6 +193,37 @@ is online. `load` is what the runner last reported of its machine,
 figure `null` when the machine reports none, or `null` without a report. `roots` is the list of roots the runner named in its last
 directory listing, or `null` if the host has not listed it since pairing.
 
+### Read what machines are doing
+
+`GET /api/machines` lists every paired machine with its CPU, load, memory,
+temperature and GPUs, and one state with its reason:
+
+| State | Meaning |
+| --- | --- |
+| `free` | No heavy minute in the last hour. |
+| `bursts` | Heavy minutes in the last hour, but not five in a row until now. |
+| `busy` | 70% CPU or more for the last five minutes or longer. |
+| `strained` | Work waits for memory, disk or CPU. |
+
+`GET /api/machines/<name>` adds the CPU per thread, disks, networks, the last
+hour and the busiest processes. A process an agent started names its session;
+any other shows its program's name and no arguments.
+
+Ask every two seconds while a view is open. The runner then reads its machine
+every two seconds, and `live` is `true` once those readings arrive. Ten seconds
+after the last request it goes back to once a minute. `null` means the machine
+did not report that reading:
+
+- Linux needs `/proc/pressure` for the waiting times. Without it, the state
+  uses the load per CPU thread.
+- NVIDIA GPUs need `nvidia-smi` on the runner's `PATH` or in its usual place.
+- A virtual machine often has no temperature sensor.
+- A runner or relay older than these readings gives none.
+
+The hour is kept in the uplink's memory, so it starts again when
+`plak-runner connect --edge` restarts. Agents read the same facts with the
+[`list_machines` tool](agents-and-orchestration.md#the-topology-tools).
+
 ### List directories
 
 `POST /api/runners/<name>/dirs` lists directories on a paired runner so a
@@ -231,6 +262,43 @@ are empty and one more key says why:
 
 A runner name the host has not paired answers `404`. A body that is not such
 an object, or is over its bounds, answers `400`.
+
+### Projects
+
+A project is a repository the host remembers: its address, its main folder on
+each machine that has one, a default profile, and what it needs of a machine,
+such as `macos` or `nvidia-gpu`. Save one with
+`PUT /api/projects/<uuid>` and `If-Match: "0"`:
+
+```json
+{"name": "Plak", "repository": "https://github.com/N0xMare/plak",
+ "folders": [{"runner_id": "<runner_id>", "path": "/home/me/dev/plak"}],
+ "profile": "careful", "needs": ["macos"]}
+```
+
+`GET /api/runners/<name>/clones` suggests folders: the clones inside the
+runner's roots, at most four levels down, with their remotes, worktrees and jj
+workspaces. The machine must be online when you save a folder, because the
+runner confirms that it is the main folder of a clone of that repository.
+Later changes send the project's current `revision` in `If-Match`. Deleting a
+project deletes no files.
+
+`POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
+branch, its number of uncommitted files and how far it is behind its remote
+as last fetched. Plak never fetches, pulls, resets or stashes.
+
+`GET /api/runners/<name>/repositories` lists the GitHub repositories of the
+machine's own `gh` login. The login stays on the machine.
+
+A session of a project starts in its folder on the chosen machine. If the
+machine has none, the session first clones the repository into the runner's
+first root, with the machine's own git credentials, and shows the clone as its
+first step. The clone then becomes the project's folder there. If a folder of
+that name already exists, save it as the project's folder or move it away.
+
+These answers carry `"kind"`: `answered`, `refused` with the runner's reason,
+`unavailable` when the runner did not answer, or `unsupported` when its build
+is too old. Upgrade the runner to use projects.
 
 ### Unpair
 

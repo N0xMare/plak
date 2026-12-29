@@ -577,6 +577,10 @@ fn a_message_to_a_sub_agent_shows_until_its_transcript_has_it() {
     app.accept("mail_topology_node");
     assert_eq!(shown(&app), [("try again".into(), SendState::Sending)]);
     assert_eq!(app.client.messages("a").count(), 0);
+    // A prompt of the root that is withdrawn takes no other message with it.
+    let reset = SessionObservation::PromptCorrelationReset;
+    app.act(event(v14::Observation::unchanged(reset).unwrap()));
+    assert_eq!(shown(&app), [("try again".into(), SendState::Sending)]);
     // It steers one that works, and starts one that finished.
     for (at, row) in [
         (3, TranscriptRow::steer("try again")),
@@ -600,6 +604,33 @@ fn a_message_to_a_sub_agent_shows_until_its_transcript_has_it() {
     let agent = "c1".into();
     app.agent(AgentAction::Discard { agent, id });
     assert_eq!(shown(&app), []);
+}
+
+#[test]
+fn a_message_that_an_agent_at_rest_never_shows_does_not_stay_sending() {
+    let mut app = App::live();
+    app.show("c1");
+    app.act(tree(vec![node("c1", Some("a"), json!({}))]));
+    app.agent(AgentAction::Send {
+        agent: "c1".into(),
+        text: "go on".into(),
+    });
+    app.accept("mail_topology_node");
+    let state = |app: &App| {
+        app.client
+            .agent_messages("c1")
+            .next()
+            .unwrap()
+            .state
+            .clone()
+    };
+    // One that works takes it when its step is over, however long that is.
+    assert_eq!(app.waits, []);
+    app.act(tree(vec![node("c1", Some("a"), ended(0))]));
+    let (wait, _) = app.waits.pop().unwrap();
+    assert_eq!(state(&app), SendState::Sending);
+    app.act(Action::Waited(wait));
+    assert!(matches!(state(&app), SendState::Unsure { .. }));
 }
 
 #[test]
