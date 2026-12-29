@@ -73,6 +73,10 @@ pub struct LiveText {
     #[serde(default)]
     pub(in crate::hosted::cloud::home) start: u64,
     pub(in crate::hosted::cloud::home) turn: String,
+    /// The feed position its response started from: an assistant row saved
+    /// past it is this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::hosted::cloud::home) after: Option<u64>,
     pub(in crate::hosted::cloud::home) text: String,
 }
 
@@ -124,6 +128,16 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
 }
 
 impl Viewport<'_> {
+    /// Whether the rows already hold the response `seed` streamed. Home can
+    /// hear of the commit before it hears that the response ended.
+    fn saved(&self, seed: &LiveText) -> bool {
+        seed.after.is_some_and(|after| {
+            self.rows
+                .range(RowKey::new(after.saturating_add(1), Lane::Runtime, 0)..)
+                .any(|(_, row)| matches!(row, TranscriptRow::Assistant { .. }))
+        })
+    }
+
     pub fn render(self, read: &AttachmentRead) -> Result<AttachmentView, WireError> {
         let generation = read.generation.parse::<u64>().map_err(|_| invalid())?;
         let id = read
@@ -136,7 +150,8 @@ impl Viewport<'_> {
             .seed
             .as_ref()
             .map(|LineDelta::Text(seed)| seed)
-            .filter(|seed| Some(seed.turn.as_str()) == self.active);
+            .filter(|seed| Some(seed.turn.as_str()) == self.active)
+            .filter(|seed| !self.saved(seed));
         let token = self.token(&read.generation, "committed")?;
         let revision = v14::RetainedRevision {
             host_generation: generation,

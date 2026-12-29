@@ -345,6 +345,8 @@ pub struct LineActor<H: LineHost> {
     live_pending: RefCell<Vec<u8>>,
     /// The running turn's model response that live text belongs to.
     live_segment: Cell<u32>,
+    /// The feed position the current model response started from.
+    live_after: Cell<Option<u64>>,
     /// The command whose turn is timed and the phases this activation saw.
     timing: RefCell<(String, TurnTiming)>,
     seed_failures: Cell<u32>,
@@ -471,6 +473,7 @@ impl<H: LineHost> LineActor<H> {
             live_waiting: Cell::new(false),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
+            live_after: Cell::new(None),
             timing: RefCell::default(),
             seed_failures: Cell::new(0),
             reclaimed: Cell::new(false),
@@ -1493,6 +1496,7 @@ impl<H: LineHost> LineActor<H> {
         let turn_text = turn_id.to_string();
         self.live_pending.borrow_mut().clear();
         self.live_segment.set(0);
+        self.live_after.set(None);
         self.live_waiting.set(false);
         self.transaction(|protocol| {
             super::record_turn(protocol, &turn.command, &turn_text)?;
@@ -1977,6 +1981,9 @@ impl<H: LineHost> LineActor<H> {
     ) {
         while let Ok(event) = events.recv().await {
             self.record_turn_event(event.kind(), &mut live.first);
+            if matches!(event.kind(), AgentEventKind::ModelStarted) {
+                self.live_after.set(event.feed_seq().map(FeedSeq::get));
+            }
             match event.kind() {
                 AgentEventKind::ModelRequestQueued { slots } => {
                     self.send_wait(tree, turn, Some(slots));
@@ -2087,6 +2094,7 @@ impl<H: LineHost> LineActor<H> {
             "kind": "text",
             "turn": turn,
             "segment": self.live_segment.get(),
+            "after": self.live_after.get(),
             "text": text,
         });
         if settled {

@@ -515,7 +515,10 @@ async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
 /// delivered so far, in delivery order.
 fn projected(
     actor: &LineActor<FakeHost>,
-) -> Vec<plakd_wire_types::views::transcript::TranscriptRow> {
+) -> std::collections::BTreeMap<
+    plakd_wire_types::views::transcript::RowKey,
+    plakd_wire_types::views::transcript::TranscriptRow,
+> {
     use crate::hosted::cloud::tree::TreeRequest;
     use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
     let mut views = SessionViews::empty();
@@ -531,7 +534,7 @@ fn projected(
             .unwrap()
             .views;
     }
-    views.rows.into_values().collect()
+    views.rows
 }
 
 /// A two-round turn reaches the tree while it runs: round one's tool call
@@ -616,7 +619,7 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         let mut rows = Vec::new();
         for _ in 0..500 {
             actor.flush().await;
-            rows = projected(&actor);
+            rows = projected(&actor).into_values().collect();
             if tool_settled(&rows) {
                 break;
             }
@@ -633,7 +636,8 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
     };
     futures_util::future::join(actor.drive(), mid_turn).await;
 
-    let rows = projected(&actor);
+    let saved = projected(&actor);
+    let rows: Vec<_> = saved.values().cloned().collect();
     let tool = rows.iter().position(|row| row.as_tool().is_some()).unwrap();
     let answers: Vec<_> = rows
         .iter()
@@ -671,6 +675,24 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         ],
         "{live:?}"
     );
+    // The feed position each response names divides the rows saved before it
+    // started from its own.
+    let anchor = |wanted: &dyn Fn(&TranscriptRow) -> bool| {
+        let (key, _) = saved.iter().find(|(_, row)| wanted(row)).unwrap();
+        key.anchor
+    };
+    let (tool, answer) = (
+        anchor(&|row| row.as_tool().is_some()),
+        anchor(&|row| *row == answer),
+    );
+    for delta in live.iter() {
+        let after = delta["after"].as_u64().unwrap();
+        if delta["segment"] == 0 {
+            assert!(after < tool, "{delta} {saved:?}");
+        } else {
+            assert!((tool..answer).contains(&after), "{delta} {saved:?}");
+        }
+    }
 }
 
 /// The `configured` mark says how the turn got its session: the first turn

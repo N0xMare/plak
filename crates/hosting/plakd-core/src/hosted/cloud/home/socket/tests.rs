@@ -4,12 +4,12 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use plakd_wire_types::HostedSettings;
-use plakd_wire_types::views::transcript::{Lane, RowKey};
+use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
 use rusqlite::Connection as Sqlite;
 use serde_json::{Value, json};
 
 use super::super::wire;
-use super::super::wire::GatewayAccount;
+use super::super::wire::{AttachmentRead, GatewayAccount, Viewport};
 use super::super::{
     CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
     RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
@@ -75,6 +75,8 @@ struct Host {
     /// What each operation answers in turn, the last one repeating; an
     /// operation without one fails.
     object_answers: RefCell<BTreeMap<String, Vec<Option<Value>>>>,
+    /// The Tree's revision and rows, when it renders its views itself.
+    tree: RefCell<Option<(u64, BTreeMap<RowKey, TranscriptRow>)>>,
     /// The operations that fail: platform calls by name, Tree requests by
     /// kind.
     fails: RefCell<Vec<&'static str>>,
@@ -219,7 +221,31 @@ impl HomeHost for Host {
         read: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>> {
         let read: Value = serde_json::from_str(read).unwrap();
-        Box::pin(async move { self.object_read("wire_attach", json!([tree, agent, read])) })
+        Box::pin(async move {
+            if self.tree.borrow().is_none() {
+                return self.object_read("wire_attach", json!([tree, agent, read]));
+            }
+            let request: AttachmentRead = serde_json::from_value(read.clone())?;
+            let call = ("wire_attach".to_owned(), json!([tree, agent, read]));
+            self.object_reads.borrow_mut().push(call);
+            // What commits while the read is on its way is in its answer.
+            self.sleep(0).await;
+            let (revision, rows) = self.tree.borrow().clone().unwrap();
+            let view = Viewport {
+                scope: TranscriptScope::Root,
+                revision,
+                line: Some("l1".to_owned()),
+                node_key: "tree:root",
+                active: Some(TURN),
+                latest: None,
+                rows,
+                binding: None,
+                usage: None,
+            };
+            Ok(Some(serde_json::to_string(
+                &view.render(&request).unwrap(),
+            )?))
+        })
     }
 
     fn call_target<'a>(
@@ -529,6 +555,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         submitted: RefCell::new(Vec::new()),
         object_reads: RefCell::new(Vec::new()),
         object_answers: RefCell::new(BTreeMap::new()),
+        tree: RefCell::new(None),
         fails: RefCell::new(Vec::new()),
         armed: RefCell::new(Vec::new()),
         read_ms: Cell::new(0),
@@ -3186,6 +3213,123 @@ async fn an_attach_in_a_reply_carries_the_reply_and_later_text_goes_on_from_it()
         (&text["offset"], &text["end"], &text["text"]),
         (&json!(9), &json!(11), &json!("ld"))
     );
+}
+
+/// What Home hears at the end of a reply, from two actors.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// The line: the reply's text is complete.
+    Settled,
+    /// The Tree: the reply is committed.
+    Saved,
+}
+
+/// The reply was streamed from feed position 2.
+fn ended(sockets: &HomeSockets<Host>, end: End) {
+    match end {
+        End::Settled => {
+            let last = json!([{"kind": "text", "turn": TURN, "segment": 1, "after": 2,
+                "settled": true, "text": ""}]);
+            let tree = format!("tree:{TREE}");
+            sockets
+                .deltas_changed(&tree, "l1", 2, &last.to_string())
+                .unwrap();
+        }
+        End::Saved => {
+            if let Some((revision, rows)) = &mut *sockets.host().tree.borrow_mut() {
+                *revision += 1;
+                rows.insert(said_at(3), TranscriptRow::assistant("Done."));
+            }
+            sockets.tree_changed(TREE).unwrap();
+        }
+    }
+}
+
+const fn said_at(anchor: u64) -> RowKey {
+    RowKey::new(anchor, Lane::Runtime, 0)
+}
+
+/// Home can hear that a reply is saved before it hears that it ended, or
+/// never hear the latter. Every page shows the reply once all the same, beside
+/// the one before it, which has the same words.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_is_shown_once_however_its_end_reaches_home() {
+    use End::{Saved, Settled};
+    let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+    let resync = json!({"kind": "resync_transcript", "body": {"scope": "root"}});
+    // A client that opens the session, one that resyncs, and one that only
+    // looks on while another agent commits.
+    for asks in [
+        Some(request(1, &attach)),
+        Some(intent(1, &resync, &[])),
+        None,
+    ] {
+        // What arrives while the page with the live reply is read, and after.
+        let orders: [(&[End], &[End]); 7] = [
+            (&[Settled, Saved], &[]),
+            (&[Saved, Settled], &[]),
+            (&[Saved], &[Settled]),
+            (&[Settled], &[Saved]),
+            (&[Saved], &[]),
+            (&[], &[Settled, Saved]),
+            (&[], &[Saved, Settled]),
+        ];
+        for (during, after) in orders {
+            let sockets = sockets(
+                json!({"generation": "1", "checked": "1", "next": 3, "node": {"tree_id": TREE,
+                "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1",
+                "cursor": "4", "live": 1, "liveBytes": 5, "liveStart": 1, "liveOffset": 5}}),
+            );
+            project_listed(&sockets);
+            let host = sockets.host();
+            host.answer("queue", None);
+            let rows = [(said_at(2), TranscriptRow::assistant("Done."))];
+            host.tree.replace(Some((4, BTreeMap::from(rows))));
+            let text = json!([{"kind": "text", "turn": TURN, "segment": 1, "after": 2,
+                "text": "Done."}]);
+            sockets
+                .keep_deltas(&format!("tree:{TREE}"), "l1", 1, &text.to_string())
+                .unwrap();
+
+            let mut work: LocalFuture<'_, ()> = if let Some(asks) = &asks {
+                Box::pin(sockets.message(&0, Some(asks.clone())))
+            } else {
+                host.tree.borrow_mut().as_mut().unwrap().0 += 1;
+                sockets.tree_changed(TREE).unwrap();
+                host.tasks.take().pop().unwrap()
+            };
+            let seeded = || {
+                let reads = host.object_reads.borrow();
+                reads.iter().any(|(_, read)| !read[2]["seed"].is_null())
+            };
+            while !seeded() {
+                let polled = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                assert!(polled.is_pending());
+            }
+            for end in during {
+                ended(&sockets, *end);
+            }
+            work.await;
+            settle(&sockets).await;
+            for end in after {
+                ended(&sockets, *end);
+                settle(&sockets).await;
+            }
+
+            let sent = sent(&sockets);
+            let pages = sent.iter().flatten().filter(|f| f["frame"] == "snapshot");
+            let shown: Vec<_> = pages
+                .map(|page| {
+                    let items = page["items"].as_array().unwrap().iter();
+                    items.filter(|item| item["row"]["text"] == "Done.").count()
+                })
+                .collect();
+            assert!(
+                !shown.is_empty() && shown.iter().all(|shown| *shown == 2),
+                "{asks:?}: {during:?}, then {after:?}: {shown:?}"
+            );
+        }
+    }
 }
 
 /// A baseline that could not carry the reply leaves no live row, so the next

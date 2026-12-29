@@ -122,6 +122,8 @@ struct Prefix {
     turn: String,
     segment: Option<i64>,
     settled: bool,
+    /// The feed position its response started from.
+    after: Option<u64>,
     frozen: bool,
     text: String,
 }
@@ -228,6 +230,7 @@ struct Chunk {
     text: Option<Value>,
     segment: Option<Value>,
     settled: Option<Value>,
+    after: Option<u64>,
     slots: Option<Value>,
 }
 
@@ -360,6 +363,7 @@ where
                         turn: turn.to_owned(),
                         segment,
                         settled,
+                        after: chunk.after,
                         frozen: false,
                         text: String::new(),
                     })
@@ -1376,6 +1380,7 @@ fn seed(prefix: &Prefix, text: &str) -> LineDelta {
         start: prefix.start,
         turn: prefix.turn.clone(),
         text: text.to_owned(),
+        after: prefix.after,
     })
 }
 
