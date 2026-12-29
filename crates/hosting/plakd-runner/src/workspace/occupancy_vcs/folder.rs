@@ -19,19 +19,19 @@ pub struct Observed {
     pub remote: Option<RemoteDistance>,
 }
 
-/// The remotes configured in the git directory `common`, by name. Its
-/// configuration is read as a file, without includes, so no other file is
-/// opened. A remote whose address Plak would not pass to `git` is left out.
-pub fn remotes(common: &Path) -> Vec<CloneRemote> {
-    let Some(config) = common.join("config").to_str().map(str::to_owned) else {
+/// The remotes the git configuration file `config` names. It is read
+/// without includes, so no other file is opened. A remote whose address Plak
+/// would not pass to `git` is left out.
+pub fn remotes(config: &Path) -> Vec<CloneRemote> {
+    let Some(config) = config.to_str() else {
         return Vec::new();
     };
     let Some(listed) = query(
-        common,
+        Path::new("/"),
         &[
             "config",
             "--file",
-            &config,
+            config,
             "--null",
             "--get-regexp",
             r"^remote\..*\.url$",
@@ -91,6 +91,11 @@ pub fn observe(root: &Path, common: &Path) -> Observed {
 }
 
 fn observe_git(root: &Path, common: &Path) -> Observed {
+    // git may resolve a pointer to its directory in another way than Plak.
+    let own = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    if query(root, &own).as_deref().map(Path::new) != Some(common) {
+        return Observed::default();
+    }
     let uncommitted = reject_observed_git_filters(root)
         .ok()
         .and_then(|()| status_z(root))

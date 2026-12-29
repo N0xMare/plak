@@ -178,13 +178,24 @@ same-id copy/branch/registration before mint.
 A clone of a project's repository is the one git step that uses the machine's
 own git configuration, credential helpers and SSH keys, and for github.com
 its `gh` login. It runs before any session has files there, without hooks,
-prompts or submodules, over HTTPS, SSH and local files only. A repository
+prompts or submodules. An HTTPS or SSH address may use either of the two,
+since the machine's configuration may turn one into the other, and a `file://`
+address only local files. A repository
 address is untrusted input: `plakd_wire_types::projects::Repository` admits
 only plain addresses of those three kinds, without credentials, a query or
 anything `git` could read as an option or a remote helper; every type that
 holds one admits it while decoding, and it follows `--` on the command line.
-A `file://` source lies inside the runner's roots. git's error text is stripped of
-user information before it leaves the machine.
+A `file://` address holds no `%`, which git would decode after the check.
+git's error text is stripped of user information before it leaves the machine.
+
+A repository's own files can send git elsewhere, so a `file://` source is
+cloned, and a folder's branch, edits and distance are read, only while all of
+its git directory stays inside the runner's roots: every link, the include,
+excludes, attributes and worktree paths of its configuration, and no
+`commondir` or alternate object store. A `file://` source is also the git
+directory itself or a folder with one, never a `.git` file. A folder that
+fails the check is answered without its state. Its remotes come from its
+configuration file alone, read without includes and only inside the roots.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes

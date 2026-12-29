@@ -254,7 +254,9 @@ project deletes no files.
 
 `POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
 branch, its number of uncommitted files and how far it is behind its remote
-as last fetched. Plak never fetches, pulls, resets or stashes.
+as last fetched. Plak never fetches, pulls, resets or stashes. A folder whose
+`.git` leads outside the runner's roots, by a link, an `include` or shared
+objects, is answered without these.
 
 `GET /api/runners/<name>/repositories` lists the GitHub repositories of the
 machine's own `gh` login. The login stays on the machine.
