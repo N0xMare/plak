@@ -7281,7 +7281,7 @@
     },
     "RootAccountView": {
       "additionalProperties": false,
-      "description": "The account a session's root runs on, and the usage limit that stopped its\nlast turn. Times are whole Unix seconds.",
+      "description": "The account a session's root runs on, and the usage limit it is under.\nTimes are whole Unix seconds.",
       "properties": {
         "account": {
           "description": "Full account reference the root's next turn uses.",
@@ -7300,7 +7300,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent once the root has moved or a later turn starts. A turn the host\nstarts itself leaves it while the root waits to continue."
+          "description": "Absent once the limit is over: a turn got an answer, the user sent a\nprompt, or the root has moved. It stays while a turn the host started\nitself runs, and when that turn fails or is cancelled."
         },
         "moving_to": {
           "description": "The account an accepted move is still taking the root to.",
@@ -7318,7 +7318,7 @@
     },
     "RootLimit": {
       "additionalProperties": false,
-      "description": "A usage limit of the root's account that ended its last turn.",
+      "description": "A usage limit of the root's account that stopped one of its turns.",
       "properties": {
         "alternatives": {
           "description": "Other ready accounts of the same kind.",
@@ -7352,7 +7352,7 @@
           "type": "integer"
         },
         "turn_id": {
-          "description": "The failed root turn, which the three requests name. While the root\nwaits to continue, the turn it waits to resubmit.",
+          "description": "The root turn the limit stopped, which the three requests name. A turn\nthe host starts later does not replace it.",
           "type": "string"
         }
       },

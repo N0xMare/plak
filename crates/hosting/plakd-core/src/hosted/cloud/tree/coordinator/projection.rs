@@ -19,7 +19,7 @@ use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
     Database, NodeLineId, ProductAgentTree, Result, TopologyErrorCode, TreeCoordinator,
-    TreeStoreError, Value, encode, refusal, rows,
+    TreeStoreError, Value, account, encode, refusal, rows,
 };
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -360,6 +360,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     SessionLocator::new(header.session_id, header.branch_id, checkpoint),
                 );
             }
+        }
+        if node == tree.root_agent_id {
+            account::keep_limited_turn(tree, &projection.views.state, records)?;
         }
         let turn = |fact: &FeedFact| {
             matches!(

@@ -4,6 +4,8 @@
 
 use plakd_wire_types::AccountChoiceRefusal as Refusal;
 use plakd_wire_types::v14::{RootAccountView, RootLimit};
+use plakous::model::ModelErrorKind;
+use plakous::sessions::feed::{FeedFact, FeedRecord, FeedTurnOutcome};
 
 use super::super::{RootAccountRefused, RootAccountRequest};
 use super::{
@@ -36,7 +38,10 @@ const CONTINUE_TEXT: &str = "Continue the previous request from where it stopped
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 struct RootAccount {
-    /// The last root turn whose limit named its reset, and that Unix second.
+    /// The root turn that met the limit, and when, in Unix milliseconds. It
+    /// holds while the session's view dates its limit from that time.
+    limited: Option<(String, u64)>,
+    /// The turn whose limit named its reset, and the newest such Unix second.
     reset: Option<(String, u64)>,
     /// The resubmission the user asked for.
     wait: Option<Wait>,
@@ -53,8 +58,6 @@ struct RootAccount {
 struct Wait {
     /// The failed turn it resubmits.
     turn: String,
-    /// When that turn's limit was reached, in Unix seconds.
-    since: u64,
     /// The Unix second it is due.
     at: u64,
     /// The resubmission is staged; the root has not started it yet.
@@ -95,34 +98,74 @@ fn continue_command(turn: &str) -> String {
     format!("{CONTINUE}{turn}")
 }
 
-/// The limit that stopped the root's last turn, without the accounts the
-/// root could move to, which the tree does not know. A wait keeps the limit
-/// of its own turn, whatever becomes of a turn the host starts meanwhile.
+/// The turn that met the limit the root is under, and when, in Unix
+/// milliseconds. A turn the host starts later does not replace it: only an
+/// answer, a prompt or a move ends the limit.
+fn limited_turn(account: &RootAccount, state: &SessionViewState) -> Option<(String, u64)> {
+    let (_, at) = state.directory_attention.as_ref()?.quota_at_ms?;
+    let kept = account.limited.clone().filter(|(_, since)| *since == at);
+    // A limit from before the tree kept its turn.
+    let last = || {
+        let last = state.last_root_turn.as_ref()?;
+        (last.outcome == Some(LastRootOutcome::Failed)).then(|| (last.turn_id.clone(), at))
+    };
+    kept.or_else(last)
+}
+
+/// The limit the root is under, without the accounts the root could move to,
+/// which the tree does not know.
 fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
-    let reset = account.reset.as_ref();
-    if let Some(wait) = &account.wait {
-        return Some(RootLimit {
-            turn_id: wait.turn.clone(),
-            since: wait.since,
-            resets_at: reset.map(|(_, at)| *at),
-            alternatives: Vec::new(),
-            continue_at: Some(wait.at),
-        });
-    }
-    let last = state
-        .last_root_turn
-        .as_ref()
-        .filter(|last| last.outcome == Some(LastRootOutcome::Failed))?;
-    let (_, since) = state.directory_attention.as_ref()?.quota_at_ms?;
+    let (turn_id, at) = limited_turn(account, state)?;
+    let reset = account.reset.as_ref().filter(|(turn, _)| *turn == turn_id);
     Some(RootLimit {
-        turn_id: last.turn_id.clone(),
-        since: since / 1000,
-        resets_at: reset
-            .filter(|(turn, _)| *turn == last.turn_id)
-            .map(|(_, at)| *at),
+        since: at / 1000,
+        resets_at: reset.map(|(_, at)| *at),
         alternatives: Vec::new(),
-        continue_at: None,
+        continue_at: account.wait.as_ref().map(|wait| wait.at),
+        turn_id,
     })
+}
+
+/// Keeps which of the root's turns in `records` met the limit that `state`,
+/// the view after them, dates.
+pub(super) fn keep_limited_turn(
+    tree: &mut ProductAgentTree,
+    state: &SessionViewState,
+    records: &[FeedRecord],
+) -> Result<()> {
+    let limit = state.directory_attention.as_ref();
+    let Some((_, at)) = limit.and_then(|times| times.quota_at_ms) else {
+        return Ok(());
+    };
+    let mut account = read(tree)?;
+    if account
+        .limited
+        .as_ref()
+        .is_some_and(|(_, since)| *since == at)
+    {
+        return Ok(());
+    }
+    let mut facts = records
+        .iter()
+        .filter(|record| record.header().committed_at_ms == at)
+        .flat_map(FeedRecord::facts);
+    let turn = facts.find_map(|fact| match fact {
+        FeedFact::TurnTerminal {
+            turn_id,
+            outcome:
+                FeedTurnOutcome::Failed {
+                    model_kind: Some(ModelErrorKind::QuotaExceeded),
+                    ..
+                },
+            ..
+        } => Some(turn_id.to_string()),
+        _ => None,
+    });
+    if let Some(turn) = turn {
+        account.limited = Some((turn, at));
+        write(tree, &account)?;
+    }
+    Ok(())
 }
 
 /// When the tree resubmits the root's failed turn, while the user waits.
@@ -201,7 +244,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             wait.at = resets_at;
             self.arm_wait(tx, wait)?;
         }
-        account.reset = Some((turn, resets_at));
+        // Another turn of the host's that met the limit says when the limit
+        // of the stopped turn resets. The message can precede the turn's end.
+        let limited = limited_turn(&account, &Self::root_state(tx, tree)?);
+        account.reset = Some((limited.map_or(turn, |(limited, _)| limited), resets_at));
         write(tree, &account)?;
         encode(ControlReply::Accepted)
     }
@@ -243,7 +289,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 };
                 let wait = Wait {
                     turn,
-                    since: limit.since,
                     at,
                     sent: false,
                 };

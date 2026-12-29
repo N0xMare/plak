@@ -59,9 +59,11 @@ resets it; retained catch-up patches are still numbered from one.
   display the available facts and use the successor ID instead of treating a
   predecessor as the current session.
 - `observation: root_account` (state, root attachments): the root's account, a
-  move under way and the usage limit that stopped its last turn. The host sends
-  it only to a client whose `hello.caps` names `root_account`; its own
-  `welcome.caps` names it when it serves this and the three requests below.
+  move under way and the usage limit it is under. The limit stays while a turn
+  the host started runs, but the root then refuses a wait and a move as busy.
+  The host sends it only to a client whose `hello.caps` names `root_account`;
+  its own `welcome.caps` names it when it serves this and the three requests
+  below.
 - `op: continue_at_reset` and `op: cancel_continue`: schedule or withdraw one
   resubmission of the failed turn `root_account.limit.turn_id`. Offer it only
   with a `resets_at`; `continue_at` shows that it is scheduled.
