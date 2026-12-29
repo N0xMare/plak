@@ -42,6 +42,14 @@ impl<T> Fetched<T> {
         self.asked = Some(out.call(call));
     }
 
+    /// Takes what a save answered, which is newer than a read that still runs.
+    pub(crate) fn set(&mut self, value: T) {
+        *self = Self {
+            value: Some(value),
+            ..Self::default()
+        };
+    }
+
     /// Takes the answer when `ticket` is for the last read, and tells whether
     /// it was. `parse` reads what the route tells.
     pub(crate) fn answered(

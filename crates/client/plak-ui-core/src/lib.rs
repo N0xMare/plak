@@ -24,11 +24,13 @@ mod messages;
 mod notices;
 mod open;
 mod sessions;
+pub mod settings;
 mod transcript;
 
 use controls::Controls;
 use messages::Outbox;
 use notices::Notices;
+use settings::{Settings, SettingsAction};
 
 pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
@@ -131,6 +133,10 @@ pub enum Action {
     /// Keep [`Client::monitor`] up to date with what is in sight, or stop.
     /// Nothing is asked for otherwise.
     Watch(Option<Watch>),
+    /// Read, edit or save [`Client::settings`].
+    Settings(SettingsAction),
+    /// Call quiet sessions inactive after this many seconds, or never.
+    InactiveAfter(Option<u64>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -181,6 +187,8 @@ pub enum Change {
     Tell(Notice),
     /// [`Client::monitor`].
     Monitor,
+    /// [`Client::settings`].
+    Settings,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -333,6 +341,7 @@ pub struct Client {
     accounts: Accounts,
     notices: Notices,
     monitor: Monitor,
+    settings: Settings,
     out: Out,
 }
 
@@ -559,11 +568,24 @@ impl Client {
                     Some(Change::Machines)
                 } else {
                     let change = self.accounts.answered(ticket, &answer, now, out);
-                    change.or_else(|| {
-                        let changed = self.monitor.answered(ticket, &answer, now);
-                        changed.then_some(Change::Monitor)
-                    })
+                    change
+                        .or_else(|| {
+                            let changed = self.monitor.answered(ticket, &answer, now);
+                            changed.then_some(Change::Monitor)
+                        })
+                        .or_else(|| {
+                            let changed = self.settings.answered(ticket, &answer, out);
+                            changed.then_some(Change::Settings)
+                        })
                 }
+            }
+            Action::Settings(action) => {
+                self.settings.act(action, out);
+                Some(Change::Settings)
+            }
+            Action::InactiveAfter(time) => {
+                let changed = self.sessions.set_inactive_after(time, now);
+                changed.then_some(Change::Sessions)
             }
             Action::LoadMachines => {
                 self.machines.read(machines::call(), out);
@@ -646,6 +668,12 @@ impl Client {
             };
             Some(sessions.filter(here).count())
         })
+    }
+
+    /// The host's settings, as of the last [`SettingsAction::Load`], and the
+    /// edits of them.
+    pub const fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.

@@ -104,25 +104,54 @@ impl Config {
 
     /// Writes the file at `path`, readable only by its owner.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let failed = |error: std::io::Error| Error::Config(format!("{}: {error}", path.display()));
         let text = toml::to_string(self).map_err(|error| Error::Config(error.to_string()))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
+        write_private(path, &text)
+    }
+
+    /// Adds the host at `url` to the file at `path`, once it took `token`. The
+    /// token goes into a private file beside it, and nothing stays when the
+    /// host cannot be used.
+    pub async fn add(
+        path: &Path,
+        name: &str,
+        url: &str,
+        token: &str,
+        binary_id: &str,
+    ) -> Result<()> {
+        let known = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        if !name.bytes().all(known) || name.trim_start_matches('.').is_empty() {
+            return Err(Error::Config(
+                "use letters, digits, dots, hyphens or underscores for the name".into(),
+            ));
         }
-        let temporary = path.with_extension("toml.tmp");
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temporary)
-                .map_err(failed)?;
-            file.write_all(text.as_bytes()).map_err(failed)?;
+        if Self::load(path)?.hosts.contains_key(name) {
+            return Err(Error::Config(format!("there is a host named {name}")));
         }
-        std::fs::rename(&temporary, path).map_err(failed)
+        let token = token.trim();
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error::Config("this is not a device token".into()));
+        }
+        let file = path.with_file_name("tokens").join(name);
+        let entry = HostConfig {
+            url: url.trim().trim_end_matches('/').to_owned(),
+            bearer_file: Some(file.clone()),
+            ..HostConfig::default()
+        };
+        let host = Host::new(name.to_owned(), entry.clone())?;
+        write_private(&file, token)?;
+        let saved = match crate::Connection::open(&host, binary_id).await {
+            // Read again: the user can change the file meanwhile.
+            Ok(_) => Self::load(path).and_then(|mut config| {
+                config.hosts.insert(name.to_owned(), entry);
+                config.default.get_or_insert_with(|| name.to_owned());
+                config.save(path)
+            }),
+            Err(error) => Err(error),
+        };
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&file);
+        }
+        saved
     }
 
     /// The host `name`, else the default host, else the only host.
@@ -270,6 +299,28 @@ fn access(id: &str, secret: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Writes `text` to a file that only its owner can read, whole or not at all.
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let failed = |error: std::io::Error| Error::Config(format!("{}: {error}", path.display()));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    // One that was left there could be readable by others.
+    let _ = std::fs::remove_file(&temporary);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    std::fs::rename(&temporary, path).map_err(failed)
+}
+
 /// A credential file, refused when others may read it.
 fn read_private(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt as _;
@@ -368,6 +419,80 @@ mod tests {
         })
         .credentials();
         assert!(matches!(refused, Err(Error::Config(text)) if text.contains("two lines")));
+    }
+
+    /// The address of a host that takes one connection and tells what
+    /// credentials came with it.
+    async fn answers() -> (String, tokio::task::JoinHandle<Option<String>>) {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::{Message, handshake::server};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let host = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut sent = None;
+            #[allow(clippy::result_large_err, reason = "tungstenite's type")]
+            let look = |asked: &server::Request, answer: server::Response| {
+                let bearer = asked.headers().get("authorization");
+                sent = bearer.map(|bearer| bearer.to_str().unwrap().to_owned());
+                Ok(answer)
+            };
+            let socket = tokio_tungstenite::accept_hdr_async(socket, look).await;
+            let mut socket = socket.unwrap();
+            socket.next().await;
+            let welcome = r#"{"frame":"welcome","proto":14,"binary_id":"host","extension":null,
+                "host_generation":1,"state_key":"k","caps":[]}"#;
+            socket.send(Message::text(welcome)).await.unwrap();
+            sent
+        });
+        (url, host)
+    }
+
+    #[tokio::test]
+    async fn a_host_is_added_with_a_private_token_once_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plak/config.toml");
+        for name in ["home", "work"] {
+            let (url, host) = answers().await;
+            Config::add(&path, name, &url, " tok-en\n", "me")
+                .await
+                .unwrap();
+            assert_eq!(host.await.unwrap().unwrap(), "Bearer tok-en");
+            // What `credentials` refuses when others can read it.
+            let saved = Config::load(&path).unwrap().host(Some(name)).unwrap();
+            assert_eq!(saved.credentials().unwrap()[0].1, "Bearer tok-en");
+            assert_eq!(saved.config.url, url.trim_end_matches('/'));
+        }
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.default.as_deref(), Some("home"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("tok-en"));
+    }
+
+    #[tokio::test]
+    async fn nothing_stays_of_a_host_that_cannot_be_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let nobody = "http://127.0.0.1:1";
+        let config = "[hosts.home]\nurl = \"https://plak.example\"\n";
+        std::fs::write(&path, config).unwrap();
+        for (name, url, token) in [
+            ("new", nobody, "s3cr3t"),
+            ("new", "http://plak.example", "s3cr3t"),
+            ("new", nobody, "s3 cr3t"),
+            ("new", nobody, ""),
+            ("home", nobody, "s3cr3t"),
+            ("../new", nobody, "s3cr3t"),
+            ("..", nobody, "s3cr3t"),
+            ("", nobody, "s3cr3t"),
+        ] {
+            let added = Config::add(&path, name, url, token, "me").await;
+            let error = added.expect_err(name).to_string();
+            assert!(!error.contains("cr3t"), "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
+            let left = std::fs::read_dir(dir.path().join("tokens"));
+            assert_eq!(left.map_or(0, Iterator::count), 0, "{name:?}");
+        }
     }
 
     #[test]
