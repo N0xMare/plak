@@ -207,11 +207,13 @@ pub(in super::super) fn remove_notice(tx: &impl Sql, id: &str, notice_id: &str) 
     Ok(())
 }
 
-/// Changes the row of `notice_id`, which keeps its place.
+/// Changes the row of `notice_id`, which keeps its place. It goes by `name`
+/// from then on, since clients are sent a notice again only under a new id.
 pub(in super::super) fn update_notice(
     tx: &impl Sql,
     id: &str,
     notice_id: &str,
+    name: &str,
     update: impl FnOnce(&mut TranscriptRow),
 ) -> Result<()> {
     let mut held = notices(tx, id)?
@@ -219,6 +221,7 @@ pub(in super::super) fn update_notice(
         .find(|notice| notice.notice_id == notice_id)
         .ok_or_else(|| TreeStoreError::corrupt("missing notice"))?;
     update(&mut held.row);
+    name.clone_into(&mut held.notice_id);
     remove_notice(tx, id, notice_id)?;
     notice(tx, id, &held)
 }

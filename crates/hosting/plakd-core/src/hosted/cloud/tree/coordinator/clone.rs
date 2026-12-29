@@ -12,8 +12,10 @@ use crate::hosted::sessions::{NoticeScope, RunnerDisplay, ToolItem, TranscriptRo
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::tree::intents::{VcsStageIntent, VcsStageKind};
 
-/// The clone row's notice and call identity.
+/// The clone row's call identity, and its notice's while it runs.
 const CLONE_ROW: &str = "plak:clone-repository";
+/// Its notice's identity once it ended.
+const CLONE_ENDED: &str = "plak:clone-repository:ended";
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Posts the clone as the first transcript row and opens its stage.
@@ -78,7 +80,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<()> {
         let root = tree.root_agent_id.clone();
         let session = rows::root_session_id(tx, tree)?;
-        rows::update_notice(tx, &session, CLONE_ROW, |row| {
+        rows::update_notice(tx, &session, CLONE_ROW, CLONE_ENDED, |row| {
             if let TranscriptRow::Tool(row) = row {
                 row.finished_at_ms = Some(now.max(0).unsigned_abs());
                 match &cloned {
