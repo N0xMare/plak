@@ -1,8 +1,8 @@
 //! Keeping an attached client current: the committed view, live text, the
 //! queue, topology, an open child transcript and the model request's wait,
 //! each sent when it changes. Lines send Home their live text, waits and
-//! queue views; Home keeps the latest of each here, in memory, so a
-//! refresh reads no other object for them.
+//! queue views, and what their turns do; Home keeps the latest of each here,
+//! in memory, so a refresh reads no other object for them.
 
 use plakd_wire_types::topology::NodeStatus;
 use plakd_wire_types::v14;
@@ -43,6 +43,8 @@ pub struct Noted {
     pub live: bool,
     /// Its attached root line's queue changed.
     pub queue: bool,
+    /// What agents of its attached tree do changed.
+    pub activity: bool,
     /// The directory sessions that changed.
     pub changed: Option<Changed>,
     /// Another socket released its attached tree.
@@ -55,6 +57,11 @@ const LIVE_STREAM_LIMIT: usize = 64;
 const LIVE_BATCH_BYTES: usize = 64 * 1024;
 /// Root lines whose latest queue view Home keeps.
 const QUEUE_LIMIT: usize = 64;
+/// Lines whose turn's activity Home keeps.
+const ACTIVITY_LIMIT: usize = 256;
+/// How long a tree's agents' activity gathers before it is sent, so that any
+/// number of busy agents send a client one small frame per interval.
+const ACTIVITY_MS: u32 = 500;
 /// The most bytes of an agent tree. Each change sends it whole, and a slow
 /// client may have several buffered before its socket closes.
 const TREE_BYTES: usize = 512 * 1024;
@@ -104,6 +111,33 @@ pub(super) struct Live {
     waits: Recent<(String, String), Wait>,
     /// Each root line's newest queue view, by line.
     queues: Recent<String, Queue>,
+    /// What each line's turn does, by tree and line.
+    activity: Recent<(String, String), Doing>,
+    /// Activity changes so far.
+    changes: u64,
+    /// Trees whose activity is gathering.
+    gathering: HashSet<String>,
+}
+
+/// What the turn of one agent's line does.
+struct Doing {
+    revision: u64,
+    /// The change that set it, in Home's own count.
+    change: u64,
+    activity: v14::AgentActivity,
+}
+
+impl Live {
+    /// What the agents of `tree` do, for each that changed after `change`.
+    fn doing(&self, tree: &str, change: u64) -> impl Iterator<Item = &v14::AgentActivity> {
+        self.activity
+            .0
+            .iter()
+            .filter(move |((held, _), doing)| {
+                held.strip_prefix("tree:") == Some(tree) && doing.change > change
+            })
+            .map(|(_, doing)| &doing.activity)
+    }
 }
 
 struct Stream {
@@ -230,6 +264,13 @@ pub(super) struct View {
     pub(super) frames: Vec<String>,
 }
 
+/// What a turn does, as its Line sends it; `progress` is null once it ended.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ActivityChunk {
+    Activity(v14::AgentActivity),
+}
+
 /// One live text chunk as a Line sends it.
 #[derive(Deserialize)]
 struct Chunk {
@@ -261,11 +302,57 @@ where
         revision: u64,
         deltas: &str,
     ) -> Result<&'static str> {
+        if let Ok([ActivityChunk::Activity(activity)]) =
+            serde_json::from_str::<[ActivityChunk; 1]>(deltas)
+        {
+            return Ok(self.keep_activity(tree, line, revision, activity));
+        }
         let kind = self.keep_deltas(tree, line, revision, deltas)?;
         if matches!(kind, "applied" | "snapshot_required") {
             self.notice(tree.get("tree:".len()..).unwrap_or_default(), Change::Live)?;
         }
         Ok(kind)
+    }
+
+    /// Keeps what `line`'s turn does unless a later one is held, and
+    /// refreshes the sockets on `tree` once what its agents do has gathered.
+    /// It moves no committed view: only the change itself is sent.
+    fn keep_activity(
+        &self,
+        tree: &str,
+        line: &str,
+        revision: u64,
+        activity: v14::AgentActivity,
+    ) -> &'static str {
+        let mut kept = self.wire.live.borrow_mut();
+        let key = (tree.to_owned(), line.to_owned());
+        if kept
+            .activity
+            .get(&key)
+            .is_some_and(|held| revision <= held.revision)
+        {
+            return "unchanged";
+        }
+        kept.changes += 1;
+        let doing = Doing {
+            revision,
+            change: kept.changes,
+            activity,
+        };
+        kept.activity.insert(key, doing, ACTIVITY_LIMIT);
+        if let Some(sockets) = self.this.upgrade()
+            && kept.gathering.insert(tree.to_owned())
+        {
+            let tree = tree.to_owned();
+            self.host.spawn(Box::pin(async move {
+                sockets.host.sleep(ACTIVITY_MS).await;
+                sockets.wire.live.borrow_mut().gathering.remove(&tree);
+                let id = tree.get("tree:".len()..).unwrap_or_default();
+                // The next change or commit sends what a failed one did not.
+                let _ = sockets.notice(id, Change::Activity);
+            }));
+        }
+        "applied"
     }
 
     /// Keeps a root line's queue `view` (JSON) at `mark` (JSON) unless a
@@ -513,6 +600,9 @@ where
         kept.waits
             .0
             .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
+        kept.activity
+            .0
+            .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
         // A line's queue goes with the line whatever tree held it.
         kept.queues.0.retain(|(held_line, held)| match line {
             Some(line) => held_line != line,
@@ -542,6 +632,7 @@ where
         // A retry sends what the failed refresh did not.
         noted.committed |= retry;
         noted.live |= retry;
+        noted.activity |= retry;
         let mut exchange = Exchange {
             sockets: self,
             socket,
@@ -639,6 +730,17 @@ where
             && let Some(mut node) = self.connection.node.take()
         {
             let published = self.publish_queue(&mut node, false, false).await;
+            self.connection.node = Some(node);
+            published?;
+        }
+        if (woke || noted.activity)
+            && let Some(mut node) = self.connection.node.take()
+        {
+            // Home counts changes from its start.
+            if woke {
+                node.activity = 0;
+            }
+            let published = self.publish_activity(&mut node);
             self.connection.node = Some(node);
             published?;
         }
@@ -927,11 +1029,26 @@ where
         tree: &str,
         force: bool,
     ) -> Result<()> {
-        let bytes = tree.len();
+        let mut bytes = tree.len();
         let mut tree: TreeView = serde_json::from_str(tree)?;
         if !force && node.topology_rev == Some(tree.revision) {
             return Ok(());
         }
+        let shown = {
+            let kept = self.sockets.wire.live.borrow();
+            for doing in kept.doing(&node.tree_id, 0) {
+                // A turn that ended without word does nothing.
+                let agent = tree
+                    .nodes
+                    .iter_mut()
+                    .find(|agent| agent.agent_id == doing.agent && agent.active_turn);
+                if let Some(agent) = agent {
+                    agent.live_progress.clone_from(&doing.progress);
+                    bytes += serde_json::to_string(&doing.progress)?.len();
+                }
+            }
+            kept.changes
+        };
         if bytes > TREE_BYTES {
             shrink(&mut tree)?;
         }
@@ -942,6 +1059,30 @@ where
         }
         node.seq = seq;
         node.topology_rev = Some(revision);
+        node.activity = shown;
+        Ok(())
+    }
+
+    /// What agents of the tree do, for each that changed since the client was
+    /// told, once it holds the tree.
+    fn publish_activity(&mut self, node: &mut Attached) -> Result<()> {
+        if !self.connection.agent_updates() || node.topology_rev.is_none() {
+            return Ok(());
+        }
+        let (changed, shown) = {
+            let kept = self.sockets.wire.live.borrow();
+            let changed: Vec<_> = kept.doing(&node.tree_id, node.activity).cloned().collect();
+            (changed, kept.changes)
+        };
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let seq = node.seq + 1;
+        let frame = frames::agent_activity(node.attachment, seq, changed)?;
+        if self.send(&[frame])? {
+            node.seq = seq;
+            node.activity = shown;
+        }
         Ok(())
     }
 
@@ -1420,6 +1561,7 @@ impl Attached {
             waiting: None,
             queue: None,
             topology_rev: None,
+            activity: 0,
             agent: None,
             rest: serde_json::Map::new(),
         }

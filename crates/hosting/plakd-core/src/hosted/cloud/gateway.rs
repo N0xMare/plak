@@ -8,7 +8,7 @@ use futures_util::{
     future::{Either, join_all, select},
 };
 #[cfg(target_arch = "wasm32")]
-use plakous::runtime::sleep;
+pub(super) use plakous::runtime::sleep;
 use plakous::runtime::{HttpRequest, HttpTransport};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use projection::{Allowance, Row, code, integer, valid_account};
 mod tests;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sleep(duration: Duration) -> plakous::runtime::RuntimeSleep {
+pub(super) fn sleep(duration: Duration) -> plakous::runtime::RuntimeSleep {
     plakous::runtime::TokioRuntime::shared().sleep(duration)
 }
 

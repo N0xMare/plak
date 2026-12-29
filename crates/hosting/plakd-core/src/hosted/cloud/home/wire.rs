@@ -24,8 +24,8 @@ pub(in crate::hosted::cloud) use viewport::{
     AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,
 };
 pub use viewport::{
-    AgentRead, AgentView, AttachmentRead, AttachmentView, LiveReply, agent_text, call_detail,
-    live_text, prompt_correlation_reset, queue_edit, queue_snapshot, request_wait,
+    AgentRead, AgentView, AttachmentRead, AttachmentView, LiveReply, agent_activity, agent_text,
+    call_detail, live_text, prompt_correlation_reset, queue_edit, queue_snapshot, request_wait,
     topology_snapshot,
 };
 pub(super) use viewport::{Keyed, live, queue_preview};

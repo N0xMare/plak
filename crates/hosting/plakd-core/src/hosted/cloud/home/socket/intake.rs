@@ -79,6 +79,8 @@ pub(super) enum Change {
     Live,
     /// Its root line's queue.
     Queue,
+    /// What its agents do.
+    Activity,
 }
 
 /// One connection's pending messages and noted changes.
@@ -104,6 +106,7 @@ impl Work {
                 Change::Committed => self.noted.committed = true,
                 Change::Live => self.noted.live = true,
                 Change::Queue => self.noted.queue = true,
+                Change::Activity => self.noted.activity = true,
             }
         }
         if change == Change::Committed && (watching || self.running) {

@@ -916,6 +916,20 @@ pub fn live_text(
     )
 }
 
+/// What agents do now, for each agent where it changed.
+pub fn agent_activity(
+    attachment: AttachmentId,
+    seq: u64,
+    changed: Vec<v14::AgentActivity>,
+) -> Result<String, WireError> {
+    event_frame(
+        attachment,
+        seq,
+        ObservationClass::State,
+        v14::Observation::Draft(v14::ObservationV14::AgentActivity(changed)),
+    )
+}
+
 /// Frame a contiguous chunk of the open `agent`'s reply at the live row's
 /// delivered offset.
 pub fn agent_text(

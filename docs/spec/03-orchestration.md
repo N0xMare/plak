@@ -1123,6 +1123,16 @@ holds it. The patch that saves the reply, or follows a turn that ended
 without saving it, deletes the live row, so the text shows once. A baseline
 drops it, and a reply still streaming then starts again whole.
 
+**Agent activity.** While a turn runs, its line tells Home what it does now
+as one redacted line, such as `Running cargo test`, with the turn and the
+calls started so far, and clears it when the turn ends. Home keeps the latest
+of each line in memory only. It is not a tree fact: it moves no revision and
+is lost with Home's activation until the line's next change. Every agent tree
+Home sends carries it as `live_progress` of the agents with an active turn.
+Between trees, a client that named `agent_updates` gets `agent_activity` with
+the agents that changed. Home gathers the changes of a tree's agents for half
+a second and sends them as one frame, and never resends the tree for them.
+
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the
 receiving runner writes the bundle's chunks, checks its SHA-256 digest and

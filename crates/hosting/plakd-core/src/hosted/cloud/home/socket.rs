@@ -399,6 +399,9 @@ pub struct Attached {
         skip_serializing_if = "Option::is_none"
     )]
     pub topology_rev: Option<u64>,
+    /// The last change of its agents' activity the client was sent.
+    #[serde(default)]
+    pub activity: u64,
     /// The child transcript shown on this root attachment.
     #[serde(default)]
     pub agent: Option<OpenAgent>,

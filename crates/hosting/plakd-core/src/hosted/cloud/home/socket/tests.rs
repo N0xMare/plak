@@ -2029,13 +2029,9 @@ async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
     assert_eq!(saved(&sockets)["node"]["seq"], 6);
 }
 
-/// A tree over the frame bound still reaches the client: without prompts and
-/// long descriptions, then without the settled agents that matter least: the
-/// closed before the completed before the failed, the first to end first.
-#[tokio::test(flavor = "current_thread")]
-async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
-    let node = |id: String, status: &str, ended: Option<u64>, prompt: usize, about: usize| {
-        json!({"runner": {"name": "mac", "runner_id": "mac-runner"}, "agent_id": id,
+/// One agent below the root of a Tree's topology answer.
+fn node(id: String, status: &str, ended: Option<u64>, prompt: usize, about: usize) -> Value {
+    json!({"runner": {"name": "mac", "runner_id": "mac-runner"}, "agent_id": id,
             "parent_agent_id": "root", "depth": 1, "status": status, "attempt_status": null,
             "attempt_seq": null, "attempt_id": null, "attempts": [], "tier": "mutate",
             "description": "é".repeat(about / 2), "prompt": "p".repeat(prompt),
@@ -2048,7 +2044,13 @@ async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
             "dormancy": {"parked": false, "conversation_retired": false,
                 "workspace_reclaimed": false, "closed": status == "closed"},
             "interrupt_cause": null, "continuation": null})
-    };
+}
+
+/// A tree over the frame bound still reaches the client: without prompts and
+/// long descriptions, then without the settled agents that matter least: the
+/// closed before the completed before the failed, the first to end first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
     // Settled agents are listed in the reverse of the order they ended in.
     let settled = |status: &'static str, count: u64, prompt: usize| {
         let ended = (1..=count).rev();
@@ -3365,6 +3367,7 @@ const LIVE: Noted = Noted {
     committed: false,
     live: true,
     queue: false,
+    activity: false,
     changed: None,
     released: false,
 };
@@ -4971,4 +4974,95 @@ async fn an_open_childs_text_streams_to_each_viewer_and_is_shown_once() {
     child_text(&sockets, 5, 3, " late", false);
     sockets.refreshed(&desk, live()).await.unwrap();
     assert_eq!(show(desk), shows(0, "look|Café ☕! "));
+}
+
+/// Tells Home what the turn of `agent`, on the line `l-<agent>`, does.
+fn doing(sockets: &HomeSockets<Host>, agent: &str, revision: u64, action: Option<&str>) {
+    let progress = action.map(|action| {
+        json!({"turn_id": TURN, "activity": action, "credential_wait": null, "tool_calls": 1,
+            "last_activity_unix_ms": 7, "input_tokens": 0, "output_tokens": 0,
+            "reasoning_tokens": 0, "cached_input_tokens": 0, "cache_write_tokens": 0})
+    });
+    let chunk = json!([{"kind": "activity", "agent": agent, "progress": progress}]);
+    let tree = format!("tree:{TREE}");
+    let line = format!("l-{agent}");
+    let kept = sockets.deltas_changed(&tree, &line, revision, &chunk.to_string());
+    assert_eq!(kept.unwrap(), "applied");
+}
+
+/// Busy agents cost a client one small frame per interval, however many of
+/// them change and however often, and none of them resends the tree.
+#[tokio::test(flavor = "current_thread")]
+async fn what_agents_do_is_gathered_and_sent_without_the_tree() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let new = peer(&sockets, "new", json!({"caps": ["agent_updates"]}));
+    let old = peer(&sockets, "old", json!({}));
+    let agents: Vec<String> = (1..=25).map(|n| format!("c{n}")).collect();
+    let tree = |revision: u64, idle: &str| {
+        let mut tree = topology_tree(revision);
+        let agents = agents.iter().map(|agent| {
+            let mut node = node(agent.clone(), "running", None, 0, 40);
+            node["active_turn"] = json!(agent != idle);
+            node
+        });
+        tree["nodes"] = agents.collect();
+        Some(tree)
+    };
+    // Each connection asks for the tree, which shows what is known by then.
+    doing(&sockets, "c1", 1, Some("Thinking"));
+    doing(&sockets, "c2", 1, Some("Thinking"));
+    host.answer("topology", tree(3, "c2"));
+    let refresh = json!({"kind": "refresh_topology_tree"});
+    for socket in [new, old] {
+        let ask = intent(1, &refresh, &[]);
+        sockets.route(&socket, &ask, false, false).await.unwrap();
+        let sent = peer_sent(&sockets, socket).concat();
+        let nodes = &sent[1]["observation"]["body"]["nodes"];
+        assert_eq!(nodes[0]["live_progress"]["activity"], "Thinking");
+        // An agent whose turn is over does nothing, whatever was last heard.
+        assert_eq!(nodes[1]["live_progress"], Value::Null);
+    }
+    settle(&sockets).await;
+    assert!(
+        peer_sent(&sockets, new).is_empty(),
+        "the tree said it already"
+    );
+    host.object_reads.take();
+
+    for revision in 2..=40 {
+        for agent in &agents {
+            let action = format!("Running step {revision}");
+            doing(&sockets, agent, revision, Some(&action));
+        }
+    }
+    doing(&sockets, "c7", 41, None);
+    settle(&sockets).await;
+    let sent = peer_sent(&sockets, new).concat();
+    assert_eq!(sent.len(), 1, "one frame for every change");
+    let observation = &sent[0]["observation"];
+    assert_eq!(observation["kind"], "agent_activity");
+    let told = observation["body"].as_array().unwrap();
+    assert_eq!(told.len(), 25);
+    for agent in told {
+        let expected = if agent["agent"] == "c7" {
+            Value::Null
+        } else {
+            json!("Running step 40")
+        };
+        assert_eq!(agent["progress"]["activity"], expected, "{agent}");
+    }
+    // Only the agent that changed is named next.
+    doing(&sockets, "c3", 41, Some("Writing"));
+    settle(&sockets).await;
+    let sent = peer_sent(&sockets, new).concat();
+    let told = sent[0]["observation"]["body"].as_array().unwrap();
+    assert_eq!((told.len(), &told[0]["agent"]), (1, &json!("c3")));
+
+    assert_eq!(peer_sent(&sockets, old), NOTHING);
+    assert_eq!(
+        host.object_reads.take(),
+        [],
+        "no tree or transcript is read"
+    );
 }

@@ -1371,6 +1371,8 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  What the turn does now goes the same way, in a third sequence and at most
+  ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
   commit or a resync, carries the reply streamed so far, and later text goes
   on from there. Live text names the feed position its response started from,

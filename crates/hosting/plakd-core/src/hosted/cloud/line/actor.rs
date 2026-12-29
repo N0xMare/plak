@@ -8,6 +8,7 @@
 //! redispatched. Each admitted turn's single terminal reaches the tree in
 //! the committed feed.
 
+mod activity;
 mod effects;
 
 use std::cell::{Cell, RefCell};
@@ -339,6 +340,9 @@ pub struct LineActor<H: LineHost> {
     /// Revisions of the turn's account-slot waits, a sequence apart from
     /// live text so a wait never breaks a text segment's run.
     wait_revision: Cell<u64>,
+    /// What the running turn does now, and the revisions it is sent under.
+    activity: activity::Activity,
+    activity_revision: Cell<u64>,
     /// Whether the running turn's model request was sent as waiting and not
     /// yet as going on.
     live_waiting: Cell<bool>,
@@ -470,6 +474,8 @@ impl<H: LineHost> LineActor<H> {
             opens: Cell::new(0),
             live_revision: Cell::new(0),
             wait_revision: Cell::new(0),
+            activity: activity::Activity::default(),
+            activity_revision: Cell::new(0),
             live_waiting: Cell::new(false),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
@@ -1498,6 +1504,7 @@ impl<H: LineHost> LineActor<H> {
         self.live_segment.set(0);
         self.live_after.set(None);
         self.live_waiting.set(false);
+        self.activity.reset(state);
         self.transaction(|protocol| {
             super::record_turn(protocol, &turn.command, &turn_text)?;
             super::clear_failures(protocol)
@@ -1520,13 +1527,16 @@ impl<H: LineHost> LineActor<H> {
             let mut live = LiveForwardState::default();
             {
                 let result = pin!(handle.result());
-                let serve = pin!(futures_util::future::join5(
-                    self.forward_live(&mut events, &mut live, &state.tree, &turn_text),
-                    // Boxed: a publication's reads would bloat the turn future.
-                    Box::pin(self.serve_feed(feed)),
-                    self.serve_topology(),
-                    self.serve_tools(),
-                    self.serve_steers(agent, turn_id),
+                let serve = pin!(futures_util::future::join(
+                    self.serve_activity(&state.tree, &turn_text, &state.binding.account),
+                    futures_util::future::join5(
+                        self.forward_live(&mut events, &mut live, &state.tree, &turn_text),
+                        // Boxed: a publication's reads would bloat the turn future.
+                        Box::pin(self.serve_feed(feed)),
+                        self.serve_topology(),
+                        self.serve_tools(),
+                        self.serve_steers(agent, turn_id),
+                    )
                 ));
                 if let Either::Left((_, serve)) = select(result, serve).await {
                     self.finish_steer(serve).await;
@@ -1550,6 +1560,7 @@ impl<H: LineHost> LineActor<H> {
         if self.live_waiting.take() {
             self.send_wait(&state.tree, &turn_text, None);
         }
+        self.end_activity(&state.tree);
         self.publish_feed().await?;
         if !self.published_fact(&turn.command)? {
             // No terminal is committed: the driver lost ownership. Reopen and
@@ -1981,6 +1992,7 @@ impl<H: LineHost> LineActor<H> {
     ) {
         while let Ok(event) = events.recv().await {
             self.record_turn_event(event.kind(), &mut live.first);
+            self.activity.observe(&event);
             if matches!(event.kind(), AgentEventKind::ModelStarted) {
                 self.live_after.set(event.feed_seq().map(FeedSeq::get));
             }
