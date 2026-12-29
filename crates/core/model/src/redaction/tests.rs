@@ -244,9 +244,27 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
         ("cargo build # it's demo; end", "cargo build …"),
         ("cargo build 2>demo; end", "cargo build …"),
         ("cargo build &>demo; end", "cargo build & …"),
-        ("cargo build\n: demo end", "cargo build …"),
         ("just demo\\ end", "just …"),
         ("just demo'demo end'", "just …"),
+        // A line end starts the next program, but not within a document or a
+        // script.
+        ("cd /src/plak\ncargo build", "cd … ; cargo build"),
+        (
+            "cd a;\r\n\n  cargo test |\n\ttail -5\n",
+            "cd … ; cargo test | tail …",
+        ),
+        ("cd a\n'demo end'\ncargo build", "cd … ; …"),
+        ("cat <<'EOF'\ndemo\ncargo end\nEOF\ncargo build", "cat …"),
+        (
+            "cd a\npython3 - <<EOF\ndemo\ncargo end\nEOF",
+            "cd … ; python3 …",
+        ),
+        ("bash -c 'cd a\ndemo\ncargo end'\ncargo build", "bash -c …"),
+        ("python3 -c \"a\ndemo\ncargo end\"", "python3 -c …"),
+        ("make $(\ndemo\n)", "make …"),
+        ("make A=(\ndemo\n)", "make …"),
+        ("make \\\ndemo", "make …"),
+        ("make # it's\ndemo", "make …"),
         // A word is shown only for a known program, and only two of them.
         (
             "echo demo-end | docker login -u me --password-stdin",

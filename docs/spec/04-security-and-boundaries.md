@@ -847,9 +847,9 @@ safe by its shape (`crates/core/model/src/redaction/command.rs`); it does not
 look for secrets. It shows the name of each program, the name of a variable
 set before it, up to two lower-case words after a program on a short list of
 known ones, and then the names of options. Every value and every other word is
-`…`. A `;`, `|` or `&` starts the next program. Nothing after the first
-redirection, here-document, quoted script, escape, substitution, comment or
-line end is read. A command run without a shell is read by its real arguments.
+`…`. A `;`, `|`, `&` or line end starts the next program. Nothing after the
+first redirection, here-document, quoted script, escape, substitution or
+comment is read. A command run without a shell is read by its real arguments.
 Program names and words also pass the redactor above. The daemon makes the
 outline, so the full command does not leave it for this list; the session's own
 Activity view has it.

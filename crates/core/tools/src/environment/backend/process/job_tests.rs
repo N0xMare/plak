@@ -581,7 +581,7 @@ fn a_live_process_shows_its_commands_outline() -> TestResult {
     )?;
     let live = crate::internal::live_processes(&sessions);
     assert_eq!(live.len(), 1);
-    assert_eq!(live[0].command, "read … ; … -b… …");
+    assert_eq!(live[0].command, "read … ; … -b… ; …");
     assert!(!live[0].promoted);
     sessions.stop(session, JobStopReason::Model)?;
     join_until_drained(&sessions)

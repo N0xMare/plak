@@ -20,14 +20,16 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| compile(r"^([A-Za-z_][A-Za
 /// Lower-case letters: no key or token looks like that.
 static PLAIN: LazyLock<Regex> = LazyLock::new(|| compile(r"^([a-z][a-z_./:-]*)$"));
 static OPTION: LazyLock<Regex> = LazyLock::new(|| compile(r"^(--[a-z][a-z_-]*(?:=|$)|-[A-Za-z])"));
-/// A shell word or a separator of commands. Only a shell could tell how the
+/// A shell word, or what separates commands. Only a shell could tell how the
 /// command goes on after an escape, a substitution or a quoted script.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(r#"^(?:[;|&]+|(?:[^\s;|&<>()\\`{#'"]|'[^\s'\\`$]*'|"[^\s"\\`$]*")+)"#)
+    compile(
+        r#"^(?:(?:[;|&]|\r?\n)(?:[;|&\t ]|\r?\n)*|(?:[^\s;|&<>()\\`{#'"]|'[^\s'\\`$]*'|"[^\s"\\`$]*")+)"#,
+    )
 });
 
 /// A shell command as it was written, up to its first redirection, script,
-/// substitution, comment or line end.
+/// substitution or comment. A line end separates commands as `;` does.
 #[must_use]
 pub fn command(input: &str) -> String {
     let mut rest = input.trim();
@@ -75,7 +77,11 @@ fn show<'a>(words: impl Iterator<Item = &'a str>, shell: bool) -> String {
         };
         let piece;
         (piece, next) = match next {
-            _ if shell && word.starts_with([';', '|', '&']) => (Some(word.into()), Next::Program),
+            _ if shell && word.starts_with([';', '|', '&', '\r', '\n']) => {
+                let signs: String = word.chars().filter(|ch| ";|&".contains(*ch)).collect();
+                let line_end = signs.is_empty().then(|| ";".into());
+                (line_end.or(Some(signs)), Next::Program)
+            }
             Next::Program | Next::Started if KNOWN.is_match(word) => (part(&KNOWN), Next::Words(2)),
             Next::Program if shell && ASSIGNMENT.is_match(word) => (named(&ASSIGNMENT), next),
             Next::Program => (part(&PROGRAM).map(|name| text(&name)), Next::Started),
