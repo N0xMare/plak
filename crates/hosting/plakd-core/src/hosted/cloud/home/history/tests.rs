@@ -767,6 +767,13 @@ fn query_refuses_every_write_secret_table_and_bypass() {
             "{attack:?}"
         );
     }
+    // Refused by name, wherever the name stands, not only as a relation.
+    for table in ["home_project", "home_session_folder"] {
+        assert_eq!(
+            guard::admit(&format!("SELECT {table} FROM sessions_v")),
+            Err(format!("`{table}` is not allowed"))
+        );
+    }
     let long = format!("SELECT '{}' FROM sessions_v", "x".repeat(MAX_QUERY_BYTES));
     assert_eq!(refused(query(&db, &home, &long)), "query_refused");
     // Nothing changed.

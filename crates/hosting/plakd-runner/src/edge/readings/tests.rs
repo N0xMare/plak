@@ -43,7 +43,7 @@ async fn readings_are_taken_every_two_seconds_only_while_a_host_watches() {
             .borrow_mut()
             .push((begun.elapsed().as_secs_f64().round(), watched));
         let (readings, detail) = reading(None);
-        std::future::ready(Some((readings, detail.filter(|_| watched))))
+        std::future::ready(Some(((readings, detail.filter(|_| watched)), None)))
     });
     let mut load = monitor.load();
     let mut loads = 0;
@@ -115,7 +115,7 @@ async fn another_homes_command_is_reported_by_program_name_only() {
         };
         let reported = async { tokio::join!(monitor.serve(server, home), frame).1 };
         let frame = tokio::select! {
-            () = monitor.drive(|_| std::future::ready(Some(reading(Some("their-line"))))) => unreachable!(),
+            () = monitor.drive(|_| std::future::ready(Some((reading(Some("their-line")), None)))) => unreachable!(),
             frame = reported => frame,
         };
         let report: Report = frame::decode(&frame[4..]).unwrap();
@@ -132,11 +132,12 @@ async fn another_homes_command_is_reported_by_program_name_only() {
 fn a_relay_gets_the_readings_only_in_the_message_that_carries_them() {
     let mut readings = reading(None).0;
     readings.load = Some([1.5, 1.0, 0.5]);
-    let load = Load::new(&readings);
+    readings.jobs = Some(3);
+    let load = Load::new(&readings, Some(1));
     let brief: serde_json::Value = serde_json::from_str(&load.brief).unwrap();
     assert_eq!(
         brief,
-        json!({"jobs": null, "load1": 1.5, "mem_used": null, "mem_total": null})
+        json!({"jobs": 1, "load1": 1.5, "mem_used": null, "mem_total": null})
     );
     let full: serde_json::Value = serde_json::from_str(&load.full).unwrap();
     assert_eq!(full["load1"], 1.5);
@@ -151,6 +152,6 @@ fn a_relay_gets_the_readings_only_in_the_message_that_carries_them() {
         };
         40
     ]);
-    let load = Load::new(&readings);
+    let load = Load::new(&readings, None);
     assert_eq!(load.full, load.brief);
 }

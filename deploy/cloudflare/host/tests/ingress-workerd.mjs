@@ -59,6 +59,15 @@ export class TestHome extends DurableObject {
         return Response.json({ checked_at: 1, runners: [], principal: identity.principal });
     }
 
+    machines(identity) {
+        return Response.json({ checked_at: 1, machines: [], principal: identity.principal });
+    }
+
+    machine(identity, runner) {
+        if (runner === "gone") return new Response(null, { status: 404 });
+        return Response.json({ name: runner, principal: identity.principal });
+    }
+
     async runnerDirectories(identity, runner, body) {
         if (runner === "gone") return new Response(null, { status: 404 });
         return Response.json({ runner, roots: [], entries: [], truncated: false, unsupported: true,
@@ -143,6 +152,17 @@ export const ingress = {
         const runners = await send("/api/runners/status", browser, {}, env);
         check(runners.status === 200 && (await runners.json()).principal === human.email,
             "runner status Response crossed RPC");
+        const machines = await send("/api/machines", browser, {}, env);
+        check(machines.status === 200 && (await machines.json()).principal === human.email,
+            "every machine's readings crossed RPC");
+        const machine = await send("/api/machines/mac", browser, {}, env);
+        const named = await machine.json();
+        check(machine.status === 200 && named.name === "mac" && named.principal === human.email,
+            "one machine's readings crossed RPC", named);
+        check((await send("/api/machines/gone", browser, {}, env)).status === 404, "an unknown machine's 404 crossed RPC");
+        check((await send("/api/machines/mac", browser, { method: "POST", headers: { origin } }, env)).status === 405,
+            "machine readings are read-only");
+        check((await send("/api/machines", null, {}, env)).status === 403, "machine readings need Access");
         const picker = JSON.stringify({ query: "plak" });
         const listing = await send("/api/runners/mac/dirs", browser, { method: "POST", body: picker,
             headers: { origin } }, env);

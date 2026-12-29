@@ -174,6 +174,8 @@ pub(crate) struct Told<'a> {
     pub busy: Option<bool>,
     /// The turn it runs.
     pub turn: Option<&'a str>,
+    /// Whether the session waits for its account.
+    pub holds: bool,
     /// The rows whose messages the host named.
     pub names: &'a BTreeMap<RowKey, ClientDraftId>,
     /// The messages the host said it has.
@@ -362,7 +364,7 @@ impl Outbox {
             // A sub-agent gets all of them the same way.
             _ if view.agent().is_some() => Mode::Steer,
             true if turn => Mode::Steer,
-            _ if busy || turn || queue => Mode::FollowUp,
+            _ if busy || turn || queue || told.holds => Mode::FollowUp,
             _ => Mode::Prompt,
         };
         if held.tries == 0 {

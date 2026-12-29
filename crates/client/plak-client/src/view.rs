@@ -762,6 +762,9 @@ impl View {
             SessionObservation::SetBusy(busy) => {
                 self.busy = Some(*busy);
                 if !busy {
+                    // Of turns that ended close together the host names only
+                    // the last.
+                    self.turn = None;
                     self.queued = None;
                 }
             }
@@ -1397,6 +1400,28 @@ pub(crate) mod tests {
             view.apply(&event(1, v14::Observation::unchanged(lifecycle).unwrap()));
             assert_eq!(view.running_turn(), running);
         }
+    }
+
+    #[test]
+    fn no_turn_runs_once_the_session_is_idle_whichever_end_was_told() {
+        let mut view = root();
+        let turn = |turn: &str, phase| {
+            let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
+                turn_id: turn.into(),
+                phase,
+                model_error_kind: None,
+                http_status: None,
+                usage_limit: None,
+            });
+            event(1, v14::Observation::unchanged(lifecycle).unwrap())
+        };
+        let idle = v14::Observation::unchanged(SessionObservation::SetBusy(false)).unwrap();
+        view.apply(&turn("a", TurnPhase::Admitted));
+        // The queued one after it ran before the host told of either.
+        view.apply(&turn("b", TurnPhase::Completed));
+        assert_eq!(view.running_turn(), Some("a"));
+        view.apply(&event(2, idle));
+        assert_eq!(view.running_turn(), None);
     }
 
     #[test]

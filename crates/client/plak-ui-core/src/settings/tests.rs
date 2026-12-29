@@ -1,0 +1,563 @@
+use plakd_wire_types::HostedSettings;
+
+use super::*;
+use crate::tests::NOW;
+use crate::{Action, Change, Client};
+
+/// Settings as a host sends them, with something this client does not know at
+/// each level.
+fn document() -> Value {
+    let template = |account: &str, description: &str| {
+        json!({"account": account, "model": format!("{account}-1"), "effort": "high",
+            "processing_tier": null, "composition": "direct", "protocol": "auto",
+            "description": description, "max_tier": "mutate", "tools": [], "spawns": [],
+            "runner": null, "may_adopt": false, "delegation": "explicit", "cost_tier": null,
+            "max_turns": null, "compaction_trigger_percent": null,
+            "requires_native_mint": false, "show_model": false, "later": {"a": 1}})
+    };
+    let mut lead = template("claude", "");
+    lead["spawns"] = json!(["scout"]);
+    let main = json!({"root": "lead", "working_set": ["scout"], "root_composition": null});
+    let mut named = main.clone();
+    named["later"] = json!(true);
+    json!({"revision": 1, "default_profile": main,
+        "profiles": {"main": named,
+            "solo": {"root": "lead", "working_set": [], "root_composition": null}},
+        "templates": {"lead": lead, "scout": template("codex", "Finds things"),
+            "spare": template("codex", "")},
+        "prompts": {"variant": "parity"},
+        "tools": {"web_search_max_uses": 5, "web_search_allowed_domains": [],
+            "web_search_blocked_domains": [], "x_search_allowed_handles": []},
+        "principals": ["me@home"], "subagents": true, "max_model_rounds": 100,
+        "compaction_enabled": true, "compaction_trigger_percent": null,
+        "line_tools": {"templates": {"spare": {"mcp": []}}}, "later": [1, 2]})
+}
+
+/// A host's settings, and a client that read them.
+struct Host {
+    client: Client,
+    document: Value,
+    revision: u32,
+}
+
+impl Host {
+    fn new() -> Self {
+        let mut host = Self {
+            client: Client::default(),
+            document: document(),
+            revision: 7,
+        };
+        let asked = host.act(SettingsAction::Load);
+        host.tell(asked);
+        host
+    }
+
+    fn act(&mut self, action: SettingsAction) -> Option<(Ticket, Call)> {
+        let changes = self.client.apply(Action::Settings(action), NOW);
+        assert!(changes.contains(&Change::Settings));
+        asked(changes)
+    }
+
+    fn set(&mut self, part: &Part, path: &'static str, to: &str) {
+        let (part, to) = (part.clone(), Input::Text(to.into()));
+        assert!(self.act(SettingsAction::Set { part, path, to }).is_none());
+    }
+
+    fn list(&mut self, part: &Part, path: &'static str, to: &[&str]) {
+        let to = Input::List(to.iter().map(ToString::to_string).collect());
+        let part = part.clone();
+        self.act(SettingsAction::Set { part, path, to });
+    }
+
+    fn answer(&mut self, ticket: Ticket, answer: Result<Body, NoAnswer>) -> Option<(Ticket, Call)> {
+        asked(self.client.apply(Action::Called { ticket, answer }, NOW))
+    }
+
+    fn body(&self) -> Body {
+        Body {
+            value: json!({"revision": self.revision.to_string(), "document": self.document}),
+            revision: None,
+        }
+    }
+
+    /// Answers a read.
+    fn tell(&mut self, asked: Option<(Ticket, Call)>) {
+        let (ticket, call) = asked.unwrap();
+        assert_eq!((call.method, &*call.path), ("GET", "/api/settings"));
+        let body = self.body();
+        assert!(self.answer(ticket, Ok(body)).is_none());
+    }
+
+    /// Takes a save as the real host does, and answers it.
+    fn take(&mut self, asked: Option<(Ticket, Call)>) {
+        let (ticket, call) = asked.expect("a save");
+        assert_eq!(call.revision, Some(self.revision.to_string()));
+        self.document = call.body.unwrap();
+        self.revision += 1;
+        let mut known = self.document.clone();
+        without_later(&mut known);
+        serde_json::from_value::<HostedSettings>(known).expect("a document the host takes");
+        let body = self.body();
+        assert!(self.answer(ticket, Ok(body)).is_none());
+    }
+
+    fn draft(&self, part: &Part) -> &Draft {
+        self.client.settings().draft(part).expect("an edit")
+    }
+}
+
+fn asked(changes: Vec<Change>) -> Option<(Ticket, Call)> {
+    changes.into_iter().find_map(|change| match change {
+        Change::Call { ticket, call } => Some((ticket, call)),
+        _ => None,
+    })
+}
+
+fn without_later(value: &mut Value) {
+    if let Value::Object(fields) = value {
+        fields.remove("later");
+        fields.values_mut().for_each(without_later);
+    }
+}
+
+fn profile(name: &str) -> Part {
+    Part::Profile(Some(name.into()))
+}
+
+fn template(name: &str) -> Part {
+    Part::Template(Some(name.into()))
+}
+
+#[test]
+fn a_save_changes_what_was_edited_and_nothing_else() {
+    let mut host = Host::new();
+    let (scout, mut expected) = (template("scout"), document());
+    host.act(SettingsAction::Edit(Part::Host));
+    host.act(SettingsAction::Edit(scout.clone()));
+    assert!(!host.draft(&Part::Host).changed());
+    host.set(&Part::Host, "/max_model_rounds", " 250 ");
+    host.set(&Part::Host, "/orchestration/max_depth", "2");
+    host.set(&scout, "/max_turns", "9");
+
+    let saved = host.act(SettingsAction::Save(Part::Host));
+    assert!(host.client.settings().saving());
+    // One save at a time: its revision would be out of date.
+    assert!(host.act(SettingsAction::Save(scout.clone())).is_none());
+    host.take(saved);
+    expected["max_model_rounds"] = json!(250);
+    expected["orchestration"] = json!({"max_depth": 2});
+    assert_eq!(host.document, expected);
+    assert!(host.client.settings().draft(&Part::Host).is_none());
+
+    // The other edit is still there, on top of the first.
+    let saved = host.act(SettingsAction::Save(scout));
+    host.take(saved);
+    expected["templates"]["scout"]["max_turns"] = json!(9);
+    assert_eq!(host.document, expected);
+
+    // A table without a value of its own is left out, for the host's defaults.
+    host.act(SettingsAction::Edit(Part::Host));
+    host.set(&Part::Host, "/orchestration/max_depth", "");
+    let saved = host.act(SettingsAction::Save(Part::Host));
+    host.take(saved);
+    expected.as_object_mut().unwrap().remove("orchestration");
+    assert_eq!(host.document, expected);
+}
+
+#[test]
+fn an_edit_moves_onto_what_another_device_saved_first() {
+    let mut host = Host::new();
+    host.act(SettingsAction::Edit(Part::Host));
+    host.set(&Part::Host, "/max_model_rounds", "250");
+    host.set(&Part::Host, "/tools/web_search_max_uses", "9");
+    host.set(&Part::Host, "/compaction_trigger_percent", "80");
+    host.document["max_model_rounds"] = json!(50);
+    host.document["compaction_trigger_percent"] = json!(80);
+    host.document["subagents"] = json!(false);
+    host.revision = 8;
+
+    let (ticket, call) = host.act(SettingsAction::Save(Part::Host)).unwrap();
+    assert_eq!(call.revision.as_deref(), Some("7"));
+    let again = host.answer(ticket, Err(NoAnswer::Outdated("changed".into())));
+    host.tell(again);
+    let draft = host.draft(&Part::Host);
+    assert_eq!(draft.failed(), Some(&NotSaved::Outdated));
+    assert_eq!(draft.value("/max_model_rounds"), Some(&json!(250)));
+    assert_eq!(draft.value("/subagents"), Some(&json!(false)));
+    // Not the one that only this device changed, nor the one both chose alike.
+    let both: Vec<_> = draft.both().collect();
+    assert_eq!(both, [("/max_model_rounds", Some(&json!(50)))]);
+
+    let mut expected = host.document.clone();
+    let saved = host.act(SettingsAction::Save(Part::Host));
+    host.take(saved);
+    expected["max_model_rounds"] = json!(250);
+    expected["tools"]["web_search_max_uses"] = json!(9);
+    assert_eq!(host.document, expected);
+}
+
+#[test]
+fn an_edit_of_what_another_device_deleted_can_make_it_again() {
+    let mut host = Host::new();
+    let solo = profile("solo");
+    host.act(SettingsAction::Edit(solo.clone()));
+    host.set(&solo, "/summary", "Alone");
+    host.document["profiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("solo");
+    let asked = host.act(SettingsAction::Load);
+    host.tell(asked);
+    assert!(host.draft(&solo).gone() && host.draft(&solo).changed());
+    let saved = host.act(SettingsAction::Save(solo));
+    host.take(saved);
+    assert_eq!(host.document["profiles"]["solo"]["summary"], "Alone");
+}
+
+#[test]
+fn a_save_without_an_answer_is_over_once_the_host_has_it() {
+    let mut host = Host::new();
+    for arrives in [false, true] {
+        host.act(SettingsAction::Edit(Part::Host));
+        host.set(&Part::Host, "/max_model_rounds", "250");
+        let (ticket, call) = host.act(SettingsAction::Save(Part::Host)).unwrap();
+        let again = host.answer(ticket, Err(NoAnswer::Unknown("no answer".into())));
+        let failed = host.draft(&Part::Host).failed();
+        assert_eq!(failed, Some(&NotSaved::Unsure("no answer".into())));
+        if arrives {
+            host.document = call.body.unwrap();
+        }
+        host.tell(again);
+        let settings = host.client.settings();
+        assert_eq!(settings.draft(&Part::Host).is_none(), arrives);
+    }
+}
+
+#[test]
+fn what_is_typed_while_a_save_runs_is_kept() {
+    let mut host = Host::new();
+    for (part, saved) in [
+        (Part::Host, Part::Host),
+        (profile("solo"), profile("alone")),
+        (Part::Profile(None), profile("new")),
+    ] {
+        let (path, first, second) = match &part {
+            Part::Host => ("/max_model_rounds", "250", "300"),
+            _ => ("/summary", "One", "One more"),
+        };
+        host.act(SettingsAction::Edit(part.clone()));
+        host.set(&part, NAME, saved.name().unwrap_or_default());
+        host.set(&part, path, first);
+        let asked = host.act(SettingsAction::Save(part.clone()));
+        host.set(&part, path, second);
+        host.take(asked);
+        let draft = host.draft(&saved);
+        assert!(draft.changed());
+        assert_eq!(draft.both().count(), 0);
+        let asked = host.act(SettingsAction::Save(saved.clone()));
+        host.take(asked);
+        assert!(host.client.settings().drafts().is_empty());
+        let name = saved.name().unwrap_or_default();
+        let has = saved.of(&host.document, name).unwrap();
+        assert_eq!(shown(at(has, path)), second);
+    }
+    assert!(host.document["profiles"].get("solo").is_none());
+}
+
+/// A text or a number as it was typed.
+fn shown(value: Option<&Value>) -> String {
+    let value = value.unwrap();
+    value.as_str().map_or(value.to_string(), str::to_owned)
+}
+
+#[test]
+fn the_default_profile_is_a_copy_that_follows_only_its_own() {
+    let mut host = Host::new();
+    assert_eq!(host.client.settings().default_profile(), Some("main"));
+    for (name, set, default) in [
+        ("solo", "plakous-default", json!(null)),
+        ("main", "direct", json!("direct")),
+    ] {
+        host.act(SettingsAction::Edit(profile(name)));
+        host.set(&profile(name), "/root_composition", set);
+        let saved = host.act(SettingsAction::Save(profile(name)));
+        host.take(saved);
+        let held = &host.document["default_profile"]["root_composition"];
+        assert_eq!(*held, default, "{name}");
+        assert_eq!(host.client.settings().default_profile(), Some("main"));
+    }
+    let saved = host.act(SettingsAction::SetDefault("solo".into()));
+    host.take(saved);
+    let (default, solo) = (
+        &host.document["default_profile"],
+        &host.document["profiles"]["solo"],
+    );
+    assert_eq!(default["working_set"], solo["working_set"]);
+    assert_eq!(host.client.settings().default_profile(), Some("solo"));
+    // It stays what new sessions use.
+    let before = default.clone();
+    let saved = host.act(SettingsAction::Delete(profile("solo")));
+    host.take(saved);
+    assert_eq!(host.document["default_profile"], before);
+    assert_eq!(host.client.settings().default_profile(), None);
+}
+
+#[test]
+fn a_new_name_of_a_template_is_followed_and_a_used_one_is_not_deleted() {
+    let mut host = Host::new();
+    let scout = template("scout");
+    let uses = [Use::Profile("main"), Use::Template("lead")];
+    assert_eq!(host.client.settings().uses("scout"), uses);
+    assert!(host.act(SettingsAction::Delete(scout.clone())).is_none());
+
+    host.act(SettingsAction::Edit(scout.clone()));
+    host.set(&scout, NAME, "finder");
+    let saved = host.act(SettingsAction::Save(scout));
+    host.take(saved);
+    let document = &host.document;
+    assert_eq!(
+        document["default_profile"]["working_set"],
+        json!(["finder"])
+    );
+    assert_eq!(
+        document["profiles"]["main"]["working_set"],
+        json!(["finder"])
+    );
+    assert_eq!(document["templates"]["lead"]["spawns"], json!(["finder"]));
+    assert!(document["templates"].get("scout").is_none());
+
+    // The owner's tools name this one, and only the owner changes those.
+    let spare = template("spare");
+    assert_eq!(host.client.settings().uses("spare"), [Use::OwnerTools]);
+    host.act(SettingsAction::Edit(spare.clone()));
+    host.set(&spare, NAME, "other");
+    assert!(host.act(SettingsAction::Save(spare.clone())).is_none());
+    assert!(host.draft(&spare).problem(NAME).is_some());
+}
+
+#[test]
+fn a_copy_and_a_new_part_get_a_name_that_is_free() {
+    let mut host = Host::new();
+    let new = Part::Template(None);
+    for name in ["scout-copy", "scout-copy-2"] {
+        host.act(SettingsAction::Duplicate(template("scout")));
+        assert_eq!(host.draft(&new).name(), name);
+        let saved = host.act(SettingsAction::Save(new.clone()));
+        host.take(saved);
+        assert_eq!(
+            host.document["templates"][name],
+            document()["templates"]["scout"]
+        );
+    }
+    host.act(SettingsAction::Edit(new.clone()));
+    assert!(!host.draft(&new).changed());
+    assert!(host.act(SettingsAction::Save(new.clone())).is_none());
+    for path in [NAME, "/account", "/model"] {
+        assert!(host.draft(&new).problem(path).is_some(), "{path}");
+    }
+    host.set(&new, NAME, "scout");
+    host.set(&new, "/account", "claude");
+    host.set(&new, "/model", "opus");
+    assert!(host.draft(&new).changed());
+    assert!(host.act(SettingsAction::Save(new.clone())).is_none());
+    let problem = host.draft(&new).problem(NAME);
+    assert_eq!(problem, Some("This name is in use."));
+    host.set(&new, NAME, "writer");
+    let saved = host.act(SettingsAction::Save(new));
+    host.take(saved);
+    let models = host.client.settings().models("claude");
+    assert_eq!(models.into_iter().collect::<Vec<_>>(), ["claude-1", "opus"]);
+}
+
+#[test]
+fn values_are_checked_before_a_save_at_both_ends_of_their_range() {
+    let (host, main, scout) = (Part::Host, profile("main"), template("scout"));
+    let long = "é".repeat(65);
+    for (part, path, good, bad) in [
+        (&host, "/max_model_rounds", "1024", "1025"),
+        (&host, "/max_model_rounds", "1", "0"),
+        (&host, "/max_model_rounds", "1", ""),
+        (&host, "/max_model_rounds", "1", "many"),
+        (&host, "/compaction_trigger_percent", "", "101"),
+        (&host, "/tools/web_search_max_uses", "20", "21"),
+        (&host, "/orchestration/max_depth", "4", "5"),
+        (&host, "/orchestration/max_children", "64", "65"),
+        (&host, "/orchestration/max_nodes", "65", "66"),
+        (&main, "/display_name", &long[2..], &long),
+        (&main, "/summary", "One line", "Two\tcolumns"),
+        (&main, NAME, "Main.2", "-main"),
+        (&scout, NAME, "scout-2", "Scout"),
+        (&scout, NAME, "scout-2", "root"),
+        (&scout, "/max_turns", "", "0"),
+        (&scout, "/cost_tier", "0", "256"),
+        (&scout, "/description", "Finds", " "),
+    ] {
+        for (to, fine) in [(good, true), (bad, false)] {
+            let mut host = Host::new();
+            host.act(SettingsAction::Edit(part.clone()));
+            host.set(part, path, to);
+            let saved = host.act(SettingsAction::Save(part.clone()));
+            assert_eq!(saved.is_some(), fine, "{path}: {to:?}");
+            if !fine {
+                assert!(host.draft(part).problem(path).is_some(), "{path}: {to:?}");
+                host.set(part, path, good);
+                assert_eq!(host.draft(part).problem(path), None, "{path}");
+            }
+        }
+    }
+}
+
+/// Fields and what the user puts into them.
+type Sets = &'static [(&'static str, &'static [&'static str])];
+
+#[test]
+fn values_that_do_not_go_together_are_found_before_a_save() {
+    let (host, main, scout) = (Part::Host, profile("main"), template("scout"));
+    let cases: [(&Part, Sets, Option<&str>); 13] = [
+        (
+            &host,
+            &[
+                ("/tools/web_search_allowed_domains", &["a.org"]),
+                ("/tools/web_search_blocked_domains", &["b.org"]),
+            ],
+            Some("/tools/web_search_blocked_domains"),
+        ),
+        (&main, &[("/working_set", &["spare"])], Some("/working_set")),
+        (
+            &main,
+            &[("/working_set", &["scout", "scout"])],
+            Some("/working_set"),
+        ),
+        (&main, &[("/tags", &["a", "b"])], None),
+        (
+            &main,
+            &[("/tags", &["1", "2", "3", "4", "5", "6", "7", "8", "9"])],
+            Some("/tags"),
+        ),
+        (&scout, &[("/spawns", &["spare"])], Some("/spawns")),
+        (&scout, &[("/tools", &["image_gen"])], None),
+        (&scout, &[("/tools", &["x_search"])], Some("/tools")),
+        (&scout, &[("/account", &["openai-compat"])], Some("/effort")),
+        (
+            &scout,
+            &[("/account", &["openai-compat"]), ("/effort", &[""])],
+            None,
+        ),
+        (
+            &host,
+            &[("/openai_compat/context_window", &["8192"])],
+            Some("/openai_compat/base_url"),
+        ),
+        (
+            &host,
+            &[
+                ("/openai_compat/base_url", &["http://10.0.0.2:80/v1"]),
+                ("/openai_compat/context_window", &["4096"]),
+            ],
+            Some("/openai_compat/context_window"),
+        ),
+        (
+            &host,
+            &[
+                ("/openai_compat/base_url", &["http://10.0.0.2:80/v1"]),
+                ("/openai_compat/context_window", &["4097"]),
+            ],
+            None,
+        ),
+    ];
+    for (part, sets, problem) in cases {
+        let mut host = Host::new();
+        host.act(SettingsAction::Edit(part.clone()));
+        for (path, to) in sets {
+            let field = part.fields().iter().find(|field| field.path == *path);
+            match field.unwrap().kind {
+                Kind::List(..) => host.list(part, path, to),
+                _ => host.set(part, path, to[0]),
+            }
+        }
+        let saved = host.act(SettingsAction::Save(part.clone()));
+        assert_eq!(saved.is_none(), problem.is_some(), "{sets:?}");
+        if let Some(path) = problem {
+            assert!(host.draft(part).problem(path).is_some(), "{sets:?}");
+        } else {
+            host.take(saved);
+        }
+    }
+}
+
+#[test]
+fn the_hosts_own_reason_is_told_at_the_field_it_names() {
+    let (host, scout) = (Part::Host, template("scout"));
+    for (part, reason, path) in [
+        (
+            &host,
+            "web_search max_uses is out of range",
+            Some("/tools/web_search_max_uses"),
+        ),
+        (
+            &host,
+            "orchestration.max_nodes must be in 1..=65",
+            Some("/orchestration/max_nodes"),
+        ),
+        (
+            &host,
+            "openai_compat context_window must exceed max_output_tokens (4096)",
+            Some("/openai_compat/context_window"),
+        ),
+        (
+            &host,
+            "openai_compat needs HTTPS",
+            Some("/openai_compat/base_url"),
+        ),
+        (
+            &scout,
+            "template `scout` max_turns must be positive",
+            Some("/max_turns"),
+        ),
+        (
+            &scout,
+            "template `scout` compaction trigger_percent must be in 1..=100",
+            Some("/compaction_trigger_percent"),
+        ),
+        (&scout, "template `lead` max_turns must be positive", None),
+        (
+            &scout,
+            "line_tools template `x` is not a settings template",
+            None,
+        ),
+        (&host, "invalid or duplicate principal at index 1", None),
+    ] {
+        let mut host = Host::new();
+        host.act(SettingsAction::Edit(part.clone()));
+        let (ticket, _) = host.act(SettingsAction::Save(part.clone())).unwrap();
+        let said = format!("HTTP 400 from /api/settings: {reason}");
+        assert!(host.answer(ticket, Err(NoAnswer::Refused(said))).is_none());
+        let draft = host.draft(part);
+        if let Some(path) = path {
+            assert_eq!(draft.problem(path), Some(reason));
+            assert_eq!(draft.failed(), None);
+        } else {
+            let refused = NotSaved::Refused(reason.into());
+            assert_eq!(draft.failed(), Some(&refused), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn a_host_without_settings_is_told_from_one_that_cannot_tell_them() {
+    let mut host = Host::new();
+    let (ticket, _) = host.act(SettingsAction::Load).unwrap();
+    let old = "HTTP 404 from /api/settings".to_owned();
+    host.answer(ticket, Err(NoAnswer::Refused(old)));
+    assert!(host.client.settings().unsupported());
+    // What was read stays.
+    assert!(host.client.settings().document().is_some());
+
+    host.document = Value::Null;
+    let asked = host.act(SettingsAction::Load);
+    host.tell(asked);
+    let settings = host.client.settings();
+    assert!(settings.unset() && !settings.unsupported());
+    host.act(SettingsAction::Edit(Part::Host));
+    assert!(host.client.settings().drafts().is_empty());
+}

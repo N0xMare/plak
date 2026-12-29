@@ -37,7 +37,7 @@ fn a_clone_arrives_whole_and_a_repeated_one_finds_it() {
     clone_repository(&repository, &path).unwrap();
     assert_eq!(names(root.path()), ["plak", "plak.git"]);
     assert_eq!(std::fs::read(path.join("SEED.txt")).unwrap(), b"seed\n");
-    let remotes = super::super::folder::remotes(&path.join(".git"));
+    let remotes = super::super::folder::remotes(&path.join(".git/config"));
     assert_eq!(
         (remotes[0].name.as_str(), &remotes[0].repository),
         ("origin", &repository)
@@ -145,6 +145,16 @@ fn git_gets_no_prompt_no_other_transport_and_the_address_as_an_operand() {
         ["--", "https://github.com/N0xMare/plak", "/root/plak"]
     );
     assert!(args.contains(&"protocol.allow=never"));
+    // The machine may rewrite one of these into the other, never to a file.
+    assert!(args.contains(&"protocol.https.allow=always"));
+    assert!(args.contains(&"protocol.ssh.allow=always"));
+    assert!(!args.contains(&"protocol.file.allow=always"));
+    let local = Repository::parse("file:///srv/plak").unwrap();
+    let local = super::command(&local, Path::new("/"), &PathBuf::from("/root/plak"));
+    let allowed = local
+        .get_args()
+        .filter(|arg| arg.to_str().unwrap().ends_with("allow=always"));
+    assert_eq!(allowed.collect::<Vec<_>>(), ["protocol.file.allow=always"]);
     assert!(args.contains(&"core.hooksPath=/dev/null"));
     let set = |name: &str| {
         command

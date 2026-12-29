@@ -72,7 +72,9 @@ fn path(name: &str) -> String {
 
 fn row(name: &str, status: &str) -> Value {
     let provider = name.split('/').next();
-    json!({"account": name, "provider": provider, "credential": "subscription",
+    let login = ["claude", "codex", "grok"].map(Some).contains(&provider);
+    let credential = if login { "subscription" } else { "api_key" };
+    json!({"account": name, "provider": provider, "credential": credential,
         "status": status, "consent": null, "ready": status == "ready", "email": null,
         "plan": null})
 }
@@ -164,6 +166,116 @@ fn a_refresh_renews_logins_and_asks_for_each_account_once() {
 }
 
 #[test]
+fn a_refresh_of_all_runs_once_and_until_its_last_account_is_read() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let mut rows = vec![row("claude", "ready"), row("codex", "ready")];
+    host.lists(&rows);
+    host.tells("claude", meter(80, ()));
+    host.tells("codex", meter(70, ()));
+    let all = || Action::RefreshAccounts(None);
+
+    // One that is refreshed already, since before the list is asked for.
+    host.now = 100;
+    host.does(Action::RefreshAccounts(Some("codex".into())));
+    host.now = 105;
+    assert_eq!(host.does(all()).len(), 2);
+    host.now = 106;
+    host.tells("codex", meter(60, ()));
+    host.tells("claude", meter(60, ()));
+    assert_eq!(host.does(all()), NOTHING, "it still reads the list");
+    // One that is new in the list belongs to it.
+    rows.push(row("grok", "ready"));
+    host.now = 107;
+    assert_eq!(host.lists(&rows), [format!("POST {}", path("grok"))]);
+    host.now = 300;
+    assert_eq!(host.does(all()), NOTHING, "it still reads grok");
+    assert_eq!(host.does(Action::LoadAccounts), NOTHING);
+    assert!(host.client.accounts().refreshing());
+    host.tells("grok", meter(60, ()));
+    assert!(!host.client.accounts().refreshing());
+
+    // One that fails ends too.
+    assert_eq!(host.does(all()).len(), 4);
+    for name in ["claude", "codex", "grok"] {
+        host.answers(&path(name), Err(NoAnswer::Unknown("timeout".into())));
+    }
+    assert!(host.client.accounts().refreshing());
+    host.answers(LIST, Err(NoAnswer::Unknown("timeout".into())));
+    assert!(!host.client.accounts().refreshing());
+}
+
+#[test]
+fn what_is_read_of_an_account_leaves_the_list_as_it_was() {
+    let mut client = Client::default();
+    let told = json!({"gateway": "reachable", "accounts": [row("claude", "ready")],
+        "account": row("claude", "ready")});
+    let mut asked = client.apply(Action::LoadAccounts, NOW);
+    for expected in [Change::Accounts, Change::Allowance] {
+        let ticket = asked.iter().find_map(|change| match change {
+            Change::Call { ticket, .. } => Some(*ticket),
+            _ => None,
+        });
+        let body = Body {
+            value: told.clone(),
+            revision: None,
+        };
+        let answer = Ok(body);
+        let ticket = ticket.unwrap();
+        asked = client.apply(Action::Called { ticket, answer }, NOW);
+        assert_eq!(asked.last(), Some(&expected));
+    }
+}
+
+#[test]
+fn a_name_that_no_gateway_gives_is_in_no_route_or_command() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let long = "a".repeat(33);
+    let not = [
+        "",
+        "/",
+        "claude/",
+        "/one",
+        "Claude",
+        "claude/a/b",
+        "claude/one;ls",
+        "claude/../settings",
+        "claude one",
+        "claude/-a",
+        "2claude",
+        &long,
+    ];
+    let longest = format!("{}/{}", &long[1..], &long[1..]);
+    let names = not.iter().copied().chain([&*longest, "mcp-docs"]);
+    let rows: Vec<_> = names.map(|name| row(name, "signed_out")).collect();
+    let called = host.lists(&rows);
+    assert_eq!(
+        called,
+        [&*longest, "mcp-docs"].map(|name| format!("GET {}", path(name)))
+    );
+    let all = host.client.accounts().all().iter();
+    assert_eq!(
+        all.map(|account| &*account.name).collect::<Vec<_>>(),
+        [&*longest, "mcp-docs"]
+    );
+    // Nor when one account answers in the name of another.
+    host.answers(
+        &path("mcp-docs"),
+        Ok(json!({"account": row("a;b", "signed_out")})),
+    );
+    let docs = host.account("mcp-docs");
+    assert_eq!(
+        docs.error(),
+        Some("the host sent what this client cannot read")
+    );
+    assert_eq!(
+        docs.fix(),
+        Some(Fix::Run("plak-gateway key set mcp-docs".into()))
+    );
+}
+
+#[test]
 fn what_was_read_stays_when_it_cannot_be_read_again() {
     let mut host = Host::default();
     host.does(Action::LoadAccounts);
@@ -194,9 +306,14 @@ fn what_was_read_stays_when_it_cannot_be_read_again() {
     assert_eq!(account.error(), Some("provider unavailable"));
     assert_eq!(
         account.limits().unwrap().told_at,
-        NOW - 5,
+        Some(NOW - 5),
         "they are as old as they were"
     );
+
+    // With a login that ran out the gateway cannot read them either.
+    host.does(refresh());
+    host.tells_row(&row("claude", "refresh_required"));
+    assert_eq!(host.left("claude"), Some(80));
 
     host.does(Action::LoadAccounts);
     host.answers(
@@ -224,6 +341,8 @@ fn an_account_that_is_not_ready_tells_what_makes_it_so() {
     let run = |command: &str| Some(Fix::Run(command.into()));
     let mut no_consent = row("claude/work", "ready");
     no_consent["ready"] = json!(false);
+    let mut unknown = row("later", "unknown");
+    unknown["credential"] = json!(null);
     for (row, fix) in [
         (row("claude/work", "ready"), None),
         (row("claude/work", "refreshing"), None),
@@ -239,8 +358,11 @@ fn an_account_that_is_not_ready_tells_what_makes_it_so() {
             row("openai/two", "signed_out"),
             run("plak-gateway key set openai/two"),
         ),
-        (row("openai-compat", "signed_out"), Some(Fix::Configure)),
-        (row("mcp/docs", "signed_out"), None),
+        (
+            row("mcp-docs", "signed_out"),
+            run("plak-gateway key set mcp-docs"),
+        ),
+        (unknown, None),
     ] {
         let name = row["account"].as_str().unwrap().to_owned();
         host.now += 60;
@@ -284,25 +406,95 @@ fn a_limit_tells_only_what_the_provider_did() {
         assert_eq!((limit.left, limit.resets.clone()), expected);
     }
 
-    let money = |limit: Value, left: Value| {
+    // A cap of nothing has no share that is left.
+    let money = |limit: Value, left: Value, today: Value| {
         json!({"kind": "openrouter", "observed_at": null, "unavailable": null,
             "limit_usd": limit, "remaining_usd": left, "limit_reset": "monthly",
-            "usage_daily_usd": 0.5, "usage_usd": null})
+            "usage_daily_usd": today, "usage_usd": null})
     };
-    host.tells("openrouter", money(json!(8), json!(2)));
-    let limits = host.account("openrouter").limits().unwrap();
-    assert_eq!(
-        (limits.all[0].left, &limits.all[0].resets),
-        (Some(25), &Some(told("monthly")))
-    );
-    let today = Figure {
-        label: "Today".into(),
-        value: "$0.50".into(),
+    let figure = |label: &str, value: &str| Figure {
+        label: label.into(),
+        value: value.into(),
     };
-    assert_eq!((&limits.figures, limits.told_at), (&vec![today], NOW));
+    for (limit, left, today, share, cap, spent) in [
+        (8.0, 2.0, 0.5, Some(25), ("of $8.00 left", "$2.00"), "$0.50"),
+        (0.0, 0.0, 0.004, None, ("of $0.00 left", "$0.00"), "< $0.01"),
+        (0.0, 3.0, 0.01, None, ("of $0.00 left", "$3.00"), "$0.01"),
+        (5.0, 0.0, 0.0, Some(0), ("of $5.00 left", "$0.00"), "$0.00"),
+    ] {
+        host.does(Action::RefreshAccounts(Some("openrouter".into())));
+        host.tells("openrouter", money(json!(limit), json!(left), json!(today)));
+        let limits = host.account("openrouter").limits().unwrap();
+        assert_eq!(limits.told_at, Some(NOW));
+        assert_eq!(limits.spent, [figure("Today", spent)]);
+        let credit = &limits.all[0];
+        assert_eq!(
+            (credit.left, &credit.resets),
+            (share, &Some(told("monthly")))
+        );
+        assert_eq!(credit.amounts, [figure(cap.0, cap.1)]);
+    }
     host.does(Action::RefreshAccounts(Some("openrouter".into())));
-    host.tells("openrouter", money(json!(null), json!(null)));
-    assert_eq!(host.account("openrouter").limits().unwrap().all, []);
+    host.tells("openrouter", money(json!(null), json!(null), json!(1)));
+    let without = host.account("openrouter").limits().unwrap().clone();
+    assert_eq!((&without.all, without.spent.len()), (&vec![], 1));
+    // What failed says nothing of the money, and that stays.
+    let mut failed = money(json!(null), json!(null), json!(null));
+    failed["unavailable"] = json!("rate_limited");
+    host.does(Action::RefreshAccounts(Some("openrouter".into())));
+    host.tells("openrouter", failed);
+    let account = host.account("openrouter");
+    assert_eq!(
+        (account.limits(), account.error()),
+        (Some(&without), Some("rate limited"))
+    );
+}
+
+#[test]
+fn an_account_without_limits_was_told_nothing() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    host.lists(&[row("openai", "ready"), row("claude", "signed_out")]);
+    assert_eq!(host.account("openai").limits(), None, "it is not read yet");
+    host.tells_row(&row("openai", "ready"));
+    host.tells_row(&row("claude", "signed_out"));
+    assert_eq!(host.account("openai").limits(), Some(&Limits::default()));
+    assert_eq!(host.account("openai").limits().unwrap().told_at, None);
+    assert_eq!(host.account("claude").limits(), None);
+}
+
+#[test]
+fn each_account_is_listed_with_its_provider_or_as_a_key() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let names = [
+        "mcp-docs",
+        "xai-api",
+        "amp",
+        "openai-compat",
+        "openrouter/two",
+        "grok/two",
+        "codex",
+        "claude",
+    ];
+    host.lists(&names.map(|name| row(name, "ready")));
+    let all = host.client.accounts().all().iter();
+    let families: Vec<_> = all
+        .map(|account| (&*account.name, account.family))
+        .collect();
+    assert_eq!(
+        families,
+        [
+            ("claude", Family::Claude),
+            ("codex", Family::Codex),
+            ("grok/two", Family::Grok),
+            ("openrouter/two", Family::OpenRouter),
+            ("amp", Family::Amp),
+            ("mcp-docs", Family::ApiKeys),
+            ("xai-api", Family::ApiKeys),
+            ("openai-compat", Family::ApiKeys),
+        ]
+    );
 }
 
 #[test]
@@ -350,5 +542,15 @@ fn use_adds_up_with_the_accounts_that_are_gone_and_is_unknown_when_untold() {
             usage.of(Period::Month, "claude")
         ),
         (None, None)
+    );
+    // It is known no longer when its gateway is down, but what was read stays.
+    let all = usage.clone();
+    host.now = 60;
+    host.does(Action::LoadAccounts);
+    host.answers(LIST, Ok(json!({"gateway": "unreachable"})));
+    let gateway = host.client.accounts().gateway().value().unwrap();
+    assert_eq!(
+        (gateway.state, &gateway.usage),
+        (GatewayState::Unreachable, &Some(all))
     );
 }

@@ -207,7 +207,10 @@ temperature and GPUs, and one state with its reason:
 
 `GET /api/machines/<name>` adds the CPU per thread, disks, networks, the last
 hour and the busiest processes. A process an agent started names its session;
-any other shows its program's name and no arguments.
+any other shows its program's name and no arguments. Plak redacts the secrets
+it recognizes in an agent's command, but not a value whose name does not say it
+is one, such as `KEY=…` or `mysql -p…`. `jobs` counts every Plak command that
+runs, while `load.jobs` of the runner status counts background jobs alone.
 
 Ask every two seconds while a view is open. The runner then reads its machine
 every two seconds, and `live` is `true` once those readings arrive. Ten seconds
@@ -217,6 +220,9 @@ did not report that reading:
 - Linux needs `/proc/pressure` for the waiting times. Without it, the state
   uses the load per CPU thread.
 - NVIDIA GPUs need `nvidia-smi` on the runner's `PATH` or in its usual place.
+  `gpus` is `null` when they cannot be read and `[]` when the machine has none.
+- The state is `null` for up to half a minute after a runner starts on a busy
+  machine.
 - A virtual machine often has no temperature sensor.
 - A runner or relay older than these readings gives none.
 
@@ -285,7 +291,9 @@ project deletes no files.
 
 `POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
 branch, its number of uncommitted files and how far it is behind its remote
-as last fetched. Plak never fetches, pulls, resets or stashes.
+as last fetched. Plak never fetches, pulls, resets or stashes. A folder whose
+`.git` leads outside the runner's roots, by a link, an `include` or shared
+objects, is answered without these.
 
 `GET /api/runners/<name>/repositories` lists the GitHub repositories of the
 machine's own `gh` login. The login stays on the machine.

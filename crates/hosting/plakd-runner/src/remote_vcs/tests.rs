@@ -171,6 +171,10 @@ fn the_runner_answers_only_about_admitted_paths() {
     );
 }
 
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
 /// A clone reads its source and writes its folder, so both must lie inside
 /// the roots, and a repository on the machine cannot be copied out of a
 /// folder the host may not see.
@@ -212,6 +216,56 @@ fn a_clone_stays_inside_the_roots_at_both_ends() {
             .unwrap();
         serde_json::from_value::<Result<(), VcsError>>(answer).unwrap()
     };
+    // Sources inside the roots whose repository, or part of it, is not.
+    let link = |target: &Path, at: &str| {
+        std::os::unix::fs::symlink(target, root.join(at)).unwrap();
+    };
+    let outside = base.join("plak.git");
+    let copy = |at: &str| {
+        let copied = std::process::Command::new("cp")
+            .arg("-R")
+            .args([root.join("plak.git"), root.join(at)])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+    };
+    link(&outside, "suffixed.git");
+    for name in ["linked", "pointed"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    link(&outside, "linked/.git");
+    std::fs::write(
+        root.join("pointed/.git"),
+        format!("gitdir: {}\n", outside.display()),
+    )
+    .unwrap();
+    for name in ["objects", "refs"] {
+        copy(name);
+        std::fs::remove_dir_all(root.join(name).join(name)).unwrap();
+        link(&outside.join(name), &format!("{name}/{name}"));
+    }
+    copy("common");
+    std::fs::write(root.join("common/commondir"), text(&outside)).unwrap();
+    copy("alternates");
+    std::fs::write(
+        root.join("alternates/objects/info/alternates"),
+        text(&outside.join("objects")),
+    )
+    .unwrap();
+    for name in [
+        "suffixed",
+        "linked",
+        "pointed",
+        "objects",
+        "refs",
+        "common",
+        "alternates",
+    ] {
+        let path = root.join("taken").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        clone(&root.join(name), path.clone()).unwrap_err();
+        assert!(!path.exists(), "{name}");
+    }
     for (source, path) in [
         (base.join("plak.git"), root.join("plak")),
         (root.join("plak.git"), base.join("plak")),
@@ -222,4 +276,9 @@ fn a_clone_stays_inside_the_roots_at_both_ends() {
     }
     clone(&root.join("plak.git"), root.join("plak")).unwrap();
     assert!(root.join("plak/SEED.txt").is_file());
+    // A checkout is a source too, and a link that stays inside is no matter.
+    link(&root.join("plak/SEED.txt"), "plak/.git/note");
+    std::fs::create_dir(root.join("again")).unwrap();
+    clone(&root.join("plak"), root.join("again/plak")).unwrap();
+    assert!(root.join("again/plak/SEED.txt").is_file());
 }

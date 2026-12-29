@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use plakd_wire_types::projects::{
-    CheckoutKind, CloneListing, CloneTarget, FolderState, FoundClone, LinkedCheckout,
+    CheckoutKind, CloneListing, CloneRemote, CloneTarget, FolderState, FoundClone, LinkedCheckout,
     MAX_CHECKOUTS, MAX_CLONES, ProjectsRead, Repository,
 };
 
 use super::{NOISY_DIRECTORIES, WorkspaceCatalog, WorkspaceRefusal, utf8};
-use crate::workspace::occupancy_vcs::{clone, folder};
+use crate::workspace::occupancy_vcs::{clone, contained, folder};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "isolated repository fixtures")]
@@ -126,7 +126,7 @@ impl WorkspaceCatalog {
             truncated |= checkouts.len() > MAX_CHECKOUTS;
             clones.push(FoundClone {
                 path: text,
-                remotes: folder::remotes(&checkout.common),
+                remotes: self.remotes(&checkout),
                 checkouts: checkouts
                     .into_iter()
                     .filter_map(|(path, kind)| {
@@ -246,6 +246,22 @@ impl WorkspaceCatalog {
             .and_then(|top| Some((top, self.checkout(top)?)))
     }
 
+    fn remotes(&self, checkout: &Checkout) -> Vec<CloneRemote> {
+        self.metadata_path(&checkout.common.join("config"))
+            .filter(|config| config.is_file())
+            .map_or_else(Vec::new, |config| folder::remotes(&config))
+    }
+
+    /// Whether `git` and `jj` read `checkout` without leaving the roots.
+    fn contained(&self, top: &Path, checkout: &Checkout) -> bool {
+        let admits = |path: &Path| self.metadata_candidate(path).is_some();
+        contained::git_directory(&checkout.common, &admits)
+            && [top, &checkout.main].iter().all(|folder| {
+                let jj = folder.join(".jj");
+                !jj.is_dir() || contained::links(&jj, &admits)
+            })
+    }
+
     fn main_folder(&self, path: &str) -> Result<Option<String>, WorkspaceRefusal> {
         let path = self.validate(path, false)?;
         self.holding(&path)
@@ -265,10 +281,14 @@ impl WorkspaceCatalog {
                 remote: None,
             });
         };
-        let observed = folder::observe(top, &checkout.common);
+        let observed = if self.contained(top, &checkout) {
+            folder::observe(top, &checkout.common)
+        } else {
+            folder::Observed::default()
+        };
         Ok(FolderState {
             main: Some(utf8(&checkout.main)?),
-            remotes: folder::remotes(&checkout.common),
+            remotes: self.remotes(&checkout),
             branch: observed.branch,
             uncommitted: observed.uncommitted,
             remote: observed.remote,

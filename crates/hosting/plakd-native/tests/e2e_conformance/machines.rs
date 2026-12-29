@@ -184,7 +184,11 @@ async fn e2e_a_process_names_the_session_that_runs_it() {
         .unwrap();
     assert_eq!(sessions["machines"][0]["working_sessions"], 1);
     assert_eq!(row.working_sessions, 1);
-    assert!(row.readings.unwrap().jobs.is_some());
+    // A command a call waits for counts for the machine. The runner status
+    // still counts background jobs alone.
+    assert_eq!(row.readings.unwrap().jobs, Some(1));
+    let load = stack.presence().load.unwrap();
+    assert_eq!(load.jobs, Some(0));
 
     let pid = other.id().unwrap();
     let seen = until(&stack, "the other process", |row| {
@@ -237,7 +241,8 @@ async fn e2e_every_agent_can_list_the_machines() {
     assert_eq!(machine["online"], true);
     assert_eq!(machine["working_sessions"], 1);
     assert!(machine["memory_free_gib"].as_f64().unwrap() > 0.0, "{seen}");
-    assert!(machine["state"].is_string() && machine["reason"].is_string());
+    // The first second of a busy machine is too little to judge it by.
+    assert_eq!(machine["state"].is_string(), machine["reason"].is_string());
 
     let answer = run_prompt_and_settle(&mut conn, &mut view, "machines through a child").await;
     assert!(

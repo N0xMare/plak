@@ -7,7 +7,8 @@ use std::sync::Arc;
 use plakd_wire_types::v14::{AttentionReason, SessionPreview, SessionRow};
 use plakd_wire_types::wire::SessionActivity;
 
-/// Seconds without activity after which a quiet session is inactive.
+/// Seconds without activity after which a quiet session is inactive, unless
+/// the user chose another time.
 pub const INACTIVE_AFTER: u64 = 24 * 60 * 60;
 
 /// What a session is doing, most urgent first.
@@ -27,11 +28,21 @@ pub enum Status {
 pub struct Session {
     pub row: SessionRow,
     pub status: Status,
+    /// When it goes on, in Unix seconds, while it waits for its account's limit
+    /// to reset. It needs nobody for that.
+    pub continues_at: Option<u64>,
 }
 
 impl Session {
-    fn new(row: SessionRow) -> Self {
-        let status = if need(&row).is_some() {
+    /// `waits` is until when the open session waits, for a row that does not
+    /// say it.
+    fn new(row: SessionRow, waits: Option<u64>) -> Self {
+        let told = row.attention.iter().find_map(|reason| match reason {
+            AttentionReason::UsageLimit { continue_at, .. } => *continue_at,
+            _ => None,
+        });
+        let continues_at = told.or(waits);
+        let status = if need(&row, continues_at).is_some() {
             Status::NeedsYou
         } else if runs(&row) {
             Status::Working
@@ -40,13 +51,17 @@ impl Session {
         } else {
             Status::Idle
         };
-        Self { row, status }
+        Self {
+            row,
+            status,
+            continues_at,
+        }
     }
 
     /// Why it needs the user: set exactly when its status is
     /// [`Status::NeedsYou`].
     pub fn need(&self) -> Option<Need<'_>> {
-        need(&self.row)
+        need(&self.row, self.continues_at)
     }
 
     /// Whether its turn, a sub-agent or a background process runs, as far as
@@ -55,6 +70,21 @@ impl Session {
     /// only the session's `processes` route tells of those.
     pub fn runs(&self) -> bool {
         runs(&self.row)
+    }
+
+    /// Whether its turn or a sub-agent runs. The root agent goes on when its
+    /// sub-agents end; a process, such as a server, can run for good.
+    pub(crate) fn agents_run(&self) -> bool {
+        agents_run(&self.row)
+    }
+
+    /// Whether its agents ended their work, and neither the user nor a problem
+    /// did. At a usage limit they did not, even when it goes on by itself.
+    pub(crate) fn finished(&self) -> bool {
+        let mut reasons = self.row.attention.iter();
+        let limited = reasons.any(|reason| matches!(reason, AttentionReason::UsageLimit { .. }));
+        let idle = self.row.activity == SessionActivity::Idle && !self.agents_run();
+        idle && !limited && self.need().is_none()
     }
 
     /// Its title, else the start of what was last said in it, else nothing.
@@ -74,9 +104,12 @@ impl Session {
             .unwrap_or(path)
     }
 
-    /// Whether it did nothing for [`INACTIVE_AFTER`] and waits for nobody.
-    fn inactive(&self, now: u64) -> bool {
-        self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
+    /// Whether it did nothing for `after` and waits for nobody.
+    fn inactive(&self, now: u64, after: Option<u64>) -> bool {
+        let quiet = now.saturating_sub(self.row.updated_at);
+        self.status >= Status::Stopped
+            && self.continues_at.is_none()
+            && after.is_some_and(|after| quiet >= after)
     }
 
     /// Its place in a group. A working session's last activity moves with each
@@ -92,11 +125,15 @@ impl Session {
 }
 
 fn runs(row: &SessionRow) -> bool {
+    agents_run(row) || row.live_work.processes > 0
+}
+
+fn agents_run(row: &SessionRow) -> bool {
     let turn = matches!(
         row.activity,
         SessionActivity::Busy | SessionActivity::Continuing
     );
-    turn || row.live_work.children > 0 || row.live_work.processes > 0
+    turn || row.live_work.children > 0
 }
 
 /// Why a session needs the user.
@@ -121,8 +158,9 @@ pub enum Need<'a> {
 }
 
 /// The host's reason that waits longest, or else what the row shows itself. An
-/// interruption by an upgrade is only a note.
-fn need(row: &SessionRow) -> Option<Need<'_>> {
+/// interruption by an upgrade is only a note, and so is a limit whose reset it
+/// waits for.
+fn need(row: &SessionRow, continues_at: Option<u64>) -> Option<Need<'_>> {
     let reasons = row.attention.iter().filter_map(|reason| {
         Some(match reason {
             AttentionReason::ApprovalNeeded { since } => (since, Need::Approval),
@@ -131,6 +169,7 @@ fn need(row: &SessionRow) -> Option<Need<'_>> {
             AttentionReason::RecoveryRequired { since } => (since, Need::Recovery),
             AttentionReason::RunnerUnavailable { since } => (since, Need::MachineOffline),
             AttentionReason::ChildNeedsOperator { since } => (since, Need::SubAgent),
+            AttentionReason::UsageLimit { .. } if continues_at.is_some() => return None,
             AttentionReason::UsageLimit { account, since, .. } => {
                 (since, Need::UsageLimit { account })
             }
@@ -161,7 +200,7 @@ pub enum GroupKey {
     /// Their [`Session::project`], on any machine.
     Project(String),
     Status(Status),
-    /// Quiet for [`INACTIVE_AFTER`]; always last.
+    /// Quiet for [`Sessions::inactive_after`]; always last.
     Inactive,
 }
 
@@ -173,14 +212,40 @@ pub struct SessionGroup {
 }
 
 /// The unarchived sessions of a host.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Sessions {
     by: GroupBy,
+    inactive_after: Option<u64>,
     held: BTreeMap<String, Arc<Session>>,
+    /// The open session while it waits for a limit to reset, and until when.
+    waits: Option<(String, u64)>,
     groups: Option<Vec<SessionGroup>>,
 }
 
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            by: GroupBy::default(),
+            inactive_after: Some(INACTIVE_AFTER),
+            held: BTreeMap::new(),
+            waits: None,
+            groups: None,
+        }
+    }
+}
+
 impl Sessions {
+    /// Seconds after which a quiet session is inactive; `None` for never.
+    pub const fn inactive_after(&self) -> Option<u64> {
+        self.inactive_after
+    }
+
+    pub(crate) fn set_inactive_after(&mut self, time: Option<u64>, now: u64) -> bool {
+        let changed = self.inactive_after != time;
+        self.inactive_after = time;
+        self.tick(now) || changed
+    }
+
     /// The list in order, without empty groups; `None` until the host sent it.
     pub fn groups(&self) -> Option<&[SessionGroup]> {
         self.groups.as_deref()
@@ -195,6 +260,17 @@ impl Sessions {
         self.held.get(session).map(AsRef::as_ref)
     }
 
+    /// How many of them need the user.
+    pub fn needing(&self) -> usize {
+        let needs = |session: &&Arc<Session>| session.status == Status::NeedsYou;
+        self.held.values().filter(needs).count()
+    }
+
+    /// The listed sessions by ID.
+    pub(crate) const fn all(&self) -> &BTreeMap<String, Arc<Session>> {
+        &self.held
+    }
+
     /// Takes the whole directory, or the rows of it that changed.
     pub(crate) fn receive(&mut self, snapshot: bool, rows: Vec<SessionRow>, now: u64) -> bool {
         if snapshot {
@@ -204,11 +280,34 @@ impl Sessions {
             if row.archived {
                 self.held.remove(&row.session);
             } else {
+                let until = self.until(&row.session);
                 self.held
-                    .insert(row.session.clone(), Arc::new(Session::new(row)));
+                    .insert(row.session.clone(), Arc::new(Session::new(row, until)));
             }
         }
         self.arrange(now)
+    }
+
+    fn until(&self, session: &str) -> Option<u64> {
+        let waits = self.waits.as_ref().filter(|(waits, _)| waits == session);
+        waits.map(|(_, until)| *until)
+    }
+
+    /// Takes which session waits for a limit to reset, and until when.
+    pub(crate) fn wait(&mut self, waits: Option<(&str, u64)>, now: u64) -> bool {
+        let held = self.waits.as_ref();
+        if held.map(|(session, until)| (&**session, *until)) == waits {
+            return false;
+        }
+        let waits = waits.map(|(session, until)| (session.to_owned(), until));
+        let was = std::mem::replace(&mut self.waits, waits.clone());
+        for (session, _) in was.into_iter().chain(waits) {
+            let until = self.until(&session);
+            if let Some(held) = self.held.get_mut(&session) {
+                *held = Arc::new(Session::new(held.row.clone(), until));
+            }
+        }
+        self.tick(now)
     }
 
     pub(crate) fn group_by(&mut self, by: GroupBy, now: u64) -> bool {
@@ -225,7 +324,7 @@ impl Sessions {
     fn arrange(&mut self, now: u64) -> bool {
         let mut groups: BTreeMap<GroupKey, Vec<Arc<Session>>> = BTreeMap::new();
         for session in self.held.values() {
-            let key = if session.inactive(now) {
+            let key = if session.inactive(now, self.inactive_after) {
                 GroupKey::Inactive
             } else {
                 match self.by {

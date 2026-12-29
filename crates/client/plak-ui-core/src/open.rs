@@ -12,6 +12,7 @@ use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, Observatio
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 
+use crate::limit::{AccountStep, RootAccount, Standing};
 use crate::messages::Told;
 use crate::transcript::{Entry, Shown, Splice, ToolGroup, Transcript, Work};
 use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED, intent_op};
@@ -110,6 +111,7 @@ pub struct Open {
     /// The turn that ran when the host last said.
     turn: Option<String>,
     queue: Option<Queue>,
+    account: RootAccount,
     /// The messages of the prompt rows the host named one for.
     names: BTreeMap<RowKey, ClientDraftId>,
     /// The messages the host said it has, until they are asked for.
@@ -136,6 +138,7 @@ impl Open {
             transcript: Transcript::default(),
             turn: None,
             queue: None,
+            account: RootAccount::default(),
             names: BTreeMap::new(),
             taken: Vec::new(),
             withdrawn: false,
@@ -194,6 +197,35 @@ impl Open {
         self.queue.as_ref()
     }
 
+    /// The account of its root agent; `None` until the host tells, which an
+    /// older one never does.
+    pub fn account(&self) -> Option<&RootAccount> {
+        Some(&self.account).filter(|account| account.known())
+    }
+
+    pub(crate) const fn root_account(&self) -> &RootAccount {
+        &self.account
+    }
+
+    /// The host does not tell of accounts any more.
+    pub(crate) fn forget_account(&mut self) {
+        self.account = RootAccount::default();
+    }
+
+    pub(crate) fn settle_account(&mut self, step: AccountStep, out: &mut Out) {
+        let view = self.view.as_ref().filter(|_| self.load == Load::Live);
+        self.account.ask(step, view, out);
+    }
+
+    /// Its ID and when it goes on, while it waits for a limit to reset.
+    pub(crate) fn waits(&self) -> Option<(&str, u64)> {
+        match self.account.standing() {
+            _ if matches!(self.load, Load::Ended | Load::Failed { .. }) => None,
+            Standing::Waits { until } => Some((&self.session, until)),
+            _ => None,
+        }
+    }
+
     /// The view, while the session is live.
     pub(crate) fn live(&self) -> Option<&View> {
         self.view.as_ref().filter(|_| self.load == Load::Live)
@@ -223,6 +255,7 @@ impl Open {
             view,
             busy,
             turn,
+            holds: self.account.holds(),
             names: &self.names,
             taken: std::mem::take(&mut self.taken),
             withdrawn: std::mem::take(&mut self.withdrawn),
@@ -262,8 +295,9 @@ impl Open {
         }
     }
 
-    /// Takes what a frame of the attachment says of the messages sent.
-    fn name(&mut self, frame: &HostFrame) {
+    /// Takes what a frame of the attachment says of the messages sent and of
+    /// the account.
+    fn note(&mut self, frame: &HostFrame) {
         if let HostFrame::Draft(frame) = frame
             && let HostFrameV14::Event {
                 attachment,
@@ -285,6 +319,9 @@ impl Open {
                     SessionObservation::PromptCorrelationReset => self.withdrawn = true,
                     _ => return,
                 },
+                v14::Observation::Draft(ObservationV14::RootAccount(told)) => {
+                    return self.account.tell(told);
+                }
                 v14::Observation::Draft(_) => return,
             }
             self.news = true;
@@ -317,6 +354,7 @@ impl Open {
     /// Forgets everything asked on a connection or attachment that is over.
     pub(crate) fn detach(&mut self) {
         self.asked = Asked::default();
+        self.account.detach();
         self.attached = false;
         self.older_error = None;
         if self.load != Load::Ended {
@@ -431,7 +469,7 @@ impl Open {
         }
         match event {
             Event::Frame(frame) => {
-                self.name(frame);
+                self.note(frame);
                 if let Some(view) = &mut self.view {
                     let effect = view.apply(frame);
                     self.act(effect, out);
@@ -504,8 +542,7 @@ impl Open {
         // then it is the one before, which a waiting reply depends on.
         let turn = match view.busy {
             None => self.turn.as_deref(),
-            Some(true) => view.running_turn(),
-            Some(false) => None,
+            Some(_) => view.running_turn(),
         };
         if changed.is_none() && turn == self.turn.as_deref() {
             return;
@@ -544,6 +581,9 @@ impl Open {
         answer: Result<Answer, NoAnswer>,
         out: &mut Out,
     ) {
+        if self.account.answered(ticket, &answer) {
+            return;
+        }
         let asked = &mut self.asked;
         if let Some(attach) = asked.attach.take_if(|asked| asked.ticket == ticket) {
             let attachment = match (answer, attach.root) {

@@ -1,0 +1,1089 @@
+//! The host's settings: its profiles, its agent templates and its limits.
+//!
+//! They are one document, saved whole over the revision that was read. Each
+//! part is edited on its own, and an edit is always held against the newest
+//! document: reading one that another device changed moves the edit onto it.
+//! The document stays JSON, so what this client does not know is kept.
+
+use std::collections::BTreeSet;
+
+use plak_client::{Body, Call};
+use plakd_wire_types::hosted_settings::{DISPLAY_NAME_CHARS, SUMMARY_CHARS, TAG_CHARS, TAG_LIMIT};
+use plakd_wire_types::topology::{
+    MAX_DIRECT_CHILDREN, MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_WORKING_SET, TemplateName,
+};
+use serde_json::{Map, Value, json};
+
+use crate::fetched::UNREADABLE;
+use crate::{Fetched, NoAnswer, Out, Ticket};
+
+const ROUTE: &str = "/api/settings";
+/// Where [`SettingsAction::Set`] and [`Draft::problem`] find the name.
+pub const NAME: &str = "/name";
+const COMPAT: &str = "openai-compat";
+/// What a local model server may write when its settings do not say.
+const COMPAT_OUTPUT: u64 = 4096;
+
+/// A part of the settings that is edited and saved on its own. A profile or
+/// template without a name is a new one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Part {
+    /// Everything but the profiles and templates.
+    Host,
+    Profile(Option<String>),
+    Template(Option<String>),
+}
+
+impl Part {
+    pub const fn fields(&self) -> &'static [Field] {
+        match self {
+            Self::Host => HOST,
+            Self::Profile(_) => PROFILE,
+            Self::Template(_) => TEMPLATE,
+        }
+    }
+
+    /// `None` for a new one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Host => None,
+            Self::Profile(name) | Self::Template(name) => name.as_deref(),
+        }
+    }
+
+    /// The table that holds it.
+    const fn table(&self) -> &'static str {
+        match self {
+            Self::Host => "",
+            Self::Profile(_) => "/profiles",
+            Self::Template(_) => "/templates",
+        }
+    }
+
+    /// The part as `document` has it, under `name`.
+    fn of<'a>(&self, document: &'a Value, name: &str) -> Option<&'a Value> {
+        match self {
+            Self::Host => Some(document),
+            _ => document.pointer(self.table())?.get(name),
+        }
+    }
+}
+
+/// A value that can be edited, and what it may be.
+#[derive(Debug)]
+pub struct Field {
+    /// Where it is in its part, as a JSON pointer.
+    pub path: &'static str,
+    pub kind: Kind,
+    /// Whether it can be left out, for the host to choose.
+    pub optional: bool,
+}
+
+#[derive(Debug)]
+pub enum Kind {
+    Text,
+    /// One line of at most this many characters.
+    Line(usize),
+    /// A whole number between these two.
+    Number(u64, u64),
+    Flag,
+    Choice(&'static [&'static str]),
+    /// At most this many texts of at most so many characters.
+    List(usize, usize),
+}
+
+const fn need(path: &'static str, kind: Kind) -> Field {
+    let optional = false;
+    Field {
+        path,
+        kind,
+        optional,
+    }
+}
+
+const fn may(path: &'static str, kind: Kind) -> Field {
+    let optional = true;
+    Field {
+        path,
+        kind,
+        optional,
+    }
+}
+
+const COMPOSITIONS: Kind =
+    Kind::Choice(&["plakous-default", "direct", "code-mode-js", "code-mode-py"]);
+const EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+const ANY_LIST: Kind = Kind::List(usize::MAX, usize::MAX);
+const PERCENT: Kind = Kind::Number(1, 100);
+const U16: u64 = u16::MAX as u64;
+const U32: u64 = u32::MAX as u64;
+
+const HOST: &[Field] = &[
+    need("/subagents", Kind::Flag),
+    need("/max_model_rounds", Kind::Number(1, 1024)),
+    need("/prompts/variant", Kind::Choice(&["parity", "legacy"])),
+    may(
+        "/orchestration/max_depth",
+        Kind::Number(1, MAX_TREE_DEPTH as u64),
+    ),
+    may(
+        "/orchestration/max_children",
+        Kind::Number(1, MAX_DIRECT_CHILDREN as u64),
+    ),
+    may(
+        "/orchestration/max_nodes",
+        Kind::Number(1, MAX_TREE_NODES as u64),
+    ),
+    may(
+        "/orchestration/workspace_idle_seconds",
+        Kind::Number(1, U16),
+    ),
+    may("/orchestration/workspace_budget_mib", Kind::Number(1, U16)),
+    need("/compaction_enabled", Kind::Flag),
+    may("/compaction_trigger_percent", PERCENT),
+    need("/tools/web_search_max_uses", Kind::Number(1, 20)),
+    need("/tools/web_search_allowed_domains", ANY_LIST),
+    need("/tools/web_search_blocked_domains", ANY_LIST),
+    need("/tools/x_search_allowed_handles", ANY_LIST),
+    may("/api/full_window", Kind::Flag),
+    may("/openai_compat/base_url", Kind::Text),
+    may("/openai_compat/context_window", Kind::Number(1, U32)),
+    may("/openai_compat/max_output_tokens", Kind::Number(1, U32)),
+    may("/openai_compat/reasoning_field", Kind::Flag),
+    may("/openai_compat/strict_tool_schemas", Kind::Flag),
+];
+
+const PROFILE: &[Field] = &[
+    may("/display_name", Kind::Line(DISPLAY_NAME_CHARS)),
+    may("/summary", Kind::Line(SUMMARY_CHARS)),
+    may("/tags", Kind::List(TAG_LIMIT, TAG_CHARS)),
+    may("/root", Kind::Text),
+    need("/working_set", Kind::List(MAX_WORKING_SET, usize::MAX)),
+    may("/root_composition", COMPOSITIONS),
+];
+
+const TEMPLATE: &[Field] = &[
+    may("/display_name", Kind::Line(DISPLAY_NAME_CHARS)),
+    may("/summary", Kind::Line(SUMMARY_CHARS)),
+    may("/tags", Kind::List(TAG_LIMIT, TAG_CHARS)),
+    // Its emptiness matters only where a menu offers the template.
+    need("/description", Kind::Text),
+    need("/account", Kind::Choice(PROVIDERS)),
+    need("/model", Kind::Text),
+    may("/effort", Kind::Choice(EFFORTS)),
+    need("/max_tier", Kind::Choice(&["mutate", "read_only"])),
+    need("/tools", ANY_LIST),
+    need("/spawns", ANY_LIST),
+    need("/delegation", Kind::Choice(&["explicit", "proactive"])),
+    may("/processing_tier", Kind::Choice(&["priority", "ultrafast"])),
+    need("/composition", COMPOSITIONS),
+    need(
+        "/protocol",
+        Kind::Choice(&["auto", "chat", "responses", "messages"]),
+    ),
+    may("/runner", Kind::Text),
+    may("/max_turns", Kind::Number(1, U32)),
+    may("/compaction_trigger_percent", PERCENT),
+    may("/cost_tier", Kind::Number(0, 255)),
+    need("/show_model", Kind::Flag),
+    need("/may_adopt", Kind::Flag),
+    need("/requires_native_mint", Kind::Flag),
+];
+
+/// The kinds of account a template can run on.
+pub const PROVIDERS: &[&str] = &[
+    "claude",
+    "codex",
+    "grok",
+    "anthropic",
+    "openai",
+    "xai-api",
+    "openrouter",
+    COMPAT,
+];
+
+/// The optional tools that templates on `account` can use; `None` when this
+/// client does not know that kind.
+pub fn tools(account: &str) -> Option<&'static [&'static str]> {
+    Some(match account {
+        "claude" | "anthropic" => &["web_search", "web_fetch", "fetch_url"],
+        "codex" | "openai" => &["web_search", "fetch_url", "image_gen"],
+        "grok" | "xai-api" => &["web_search", "x_search", "fetch_url", "image_gen"],
+        "openrouter" => &["web_search", "fetch_url"],
+        COMPAT => &["fetch_url"],
+        _ => return None,
+    })
+}
+
+/// What the user put into a field.
+#[derive(Clone, Debug)]
+pub enum Input {
+    /// Also for a number. Nothing leaves an optional field out.
+    Text(String),
+    Flag(bool),
+    List(Vec<String>),
+}
+
+impl Field {
+    /// What the document holds for `input`. A number that is none stays text,
+    /// for [`Field::problem`] to find.
+    fn json(&self, input: Input) -> Option<Value> {
+        match input {
+            Input::Flag(on) => (on || !self.optional).then(|| on.into()),
+            Input::List(list) => (!list.is_empty() || !self.optional).then(|| list.into()),
+            Input::Text(text) => {
+                let text = text.trim();
+                if text.is_empty() && self.optional {
+                    return None;
+                }
+                let number = matches!(self.kind, Kind::Number(..)).then(|| text.parse::<u64>());
+                Some(match number {
+                    Some(Ok(number)) => number.into(),
+                    _ => text.into(),
+                })
+            }
+        }
+    }
+
+    /// What is wrong with `value`.
+    fn problem(&self, value: Option<&Value>) -> Option<String> {
+        let long = |text: &str, most| text.chars().count() > most;
+        let control = |text: &str| text.chars().any(char::is_control);
+        match (&self.kind, value) {
+            (Kind::Number(least, most), Some(value)) => match value.as_u64() {
+                Some(number) if (*least..=*most).contains(&number) => None,
+                _ if *most == U32 => Some("Use a whole number above 0.".into()),
+                _ => Some(format!("Use a whole number from {least} to {most}.")),
+            },
+            (Kind::Line(most), Some(Value::String(text))) if long(text, *most) => {
+                Some(format!("Use at most {most} characters."))
+            }
+            (Kind::Line(_), Some(Value::String(text))) if control(text) => {
+                Some("Leave out tabs and line breaks.".into())
+            }
+            (Kind::List(most, each), Some(value)) => {
+                let all: Vec<_> = texts(Some(value)).collect();
+                let twice = (1..all.len()).find(|at| all[..*at].contains(&all[*at]));
+                if let Some(at) = twice {
+                    Some(format!("“{}” is listed twice.", all[at]))
+                } else if all.len() > *most {
+                    Some(format!("Choose at most {most}."))
+                } else if all.iter().any(|text| long(text, *each)) {
+                    Some(format!("Use at most {each} characters for each."))
+                } else {
+                    let odd = *each < usize::MAX && all.iter().any(|text| control(text));
+                    odd.then(|| "Leave out tabs and line breaks.".into())
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The value at `path`; `None` also for one that is null.
+fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    value.pointer(path).filter(|value| !value.is_null())
+}
+
+fn text<'a>(value: &'a Value, path: &str) -> &'a str {
+    at(value, path).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
+    let all = value.and_then(Value::as_array).into_iter().flatten();
+    all.filter_map(Value::as_str)
+}
+
+fn entries<'a>(document: &'a Value, table: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+    let table = document.pointer(table).and_then(Value::as_object);
+    table.into_iter().flatten()
+}
+
+/// Puts `to` at `path`, or leaves the field out. A table that gets empty is
+/// left out too: the host then uses its defaults.
+fn put(value: &mut Value, path: &str, to: Option<Value>) {
+    let Value::Object(fields) = value else {
+        return;
+    };
+    let path = path.trim_start_matches('/');
+    match (path.split_once('/'), to) {
+        (Some((table, rest)), to) => {
+            let inner = fields.entry(table).or_insert(Value::Null);
+            if inner.is_null() {
+                *inner = Value::Object(Map::new());
+            }
+            put(inner, rest, to);
+            if inner.as_object().is_some_and(Map::is_empty) {
+                fields.remove(table);
+            }
+        }
+        (None, Some(to)) => {
+            fields.insert(path.into(), to);
+        }
+        (None, None) => {
+            fields.remove(path);
+        }
+    }
+}
+
+/// Something the user did to the settings.
+#[derive(Clone, Debug)]
+pub enum SettingsAction {
+    /// Read them again.
+    Load,
+    /// Start an edit, unless there is one.
+    Edit(Part),
+    /// Start a new profile or template that is like this one.
+    Duplicate(Part),
+    /// Change a field of the edit, or its [`NAME`].
+    Set {
+        part: Part,
+        path: &'static str,
+        to: Input,
+    },
+    Discard(Part),
+    /// Save the edit, unless [`Draft::problem`] then has something to say.
+    Save(Part),
+    /// Let new sessions use this profile.
+    SetDefault(String),
+    /// Delete a profile, or a template without [`Settings::uses`].
+    Delete(Part),
+}
+
+/// Why the last save did not work.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NotSaved {
+    /// Another device saved first. The edit is kept and can be saved again.
+    Outdated,
+    /// The host's own reason.
+    Refused(String),
+    /// No answer came, so it may be saved. Reading the settings tells.
+    Unsure(String),
+}
+
+/// An edit of one part that is not saved.
+#[derive(Clone, Debug)]
+pub struct Draft {
+    part: Part,
+    name: String,
+    /// The part as the host has it: `None` for a new one, and for one that
+    /// another device deleted.
+    base: Option<Value>,
+    /// `base` with the changes.
+    value: Value,
+    /// What another device changed too.
+    both: Vec<&'static str>,
+    problems: Vec<(&'static str, String)>,
+    failed: Option<NotSaved>,
+}
+
+impl Draft {
+    fn new(part: Part, name: String, base: Option<Value>, value: Value) -> Self {
+        Self {
+            part,
+            name,
+            base,
+            value,
+            both: Vec::new(),
+            problems: Vec::new(),
+            failed: None,
+        }
+    }
+
+    pub const fn part(&self) -> &Part {
+        &self.part
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What the edit has at a field's path.
+    pub fn value(&self, path: &str) -> Option<&Value> {
+        at(&self.value, path)
+    }
+
+    /// Whether something would be lost without it.
+    pub fn changed(&self) -> bool {
+        if self.base.is_some() {
+            return self.renamed() || self.changes().next().is_some();
+        }
+        self.gone() || !self.name.is_empty() || self.value != blank(&self.part)
+    }
+
+    /// Whether another device deleted what is edited. Saving makes it again.
+    pub fn gone(&self) -> bool {
+        self.base.is_none() && self.part.name().is_some()
+    }
+
+    /// The fields that another device changed too, and what it chose.
+    pub fn both(&self) -> impl Iterator<Item = (&'static str, Option<&Value>)> {
+        let theirs = |path| self.base.as_ref().and_then(|base| at(base, path));
+        let all = self.both.iter().map(move |path| (*path, theirs(path)));
+        all.filter(|(path, theirs)| self.value(path) != *theirs)
+    }
+
+    /// What is wrong with a field, since the last save.
+    pub fn problem(&self, path: &str) -> Option<&str> {
+        let mut problems = self.problems.iter();
+        let (_, said) = problems.find(|(at, _)| *at == path)?;
+        Some(said)
+    }
+
+    pub const fn failed(&self) -> Option<&NotSaved> {
+        self.failed.as_ref()
+    }
+
+    fn renamed(&self) -> bool {
+        self.part.name().is_some_and(|name| name != self.name)
+    }
+
+    fn changes(&self) -> impl Iterator<Item = &'static Field> {
+        let was = |path| self.base.as_ref().and_then(|base| at(base, path));
+        let fields = self.part.fields().iter();
+        fields.filter(move |field| was(field.path) != self.value(field.path))
+    }
+
+    fn set(&mut self, path: &'static str, to: Input) {
+        self.problems.retain(|(at, _)| *at != path);
+        if path == NAME {
+            if let Input::Text(name) = to {
+                name.trim().clone_into(&mut self.name);
+            }
+        } else if let Some(field) = self.part.fields().iter().find(|field| field.path == path) {
+            put(&mut self.value, path, field.json(to));
+        }
+    }
+
+    /// Moves the changes onto the part as `document` has it.
+    fn rebase(&mut self, document: &Value) {
+        let Some(name) = self.part.name().or((self.part == Part::Host).then_some("")) else {
+            return;
+        };
+        let Some(theirs) = self.part.of(document, name) else {
+            self.base = None;
+            return;
+        };
+        let mut value = theirs.clone();
+        let mut both = std::mem::take(&mut self.both);
+        for Field { path, .. } in self.changes() {
+            let was = self.base.as_ref().and_then(|base| at(base, path));
+            if at(theirs, path) != was && !both.contains(path) {
+                both.push(path);
+            }
+            put(&mut value, path, self.value(path).cloned());
+        }
+        self.both = both;
+        self.value = value;
+        self.base = Some(theirs.clone());
+    }
+
+    /// Whether `document` has all of the edit.
+    fn arrived(&self, document: &Value) -> bool {
+        let fields = self.part.fields().iter();
+        self.part.of(document, &self.name).is_some_and(|saved| {
+            fields
+                .map(|field| field.path)
+                .all(|path| at(saved, path) == self.value(path))
+        })
+    }
+
+    /// `document` with the edit.
+    fn applied(&self, document: &Value) -> Value {
+        if self.part == Part::Host {
+            return self.value.clone();
+        }
+        let mut next = document.clone();
+        let table = next.pointer_mut(self.part.table());
+        if let Some(items) = table.and_then(Value::as_object_mut) {
+            if let Some(name) = self.part.name() {
+                items.remove(name);
+            }
+            items.insert(self.name.clone(), self.value.clone());
+        }
+        match &self.part {
+            Part::Profile(Some(name)) if default_profile(document) == Some(name) => {
+                set_default(&mut next, &self.value);
+            }
+            Part::Template(Some(name)) if self.renamed() => rename(&mut next, name, &self.name),
+            _ => {}
+        }
+        next
+    }
+
+    /// What the host would refuse in `next`, which is `document` with the
+    /// edit. The first problem of a field is enough.
+    fn check(&self, document: &Value, next: &Value) -> Vec<(&'static str, String)> {
+        let mut all: Vec<_> = self.name_problem(document).into_iter().collect();
+        for field in self.part.fields() {
+            let problem = field.problem(self.value(field.path));
+            all.extend(problem.map(|said| (field.path, said)));
+        }
+        match self.part {
+            Part::Host => self.check_host(&mut all),
+            Part::Template(_) => self.check_template(&mut all),
+            Part::Profile(_) => {
+                let root = text(&self.value, "/root");
+                let root = (Part::Template(None)).of(document, root);
+                let cells = text(&self.value, "/root_composition").starts_with("code-mode");
+                if cells && root.is_some_and(|root| text(root, "/account") == COMPAT) {
+                    all.push(("/root_composition", NO_CELLS.into()));
+                }
+            }
+        }
+        if let Some(name) = undescribed(next) {
+            all.push(match self.part {
+                Part::Template(_) if name == self.name => (
+                    "/description",
+                    "Say what it is good at: another agent chooses it by this.".into(),
+                ),
+                Part::Template(_) => ("/spawns", no_description(name)),
+                _ => ("/working_set", no_description(name)),
+            });
+        }
+        all
+    }
+
+    fn name_problem(&self, document: &Value) -> Option<(&'static str, String)> {
+        let name = &*self.name;
+        let known = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        let said = match self.part {
+            Part::Host => return None,
+            _ if name.is_empty() => "Give it a name.",
+            Part::Template(_) if TemplateName::parse(name).is_err() => {
+                "Use a lowercase letter, then up to 31 lowercase letters, digits or hyphens. \
+                 A few names, such as “root”, are taken."
+            }
+            Part::Profile(_)
+                if name.len() > 64
+                    || !name.bytes().all(known)
+                    || !name.as_bytes()[0].is_ascii_alphanumeric() =>
+            {
+                "Use up to 64 letters, digits, dots, hyphens or underscores, \
+                 and start with a letter or digit."
+            }
+            _ if self.part.name() != Some(name) && self.part.of(document, name).is_some() => {
+                "This name is in use."
+            }
+            Part::Template(Some(ref was)) if self.renamed() && has_line_tools(document, was) => {
+                "The host’s owner gave this template tools by its name, so the name must stay."
+            }
+            _ => return None,
+        };
+        Some((NAME, said.into()))
+    }
+
+    fn check_host(&self, all: &mut Vec<(&'static str, String)>) {
+        let listed = |path| texts(self.value(path)).next().is_some();
+        if listed("/tools/web_search_allowed_domains")
+            && listed("/tools/web_search_blocked_domains")
+        {
+            all.push((
+                "/tools/web_search_blocked_domains",
+                "Set allowed or blocked domains, not both.".into(),
+            ));
+        }
+        let Some(compat) = self.value("/openai_compat") else {
+            return;
+        };
+        if text(compat, "/base_url").is_empty() {
+            let said = "Give the server’s address, or clear the other fields.";
+            all.push(("/openai_compat/base_url", said.into()));
+        }
+        let output = at(compat, "/max_output_tokens").map_or(Some(COMPAT_OUTPUT), Value::as_u64);
+        match at(compat, "/context_window").map(Value::as_u64) {
+            None => all.push((
+                "/openai_compat/context_window",
+                "Say how many tokens the model takes.".into(),
+            )),
+            Some(Some(window)) if output.is_some_and(|output| window <= output) => all.push((
+                "/openai_compat/context_window",
+                format!(
+                    "Use more than the {} tokens of an answer.",
+                    output.unwrap_or_default()
+                ),
+            )),
+            Some(_) => {}
+        }
+    }
+
+    fn check_template(&self, all: &mut Vec<(&'static str, String)>) {
+        let account = text(&self.value, "/account");
+        for (path, said) in [
+            ("/account", "Choose a provider."),
+            ("/model", "Choose a model."),
+        ] {
+            if text(&self.value, path).is_empty() {
+                all.push((path, said.into()));
+            }
+        }
+        if account == COMPAT {
+            if self.value("/effort").is_some() {
+                all.push(("/effort", "A local model server takes no effort.".into()));
+            }
+            if text(&self.value, "/composition").starts_with("code-mode") {
+                all.push(("/composition", NO_CELLS.into()));
+            }
+        }
+        let odd = |tool: &&str| tools(account).is_some_and(|known| !known.contains(tool));
+        if let Some(tool) = texts(self.value("/tools")).find(odd) {
+            let said = format!("This provider does not offer {tool}.");
+            all.push(("/tools", said));
+        }
+    }
+}
+
+const NO_CELLS: &str = "A local model server cannot run Code Mode.";
+
+fn no_description(name: &str) -> String {
+    format!("{name} needs a description first: an agent chooses it by that.")
+}
+
+fn blank(part: &Part) -> Value {
+    match part {
+        Part::Template(_) => json!({
+            "account": "", "model": "", "description": "", "composition": "plakous-default",
+            "protocol": "auto", "max_tier": "mutate", "tools": [], "spawns": [],
+            "may_adopt": false, "delegation": "explicit", "requires_native_mint": false,
+            "show_model": false,
+        }),
+        _ => json!({"working_set": []}),
+    }
+}
+
+/// What makes a profile the default one: the document has a copy of it.
+const IDENTITY: [&str; 3] = ["/root", "/working_set", "/root_composition"];
+
+/// The profile that new sessions use, unless that has no name.
+fn default_profile(document: &Value) -> Option<&str> {
+    let default = document.pointer("/default_profile")?;
+    let same = |profile: &Value| {
+        let mut identity = IDENTITY.iter();
+        identity.all(|path| at(profile, path) == at(default, path))
+    };
+    let named = entries(document, "/profiles").filter(|(_, profile)| same(profile));
+    named.map(|(name, _)| name.as_str()).min()
+}
+
+fn set_default(document: &mut Value, profile: &Value) {
+    let default = document.pointer_mut("/default_profile");
+    if let (Some(default), Value::Object(profile)) = (default, profile) {
+        for Field { path, .. } in PROFILE {
+            put(default, path, None);
+        }
+        if let Value::Object(default) = default {
+            default.extend(profile.clone());
+        }
+    }
+}
+
+/// Lets everything that names the template `from` name it `to`.
+fn rename(document: &mut Value, from: &str, to: &str) {
+    fn follow(value: &mut Value, from: &str, to: &str) {
+        match value {
+            Value::String(name) if name == from => to.clone_into(name),
+            Value::Array(names) => names.iter_mut().for_each(|name| follow(name, from, to)),
+            _ => {}
+        }
+    }
+    let mut each = |item: &mut Value| {
+        for path in ["/root", "/working_set", "/spawns"] {
+            if let Some(names) = item.pointer_mut(path) {
+                follow(names, from, to);
+            }
+        }
+    };
+    if let Some(default) = document.pointer_mut("/default_profile") {
+        each(default);
+    }
+    for table in ["/profiles", "/templates"] {
+        let table = document.pointer_mut(table).and_then(Value::as_object_mut);
+        table
+            .into_iter()
+            .flat_map(Map::values_mut)
+            .for_each(&mut each);
+    }
+}
+
+fn has_line_tools(document: &Value, template: &str) -> bool {
+    let tools = document.pointer("/line_tools/templates");
+    tools.is_some_and(|tools| tools.get(template).is_some())
+}
+
+/// A template that an agent can start but could not choose, because it has no
+/// description.
+fn undescribed(document: &Value) -> Option<&str> {
+    let profiles = entries(document, "/profiles").map(|(_, profile)| profile);
+    let profiles = profiles.chain(document.pointer("/default_profile"));
+    let mut pending: Vec<_> = profiles
+        .flat_map(|profile| texts(at(profile, "/working_set")))
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        let Some(template) = Part::Template(None).of(document, name) else {
+            continue;
+        };
+        if seen.insert(name) {
+            if text(template, "/description").trim().is_empty() {
+                return Some(name);
+            }
+            pending.extend(texts(at(template, "/spawns")));
+        }
+    }
+    None
+}
+
+/// What names a template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Use<'a> {
+    /// The default profile, when it has no name.
+    DefaultProfile,
+    Profile(&'a str),
+    Template(&'a str),
+    /// The tools that the host's owner gives to templates.
+    OwnerTools,
+}
+
+#[derive(Debug)]
+struct Saved {
+    revision: String,
+    /// `None` until the host's owner has saved the first settings.
+    document: Option<Value>,
+}
+
+fn parse(body: &Body) -> Option<Saved> {
+    let revision = body.value.get("revision")?.as_str()?.to_owned();
+    let document = body.value.get("document")?;
+    let known = document.is_null() || document.pointer("/templates").is_some();
+    known.then(|| Saved {
+        revision,
+        document: (!document.is_null()).then(|| document.clone()),
+    })
+}
+
+/// The host's settings and the edits that are not saved.
+#[derive(Debug, Default)]
+pub struct Settings {
+    saved: Fetched<Saved>,
+    drafts: Vec<Draft>,
+    /// The save that runs, and the edit as it was sent.
+    saving: Option<(Ticket, Option<Draft>)>,
+    failed: Option<NotSaved>,
+}
+
+impl Settings {
+    /// The settings as the host has them, as JSON.
+    pub fn document(&self) -> Option<&Value> {
+        self.saved.value()?.document.as_ref()
+    }
+
+    /// Whether the host answered that it has no settings yet.
+    pub fn unset(&self) -> bool {
+        (self.saved.value()).is_some_and(|saved| saved.document.is_none())
+    }
+
+    /// Why the last read failed, until one works.
+    pub fn error(&self) -> Option<&str> {
+        self.saved.error()
+    }
+
+    /// Whether the host is too old to tell its settings.
+    pub fn unsupported(&self) -> bool {
+        (self.error()).is_some_and(|error| error.starts_with("HTTP 404 "))
+    }
+
+    pub fn loading(&self) -> bool {
+        self.saved.loading()
+    }
+
+    /// Whether a save runs. Another one has to wait for it.
+    pub const fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Why [`SettingsAction::SetDefault`] or [`SettingsAction::Delete`] did
+    /// not work.
+    pub const fn failed(&self) -> Option<&NotSaved> {
+        self.failed.as_ref()
+    }
+
+    pub fn draft(&self, part: &Part) -> Option<&Draft> {
+        self.drafts.iter().find(|draft| draft.part == *part)
+    }
+
+    /// The edits, whether or not they changed something.
+    pub fn drafts(&self) -> &[Draft] {
+        &self.drafts
+    }
+
+    pub fn profiles(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let document = self.document().into_iter();
+        document.flat_map(|document| entries(document, "/profiles"))
+    }
+
+    pub fn templates(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let document = self.document().into_iter();
+        document.flat_map(|document| entries(document, "/templates"))
+    }
+
+    /// The profile that new sessions use, unless that has no name.
+    pub fn default_profile(&self) -> Option<&str> {
+        default_profile(self.document()?)
+    }
+
+    /// The models that this host's templates use on `account`. The host has no
+    /// list of all there are.
+    pub fn models(&self, account: &str) -> BTreeSet<&str> {
+        let on = self.templates().map(|(_, template)| template);
+        let on = on.filter(|template| text(template, "/account") == account);
+        on.map(|template| text(template, "/model")).collect()
+    }
+
+    /// What names this template, and keeps it from being deleted.
+    pub fn uses(&self, template: &str) -> Vec<Use<'_>> {
+        let Some(document) = self.document() else {
+            return Vec::new();
+        };
+        let names = |item: &Value| {
+            let mut started = texts(at(item, "/working_set")).chain(texts(at(item, "/spawns")));
+            text(item, "/root") == template || started.any(|name| name == template)
+        };
+        let default = document.pointer("/default_profile");
+        let default = default.filter(|_| default_profile(document).is_none());
+        let default = default.filter(|item| names(item));
+        let mut all: Vec<_> = default.map(|_| Use::DefaultProfile).into_iter().collect();
+        let profiles = self.profiles().filter(|(_, item)| names(item));
+        all.extend(profiles.map(|(name, _)| Use::Profile(name)));
+        let templates = self.templates();
+        let templates = templates.filter(|(name, item)| *name != template && names(item));
+        all.extend(templates.map(|(name, _)| Use::Template(name)));
+        all.extend(has_line_tools(document, template).then_some(Use::OwnerTools));
+        all
+    }
+
+    pub(crate) fn act(&mut self, action: SettingsAction, out: &mut Out) {
+        match action {
+            SettingsAction::Load => self.saved.read(Call::get(ROUTE), out),
+            SettingsAction::Edit(part) => {
+                let Some(document) = self.document().filter(|_| self.draft(&part).is_none()) else {
+                    return;
+                };
+                let name = part.name().unwrap_or_default().to_owned();
+                let base = part.of(document, &name).cloned();
+                let value = match &base {
+                    Some(base) => base.clone(),
+                    None if part.name().is_none() => blank(&part),
+                    None => return,
+                };
+                self.drafts.push(Draft::new(part, name, base, value));
+            }
+            SettingsAction::Duplicate(part) => self.duplicate(&part),
+            SettingsAction::Set { part, path, to } => {
+                if let Some(draft) = self.draft_mut(&part) {
+                    draft.set(path, to);
+                }
+            }
+            SettingsAction::Discard(part) => self.drafts.retain(|draft| draft.part != part),
+            SettingsAction::Save(part) => self.save(&part, out),
+            SettingsAction::SetDefault(name) => {
+                let Some(mut next) = self.document().cloned() else {
+                    return;
+                };
+                if let Some(profile) = Part::Profile(None).of(&next, &name).cloned() {
+                    set_default(&mut next, &profile);
+                    self.send(next, None, out);
+                }
+            }
+            SettingsAction::Delete(part) => {
+                let used =
+                    matches!(&part, Part::Template(Some(name)) if !self.uses(name).is_empty());
+                let (Some(mut next), Some(name), false) =
+                    (self.document().cloned(), part.name(), used)
+                else {
+                    return;
+                };
+                let table = next.pointer_mut(part.table());
+                table
+                    .and_then(Value::as_object_mut)
+                    .and_then(|table| table.remove(name));
+                if self.send(next, None, out) {
+                    self.drafts.retain(|draft| draft.part != part);
+                }
+            }
+        }
+    }
+
+    fn draft_mut(&mut self, part: &Part) -> Option<&mut Draft> {
+        self.drafts.iter_mut().find(|draft| draft.part == *part)
+    }
+
+    /// Starts a new part from this one, in place of another new one.
+    fn duplicate(&mut self, part: &Part) {
+        let (Some(document), Some(from)) = (self.document(), part.name()) else {
+            return;
+        };
+        let Some(value) = part.of(document, from).cloned() else {
+            return;
+        };
+        let new = match part {
+            Part::Template(_) => Part::Template(None),
+            _ => Part::Profile(None),
+        };
+        // A template's name has 32 characters at most.
+        let from: String = from.chars().take(24).collect();
+        let names = (2..).map(|count| format!("{from}-copy-{count}"));
+        let mut names = std::iter::once(format!("{from}-copy")).chain(names);
+        let free = names.find(|name| new.of(document, name).is_none());
+        self.drafts.retain(|draft| draft.part != new);
+        let draft = Draft::new(new, free.unwrap_or_default(), None, value);
+        self.drafts.push(draft);
+    }
+
+    fn save(&mut self, part: &Part, out: &mut Out) {
+        let document = self.saved.value().and_then(|saved| saved.document.as_ref());
+        let draft = self.drafts.iter_mut().find(|draft| draft.part == *part);
+        let (Some(document), Some(draft)) = (document, draft) else {
+            return;
+        };
+        draft.failed = None;
+        let next = draft.applied(document);
+        draft.problems = draft.check(document, &next);
+        if draft.problems.is_empty() {
+            let sent = draft.clone();
+            self.send(next, Some(sent), out);
+        }
+    }
+
+    /// Saves `next`, unless another save runs, and tells whether it does.
+    fn send(&mut self, next: Value, sent: Option<Draft>, out: &mut Out) -> bool {
+        let Some(saved) = self.saved.value().filter(|_| self.saving.is_none()) else {
+            return false;
+        };
+        self.failed = None;
+        let call = Call::put(ROUTE, saved.revision.clone(), next);
+        self.saving = Some((out.call(call), sent));
+        true
+    }
+
+    /// Takes the answer when `ticket` is for the settings, and tells whether
+    /// it was.
+    pub(crate) fn answered(
+        &mut self,
+        ticket: Ticket,
+        answer: &Result<Body, NoAnswer>,
+        out: &mut Out,
+    ) -> bool {
+        if self.saved.answered(ticket, answer, parse) {
+            if answer.is_ok() {
+                self.received();
+            }
+            return true;
+        }
+        let Some((_, sent)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
+            return false;
+        };
+        let failed = match answer {
+            Ok(body) => match parse(body) {
+                Some(saved) => {
+                    self.saved.set(saved);
+                    if let Some(sent) = sent {
+                        self.finish(sent);
+                    }
+                    self.received();
+                    return true;
+                }
+                None => NotSaved::Unsure(UNREADABLE.into()),
+            },
+            Err(NoAnswer::Refused(said) | NoAnswer::Missing(said) | NoAnswer::Known(said)) => {
+                NotSaved::Refused(reason(said).into())
+            }
+            Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
+            Err(NoAnswer::Bound(said) | NoAnswer::Unknown(said)) => NotSaved::Unsure(said.clone()),
+        };
+        if !matches!(failed, NotSaved::Refused(_)) {
+            self.saved.read(Call::get(ROUTE), out);
+        }
+        match sent.and_then(|sent| self.draft_mut(&sent.part)) {
+            Some(draft) => {
+                if let NotSaved::Refused(reason) = &failed
+                    && let Some(path) = refused_field(draft, reason)
+                {
+                    draft.problems.push((path, reason.clone()));
+                } else {
+                    draft.failed = Some(failed);
+                }
+            }
+            None => self.failed = Some(failed),
+        }
+        true
+    }
+
+    /// Ends the edit that was saved, unless it went on meanwhile.
+    fn finish(&mut self, sent: Draft) {
+        if let Some(draft) = self.draft_mut(&sent.part) {
+            match &mut draft.part {
+                Part::Host => {}
+                Part::Profile(name) | Part::Template(name) => *name = Some(sent.name),
+            }
+            draft.base = Some(sent.value);
+            draft.both.clear();
+            let saved = draft.part.clone();
+            (self.drafts).retain(|draft| draft.part != saved || draft.changed());
+        }
+    }
+
+    /// Moves the edits onto the settings that were just read or saved.
+    fn received(&mut self) {
+        let saved = self.saved.value();
+        let Some(document) = saved.and_then(|saved| saved.document.as_ref()) else {
+            return;
+        };
+        let unsure = |failed: &Option<NotSaved>| matches!(failed, Some(NotSaved::Unsure(_)));
+        (self.drafts).retain(|draft| !(unsure(&draft.failed) && draft.arrived(document)));
+        for draft in &mut self.drafts {
+            draft.rebase(document);
+        }
+        // What the host has now tells how those went.
+        self.failed
+            .take_if(|failed| matches!(failed, NotSaved::Unsure(_)));
+    }
+}
+
+/// The host's own words in what a call says of its refusal.
+fn reason(said: &str) -> &str {
+    said.split_once("/api/settings: ")
+        .map_or(said, |(_, reason)| reason)
+}
+
+/// The field of `draft` that the host names in its reason.
+fn refused_field(draft: &Draft, reason: &str) -> Option<&'static str> {
+    let own = format!("template `{}`", draft.name);
+    if reason.starts_with("line_tools")
+        || (reason.starts_with("template `") && !reason.starts_with(&own))
+    {
+        return None;
+    }
+    let after = reason.strip_prefix(&own).unwrap_or(reason);
+    // The host writes `web_search max_uses` for `web_search_max_uses`.
+    let plain = |letter: char| {
+        if letter.is_ascii_alphanumeric() {
+            letter
+        } else {
+            '_'
+        }
+    };
+    let said: String = after.chars().map(plain).collect();
+    let named = draft.part.fields().iter().filter_map(|field| {
+        let key = field.path.rsplit('/').next()?;
+        Some((said.find(key)?, field.path))
+    });
+    let first = named.min_by_key(|(at, _)| *at).map(|(_, path)| path);
+    first.or_else(|| {
+        let compat = draft.part == Part::Host && reason.starts_with("openai_compat");
+        compat.then_some("/openai_compat/base_url")
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+mod tests;

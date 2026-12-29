@@ -3,93 +3,41 @@
 //! runner that advertises the capability.
 
 use plakd_wire_types::projects::{MachineRead, ProjectsRead};
-use plakous::runner::protocol::{
-    HostFrame, Refusal, RequestClass, RunnerFrame, capabilities, verbs,
-};
-use serde::Deserialize;
+use plakous::runner::protocol::{capabilities, verbs};
 use serde::de::DeserializeOwned;
 
-use super::directories::refusal_kind;
-use super::{Expected, Link, LinkError, Rpc, RunnerHost};
+use super::read::Read;
+use super::{Expected, RunnerHost};
 
 /// How long the runner may take to answer `read`: longer than its own bound
-/// on a clone search (10 s) and on `gh` (30 s).
+/// on a clone search (10 s) and on `gh` (40 s).
 const fn window_ms(read: &ProjectsRead) -> u64 {
     match read {
         ProjectsRead::MainFolder { .. } | ProjectsRead::CloneTarget { .. } => 10_000,
         ProjectsRead::Clones => 20_000,
         ProjectsRead::Folder { .. } => 30_000,
-        ProjectsRead::Repositories => 40_000,
+        ProjectsRead::Repositories => 50_000,
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-enum Answer<T> {
-    Ok(T),
-    Err(Refused),
-}
-
-#[derive(Deserialize)]
-struct Refused {
-    kind: String,
-}
-
-/// Binds a fresh connection as `expected`, asks the runner for one read and
-/// closes the connection. A runner that is unreachable, is not the paired
-/// one or answers with something else counts as unavailable.
+/// Asks the runner for one read. A runner that is unreachable, is not the
+/// paired one or answers with something else counts as unavailable.
 pub async fn read<T: DeserializeOwned>(
     host: &dyn RunnerHost,
     expected: Expected,
     read: &ProjectsRead,
 ) -> MachineRead<T> {
-    let Ok(link) = Link::connect(host, expected).await else {
+    let Ok(payload) = serde_json::to_value(read) else {
         return MachineRead::Unavailable;
     };
-    let answer = ask(host, &link, read).await;
-    link.close();
-    answer.unwrap_or(MachineRead::Unavailable)
-}
-
-async fn ask<T: DeserializeOwned>(
-    host: &dyn RunnerHost,
-    link: &Link,
-    read: &ProjectsRead,
-) -> Result<MachineRead<T>, LinkError> {
-    if !link
-        .hello()
-        .capabilities
-        .iter()
-        .any(|capability| capability == capabilities::WORKSPACE_PROJECTS)
-    {
-        return Ok(MachineRead::Unsupported);
-    }
-    let window = window_ms(read);
-    let payload =
-        serde_json::to_value(read).map_err(|_| LinkError::Refused("unencodable project read"))?;
-    let request = Rpc::new(verbs::WORKSPACE_PROJECTS, payload)?.request(
-        link,
-        RequestClass::BuildRead,
-        None,
-        window,
-    );
-    match link
-        .exchange(host, HostFrame::Request(request), window)
-        .await?
-    {
-        RunnerFrame::Result { payload, .. } => match serde_json::from_value(payload) {
-            Ok(Answer::Ok(answer)) => Ok(MachineRead::Answered(answer)),
-            Ok(Answer::Err(Refused { kind })) if refusal_kind(&kind) => {
-                Ok(MachineRead::Refused(kind))
-            }
-            _ => Err(LinkError::Refused("malformed project read")),
-        },
-        RunnerFrame::Refused {
-            refusal: Refusal::Unsupported { .. },
-            ..
-        } => Ok(MachineRead::Unsupported),
-        _ => Err(LinkError::Refused("runner did not answer the project read")),
-    }
+    let ask = Read {
+        capability: capabilities::WORKSPACE_PROJECTS,
+        verb: verbs::WORKSPACE_PROJECTS,
+        window_ms: window_ms(read),
+    };
+    ask.ask(host, expected, payload)
+        .await
+        .unwrap_or(MachineRead::Unavailable)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

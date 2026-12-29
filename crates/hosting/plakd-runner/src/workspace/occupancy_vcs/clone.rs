@@ -130,26 +130,32 @@ fn lock(staging: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// `git clone` with the machine's own configuration and credential helpers,
-/// but no prompt, no hook and no transport besides HTTPS, SSH and a local
-/// repository.
+/// but no prompt, no hook and no transport the address does not need. HTTPS
+/// and SSH go together: a machine's configuration may turn one into the
+/// other.
 fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
     let mut command = Command::new("git");
     strip_git_environment(&mut command);
     command.current_dir(cwd);
+    let allowed: &[_] = if repository.local_path().is_some() {
+        &["protocol.file.allow=always"]
+    } else {
+        &["protocol.https.allow=always", "protocol.ssh.allow=always"]
+    };
     for setting in [
         "core.hooksPath=/dev/null",
         "core.fsmonitor=false",
         "clone.defaultRemoteName=origin",
         "protocol.allow=never",
-        "protocol.https.allow=always",
-        "protocol.ssh.allow=always",
-        "protocol.file.allow=always",
         // A connection that has stopped fails after a minute.
         "http.lowSpeedLimit=1000",
         "http.lowSpeedTime=60",
         // Asked after the machine's own helpers. git ignores one that fails.
         "credential.https://github.com.helper=!command -v gh >/dev/null && gh auth git-credential",
-    ] {
+    ]
+    .iter()
+    .chain(allowed)
+    {
         command.args(["-c", setting]);
     }
     command

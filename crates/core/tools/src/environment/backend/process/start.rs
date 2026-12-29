@@ -5,6 +5,7 @@ pub(super) use terminal::JoinedProcessResources;
 use terminal::JoinedSpawn;
 
 use std::os::unix::process::CommandExt;
+use std::sync::OnceLock;
 
 use super::{
     Arc, AsRawFd, AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Command, CommandBuilder, Condvar,
@@ -179,6 +180,8 @@ pub(super) fn start_joined_host_process(
         foreground_control,
         stop_grace_millis,
         command: displayed_command(&request.command),
+        source: Some(request.command.clone()),
+        redacted: OnceLock::new(),
         started_at: plakous_model::Timestamp::new(plakous_model::now_unix_secs(), 0)
             .map_err(|_| invalid_request("process start timestamp is invalid"))?,
         started: Instant::now(),

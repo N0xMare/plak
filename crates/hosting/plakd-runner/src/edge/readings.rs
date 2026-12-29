@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use crate::machine::{Machine, held_processes};
 
 mod hour;
+mod nvidia;
 mod sensors;
 
 use hour::Hour;
@@ -22,6 +23,9 @@ use sensors::{Hosts, Taken};
 
 /// How soon after it starts the uplink first reports.
 const FIRST: Duration = Duration::from_secs(1);
+/// How long a live reading waits for the GPUs. `nvidia-smi` mostly takes some
+/// 20 ms, and seconds where the driver has to load first.
+const GPU_WAIT: Duration = Duration::from_millis(250);
 /// The most a relay takes in one load message, once it asks for readings.
 const MESSAGE_BYTES: usize = 4096;
 
@@ -42,9 +46,10 @@ pub(super) struct Load {
 }
 
 impl Load {
-    fn new(readings: &Readings) -> Self {
+    /// `jobs` counts background jobs alone, as it did before the readings.
+    fn new(readings: &Readings, jobs: Option<u32>) -> Self {
         let mut load = json!({
-            "jobs": readings.jobs,
+            "jobs": jobs,
             "load1": readings.load.map(|load| load[0]),
             "mem_used": readings.memory_used,
             "mem_total": readings.memory_total,
@@ -95,39 +100,47 @@ impl Monitor {
     /// Takes readings for as long as the uplink runs.
     pub(super) async fn run(&self, runner: &Machine) {
         let sensors = &sensors::start();
-        self.drive(|watched| async move {
+        let nvidia = &nvidia::Reader::new();
+        let drive = self.drive(|watched| async move {
             let held = held_processes(runner).await;
             let commands = watched.then(|| held.clone().unwrap_or_default());
             let (taken, nvidia, memory_pressure) = tokio::join!(
                 sensors.read(commands),
-                sensors::nvidia_gpus(),
+                nvidia.read(self.hurry(watched)),
                 sensors::memory_pressure()
             );
             let (mut readings, detail) = taken?;
-            readings.jobs = held.and_then(|held| {
-                u32::try_from(held.iter().filter(|process| process.job).count()).ok()
-            });
+            let count = |background: bool| {
+                let held = held.as_ref()?.iter();
+                u32::try_from(held.filter(|process| process.job || !background).count()).ok()
+            };
+            readings.jobs = count(false);
             readings.memory_pressure = memory_pressure;
-            if let Some(nvidia) = nvidia {
-                // The driver's own rows replace what the kernel says of them.
-                let gpus = readings.gpus.get_or_insert_default();
-                gpus.retain(|gpu| {
-                    !gpu.name
-                        .as_deref()
-                        .is_some_and(|name| name.to_ascii_lowercase().contains("nvidia"))
-                });
-                gpus.extend(nvidia);
-            }
-            Some((readings, detail))
-        })
-        .await;
+            readings.gpus = nvidia.join(readings.gpus);
+            Some(((readings, detail), count(true)))
+        });
+        tokio::select! {
+            () = drive => {}
+            () = nvidia.run(nvidia::find) => {}
+        }
+    }
+
+    /// Ends when a reading should go out without its GPUs: soon for a host
+    /// that watches, or once one does.
+    async fn hurry(&self, watched: bool) {
+        if !watched {
+            let mut watchers = self.watchers.subscribe();
+            let _ = watchers.wait_for(|watchers| *watchers > 0).await;
+        }
+        tokio::time::sleep(GPU_WAIT).await;
     }
 
     /// Calls `take` every two seconds while a host watches and once a minute
-    /// otherwise, with whether one watches.
+    /// otherwise, with whether one watches. It answers the readings and how
+    /// many background jobs run.
     async fn drive<F>(&self, mut take: impl FnMut(bool) -> F)
     where
-        F: Future<Output = Option<Taken>>,
+        F: Future<Output = Option<(Taken, Option<u32>)>>,
     {
         let mut watchers = self.watchers.subscribe();
         let mut hour = Hour::default();
@@ -136,7 +149,7 @@ impl Monitor {
         loop {
             let watched = *watchers.borrow_and_update() > 0;
             let now = Instant::now();
-            let Some((mut readings, detail)) = take(watched).await else {
+            let Some(((mut readings, detail), jobs)) = take(watched).await else {
                 // The sensors are gone; the uplink serves without readings.
                 self.live.send_replace(None);
                 return std::future::pending().await;
@@ -145,7 +158,7 @@ impl Monitor {
             last = now;
             readings.state = hour.state(&readings);
             if closed || self.load.borrow().is_none() {
-                self.load.send_replace(Some(Load::new(&readings)));
+                self.load.send_replace(Some(Load::new(&readings, jobs)));
             }
             self.live.send_replace(detail.map(|(mut detail, hosts)| {
                 detail.history = hour.minutes();
