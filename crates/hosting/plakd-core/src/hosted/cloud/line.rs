@@ -1130,6 +1130,13 @@ fn control_line<S: Sql>(
                 arm_drive(protocol, now)?;
             }
         }
+        (LineControl::Recover { after }, Some(state)) => {
+            if state.phase != Phase::Open || !state.created {
+                return Ok(REJECTED);
+            }
+            rewind(protocol, &state, *after)?;
+            reopen(protocol, now)?;
+        }
         (LineControl::Interrupt { turn }, Some(state)) => {
             let active = state
                 .turn
@@ -2406,9 +2413,18 @@ pub fn rewind_feed<S: Sql>(protocol: &ObjectTransaction<'_, S>, receipt: &Receip
     let Ok(FactsGap { resend_after }) = FactsGap::deserialize(body) else {
         return Ok(false);
     };
-    let state = require_state(protocol)?;
+    rewind(protocol, &require_state(protocol)?, resend_after)
+}
+
+/// Moves the published position back to session record `after`. Returns
+/// whether it moved.
+fn rewind<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    after: u64,
+) -> Result<bool> {
     // Records before a line took the session over are not this line's.
-    let Some(seq) = resend_after
+    let Some(seq) = after
         .checked_sub(state.feed_base())
         .filter(|seq| *seq < state.feed_seq)
     else {
@@ -2843,6 +2859,7 @@ fn tell_recovered<S: Sql>(
 ) -> Result<()> {
     let request = TreeRequest::LineRecovered {
         line: state.line.clone(),
+        attempt: state.attempt.clone(),
     };
     let id = format!("line-recovered:{now}");
     match enqueue(protocol, &state.tree, &id, request, now) {

@@ -77,7 +77,13 @@ impl Session {
 
     fn recover(&mut self, ms: u64) -> Value {
         let line = self.line.clone();
-        self.send(ms, TreeRequest::LineRecovered { line })
+        self.send(
+            ms,
+            TreeRequest::LineRecovered {
+                line,
+                attempt: None,
+            },
+        )
     }
 
     /// The row a client sees.

@@ -937,6 +937,42 @@ fn told(actor: &LineActor<FakeHost>) -> usize {
     bodies.iter().filter(recovered).count()
 }
 
+/// The tree's recovery of a line sends every record the tree lacks before it
+/// says that the line recovered, and names the attempt the line serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovering_line_sends_what_is_missing_before_it_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    let before = actor.host.bodies.borrow().len();
+    let recover = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq: 3,
+        msg_id: "recover".to_owned(),
+        expect: Expectations::default(),
+        body: json!({"op": "recover", "after": 1}),
+    };
+    actor.receive(&recover, 0).unwrap();
+    actor.drive().await;
+    let bodies = actor.host.bodies.borrow();
+    let (last, pages) = bodies[before..].split_last().unwrap();
+    assert_eq!(last["kind"], "line_recovered");
+    assert_eq!(last["attempt"], "c1-a1");
+    let records = pages
+        .iter()
+        .flat_map(|body| body["records"].as_array().unwrap());
+    let sent: Vec<_> = records
+        .map(|record| record["header"]["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sent, (2..2 + sent.len() as u64).collect::<Vec<_>>());
+    drop(bodies);
+    assert_eq!(recovery_notices(&actor), [1, 1]);
+}
+
 /// Records the tree says it does not have are sent again, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_line_sends_again_what_the_tree_does_not_have() {

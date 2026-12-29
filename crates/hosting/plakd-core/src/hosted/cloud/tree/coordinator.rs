@@ -14,7 +14,8 @@ use crate::orchestration::tree::{
 };
 
 use super::{
-    ControlReply, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame, TreeRequest,
+    ControlReply, FactsGap, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame,
+    TreeRequest,
 };
 use crate::hosted::cloud::redelivery::{self, RedeliveryTable};
 use crate::hosted::cloud::sql::{Bind, Database, Sql as _, sql_i64};
@@ -363,6 +364,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             TreeRequest::LineRecovered {
                 line: recovered_line,
+                attempt,
             } => {
                 if line != recovered_line {
                     return refusal(
@@ -370,13 +372,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         "line recovery names another line",
                     );
                 }
-                let node = tree
-                    .hosted_line_node(&line)
-                    .map(|node| node.agent_id.clone());
-                if node.is_some_and(|node| tree.hosted_line_recovered(&node)) {
+                let node = tree.hosted_line_node(&line);
+                let Some(node) = node.map(|node| node.agent_id.clone()) else {
+                    return encode(ControlReply::Accepted);
+                };
+                if node != tree.root_agent_id {
+                    let attempt = attempt.as_ref();
+                    self.start_recovered(tx, tree, &node, attempt, &frame.msg_id, now)?;
+                    return encode(ControlReply::Accepted);
+                }
+                if tree.hosted_line_recovered(&node) {
                     self.settle_waits(tx, tree, now)?;
                 }
-                encode(ControlReply::Accepted)
+                encode(FactsGap {
+                    resend_after: Self::projected(tx, tree, &node)?,
+                })
             }
             TreeRequest::QueueWithdrawn {
                 line: withdrawing,
@@ -878,6 +888,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         let parts: Vec<_> = parts.iter().map(String::as_str).collect();
         Ok(crate::hosted::sessions::digest_parts(&parts))
+    }
+
+    /// The last feed record of `node`'s conversation that this tree has.
+    fn projected(tx: &D::Tx<'_>, tree: &ProductAgentTree, node: &str) -> Result<u64> {
+        let view = Self::conversation(tx, tree, node)?
+            .map(|id| rows::view_state(tx, &id))
+            .transpose()?
+            .flatten();
+        Ok(view.map_or(0, |(cursor, _)| cursor.get()))
     }
 
     /// The recorded usage of `node` and every agent below it: each agent's
