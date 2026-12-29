@@ -168,13 +168,15 @@ impl Hour {
             });
         }
         let heavy = |percent: f32| percent >= HEAVY_PERCENT;
-        // Until a minute closes, the open one is all there is.
+        // Until a minute closes, at the start or after a gap, the open one is
+        // all that says how the machine is now.
+        let alone = self.closed.is_empty() || self.open.after_gap;
         let enough = self.open.elapsed >= ENOUGH;
-        let open = (enough || self.closed.is_empty()).then_some(self.open.last.cpu_percent);
+        let open = (enough || alone).then_some(self.open.last.cpu_percent);
         // Without a CPU reading of the latest minute nothing says how the
         // machine is now.
         let latest = open.or_else(|| Some(self.closed.back()?.minute.cpu_percent))??;
-        if self.closed.is_empty() && !enough && heavy(latest) {
+        if alone && !enough && heavy(latest) {
             // The start of a build and a moment's spike look the same.
             return None;
         }
@@ -225,9 +227,16 @@ impl Hour {
                 reason: format!("{bursts} heavy minute{plural} in the last {span}"),
             });
         }
-        // Nobody can say that a minute without a reading was quiet, so this
-        // speaks of the minutes since then.
-        let since: Vec<_> = self.closed.iter().rev().map_while(known).collect();
+        // Nobody can say that a minute without a reading or a gap was quiet,
+        // so this speaks of the minutes since then.
+        let mut follows = !self.open.after_gap;
+        let since: Vec<_> = (self.closed.iter().rev())
+            .map_while(|closed| {
+                let minute = known(closed).filter(|_| follows)?;
+                follows = closed.follows;
+                Some(minute)
+            })
+            .collect();
         let peak = since
             .iter()
             .map(|minute| minute.1)
