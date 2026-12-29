@@ -452,6 +452,9 @@ fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
             outside.join("ignore").display()
         ),
         format!("[core]\n\tattributesFile = {}\n", secret.display()),
+        // git starts these two at the top folder, not at the configuration.
+        "[core]\n\texcludesFile = ../../outside/ignore\n".to_owned(),
+        "[core]\n\tattributesFile = ../../outside/ignore\n".to_owned(),
         format!("[core]\n\tworktree = {}\n", outside.display()),
     ] {
         std::fs::write(&config, format!("{own}{added}")).unwrap();
@@ -491,7 +494,9 @@ fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
     );
 
     // What stays inside is followed.
-    std::fs::write(main.join("shared"), "[core]\n\texcludesFile = shared\n").unwrap();
+    let shared = main.join("shared");
+    let excludes = format!("[core]\n\texcludesFile = {}\n", shared.display());
+    std::fs::write(&shared, excludes).unwrap();
     std::fs::write(&config, format!("{own}[include]\n\tpath = ../shared\n")).unwrap();
     std::os::unix::fs::symlink(main.join("shared"), main.join(".git/hooks/pre-push")).unwrap();
     assert_eq!(folder().uncommitted, Some(2));
@@ -520,12 +525,59 @@ fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
     std::fs::write(machine.root.join("plak/file"), "").unwrap();
     assert_eq!(catalog.clone_target(&repository), Ok(target(true)));
-    // One Plak cloned there is what a session of the repository is given.
-    std::fs::create_dir(machine.root.join("plak/.git")).unwrap();
-    std::fs::write(
-        machine.root.join("plak/.git/plak-clone"),
-        repository.as_str(),
-    )
-    .unwrap();
+    std::fs::remove_dir_all(machine.root.join("plak")).unwrap();
+
+    // One Plak cloned there is what a session of the repository is given,
+    // while it is still that.
+    let main = machine.clone_to("plak");
+    git(
+        &main,
+        &["remote", "set-url", "origin", "git@github.com:n0xmare/plak"],
+    );
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "the user's own"
+    );
+    let marker = main.join(".git/plak-clone");
+    std::fs::write(&marker, "").unwrap();
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
+    git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/N0xMare/rune",
+        ],
+    );
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "another repository"
+    );
+    git(&main, &["remote", "set-url", "origin", repository.as_str()]);
+    assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
+    for (name, at) in [
+        ("the marker", marker),
+        ("the configuration", main.join(".git/config")),
+        ("the git directory", main.join(".git")),
+    ] {
+        let outside = machine.home.path().join("moved");
+        std::fs::rename(&at, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        assert_eq!(
+            catalog.clone_target(&repository),
+            Ok(target(true)),
+            "a link for {name}"
+        );
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&outside, &at).unwrap();
+    }
+    std::fs::remove_file(main.join(".git/HEAD")).unwrap();
+    assert_eq!(
+        catalog.clone_target(&repository),
+        Ok(target(true)),
+        "no repository"
+    );
 }

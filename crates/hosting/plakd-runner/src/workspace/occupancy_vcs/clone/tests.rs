@@ -32,12 +32,10 @@ fn a_clone_arrives_whole_and_a_repeated_one_finds_it() {
     let path = root.path().join("plak");
     // An empty folder is no obstacle.
     std::fs::create_dir(&path).unwrap();
-    // What a runner that stopped partway left.
-    std::fs::create_dir_all(root.path().join(".plak-clone-plak/plak/.git")).unwrap();
     clone_repository(&repository, &path).unwrap();
     assert_eq!(names(root.path()), ["plak", "plak.git"]);
     assert_eq!(std::fs::read(path.join("SEED.txt")).unwrap(), b"seed\n");
-    let remotes = super::super::folder::remotes(&path.join(".git/config"));
+    let remotes = folder::remotes(&path.join(".git/config"));
     assert_eq!(
         (remotes[0].name.as_str(), &remotes[0].repository),
         ("origin", &repository)
@@ -67,37 +65,40 @@ fn a_failed_clone_says_why_and_leaves_nothing() {
     let missing = format!("file://{}/missing.git", root.path().display());
     let missing = Repository::parse(&missing).unwrap();
     let error = clone_repository(&missing, &root.path().join("missing")).unwrap_err();
-    assert!(error.detail.contains("missing.git"), "{error}");
-    assert!(
-        error
-            .detail
-            .contains("does not appear to be a git repository"),
-        "{error}"
+    let expected = format!(
+        "{} could not be cloned: there is no such repository, or this machine's login cannot see it",
+        missing.as_str()
     );
+    assert_eq!(error.detail, expected);
     assert_eq!(names(root.path()), ["plak.git"]);
+}
+
+/// Puts a pipe in place of an object of `plak.git`, so git waits in the
+/// middle of a clone until the pipe is written. Answers the pipe and where
+/// the object is now.
+fn stall(root: &Path) -> (PathBuf, PathBuf) {
+    let bare = root.join("plak.git");
+    let object = Command::new("git")
+        .args(["rev-parse", "HEAD^{tree}"])
+        .current_dir(&bare)
+        .output()
+        .unwrap();
+    let object = String::from_utf8(object.stdout).unwrap();
+    let file = bare
+        .join("objects")
+        .join(&object[..2])
+        .join(object[2..].trim());
+    let aside = bare.join("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    (file, aside)
 }
 
 #[test]
 fn a_clone_that_stops_partway_leaves_nothing() {
     let (root, repository) = root();
-    // An object is a pipe, so git waits in the middle of the clone until the
-    // pipe is written, and then finds the object broken.
-    let objects = root.path().join("plak.git/objects");
-    let object = Command::new("git")
-        .args(["rev-parse", "HEAD^{tree}"])
-        .current_dir(root.path().join("plak.git"))
-        .output()
-        .unwrap();
-    let object = String::from_utf8(object.stdout).unwrap();
-    let file = objects.join(&object[..2]).join(object[2..].trim());
-    std::fs::remove_file(&file).unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(&file)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let (file, _) = stall(root.path());
     let broken = root.path().join("plak.git/broken");
     std::fs::write(&broken, "broken").unwrap();
     std::thread::scope(|scope| {
@@ -109,9 +110,43 @@ fn a_clone_that_stops_partway_leaves_nothing() {
         std::fs::rename(&broken, &file).unwrap();
         drop(pipe);
         clone.join().unwrap().unwrap_err();
-        assert_eq!(during, [".plak-clone-plak", "plak.git"]);
+        assert!(during[0].starts_with(".plak-clone-"), "{during:?}");
+        assert_eq!(during[1..], ["plak.git"]);
     });
     assert_eq!(names(root.path()), ["plak.git"]);
+}
+
+/// The clone that is killed runs in this test's own binary.
+#[test]
+fn a_clone_is_made_after_a_runner_was_killed_during_one() {
+    const ROOT: &str = "PLAK_TEST_KILLED_CLONE";
+    let address = |root: &Path| format!("file://{}/plak.git", root.display());
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = Path::new(&root);
+        let repository = Repository::parse(&address(root)).unwrap();
+        let _ = clone_repository(&repository, &root.join("plak"));
+        return;
+    }
+    let (root, repository) = root();
+    let (file, aside) = stall(root.path());
+    let test = "workspace::occupancy_vcs::clone::tests::\
+                a_clone_is_made_after_a_runner_was_killed_during_one";
+    let mut runner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(ROOT, root.path())
+        .spawn()
+        .unwrap();
+    let pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    let left = names(root.path());
+    assert_eq!(left[1..], ["plak.git"], "{left:?}");
+    std::fs::rename(&aside, &file).unwrap();
+    drop(pipe);
+    clone_repository(&repository, &root.path().join("plak")).unwrap();
+    assert!(cloned_before(&repository, &root.path().join("plak")));
+    // What the killed one left is hidden, and nobody else's to remove.
+    assert_eq!(names(root.path()), [left[0].as_str(), "plak", "plak.git"]);
 }
 
 #[test]
@@ -167,30 +202,113 @@ fn git_gets_no_prompt_no_other_transport_and_the_address_as_an_operand() {
     assert!(set("GIT_SSH_COMMAND").ends_with(" -o BatchMode=yes"));
 }
 
+/// A folder Plak did not make is the user's, whatever it is called.
 #[test]
-fn an_error_never_repeats_a_token_the_machine_configured() {
-    // git repeats a setting it cannot read, address and all.
+fn a_clone_removes_nothing_it_did_not_make() {
     let (root, repository) = root();
-    let configured = Command::new("git")
-        .args([
-            "config",
-            "uploadpack.allowFilter",
-            "https://x:gho_secret@h/r",
-        ])
-        .current_dir(root.path().join("plak.git"))
-        .status()
-        .unwrap();
-    assert!(configured.success());
-    let error = clone_repository(&repository, &root.path().join("plak")).unwrap_err();
-    assert!(error.detail.contains("https://h/r"), "{error}");
-    assert!(!error.detail.contains("gho_secret"), "{error}");
+    let lookalike = root.path().join(".plak-clone-plak");
+    for kept in ["notes", "plak/notes"] {
+        let kept = lookalike.join(kept);
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(kept, "mine").unwrap();
+    }
+    let kept = || {
+        assert_eq!(names(&lookalike), ["notes", "plak"]);
+        assert_eq!(names(&lookalike.join("plak")), ["notes"]);
+    };
+    clone_repository(&repository, &root.path().join("plak")).unwrap();
+    kept();
+    // Nor does a repeated one, or one that fails.
+    clone_repository(&repository, &root.path().join("plak")).unwrap();
+    std::fs::remove_dir_all(root.path().join("plak")).unwrap();
+    std::fs::rename(root.path().join("plak.git"), root.path().join("gone")).unwrap();
+    clone_repository(&repository, &root.path().join("plak")).unwrap_err();
+    kept();
+    assert_eq!(names(root.path()), [".plak-clone-plak", "gone"]);
+}
 
-    assert_eq!(
-        without_user_information(
-            "fatal: unable to access 'https://x:gho_secret@github.com/a/b.git/': (403) \
-             see https://docs.github.com/a@b and ssh://git@host/x"
+#[test]
+fn a_clone_whose_remote_changed_is_not_the_repositorys_any_more() {
+    let (root, repository) = root();
+    let path = root.path().join("plak");
+    clone_repository(&repository, &path).unwrap();
+    assert!(cloned_before(&repository, &path));
+    let config = path.join(".git/config");
+    let changed = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace(repository.as_str(), "https://example.test/elsewhere");
+    std::fs::write(&config, &changed).unwrap();
+    let error = clone_repository(&repository, &path).unwrap_err();
+    assert!(error.detail.contains("already there"), "{error}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+}
+
+/// git repeats a setting it cannot read, whatever it holds.
+#[test]
+fn a_failed_clone_never_repeats_what_git_said() {
+    let (root, repository) = root();
+    for secret in [
+        "https://x:gho_secret@h/r",
+        "https://x:it's_secret@h/r",
+        "a secret of its own",
+    ] {
+        let configured = Command::new("git")
+            .args(["config", "uploadpack.allowFilter", secret])
+            .current_dir(root.path().join("plak.git"))
+            .status()
+            .unwrap();
+        assert!(configured.success());
+        let error = clone_repository(&repository, &root.path().join("plak")).unwrap_err();
+        let expected = format!(
+            "{} could not be cloned: git failed; run `git clone` there to see why",
+            repository.as_str()
+        );
+        assert_eq!(error.detail, expected);
+    }
+}
+
+#[test]
+fn a_failed_clone_tells_the_kind_of_failure() {
+    for (said, told) in [
+        (
+            "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found",
+            "no such repository",
         ),
-        "fatal: unable to access 'https://github.com/a/b.git/': (403) \
-         see https://docs.github.com/a@b and ssh://host/x"
-    );
+        (
+            "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+            "no such repository",
+        ),
+        (
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "no login",
+        ),
+        (
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+            "no login",
+        ),
+        (
+            "fatal: unable to access 'https://h/r/': The requested URL returned error: 403",
+            "no login",
+        ),
+        (
+            "Host key verification failed.\nfatal: Could not read from remote repository.",
+            "does not know the SSH key",
+        ),
+        (
+            "fatal: unable to access 'https://h/r/': Could not resolve host: h",
+            "could not be reached",
+        ),
+        (
+            "ssh: connect to host h port 22: Connection refused",
+            "could not be reached",
+        ),
+        (
+            "fatal: write error: No space left on device",
+            "disk is full",
+        ),
+        ("fatal: transport 'http' not allowed", "does not allow"),
+        ("fatal: early EOF", "git failed"),
+    ] {
+        assert!(why(said).contains(told), "{said}: {}", why(said));
+    }
 }
