@@ -283,7 +283,9 @@ fn working_sessions_do_not_swap_places_with_each_turn() {
 fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
     let mut client = Client::default();
     let mut link = |event, now| {
-        let changed = client.apply(Action::Link(event), now) == [Change::Link];
+        let changed = client
+            .apply(Action::Link(event), now)
+            .contains(&Change::Link);
         (changed, client.link().clone())
     };
     let offline = |since, reason: &str| Link::Offline {

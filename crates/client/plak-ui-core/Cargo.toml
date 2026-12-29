@@ -1,7 +1,7 @@
 [package]
 name = "plak-ui-core"
 publish = false
-description = "Internal Plak client rules without a UI: session list, connection status and one open transcript"
+description = "Internal Plak client rules without a UI: session list, connection status, one open transcript and sending"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

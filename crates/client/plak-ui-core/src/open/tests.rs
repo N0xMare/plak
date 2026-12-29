@@ -129,8 +129,8 @@ fn accepted() -> Answer {
 
 const STARTED: Answer = Answer::V14(AnswerV14::HistoryStarted);
 
-fn refused() -> Result<Answer, String> {
-    Err("refused".into())
+fn refused() -> Result<Answer, NoAnswer> {
+    Err(NoAnswer::Refused("refused".into()))
 }
 
 fn lost() -> Action {
@@ -192,9 +192,21 @@ impl App {
         let before = self.state();
         let mut rest = Vec::new();
         let mut splices = 0;
-        for change in self.client.apply(action, NOW) {
+        let mut changes = self.client.apply(action, NOW);
+        let extensions = v14::Op::Draft(OpV14::EnableExtensions);
+        let asks =
+            |change: &Change| matches!(change, Change::Request { op, .. } if *op == extensions);
+        if let Some(at) = changes.iter().position(asks)
+            && let Change::Request { ticket, .. } = changes.remove(at)
+        {
+            // The host answers this at once.
+            let (id, answer) = (None, Ok(accepted()));
+            let answered = Action::Answered { ticket, id, answer };
+            changes.extend(self.client.apply(answered, NOW));
+        }
+        for change in changes {
             match change {
-                Change::Request { ticket, op } => {
+                Change::Request { ticket, op, .. } => {
                     self.asked.push((ticket, serde_json::to_value(op).unwrap()));
                 }
                 Change::Wait { ticket, time } => self.waits.push((ticket, time)),
@@ -242,7 +254,7 @@ impl App {
         }
     }
 
-    fn answer(&mut self, ticket: Ticket, answer: Result<Answer, String>) -> Vec<Change> {
+    fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {
         let id = Some(7);
         self.act(Action::Answered { ticket, id, answer })
     }
@@ -551,7 +563,7 @@ fn a_gap_asks_for_one_resync_and_a_failed_one_is_asked_for_again_after_a_wait() 
     app.quiet();
 
     // No answer in time is a failure too, and its wait is a new one.
-    app.answer(resync, Err("timeout".into()));
+    app.answer(resync, Err(NoAnswer::Unknown("timeout".into())));
     let wait = app.waits();
     // A snapshot ends the wait.
     app.act(page(1, 2, 0, &[user(1, "go"), reply(LIVE, "Hi")]));
@@ -766,7 +778,8 @@ fn an_attach_that_fails_says_why_and_waits_for_the_user_or_a_new_connection() {
     let mut attach = app.asked();
     let retries = [Action::Open("a".into()), connected()];
     for (retry, answer) in retries.into_iter().zip([refused(), Ok(accepted())]) {
-        let reason = answer.clone().err().unwrap_or_else(|| UNEXPECTED.into());
+        let reason = answer.as_ref().err().map(ToString::to_string);
+        let reason = reason.unwrap_or_else(|| UNEXPECTED.into());
         app.answer(attach, answer);
         assert_eq!(*app.open().load(), Load::Failed { reason });
         app.act(Action::Tick);

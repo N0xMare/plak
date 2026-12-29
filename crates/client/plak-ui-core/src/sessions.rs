@@ -31,15 +31,9 @@ pub struct Session {
 
 impl Session {
     fn new(row: SessionRow) -> Self {
-        let live = row.live_work;
         let status = if need(&row).is_some() {
             Status::NeedsYou
-        } else if matches!(
-            row.activity,
-            SessionActivity::Busy | SessionActivity::Continuing
-        ) || live.children > 0
-            || live.processes > 0
-        {
+        } else if runs(&row) {
             Status::Working
         } else if row.activity == SessionActivity::Stopped {
             Status::Stopped
@@ -53,6 +47,12 @@ impl Session {
     /// [`Status::NeedsYou`].
     pub fn need(&self) -> Option<Need<'_>> {
         need(&self.row)
+    }
+
+    /// Whether its turn, a sub-agent or a background process runs, which
+    /// [`Status::NeedsYou`] hides. Archiving it stops none of them.
+    pub fn runs(&self) -> bool {
+        runs(&self.row)
     }
 
     /// Its title, else the start of what was last said in it, else nothing.
@@ -87,6 +87,14 @@ impl Session {
         };
         (self.status, Reverse(at))
     }
+}
+
+fn runs(row: &SessionRow) -> bool {
+    let turn = matches!(
+        row.activity,
+        SessionActivity::Busy | SessionActivity::Continuing
+    );
+    turn || row.live_work.children > 0 || row.live_work.processes > 0
 }
 
 /// Why a session needs the user.

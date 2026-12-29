@@ -1,13 +1,17 @@
 //! The open session: its attachment, and what is asked of the host for it.
 
+use std::collections::BTreeMap;
+
 use plak_client::view::{self, Effect, Ended, Row};
 use plak_client::{Answer, Event, Skipped, View};
-use plakd_wire_types::v14::{self, AnswerV14, OpV14};
+use plakd_wire_types::SessionObservation;
+use plakd_wire_types::observation::QueueDrainState;
+use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, ObservationV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::wire::NodeAddress;
+use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 
 use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work};
-use crate::{Change, Out, Ticket};
+use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED};
 
 /// How far following the open session has come. Rows shown before stay in
 /// every state.
@@ -43,6 +47,17 @@ pub enum Older {
     Failed {
         reason: String,
     },
+}
+
+/// The messages that wait for the root agent's turn to end.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Queue {
+    /// In the order they run. A truncated one shows its start.
+    pub items: Vec<v14::QueueItem>,
+    /// Whether it waits for [`Control::ResumeQueue`], as after a stop.
+    ///
+    /// [`Control::ResumeQueue`]: crate::Control::ResumeQueue
+    pub paused: bool,
 }
 
 /// What was asked of the host on this connection and is not over.
@@ -81,6 +96,11 @@ pub struct Open {
     transcript: Transcript,
     /// The turn that ran when the host last said.
     turn: Option<String>,
+    queue: Option<Queue>,
+    /// The messages of the prompt rows the host named one for.
+    names: BTreeMap<RowKey, ClientDraftId>,
+    /// The messages the host said it has, until they are asked for.
+    taken: Vec<ClientDraftId>,
     asked: Asked,
     older_error: Option<String>,
 }
@@ -94,6 +114,9 @@ impl Open {
             attached: false,
             transcript: Transcript::default(),
             turn: None,
+            queue: None,
+            names: BTreeMap::new(),
+            taken: Vec::new(),
             asked: Asked::default(),
             older_error: None,
         }
@@ -141,6 +164,85 @@ impl Open {
     /// [`Status::Working`]: crate::Status::Working
     pub const fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// The queue as the host last sent it; `None` until it did.
+    pub const fn queue(&self) -> Option<&Queue> {
+        self.queue.as_ref()
+    }
+
+    /// The view, while the session is live.
+    pub(crate) fn live(&self) -> Option<&View> {
+        self.view.as_ref().filter(|_| self.load == Load::Live)
+    }
+
+    /// While the session is live: what tells which messages it has.
+    pub(crate) fn told(
+        &mut self,
+    ) -> Option<(&View, &BTreeMap<RowKey, ClientDraftId>, Vec<ClientDraftId>)> {
+        let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
+        Some((view, &self.names, std::mem::take(&mut self.taken)))
+    }
+
+    /// Takes the whole text of a queued message.
+    pub(crate) fn queued_text(&mut self, id: &str, revision: u64, text: String, out: &mut Out) {
+        let mut items = self.queue.iter_mut().flat_map(|queue| &mut queue.items);
+        if let Some(item) = items.find(|item| item.id == id && item.revision == revision) {
+            item.text = text;
+            item.truncated = false;
+            out.queue();
+        }
+    }
+
+    /// Takes the queue from the view, with the whole texts read before.
+    fn take_queue(&mut self, out: &mut Out) {
+        let Some((items, drain)) = self.view.as_ref().and_then(|view| view.queue.as_ref()) else {
+            return;
+        };
+        let mut items = items.clone();
+        let read = self.queue.iter().flat_map(|queue| &queue.items);
+        for whole in read.filter(|item| !item.truncated) {
+            let same = |item: &&mut v14::QueueItem| {
+                item.truncated && item.id == whole.id && item.revision == whole.revision
+            };
+            if let Some(item) = items.iter_mut().find(same) {
+                item.clone_from(whole);
+            }
+        }
+        let paused = *drain == QueueDrainState::RestoredPaused;
+        let queue = Some(Queue { items, paused });
+        if self.queue != queue {
+            self.queue = queue;
+            out.queue();
+        }
+    }
+
+    /// Takes what a frame of the attachment says of the messages sent.
+    fn name(&mut self, frame: &HostFrame) {
+        if let HostFrame::Draft(frame) = frame
+            && let HostFrameV14::Event {
+                attachment,
+                observation,
+                client_id,
+                ..
+            } = &**frame
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.attachment == *attachment)
+        {
+            match &**observation {
+                v14::Observation::Draft(ObservationV14::TranscriptAdmission { row, client_id }) => {
+                    self.names.insert(*row, *client_id);
+                }
+                v14::Observation::Shared(observed) => {
+                    if let SessionObservation::DraftAccepted(_) = &observed.as_inner().0 {
+                        self.taken.extend(client_id);
+                    }
+                }
+                v14::Observation::Draft(_) => {}
+            }
+        }
     }
 
     /// The transcript's list in order; `None` until its first page.
@@ -217,13 +319,16 @@ impl Open {
             early.push(event);
             return;
         }
-        let Some(view) = self.attached() else {
+        if !self.attached {
             return;
-        };
+        }
         match event {
             Event::Frame(frame) => {
-                let effect = view.apply(&frame);
-                self.act(effect, out);
+                self.name(&frame);
+                if let Some(view) = &mut self.view {
+                    let effect = view.apply(&frame);
+                    self.act(effect, out);
+                }
             }
             Event::Skipped(skipped) => self.skipped(&skipped),
         }
@@ -252,6 +357,9 @@ impl Open {
     }
 
     fn applied(&mut self, change: view::Change, out: &mut Out) {
+        if change == view::Change::State {
+            self.take_queue(out);
+        }
         let Some(view) = &self.view else {
             return;
         };
@@ -325,7 +433,7 @@ impl Open {
         &mut self,
         ticket: Ticket,
         id: Option<u64>,
-        answer: Result<Answer, String>,
+        answer: Result<Answer, NoAnswer>,
         out: &mut Out,
     ) {
         let asked = &mut self.asked;
@@ -342,7 +450,7 @@ impl Open {
                     }
                 }
                 Ok(_) => self.fail(UNEXPECTED),
-                Err(reason) => self.fail(reason),
+                Err(reason) => self.fail(reason.to_string()),
             }
         } else if asked.resync.take_if(|asked| *asked == ticket).is_some() {
             if let Some(view) = self.attached() {
@@ -358,7 +466,7 @@ impl Open {
                     return;
                 }
                 Ok(_) => UNEXPECTED.into(),
-                Err(reason) => reason,
+                Err(reason) => reason.to_string(),
             };
             // Its page came already, or never will.
             view.older_failed(id);
@@ -437,7 +545,6 @@ impl Open {
 }
 
 const UNREADABLE: &str = "the host sent rows this app cannot read";
-const UNEXPECTED: &str = "the host answered something else";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]

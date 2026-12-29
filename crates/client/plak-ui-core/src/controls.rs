@@ -1,0 +1,296 @@
+//! What a UI asks the host to do at once, apart from sending messages.
+
+use plak_client::Answer;
+use plakd_wire_types::SessionObservation;
+use plakd_wire_types::intent::SessionIntent;
+use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, OpV14};
+use plakd_wire_types::wire;
+
+use crate::{Change, NoAnswer, Open, Out, Ticket, UNEXPECTED};
+
+/// Something to do for the open session or, where it names one, for any
+/// session. Success shows in what it changes; [`Change::Failed`] tells the
+/// rest. Nothing is asked for twice.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Control {
+    /// Read the whole text of a queued message that is truncated.
+    ReadQueued {
+        id: String,
+    },
+    /// Replace the text of a queued message. The host refuses this and the
+    /// next three when the message has another revision by now.
+    EditQueued {
+        id: String,
+        revision: u64,
+        text: String,
+    },
+    DeleteQueued {
+        id: String,
+        revision: u64,
+    },
+    /// Move a queued message to this place, counted from zero.
+    MoveQueued {
+        id: String,
+        revision: u64,
+        to: usize,
+    },
+    /// Make a queued message the next one to run.
+    SendQueuedNow {
+        id: String,
+        revision: u64,
+    },
+    /// Let a paused queue go on.
+    ResumeQueue,
+    /// Stop the root agent's turn. Its background processes go on.
+    Stop,
+    /// Stop the root agent's background processes.
+    StopProcesses,
+    /// Take a session off the list, or put it back. What runs in it goes on,
+    /// see [`Session::runs`](crate::Session::runs), and it takes no messages.
+    Archive {
+        session: String,
+        archived: bool,
+    },
+    /// Give a session this title, or its own again.
+    Rename {
+        session: String,
+        title: Option<String>,
+    },
+}
+
+impl Control {
+    /// The queued message it changes: the host tells later whether it did.
+    fn changes(&self) -> Option<&str> {
+        match self {
+            Self::EditQueued { id, .. }
+            | Self::DeleteQueued { id, .. }
+            | Self::MoveQueued { id, .. }
+            | Self::SendQueuedNow { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The request for it, given the open session while that is live.
+    fn op(&self, open: Option<&Open>) -> Result<v14::Op, String> {
+        let live = || {
+            let view = open.and_then(Open::live);
+            view.ok_or_else(|| "the session is not loaded".to_owned())
+        };
+        let intent = match self.clone() {
+            Self::Archive { session, archived } => {
+                return op(wire::Op::ArchiveSession { session, archived });
+            }
+            Self::Rename { session, title } => {
+                return op(wire::Op::RenameSession { session, title });
+            }
+            Self::ReadQueued { id } => {
+                let items = open.and_then(Open::queue).map(|queue| &queue.items);
+                let item = items.and_then(|items| items.iter().find(|item| item.id == id));
+                return Ok(v14::Op::Draft(OpV14::QueueItemRead {
+                    attachment: live()?.attachment,
+                    revision: item.ok_or(CHANGED)?.revision,
+                    id,
+                    offset: 0,
+                }));
+            }
+            Self::EditQueued { id, revision, text } => {
+                let items = open.and_then(Open::queue).map(|queue| &queue.items);
+                if items
+                    .is_some_and(|items| items.iter().any(|item| item.id == id && item.truncated))
+                {
+                    return Err("only a part of the message is loaded".into());
+                }
+                SessionIntent::EditQueued { id, revision, text }
+            }
+            Self::DeleteQueued { id, revision } => SessionIntent::DeleteQueued { id, revision },
+            Self::MoveQueued { id, revision, to } => SessionIntent::MoveQueued {
+                id,
+                revision,
+                new_index: to,
+            },
+            Self::SendQueuedNow { id, revision } => SessionIntent::SendQueuedNow { id, revision },
+            Self::ResumeQueue => SessionIntent::ResumeQueueDrain,
+            Self::Stop => SessionIntent::Interrupt,
+            Self::StopProcesses => SessionIntent::StopProcesses {
+                id: None,
+                interrupt: false,
+            },
+        };
+        op(wire::Op::Intent {
+            attachment: live()?.attachment,
+            intent,
+            client_id: None,
+            blobs: Vec::new(),
+        })
+    }
+}
+
+fn op(op: wire::Op) -> Result<v14::Op, String> {
+    plak_client::wire::op(op).map_err(|error| error.to_string())
+}
+
+/// A control the host has not settled.
+#[derive(Debug)]
+struct Asked {
+    control: Control,
+    ticket: Ticket,
+    /// The attachment that will hear whether a queued message was changed.
+    attachment: Option<u64>,
+    /// The text read so far.
+    text: String,
+}
+
+/// The controls asked for on this connection.
+#[derive(Debug, Default)]
+pub(crate) struct Controls(Vec<Asked>);
+
+impl Controls {
+    pub(crate) fn ask(&mut self, control: Control, open: Option<&Open>, out: &mut Out) {
+        // The host's verdict names only the message.
+        let changes = control.changes();
+        let twice = changes.is_some()
+            && self
+                .0
+                .iter()
+                .any(|asked| asked.control.changes() == changes);
+        let op = if twice {
+            Err("another change of the message is not over".into())
+        } else {
+            control.op(open)
+        };
+        match op {
+            Ok(op) => self.0.push(Asked {
+                ticket: out.request(op),
+                attachment: open.and_then(Open::live).map(|view| view.attachment),
+                control,
+                text: String::new(),
+            }),
+            Err(reason) => out.fail(control, reason),
+        }
+    }
+
+    /// The connection is over, and with it what was asked on it.
+    pub(crate) fn detach(&mut self, out: &mut Out) {
+        for asked in self.0.drain(..) {
+            let reason = "the connection ended before the host answered; it may be done";
+            out.fail(asked.control, reason.into());
+        }
+    }
+
+    /// Takes the answer to a control; whether `ticket` was for one.
+    pub(crate) fn answered(
+        &mut self,
+        ticket: Ticket,
+        answer: &Result<Answer, NoAnswer>,
+        open: Option<&mut Open>,
+        out: &mut Out,
+    ) -> bool {
+        let Some(at) = self.0.iter().position(|asked| asked.ticket == ticket) else {
+            return false;
+        };
+        let asked = &mut self.0[at];
+        let error = match answer {
+            Ok(Answer::Wire(
+                wire::Answer::Accepted { .. }
+                | wire::Answer::Stopped { .. }
+                | wire::Answer::ArchiveUpdated { .. }
+                | wire::Answer::Renamed { .. },
+            )) => {
+                if asked.control.changes().is_some() {
+                    return true;
+                }
+                None
+            }
+            Ok(Answer::V14(AnswerV14::QueueItem {
+                id,
+                revision,
+                end,
+                text,
+                last,
+                ..
+            })) => {
+                asked.text.push_str(text);
+                if !last && let Some(attachment) = asked.attachment {
+                    asked.ticket = out.request(v14::Op::Draft(OpV14::QueueItemRead {
+                        attachment,
+                        id: id.clone(),
+                        revision: *revision,
+                        offset: *end,
+                    }));
+                    return true;
+                }
+                let text = std::mem::take(&mut asked.text);
+                if let Some(open) = open {
+                    open.queued_text(id, *revision, text, out);
+                }
+                None
+            }
+            Ok(_) => Some(UNEXPECTED.into()),
+            Err(error) => Some(error.to_string()),
+        };
+        let asked = self.0.remove(at);
+        if let Some(reason) = error {
+            out.fail(asked.control, reason);
+        }
+        true
+    }
+
+    /// Takes the host's word on whether a queued message was changed, which
+    /// can come before the answer.
+    pub(crate) fn event(&mut self, frame: &HostFrame, open: Option<&Open>, out: &mut Out) {
+        let HostFrame::Draft(frame) = frame else {
+            return;
+        };
+        let HostFrameV14::Event {
+            attachment,
+            observation,
+            ..
+        } = &**frame
+        else {
+            return;
+        };
+        let v14::Observation::Shared(observed) = &**observation else {
+            return;
+        };
+        let (id, applied) = match &observed.as_inner().0 {
+            SessionObservation::QueueEditApplied { id } => (id, true),
+            SessionObservation::QueueEditRefused { id } => (id, false),
+            _ => return,
+        };
+        let at = self.0.iter().position(|asked| {
+            asked.attachment == Some(*attachment) && asked.control.changes() == Some(id)
+        });
+        let Some(asked) = at.map(|at| self.0.remove(at)) else {
+            return;
+        };
+        if !applied {
+            let revision = match &asked.control {
+                Control::EditQueued { revision, .. }
+                | Control::DeleteQueued { revision, .. }
+                | Control::MoveQueued { revision, .. }
+                | Control::SendQueuedNow { revision, .. } => *revision,
+                _ => return,
+            };
+            // The host sends the queue as it is before it refuses.
+            let mut items = open
+                .and_then(Open::queue)
+                .into_iter()
+                .flat_map(|queue| &queue.items);
+            let same = items.any(|item| item.id == *id && item.revision == revision);
+            let reason = if same {
+                "the host refused the change"
+            } else {
+                CHANGED
+            };
+            out.fail(asked.control, reason.into());
+        }
+    }
+}
+
+const CHANGED: &str = "the message changed or left the queue in the meantime";
+
+impl Out {
+    fn fail(&mut self, control: Control, reason: String) {
+        self.changes.push(Change::Failed { control, reason });
+    }
+}

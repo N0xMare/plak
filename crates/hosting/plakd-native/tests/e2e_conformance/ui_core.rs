@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
-use plak_ui_core::{Action, Change, Client, Entry, LinkEvent, Load, RowId};
+use plak_ui_core::{Action, Change, Client, Entry, LinkEvent, Load, NoAnswer, RowId};
 use plakd_wire_types::views::transcript::RowKey;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -107,14 +107,18 @@ impl App {
             let requests = self.link.as_ref().map(|(requests, _)| requests.clone());
             let sender = self.sender.clone();
             match change {
-                Change::Request { ticket, op } => {
+                Change::Request { ticket, blobs, op } => {
                     let requests = requests.unwrap();
                     tokio::spawn(async move {
+                        for blob in blobs {
+                            // The request after it fails too.
+                            let _ = requests.blob(blob).await;
+                        }
                         let (id, answer) = match requests.send(op).await {
                             Ok(mut pending) => (Some(pending.id()), pending.answer().await),
                             Err(error) => (None, Err(error)),
                         };
-                        let answer = answer.map_err(|error| error.to_string());
+                        let answer = answer.map_err(NoAnswer::from);
                         let _ = sender.send(Action::Answered { ticket, id, answer });
                     });
                 }

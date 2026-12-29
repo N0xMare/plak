@@ -3,20 +3,30 @@
 //! A UI owns one [`Client`]. It passes in each [`Action`] with the current
 //! time and redraws what the returned [`Change`]s name.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use plak_client::view::Row;
+use plak_client::view::{Mode, Row};
 use plak_client::{Answer, Event, Skipped};
-use plakd_wire_types::v14::{self, HostFrame, HostFrameV14};
+use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
+use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 
+mod controls;
 mod link;
+mod messages;
 mod open;
 mod sessions;
 mod transcript;
 
+use controls::Controls;
+use messages::Outbox;
+
+pub use controls::Control;
 pub use link::{Link, LinkEvent};
-pub use open::{Load, Older, Open};
+pub use messages::{Message, SendState};
+pub use open::{Load, Older, Open, Queue};
 pub use sessions::{
     GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
 };
@@ -33,13 +43,13 @@ pub enum Action {
     Frame(HostFrame),
     /// The host sent a message that could not be read.
     Skipped(Skipped),
-    /// The answer to [`Change::Request`], or why there is none: a refusal, no
-    /// answer in time or an unreadable one.
+    /// The answer to [`Change::Request`], or why there is none. Pass it on
+    /// also after the connection ended.
     Answered {
         ticket: Ticket,
         /// The request's number on the connection, when it was sent.
         id: Option<u64>,
-        answer: Result<Answer, String>,
+        answer: Result<Answer, NoAnswer>,
     },
     /// The time of [`Change::Wait`] is over.
     Waited(Ticket),
@@ -61,6 +71,21 @@ pub enum Action {
         key: RowKey,
         row: Box<Result<Row, String>>,
     },
+    /// Send a message to the open session. It is a prompt while the root agent
+    /// is idle. While that works, the message steers it or waits in the queue.
+    /// [`Client::messages`] shows it until the session does.
+    Send {
+        text: String,
+        images: Vec<DraftImage>,
+        steer: bool,
+    },
+    /// Send a [`SendState::Unsure`] message of the open session again. The host
+    /// takes it only once.
+    SendAgain(ClientDraftId),
+    /// Forget a message of the open session, unless it is on its way.
+    Discard(ClientDraftId),
+    /// Ask the host to do this.
+    Control(Control),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -81,14 +106,54 @@ pub enum Change {
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
-    /// Send this request and pass its answer to [`Action::Answered`].
-    Request { ticket: Ticket, op: v14::Op },
+    /// [`Client::messages`] of the open or an earlier session.
+    Messages,
+    /// [`Open::queue`].
+    Queue,
+    /// The host did not do this, or may have done it without an answer. It is
+    /// told once.
+    Failed { control: Control, reason: String },
+    /// Send these blobs in order and then this request, and pass its answer to
+    /// [`Action::Answered`].
+    Request {
+        ticket: Ticket,
+        blobs: Vec<BlobChunk>,
+        op: v14::Op,
+    },
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
     /// result to [`Action::RowRead`].
     ReadRow { attachment: u64, row: Box<Row> },
 }
+
+/// Why a request has no answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NoAnswer {
+    /// The host refused it: nothing it asked for happened.
+    Refused(String),
+    /// None came in time, or an unreadable one: it may have happened.
+    Unknown(String),
+}
+
+impl From<plak_client::Error> for NoAnswer {
+    fn from(error: plak_client::Error) -> Self {
+        let text = error.to_string();
+        match error {
+            plak_client::Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
+            _ => Self::Unknown(text),
+        }
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(reason) | Self::Unknown(reason)) = self;
+        formatter.write_str(reason)
+    }
+}
+
+const UNEXPECTED: &str = "the host answered something else";
 
 /// Which request or wait an action belongs to. One the client no longer
 /// needs, as after the connection dropped, is ignored.
@@ -110,9 +175,20 @@ impl Out {
     }
 
     fn request(&mut self, op: v14::Op) -> Ticket {
+        self.request_with(op, Vec::new())
+    }
+
+    fn request_with(&mut self, op: v14::Op, blobs: Vec<BlobChunk>) -> Ticket {
         let ticket = self.ticket();
-        self.changes.push(Change::Request { ticket, op });
+        self.changes.push(Change::Request { ticket, blobs, op });
         ticket
+    }
+
+    /// Notes that the queue changed.
+    fn queue(&mut self) {
+        if !self.changes.contains(&Change::Queue) {
+            self.changes.push(Change::Queue);
+        }
     }
 
     /// Notes that entries were replaced. The caller sees only the last ones, so
@@ -146,6 +222,12 @@ pub struct Client {
     sessions: Sessions,
     open: Option<Open>,
     skipped: bool,
+    /// The request for what the host tells only a client that asks for it: the
+    /// messages of rows and the size of queued ones. The first attach waits
+    /// for its answer.
+    extensions: Option<Ticket>,
+    outboxes: BTreeMap<String, Outbox>,
+    controls: Controls,
     out: Out,
 }
 
@@ -157,9 +239,10 @@ impl Client {
             (open.load().clone(), older, outdated, open.running())
         };
         let before = self.open.as_ref().map(load);
+        let messages = self.shown();
         self.act(action, now);
         if let Some(open) = &mut self.open {
-            if self.link == Link::Connected {
+            if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
@@ -167,12 +250,35 @@ impl Client {
                 );
             }
             open.pause(&mut self.out);
+            if let Some(outbox) = self.outboxes.get_mut(open.session())
+                && let Some((view, names, taken)) = open.told()
+            {
+                outbox.settle(view, names, &taken);
+                outbox.send(view, &mut self.out);
+            }
         }
+        self.outboxes.retain(|_, outbox| !outbox.is_empty());
         let mut changes = std::mem::take(&mut self.out.changes);
+        if self.shown() != messages {
+            changes.push(Change::Messages);
+        }
         if self.open.as_ref().map(load) != before && !changes.contains(&Change::Open) {
             changes.push(Change::Load);
         }
         changes
+    }
+
+    /// What tells whether [`Client::messages`] changed, without the messages.
+    fn shown(&self) -> Vec<(ClientDraftId, Mode, SendState)> {
+        let shown = self.outboxes.values().flat_map(Outbox::shown);
+        let shown = shown.map(|message| (message.id, message.mode, message.state.clone()));
+        shown.collect()
+    }
+
+    /// The messages of the open session, made when there is one.
+    fn outbox(&mut self) -> Option<&mut Outbox> {
+        let session = self.open.as_ref()?.session();
+        Some(self.outboxes.entry(session.to_owned()).or_default())
     }
 
     fn act(&mut self, action: Action, now: u64) {
@@ -183,6 +289,10 @@ impl Client {
                 if let Some(open) = &mut self.open {
                     open.detach();
                 }
+                self.outboxes.values_mut().for_each(Outbox::detach);
+                self.controls.detach(out);
+                self.extensions = (event == LinkEvent::Connected)
+                    .then(|| out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                 if event == LinkEvent::Connected && std::mem::take(&mut self.skipped) {
                     out.changes.push(Change::Skipped);
                 }
@@ -198,6 +308,14 @@ impl Client {
                 changed.then_some(Change::Sessions)
             }
             Action::Frame(frame) => {
+                if let HostFrame::Draft(draft) = &frame
+                    && let HostFrameV14::BlobRefused { id, reason } = &**draft
+                {
+                    for outbox in self.outboxes.values_mut() {
+                        outbox.blob_refused(id, *reason);
+                    }
+                }
+                self.controls.event(&frame, self.open.as_ref(), out);
                 if let Some(open) = &mut self.open {
                     open.event(Event::Frame(frame), out);
                 }
@@ -210,7 +328,12 @@ impl Client {
                 (!std::mem::replace(&mut self.skipped, true)).then_some(Change::Skipped)
             }
             Action::Answered { ticket, id, answer } => {
-                if let Some(open) = &mut self.open {
+                let mut outboxes = self.outboxes.values_mut();
+                if self.extensions.take_if(|asked| *asked == ticket).is_none()
+                    && !outboxes.any(|outbox| outbox.answered(ticket, &answer))
+                    && !(self.controls).answered(ticket, &answer, self.open.as_mut(), out)
+                    && let Some(open) = &mut self.open
+                {
                     open.answered(ticket, id, answer, out);
                 }
                 None
@@ -251,6 +374,37 @@ impl Client {
                 }
                 None
             }
+            Action::Send {
+                text,
+                images,
+                steer,
+            } => {
+                if let Some(outbox) = self.outbox() {
+                    outbox.add(text, images, steer);
+                }
+                return;
+            }
+            Action::SendAgain(id) => {
+                if let Some(outbox) = self.outbox() {
+                    outbox.again(id);
+                }
+                return;
+            }
+            Action::Discard(id) => {
+                if let Some(outbox) = self.outbox() {
+                    outbox.discard(id);
+                }
+                return;
+            }
+            Action::Control(control) => {
+                if self.link == Link::Connected {
+                    self.controls.ask(control, self.open.as_ref(), out);
+                } else {
+                    let reason = "there is no connection to the host".into();
+                    out.changes.push(Change::Failed { control, reason });
+                }
+                None
+            }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
         out.changes.extend(change);
@@ -266,6 +420,15 @@ impl Client {
 
     pub const fn open(&self) -> Option<&Open> {
         self.open.as_ref()
+    }
+
+    /// The messages sent to `session` that it does not show yet, oldest first.
+    /// They stay while other sessions are open.
+    pub fn messages(&self, session: &str) -> impl Iterator<Item = &Message> {
+        self.outboxes
+            .get(session)
+            .into_iter()
+            .flat_map(Outbox::shown)
     }
 
     /// Whether the host sent something on this connection that this client
