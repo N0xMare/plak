@@ -3620,6 +3620,62 @@ async fn queue_views_are_kept_by_mark_and_sent_once_each() {
     );
 }
 
+/// The read of an edit's own socket can overtake the line's push of the same
+/// queue, which is then stale. The other sockets must hear of it all the same.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_read_before_its_push_reaches_every_socket_once() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let tree = format!("tree:{TREE}");
+    let mark = |seq: u64| json!({"generation": "1", "seq": seq});
+    let old = queue_view(&[("a", 1, "one"), ("b", 1, "two")]).to_string();
+    sockets
+        .queue_changed(&tree, "l1", &mark(1).to_string(), &old)
+        .unwrap();
+    let other = peer(
+        &sockets,
+        "p",
+        json!({"node": {"tree_id": TREE, "agent_id": TREE, "attachment": 3,
+        "seq": 5, "turn": null, "line": "l1"}}),
+    );
+    settle(&sockets).await;
+    sent(&sockets);
+    peer_sent(&sockets, other);
+
+    // The line marks its push 2 and the read 3; the read arrives first.
+    let new = queue_view(&[("b", 2, "two"), ("a", 1, "one")]);
+    let mut read = new.clone();
+    read["mark"] = mark(3);
+    host.answer("queue", Some(read));
+    host.edit_applies.set(Some(true));
+    let edit = json!({"kind": "move_queued", "body": {"id": "b", "revision": 1, "new_index": 0}});
+    sockets.message(&0, Some(intent(1, &edit, &[]))).await;
+    settle(&sockets).await;
+    let pushed = sockets
+        .queue_changed(&tree, "l1", &mark(2).to_string(), &new.to_string())
+        .unwrap();
+    assert_eq!(pushed, "unchanged");
+    settle(&sockets).await;
+
+    let queues = |frames: Vec<Vec<Value>>| -> Vec<Value> {
+        let shown = frames
+            .into_iter()
+            .flatten()
+            .map(|mut frame| frame["observation"].take());
+        shown
+            .filter(|shown| shown["kind"] == "queue_snapshot")
+            .map(|shown| shown["body"]["items"][0]["id"].clone())
+            .collect()
+    };
+    assert_eq!(
+        queues(peer_sent(&sockets, other)),
+        ["b"],
+        "the other device"
+    );
+    assert_eq!(queues(sent(&sockets)), ["b"], "the one that asked");
+    assert_eq!(host.reads(), ["queue"]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everything() {
     // A connection last refreshed in another generation of Home woke.
