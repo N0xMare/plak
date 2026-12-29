@@ -214,6 +214,12 @@ impl Open {
         self.turn.is_some()
     }
 
+    /// The turn that [`Open::running`] is about. One can follow another
+    /// without a pause.
+    pub fn turn(&self) -> Option<&str> {
+        self.turn.as_deref()
+    }
+
     /// Whether a step that may have changed files ended since this was asked.
     pub(crate) fn changed_files(&mut self) -> bool {
         std::mem::take(&mut self.changed_files)

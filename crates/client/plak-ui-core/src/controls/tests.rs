@@ -61,6 +61,12 @@ fn failed(control: &Control, reason: &str) -> Vec<Change> {
     }]
 }
 
+/// The host did the [`edit`] asked for in session `a`.
+fn edited() -> Vec<Change> {
+    let (session, id, text) = ("a".into(), "one".into(), "new".into());
+    vec![Change::Edited { session, id, text }]
+}
+
 #[test]
 fn an_edit_against_an_old_revision_fails_and_says_so() {
     let live = QueueDrainState::LiveAutoDrain;
@@ -87,7 +93,7 @@ fn an_edit_against_an_old_revision_fails_and_says_so() {
     app.act(Action::Control(edit(2)));
     let ticket = app.asked();
     // The verdict can come first.
-    assert_eq!(app.act(verdict(true, "one")), []);
+    assert_eq!(app.act(verdict(true, "one")), edited());
     assert_eq!(app.answer(ticket, Ok(accepted())), []);
     assert_eq!(app.act(lost()), [Change::Link, Change::Load]);
 }
@@ -98,8 +104,8 @@ fn a_change_is_told_by_its_own_answer() {
     let mut app = on(App::default(), &[v14::QUEUE_ANSWERS]);
     app.act(queue(vec![queued("one", 1, "old", false)], live));
     app.act(Action::Control(edit(1)));
-    let edited = app.asked();
-    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    let ticket = app.asked();
+    let told = app.answer(ticket, Err(NoAnswer::Unknown("timed out".into())));
     assert_eq!(told, failed(&edit(1), "timed out"));
 
     // The next change of the same revision does not wait for the lost one.
@@ -109,11 +115,14 @@ fn a_change_is_told_by_its_own_answer() {
     let told = app.answer(deleted, Err(NoAnswer::Outdated("changed".into())));
     assert_eq!(told, failed(&delete(1), CHANGED));
     // Another session is open by the time of the answer.
-    app.act(Action::Control(edit(2)));
-    let edited = app.asked();
+    let asked = [(); 2].map(|()| {
+        app.act(Action::Control(edit(2)));
+        app.asked()
+    });
     app.act(Action::Open("b".into()));
-    let told = app.answer(edited, Err(NoAnswer::Outdated("changed".into())));
+    let told = app.answer(asked[0], Err(NoAnswer::Outdated("changed".into())));
     assert_eq!(told, failed(&edit(2), CHANGED));
+    assert_eq!(app.answer(asked[1], Ok(accepted())), edited());
     // Nothing is left to be told.
     assert_eq!(app.act(lost()), [Change::Link]);
 }
@@ -124,8 +133,8 @@ fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
     let mut app = App::live(0, &[]);
     app.act(queue(vec![queued("one", 1, "old", false)], live));
     app.act(Action::Control(edit(1)));
-    let edited = app.asked();
-    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    let ticket = app.asked();
+    let told = app.answer(ticket, Err(NoAnswer::Unknown("timed out".into())));
     assert_eq!(told, failed(&edit(1), "timed out"));
 
     // The verdict names only the message, so the next change must wait for it.
@@ -134,7 +143,7 @@ fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
     assert_eq!(told, failed(&delete(1), waits));
     app.quiet();
     app.act(queue(vec![queued("one", 2, "new", false)], live));
-    assert_eq!(app.act(verdict(true, "one")), []);
+    assert_eq!(app.act(verdict(true, "one")), edited());
     app.act(Action::Control(delete(2)));
     app.asked();
     app.act(queue(vec![queued("one", 3, "theirs", false)], live));

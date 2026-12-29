@@ -9,8 +9,9 @@ use plakd_wire_types::wire;
 use crate::{Change, NoAnswer, Open, Out, Ticket, UNEXPECTED, intent_op};
 
 /// Something to do for the open session or, where it names one, for any
-/// session. Success shows in what it changes; [`Change::Failed`] tells the
-/// rest. Nothing is asked for twice.
+/// session. Success shows in what it changes, and that of an edit is told by
+/// [`Change::Edited`]; [`Change::Failed`] tells the rest. Nothing is asked for
+/// twice.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Control {
     /// Read the whole text of a queued message that is truncated.
@@ -165,6 +166,26 @@ struct Asked {
     told: bool,
 }
 
+impl Asked {
+    /// Tells that the host did it, where nothing else does.
+    fn done(self, out: &mut Out) {
+        let change = match (self.control, self.session) {
+            (
+                Control::Archive {
+                    session,
+                    archived: true,
+                },
+                _,
+            ) => Change::Archived { session },
+            (Control::EditQueued { id, text, .. }, Some(session)) => {
+                Change::Edited { session, id, text }
+            }
+            _ => return,
+        };
+        out.changes.push(change);
+    }
+}
+
 /// The controls asked for on this connection.
 #[derive(Debug, Default)]
 pub(crate) struct Controls {
@@ -286,12 +307,8 @@ impl Controls {
         let asked = self.asked.remove(at);
         if let Some(reason) = error {
             out.fail(asked.session, asked.control, reason);
-        } else if let Control::Archive {
-            session,
-            archived: true,
-        } = asked.control
-        {
-            out.changes.push(Change::Archived { session });
+        } else {
+            asked.done(out);
         }
         true
     }
@@ -339,6 +356,8 @@ impl Controls {
                 CHANGED
             };
             out.fail(asked.session, asked.control, reason.into());
+        } else if applied {
+            asked.done(out);
         }
     }
 }

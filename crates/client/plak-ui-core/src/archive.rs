@@ -2,7 +2,8 @@
 //!
 //! Archiving stops nothing, so work would go on out of sight. The session list
 //! tells of turns and sub-agents but of no background process, which the host
-//! has to ask the session's machine for.
+//! has to ask the session's machine for. While that is not known, the user
+//! decides.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +13,9 @@ use plakd_wire_types::v14::AnswerV14;
 use plakd_wire_types::wire;
 use serde_json::json;
 
-use crate::{Change, Fetched, NoAnswer, Out, Session, Ticket};
+use crate::{Change, Fetched, NoAnswer, Out, Session, Ticket, processes};
 
-/// How long a machine may take to name its processes. Archiving can be undone,
-/// so it does not wait for one that is slow or offline.
+/// How long a machine may take to name its processes before the user is asked.
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// A session about to be archived, while its processes are asked for.
@@ -48,18 +48,16 @@ impl Archive {
         });
     }
 
-    /// The session whose processes `answer` tells, and whether one runs. A
-    /// machine that does not say keeps no session on the list.
+    /// The session whose processes `answer` tells, and whether one may still be
+    /// alive, if it does tell.
     pub(crate) fn told(
         &mut self,
         ticket: Ticket,
         answer: &Result<Body, NoAnswer>,
-    ) -> Option<(String, bool)> {
+    ) -> Option<(String, Option<bool>)> {
         let at = self.leaving.iter().position(|held| held.call == ticket)?;
-        let processes = answer.as_ref().ok();
-        let processes = processes.and_then(|body| body.value["processes"].as_array());
-        let runs =
-            processes.is_some_and(|all| all.iter().any(|process| process["status"] == "running"));
+        let processes = answer.as_ref().ok().and_then(processes::parse);
+        let runs = processes.map(|processes| !processes.running.is_empty());
         Some((self.leaving.remove(at).session, runs))
     }
 

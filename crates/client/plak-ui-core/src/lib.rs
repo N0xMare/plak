@@ -140,7 +140,7 @@ pub enum Action {
     WatchProcesses(bool),
     /// Ask the host to do this.
     Control(Control),
-    /// Take a session off the list, unless something runs in it: then
+    /// Take a session off the list, unless something may run in it: then
     /// [`Change::StillRuns`] tells, and [`Control::Archive`] does it anyway.
     Archive(String),
     /// Read [`Client::archived`]. It is then read again when sessions left the
@@ -222,9 +222,8 @@ pub enum Change {
     Skipped,
     /// Another session is open.
     Open,
-    /// [`Open::load`], [`Open::older`], [`Open::outdated`],
-    /// [`Open::running`] or [`Open::refreshes`], of the session or its open
-    /// sub-agent.
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`], [`Open::turn`] or
+    /// [`Open::refreshes`], of the session or its open sub-agent.
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
@@ -255,9 +254,22 @@ pub enum Change {
         control: Control,
         reason: String,
     },
+    /// The host gave this queued message of the session this text, as this
+    /// client asked, which adds one to its revision. [`Open::queue`] can show
+    /// it earlier or later, and only the start of a long one.
+    Edited {
+        session: String,
+        id: String,
+        text: String,
+    },
     /// This session is still on the list: its work would go on out of sight.
     /// The user decides.
-    StillRuns { session: String },
+    StillRuns {
+        session: String,
+        /// False when its machine did not say what runs there, so that maybe
+        /// nothing does.
+        known: bool,
+    },
     /// The host took this session off the list, as this client asked.
     Archived { session: String },
     /// [`Client::archived`].
@@ -500,7 +512,7 @@ impl Client {
         let load = |open: &Open| {
             let (older, outdated) = (open.older(), open.outdated());
             let load = (open.load().clone(), older, outdated);
-            (load, open.running(), open.refreshes())
+            (load, open.turn().map(str::to_owned), open.refreshes())
         };
         let loads =
             |client: &Self| [&client.open, &client.agents.open].map(|open| open.as_ref().map(load));
@@ -512,7 +524,9 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
         if let Some(open) = &mut self.open {
-            let ran = before[0].as_ref().is_some_and(|(_, running, _)| *running);
+            let ran = before[0]
+                .as_ref()
+                .is_some_and(|(_, turn, _)| turn.is_some());
             if open.changed_files() || (ran && !open.running()) {
                 self.folder.refresh();
             }
@@ -770,7 +784,7 @@ impl Client {
                     outbox.waited(ticket, live.contains(address));
                 }
                 if let Some(session) = self.archive.waited(ticket) {
-                    self.leave(session, false, now);
+                    self.leave(session, None, now);
                     return;
                 }
                 self.monitor.waited(ticket);
@@ -873,7 +887,8 @@ impl Client {
             }
             Action::Archive(session) => {
                 if self.sessions.get(&session).is_some_and(Session::runs) {
-                    Some(Change::StillRuns { session })
+                    let known = true;
+                    Some(Change::StillRuns { session, known })
                 } else {
                     self.archive.look(session, out);
                     None
@@ -992,12 +1007,15 @@ impl Client {
 
     /// Archives `session` now that its machine told whether a process `runs`,
     /// or did not. A turn can have started meanwhile.
-    fn leave(&mut self, session: String, runs: bool, now: u64) {
-        if runs || self.sessions.get(&session).is_some_and(Session::runs) {
-            self.out.changes.push(Change::StillRuns { session });
-        } else {
+    fn leave(&mut self, session: String, runs: Option<bool>, now: u64) {
+        let listed = self.sessions.get(&session).is_some_and(Session::runs);
+        let runs = if listed { Some(true) } else { runs };
+        if runs == Some(false) {
             let archived = true;
             self.act(Action::Control(Control::Archive { session, archived }), now);
+        } else {
+            let known = runs.is_some();
+            self.out.changes.push(Change::StillRuns { session, known });
         }
     }
 

@@ -57,9 +57,10 @@ fn archive(client: &mut Client) -> (Ticket, Ticket) {
 
 /// The processes of a session, by their states.
 fn processes(states: &[Value]) -> Body {
-    let all = states
-        .iter()
-        .map(|status| json!({"id": "p1", "status": status}));
+    let all = states.iter().map(|status| {
+        json!({"id": "p1", "owner": "root", "command": "make", "status": status,
+            "started_at": NOW, "elapsed_ms": 5, "output": ""})
+    });
     Body {
         value: json!({"processes": all.collect::<Vec<_>>()}),
         revision: None,
@@ -79,10 +80,9 @@ fn archives(changes: &[Change]) -> Ticket {
     asked[0].0
 }
 
-fn still_runs() -> Change {
-    Change::StillRuns {
-        session: "a".into(),
-    }
+fn still_runs(known: bool) -> Vec<Change> {
+    let session = "a".into();
+    vec![Change::StillRuns { session, known }]
 }
 
 #[test]
@@ -107,37 +107,46 @@ fn a_session_in_which_nothing_runs_is_archived_at_once_and_that_is_told() {
 #[test]
 fn a_session_in_which_something_runs_stays_until_the_user_decides() {
     let mut client = client();
-    let (call, wait) = archive(&mut client);
-    let states = [json!({"exited": 1}), json!("running")];
-    assert_eq!(
-        told(&mut client, call, Ok(processes(&states))),
-        [still_runs()]
-    );
-    assert_eq!(client.apply(Action::Waited(wait), NOW), []);
+    for status in ["running", "stopping"] {
+        let (call, wait) = archive(&mut client);
+        let states = Ok(processes(&[json!({"exited": 1}), json!(status)]));
+        assert_eq!(told(&mut client, call, states), still_runs(true));
+        assert_eq!(client.apply(Action::Waited(wait), NOW), []);
+    }
 
     // A turn that starts while the machine is asked.
     let (call, _) = archive(&mut client);
     let busy = row("a", json!({"activity": "busy"}));
     client.apply(directory(false, vec![busy]), NOW);
-    assert_eq!(told(&mut client, call, Ok(processes(&[]))), [still_runs()]);
+    assert_eq!(
+        told(&mut client, call, Ok(processes(&[]))),
+        still_runs(true)
+    );
 
     // The list alone tells of it, and the user archives it anyway.
     let ask = Action::Archive("a".into());
-    assert_eq!(client.apply(ask, NOW), [still_runs()]);
+    assert_eq!(client.apply(ask, NOW), still_runs(true));
     let (session, archived) = ("a".into(), true);
     let anyway = Action::Control(Control::Archive { session, archived });
     archives(&client.apply(anyway, NOW));
 }
 
 #[test]
-fn a_machine_that_does_not_name_its_processes_keeps_no_session_on_the_list() {
+fn a_session_whose_machine_does_not_name_its_processes_stays_until_the_user_decides() {
     let mut client = client();
-    let (call, _) = archive(&mut client);
+    let strange = Body {
+        value: json!({"processes": [{"status": "paused"}]}),
+        revision: None,
+    };
     let offline = Err(NoAnswer::Unknown("runner unavailable".into()));
-    archives(&told(&mut client, call, offline));
+    for answer in [offline, Ok(strange)] {
+        let (call, _) = archive(&mut client);
+        assert_eq!(told(&mut client, call, answer), still_runs(false));
+    }
 
     let (call, wait) = archive(&mut client);
-    archives(&client.apply(Action::Waited(wait), NOW));
+    let changes = client.apply(Action::Waited(wait), NOW);
+    assert_eq!(changes, still_runs(false));
     // Its answer comes too late to matter.
     let late = Ok(processes(&[json!("running")]));
     assert_eq!(told(&mut client, call, late), []);

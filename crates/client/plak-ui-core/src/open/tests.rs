@@ -195,6 +195,9 @@ pub(crate) struct App {
     pub plain: bool,
 }
 
+/// What [`Change::Load`] tells of.
+type State = (Load, Older, bool, Option<String>, Option<u64>);
+
 impl App {
     /// It has `a` open on a connection and the host answered its attach.
     fn attached() -> Self {
@@ -219,12 +222,11 @@ impl App {
         self.client.open().unwrap()
     }
 
-    /// What [`Change::Load`] tells of.
-    fn state(&self) -> Option<(Load, Older, bool, bool, Option<u64>)> {
+    fn state(&self) -> Option<State> {
         let open = self.client.open()?;
         let (older, outdated) = (open.older(), open.outdated());
-        let (load, running) = (open.load().clone(), open.running());
-        Some((load, older, outdated, running, open.refreshes()))
+        let (load, turn) = (open.load().clone(), open.turn().map(str::to_owned));
+        Some((load, older, outdated, turn, open.refreshes()))
     }
 
     /// Does what the changes say and returns the others.
@@ -388,7 +390,7 @@ fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     assert_eq!(app.texts(), ["go"]);
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, false, false, None))
+        Some((Load::Live, Older::None, false, None, None))
     );
     // The next connection attaches it again, also when the list dropped it.
     app.act(lost());
@@ -556,10 +558,11 @@ fn a_row_the_host_changed_is_drawn_again_alone() {
 fn a_turn_that_starts_or_ends_is_told_also_when_no_row_changes() {
     let mut app = App::live(0, &[user(1, "go")]);
     assert!(!app.open().running());
-    for runs in [true, false, true] {
+    // The last one follows without a pause.
+    for (turn, runs) in [("s", true), ("s", false), ("s", true), ("t", true)] {
         let redrawn = app.redrawn;
-        app.turn(1, "t", runs);
-        assert_eq!(app.open().running(), runs);
+        app.turn(1, turn, runs);
+        assert_eq!(app.open().turn(), runs.then_some(turn));
         assert_eq!(app.redrawn, redrawn);
     }
     // It goes on until the host says otherwise.
@@ -837,7 +840,7 @@ fn an_unreadable_snapshot_fails_a_load_and_marks_an_open_transcript_outdated() {
     app.act(skipped(Some("snapshot"), Some(1), None));
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, true, false, None))
+        Some((Load::Live, Older::None, true, None, None))
     );
     // The next would be as unreadable, so none is asked for.
     app.act(stream(1, 90, "x"));
@@ -865,7 +868,7 @@ fn a_message_the_client_does_not_know_is_told_once_until_a_new_connection() {
     assert_eq!(app.act(unknown()), []);
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, false, false, None))
+        Some((Load::Live, Older::None, false, None, None))
     );
     app.act(lost());
     assert!(app.client.skipped());
