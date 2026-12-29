@@ -483,8 +483,13 @@ fn a_start_the_line_keeps_refusing_is_not_repeated() {
     };
     send(&tree, "home", 4, stop, 205);
     ends(&tree, &child, 2, &start_of(&tree), 1, STOPPED);
-    let mut seq = 3_u64;
+    let (mut seq, mut record) = (3, 3);
     let mut refuse = || {
+        // An attempt after one that never started waits for the line.
+        if unresolved(&tree, "c1").is_empty() {
+            recovered(&tree, &child, seq, "c1", Some(2), 220);
+            seq += 1;
+        }
         let (kind, command_id, words) = only(&tree);
         assert_eq!((kind, words.as_str()), (AgentCommandKind::Followup, "held"));
         let refused = FeedFact::CommandRejected {
@@ -494,21 +499,16 @@ fn a_start_the_line_keeps_refusing_is_not_repeated() {
             },
             error: plakous::agent::ControlErrorKind::StoragePressure,
         };
-        send(
-            &tree,
-            &child,
-            seq.cast_signed(),
-            facts("c1", seq, vec![refused]),
-            220,
-        );
-        seq += 1;
+        send(&tree, &child, seq, facts("c1", record, vec![refused]), 220);
+        (seq, record) = (seq + 1, record + 1);
     };
     message(&tree, 5, "c1", "new");
     refuse();
     refuse();
-    assert_eq!(unresolved(&tree, "c1"), []);
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
     message(&tree, 6, "c1", "newer");
     refuse();
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
     assert_eq!(unresolved(&tree, "c1"), []);
 }
 

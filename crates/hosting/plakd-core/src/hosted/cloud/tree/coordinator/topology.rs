@@ -7,7 +7,7 @@ use crate::hosted::sessions::projector::SubmissionKind;
 use crate::hosted::sessions::projector::{RootInterrupt, RootInterruptCause, RootStopAnchor};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::{
-    AgentChangesAction, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
+    AgentChangesAction, AttemptId, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
 };
 use crate::orchestration::tree::hosted::{HostedDelivery, HostedRunners, starts_attempt_turn};
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
@@ -221,8 +221,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .line_id
                 .as_ref()
                 .ok_or_else(|| TreeStoreError::corrupt("missing target line"))?;
+            // Its line may still serve an attempt before this one.
+            let attempt = node.attempt_id.filter(|_| !tree.hosted_recovers(id));
             let expect = Expectations {
-                attempt: node.attempt_id,
+                attempt,
                 ..Expectations::default()
             };
             self.enqueue_control(
@@ -563,44 +565,92 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 crate::hosted::projection_text::child_message_block(mail, true),
                 vec![mail.message_id.clone()],
             ),
-            HostedDelivery::Followup => {
+            // The tree may lack records of the turn that needs recovery, and
+            // the Start names the head it knows. The line sends them first.
+            HostedDelivery::Followup if tree.hosted_recovers(&mail.to) => {
                 let node = tree.node(&mail.to).map_err(topology_error)?;
-                let attempt = tree
-                    .attempt(&mail.to)
-                    .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
-                let from_user = mail.user_message().map(|(_, words)| words);
-                let message = from_user.is_none().then_some(mail.body.as_str());
-                let mut text = self.assignment(tx, tree, &mail.to, &node.prompt, message)?;
-                if let Some(words) = from_user {
-                    text.push_str("\n\n");
-                    text.push_str(crate::hosted::child_prompts::PLAK_USER_MESSAGE_LEAD);
-                    text.push_str(words);
-                }
-                // A child reopened from recovery is told its last tool
-                // call's outcome is unknown; nothing replays it.
-                if attempt
-                    .retry_of
-                    .as_ref()
-                    .and_then(|id| tree.attempts().get(id))
-                    .is_some_and(|prior| prior.status == AttemptStatus::RecoveryRequired)
-                {
-                    text = format!(
-                        "{}\n\n{text}",
-                        crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE
-                    );
-                }
-                // What else the child has not read rides along.
-                let (text, mut ids) = framed_mail(tree, &mail.to, &text, Some(&mail.message_id));
-                ids.insert(0, mail.message_id.clone());
-                (
-                    format!("followup:{}", attempt.attempt_id),
-                    AgentCommandKind::Followup,
-                    text,
-                    ids,
-                )
+                let (Some(line), Some(attempt)) = (&node.line_id, &node.attempt_id) else {
+                    return Err(TreeStoreError::corrupt("followup line missing"));
+                };
+                let control = LineControl::Recover {
+                    after: Self::projected(tx, tree, &mail.to)?,
+                };
+                let id = format!("recover:{attempt}");
+                let expect = Expectations::default();
+                return self.enqueue_control(tx, line, &id, expect, &control, now);
+            }
+            HostedDelivery::Followup => {
+                return self.stage_followup(tx, tree, mail, None, now);
             }
         };
         self.stage_child(tx, tree, &mail.to, &command, kind, &text, ids, now)
+    }
+
+    /// Starts the attempt whose message waited until the child's `line`
+    /// recovered, on top of the `attempt` it serves. A child that stopped again
+    /// at a record it cannot get cannot run.
+    pub(super) fn start_recovered(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        attempt: Option<&AttemptId>,
+        receipt_id: &str,
+        now: i64,
+    ) -> Result<()> {
+        if let Some(mail) = tree.hosted_held_followup(id).cloned() {
+            return self.stage_followup(tx, tree, &mail, attempt, now);
+        }
+        let stopped = tree.node(id).map_err(topology_error)?.status == NodeStatus::RecoveryRequired;
+        if stopped && tree.hosted_recovers(id) {
+            let reason = Some("the records of its last turn are gone");
+            self.refuse_creation(tx, tree, id, reason, receipt_id, now)?;
+        }
+        Ok(())
+    }
+
+    /// Stages the Start of a followup attempt, which carries `mail`, on top of
+    /// the previous attempt or the one its line said that it `serves`.
+    fn stage_followup(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        mail: &MailRecord,
+        serves: Option<&AttemptId>,
+        now: i64,
+    ) -> Result<()> {
+        let node = tree.node(&mail.to).map_err(topology_error)?;
+        let attempt = tree
+            .attempt(&mail.to)
+            .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
+        let from_user = mail.user_message().map(|(_, words)| words);
+        let message = from_user.is_none().then_some(mail.body.as_str());
+        let mut text = self.assignment(tx, tree, &mail.to, &node.prompt, message)?;
+        if let Some(words) = from_user {
+            text.push_str("\n\n");
+            text.push_str(crate::hosted::child_prompts::PLAK_USER_MESSAGE_LEAD);
+            text.push_str(words);
+        }
+        // A child reopened from recovery is told its last tool
+        // call's outcome is unknown; nothing replays it.
+        if tree.hosted_recovers(&mail.to) {
+            text = format!(
+                "{}\n\n{text}",
+                crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE
+            );
+        }
+        // What else the child has not read rides along.
+        let (text, mut ids) = framed_mail(tree, &mail.to, &text, Some(&mail.message_id));
+        ids.insert(0, mail.message_id.clone());
+        let command = AgentCommand::intent(
+            format!("followup:{}", attempt.attempt_id),
+            &mail.to,
+            Some(attempt.attempt_id.clone()),
+            AgentCommandKind::Followup,
+            &text,
+            ids,
+        );
+        self.stage(tx, tree, command, serves, now)
     }
 
     /// Stages a schema-bound child's corrective round after a turn that
@@ -657,11 +707,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<()> {
         let node = tree.node(id).map_err(topology_error)?;
         let command = AgentCommand::intent(command, id, node.attempt_id.clone(), kind, text, mail);
+        self.stage(tx, tree, command, None, now)
+    }
+
+    fn stage(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        command: AgentCommand,
+        serves: Option<&AttemptId>,
+        now: i64,
+    ) -> Result<()> {
         if tree.command(&command.command_id).is_none() {
             let id = command.command_id.clone();
             tree.record_command(command).map_err(topology_error)?;
-
-            rows::enqueue_effect(tx, &self.object, &rows::command_effect(tx, tree, &id)?, now)?;
+            let mut effect = rows::command_effect(tx, tree, &id)?;
+            if serves.is_some() {
+                effect.expected_attempt = serves.cloned();
+            }
+            rows::enqueue_effect(tx, &self.object, &effect, now)?;
         }
         Ok(())
     }
@@ -763,6 +827,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     tree.hosted_line_refused(&node.agent_id);
                 }
                 self.settle_waits(tx, tree, now)?;
+            }
+            LineControl::Recover { .. } => {
+                let taken = matches!(&receipt.settlement, Settlement::Applied(body)
+                    if matches!(ControlReply::deserialize(body), Ok(ControlReply::Accepted)));
+                if !taken && tree.hosted_held_followup(&node.agent_id).is_some() {
+                    let id = &node.agent_id;
+                    self.refuse_creation(tx, tree, id, None, &frame.msg_id, now)?;
+                }
             }
             LineControl::WaitResult { .. }
             | LineControl::WaitRefused { .. }

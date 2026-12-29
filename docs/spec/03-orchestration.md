@@ -915,8 +915,13 @@ outcome is unknown, a staged command can no longer run, or its line refuses
 a close. A child line never recovers by itself. When the line stopped, the
 attempt records failure `line_refused` with the line's reason, and a message
 to the child refuses `recipient_recovery_required` with that reason; close
-it or spawn a new agent. A message from its direct parent reopens any other
-recovery-required child on a new attempt (section 5.3). A child line refused
+it or spawn a new agent. A message from its direct parent or the user reopens
+any other recovery-required child on a new attempt (section 5.3). The tree
+first has the line recover: the line sends every record the tree lacks,
+reopens its session, which closes the turn, and then names the attempt it
+serves. Only then does the attempt's Start go out, bound to that attempt and
+to the head the tree has by then. A line that cannot recover, or whose feed no
+longer keeps those records, stops the child with a reason. A child line refused
 before its first turn fails its attempt `line_refused` instead, and its
 Result reaches the parent. A root line the operator reopens takes commands
 again.
@@ -950,7 +955,8 @@ record it has, and the line sends every later record again from its store. It
 asks only a line whose page says that it resends, and never for a stopped
 node, so a record that is refused again stops the node again. A line whose
 feed no longer keeps those records sends the rest without that offer, which
-the tree refuses. The session projector
+the tree refuses. The tree also answers a root line that recovered with its
+last record. The session projector
 (chapter 02 section 2.6) derives the views; the tree then joins the page's
 facts in order: an accepted command acknowledges its mail and binds its
 turn, which moves a `pending` child to `running`; a committed tool result

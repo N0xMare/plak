@@ -70,6 +70,9 @@ pub const LINE_STORE_REVISION: u64 = 10;
 pub const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
+/// The `line_instruction` row of an open line whose recovery is not done. No
+/// turn has this command, so a build that does not know the row ignores it.
+const RECOVERING: &str = "line-recover";
 /// The command id prefix of mail from the user that joins a running turn:
 /// `user-mail:<message>:<turn>`.
 pub(crate) const USER_MAIL: &str = "user-mail:";
@@ -314,6 +317,9 @@ pub struct LineState {
     pub feed_seq: u64,
     /// Lifecycle.
     pub phase: Phase,
+    /// Whether a recovery still has to reopen the open line's session and tell
+    /// the tree.
+    pub recovering: bool,
     /// Unsettled turn.
     pub turn: Option<ActiveTurn>,
     /// The operation of a requested manual compaction that has no outcome.
@@ -331,6 +337,7 @@ impl LineState {
                 // The tree learns of the line from its first record.
                 !self.created
                     || self.feed_seq == 0
+                    || self.recovering
                     || self.turn.as_ref().is_some_and(|turn| !turn.held)
                     || self.compaction.is_some()
             }
@@ -667,6 +674,10 @@ fn singleton<T>(
 pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineState>> {
     let tx = protocol.sql();
     let pause = drain_pause(tx)?;
+    let recovering = "SELECT command FROM line_instruction WHERE command=?1";
+    let recovering = tx
+        .optional(recovering, &[Text(RECOVERING)], |_| Ok(()))?
+        .is_some();
     let mut state = singleton(
         tx,
         concat!(
@@ -701,6 +712,7 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
                 feed_seq: u64::try_from(row.i64(11)?)
                     .map_err(|_| Error::Protocol("negative feed sequence"))?,
                 phase: Phase::parse(row.text(12)?)?,
+                recovering,
                 compaction: optional_text(row, 13)?,
                 paused: pause.is_some(),
                 turn: None,
@@ -1103,6 +1115,7 @@ fn control_line<S: Sql>(
             // Whatever would still move the head or start a turn refuses it.
             if state.phase != Phase::Open
                 || !state.created
+                || state.recovering
                 || state.compaction.is_some()
                 || state.turn.as_ref().is_some_and(|turn| !turn.held)
             {
@@ -1116,6 +1129,13 @@ fn control_line<S: Sql>(
                 set_phase(protocol, Phase::Open)?;
                 arm_drive(protocol, now)?;
             }
+        }
+        (LineControl::Recover { after }, Some(state)) => {
+            if state.phase != Phase::Open || !state.created {
+                return Ok(REJECTED);
+            }
+            rewind(protocol, &state, *after)?;
+            reopen(protocol, now)?;
         }
         (LineControl::Interrupt { turn }, Some(state)) => {
             let active = state
@@ -1571,9 +1591,14 @@ fn enqueue<S: Sql>(
 }
 
 fn set_phase<S: Sql>(protocol: &ObjectTransaction<'_, S>, phase: Phase) -> Result<()> {
-    protocol.sql().run(
+    let tx = protocol.sql();
+    tx.run(
         "UPDATE line_state SET phase=?1 WHERE singleton=1",
         &[Text(&phase.name())],
+    )?;
+    tx.run(
+        "DELETE FROM line_instruction WHERE command=?1",
+        &[Text(RECOVERING)],
     )?;
     Ok(())
 }
@@ -2388,9 +2413,18 @@ pub fn rewind_feed<S: Sql>(protocol: &ObjectTransaction<'_, S>, receipt: &Receip
     let Ok(FactsGap { resend_after }) = FactsGap::deserialize(body) else {
         return Ok(false);
     };
-    let state = require_state(protocol)?;
+    rewind(protocol, &require_state(protocol)?, resend_after)
+}
+
+/// Moves the published position back to session record `after`. Returns
+/// whether it moved.
+fn rewind<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    after: u64,
+) -> Result<bool> {
     // Records before a line took the session over are not this line's.
-    let Some(seq) = resend_after
+    let Some(seq) = after
         .checked_sub(state.feed_base())
         .filter(|seq| *seq < state.feed_seq)
     else {
@@ -2787,12 +2821,59 @@ pub enum QueueEdit {
     DiscardHeld,
 }
 
+/// Has the drive reopen the open line's session now, which closes a turn that
+/// needs it, and tell the tree once that is done.
+fn reopen<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
+    protocol.sql().run(
+        "INSERT OR IGNORE INTO line_instruction VALUES(?1)",
+        &[Text(RECOVERING)],
+    )?;
+    retry_now(protocol, now)
+}
+
+fn retry_now<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
+    let tx = protocol.sql();
+    tx.run("DELETE FROM line_failure", &[])?;
+    tx.run("DELETE FROM line_configure_retry", &[])?;
+    arm_drive(protocol, now)
+}
+
+/// Ends the recovery of a line whose session is open again and whose records
+/// are all on their way: tells the tree that its node can run.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn finish_recovery<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
+    let state = require_state(protocol)?;
+    if state.recovering {
+        set_phase(protocol, Phase::Open)?;
+        tell_recovered(protocol, &state, now)?;
+    }
+    Ok(())
+}
+
+fn tell_recovered<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    now: i64,
+) -> Result<()> {
+    let request = TreeRequest::LineRecovered {
+        line: state.line.clone(),
+        attempt: state.attempt.clone(),
+    };
+    let id = format!("line-recovered:{now}");
+    match enqueue(protocol, &state.tree, &id, request, now) {
+        Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Reopens a refused line in place, as the native `Recover`: the failure
 /// count and configure backoff reset, the drive runs now, the follow-ups
 /// the tree already rejected are dropped, the queue pauses, and the tree
-/// learns the node can run again. An open line backing off retries now, and
-/// the tree learns the same of an idle one, whose session the actor reopens.
-/// Returns false when there is nothing to recover.
+/// learns the node can run again. An idle line reopens its session first, and
+/// another open one that backs off retries now. Returns false when there is
+/// nothing to recover.
 fn recover_line<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     state: LineState,
@@ -2806,19 +2887,12 @@ fn recover_line<S: Sql>(
             |_| Ok(()),
         )?
         .is_some();
-    let recovered = || {
-        let request = TreeRequest::LineRecovered {
-            line: state.line.clone(),
-        };
-        let id = format!("line-recovered:{now}");
-        match enqueue(protocol, &state.tree, &id, request, now) {
-            Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
-            Err(error) => Err(error),
-        }
-    };
     match state.phase {
+        Phase::Open if state.idle() => {
+            reopen(protocol, now)?;
+            return Ok(true);
+        }
         Phase::Open if backing_off => {}
-        Phase::Open if state.idle() => recovered()?,
         Phase::Refused => {
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
@@ -2843,13 +2917,11 @@ fn recover_line<S: Sql>(
             )?;
             tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
             pause_drain(protocol, &state)?;
-            recovered()?;
+            tell_recovered(protocol, &state, now)?;
         }
         _ => return Ok(false),
     }
-    tx.run("DELETE FROM line_failure", &[])?;
-    tx.run("DELETE FROM line_configure_retry", &[])?;
-    arm_drive(protocol, now)?;
+    retry_now(protocol, now)?;
     Ok(true)
 }
 

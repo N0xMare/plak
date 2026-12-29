@@ -126,7 +126,8 @@ fn is_zero(value: &usize) -> bool {
 }
 
 /// The tree's answer to facts that start past records it does not have: it
-/// refused them, or a page before them, and its node can run again since.
+/// refused them, or a page before them, and its node can run again since. Also
+/// its answer to a root line that recovered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactsGap {
@@ -269,6 +270,13 @@ pub enum LineControl {
     /// Close a line whose session another line runs. What it still holds is
     /// that line's, so nothing of it is discarded.
     Retire,
+    /// Send every record after `after` again and reopen the session, which
+    /// closes a turn that needs it. The line says so when both are done, with
+    /// [`TreeRequest::LineRecovered`].
+    Recover {
+        /// The last record the tree has.
+        after: u64,
+    },
     /// Complete a parked topology wait by its original call identity.
     WaitResult {
         /// Original call identity.
@@ -486,10 +494,15 @@ pub enum TreeRequest {
         /// Redacted reason.
         reason: String,
     },
-    /// The operator reopened a refused line in place.
+    /// The operator reopened a refused line in place, or an idle line's
+    /// session was reopened for a recovery. The tree answers a root's with the
+    /// last record it has, as a [`FactsGap`].
     LineRecovered {
         /// The recovered line.
         line: NodeLineId,
+        /// The attempt it serves; a root's serves none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<AttemptId>,
     },
     /// The provider said when the usage limit that failed a root turn resets.
     /// The feed does not carry it, so the line sends it once per turn.

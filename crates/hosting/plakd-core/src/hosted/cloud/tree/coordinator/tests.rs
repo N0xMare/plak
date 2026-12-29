@@ -3637,7 +3637,10 @@ fn a_recovered_root_line_takes_submissions_again() {
         &tree,
         &root,
         2,
-        TreeRequest::LineRecovered { line: other },
+        TreeRequest::LineRecovered {
+            line: other,
+            attempt: None,
+        },
         22,
     )
     .settlement;
@@ -3645,7 +3648,7 @@ fn a_recovered_root_line_takes_submissions_again() {
         matches!(&denied, Settlement::Applied(body) if body["code"] == "grant_denied"),
         "{denied:?}"
     );
-    send(&tree, &root, 3, TreeRequest::LineRecovered { line }, 23);
+    recovered(&tree, &root, 3, ID, None, 23);
     assert_eq!(status(&tree, ID), NodeStatus::Running);
     assert_eq!(
         send(&tree, "home", 3, root_submission("second", "go"), 24).settlement,
@@ -5274,21 +5277,8 @@ fn a_parent_reopens_its_child_that_needs_recovery_on_the_same_conversation() {
     create(&tree, None);
     drain(&tree, dir, 110);
     let (child, start) = running(&tree, dir, 110, spawn());
-    send(
-        &tree,
-        &child,
-        2,
-        facts(
-            "c1",
-            2,
-            vec![ended(
-                &start.command.command_id,
-                turn(1),
-                FeedTurnOutcome::RecoveryRequired,
-            )],
-        ),
-        120,
-    );
+    let end = ends_in_doubt("c1", 2, &start.command.command_id);
+    send(&tree, &child, 2, end, 120);
     assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
     let reopened = tool(
         &tree,
@@ -5301,6 +5291,8 @@ fn a_parent_reopens_its_child_that_needs_recovery_on_the_same_conversation() {
         "{reopened:?}"
     );
     assert_eq!(status(&tree, "c1"), NodeStatus::Pending);
+    assert_eq!(controls(&tree, dir), [json!({"op": "recover", "after": 2})]);
+    recovered(&tree, &child, 3, "c1", Some(1), 130);
     let prior = tree
         .store
         .update_with(|_, rows| {
@@ -5332,6 +5324,7 @@ fn a_node_that_runs_again_after_a_refused_page_gets_its_records() {
     use std::cell::Cell;
 
     use crate::hosted::cloud::tree::FactsGap;
+    use crate::orchestration::protocol::AttemptId;
     use crate::orchestration::protocol::NodeStatus::RecoveryRequired;
 
     for node in [ID, "c1"] {
@@ -5374,11 +5367,9 @@ fn a_node_that_runs_again_after_a_refused_page_gets_its_records() {
         };
         let run_again = || {
             if node == ID {
-                let recovered = TreeRequest::LineRecovered {
-                    line: line_for_node(ID, ID).unwrap(),
-                };
                 seq.set(seq.get() + 1);
-                send(&tree, &line, seq.get() - 1, recovered, 130);
+                let answer = recovered(&tree, &line, seq.get() - 1, ID, None, 130);
+                assert_eq!(answer, Settlement::Applied(json!({"resend_after": 1})));
             } else {
                 let text = TopologyTool::MessageAgent(mail_to("c1", "go on"));
                 tool(&tree, 2, "again", text);
@@ -5414,7 +5405,177 @@ fn a_node_that_runs_again_after_a_refused_page_gets_its_records() {
         }
         // The old turn's end does not stop what runs now.
         assert_ne!(status(&tree, node), RecoveryRequired);
+        if node == "c1" {
+            // The message starts its turn once the tree has every record.
+            assert_eq!(controls(&tree, dir), [json!({"op": "recover", "after": 0})]);
+            assert_eq!(effects(&tree, 140), []);
+            recovered(&tree, &line, seq.get(), "c1", Some(1), 140);
+            let effect = effects(&tree, 140).remove(0);
+            assert_eq!(effect.command.command_id, "followup:c1-a2");
+            assert_eq!(effect.expected_attempt, Some(AttemptId::new("c1", 1)));
+        }
     }
+}
+
+/// The user can stop a sub-agent whose line still recovers for a message, and
+/// write to it again. The message that starts it names the attempt that its
+/// line serves, and it runs once.
+#[test]
+fn a_child_stopped_while_its_line_recovers_starts_with_the_next_message() {
+    use crate::orchestration::protocol::{AttemptId, NodeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let end = ends_in_doubt("c1", 2, &start.command.command_id);
+    send(&tree, &child, 2, end, 120);
+    let message = |seq, call: &str| {
+        let mail = TopologyTool::MessageAgent(mail_to("c1", call));
+        let sent = tool(&tree, seq, &format!("mail-{seq}"), mail);
+        assert!(
+            matches!(&sent, Settlement::Applied(body)
+            if body["result"]["disposition"] == "started"),
+            "{sent:?}"
+        );
+    };
+    message(2, "go on");
+    tool(&tree, 3, "stop", stop(StopMode::Interrupt));
+    assert_eq!(status(&tree, "c1"), NodeStatus::Interrupted);
+    let recover = json!({"op": "recover", "after": 2});
+    assert_eq!(controls(&tree, dir), std::slice::from_ref(&recover));
+    recovered(&tree, &child, 3, "c1", Some(1), 130);
+    assert_eq!(effects(&tree, 130), [], "a stopped child stays stopped");
+
+    message(4, "once more");
+    assert_eq!(controls(&tree, dir), [recover]);
+    recovered(&tree, &child, 4, "c1", Some(1), 140);
+    recovered(&tree, &child, 5, "c1", Some(1), 141);
+    let effects = effects(&tree, 141);
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert_eq!(effects[0].command.command_id, "followup:c1-a3");
+    assert_eq!(effects[0].expected_attempt, Some(AttemptId::new("c1", 1)));
+    let text = &effects[0].command.text;
+    assert!(
+        text.contains("go on") && text.contains("once more"),
+        "{text}"
+    );
+}
+
+/// Closing a child reaches its line while that still serves the attempt before
+/// the one a message opened.
+#[test]
+fn a_child_closed_while_its_line_recovers_closes_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let end = ends_in_doubt("c1", 2, &start.command.command_id);
+    send(&tree, &child, 2, end, 120);
+    let mail = TopologyTool::MessageAgent(mail_to("c1", "go on"));
+    tool(&tree, 2, "mail", mail);
+    tool(&tree, 3, "close", stop(StopMode::Close));
+    assert_eq!(controls(&tree, dir), [json!({"op": "recover", "after": 2})]);
+    let close = tree.alarm(130).unwrap().remove(0).envelope;
+    assert_eq!(close.body, json!({"op": "close"}));
+    assert_eq!(close.expect, Expectations::default());
+}
+
+/// A line that cannot recover, or whose feed no longer has what the tree
+/// needs, says so: the child stops with a reason, and its parent hears it.
+#[test]
+fn a_child_whose_line_cannot_recover_says_why() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    for refuses in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let tree = reopen(dir, 10);
+        create(&tree, None);
+        drain(&tree, dir, 110);
+        let (child, start) = running(&tree, dir, 110, spawn());
+        let end = ends_in_doubt("c1", 2, &start.command.command_id);
+        send(&tree, &child, 2, end, 120);
+        tool(
+            &tree,
+            2,
+            "on",
+            TopologyTool::MessageAgent(mail_to("c1", "go on")),
+        );
+        if refuses {
+            let delivery = tree.alarm(130).unwrap().remove(0);
+            tree.acknowledge(&fake_line(dir, &delivery, false, false), 130)
+                .unwrap();
+            assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+        } else {
+            controls(&tree, dir);
+            // Record 3 is gone.
+            send(&tree, &child, 3, facts("c1", 4, Vec::new()), 130);
+            recovered(&tree, &child, 4, "c1", Some(1), 131);
+            assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+        }
+        let started = |effect: &CommandEffect| effect.command.recipient == "c1";
+        assert!(!effects(&tree, 140).iter().any(started));
+        let attempt = tree
+            .store
+            .update_with(|_, rows| Ok(rows.attempt("c1").cloned()));
+        let failure = attempt.unwrap().unwrap().failure.unwrap();
+        assert_eq!(failure.kind, "line_refused", "{failure:?}");
+    }
+}
+
+/// `node`'s record `seq`: `turn(1)` of `command` ends as one that needs a
+/// recovery.
+fn ends_in_doubt(node: &str, seq: u64, command: &str) -> TreeRequest {
+    let locator = head(&line_create_id(ID, node));
+    let end = ended(command, turn(1), FeedTurnOutcome::RecoveryRequired);
+    let TreeRequest::Facts(mut page) = facts(node, seq, vec![end]) else {
+        unreachable!()
+    };
+    page.reads.push((
+        ReadRequest::Abandoned {
+            branch: locator.branch_id(),
+            checkpoint: locator.checkpoint_id(),
+            turn_id: turn(1),
+        },
+        ReadValue::Abandoned(None),
+    ));
+    TreeRequest::Facts(page)
+}
+
+/// Delivers what is due to `dir`'s lines and answers the controls among it.
+fn controls(tree: &TreeCoordinator<NativeDatabase>, dir: &Path) -> Vec<Value> {
+    let mut found = Vec::new();
+    for delivery in tree.alarm(130).unwrap() {
+        if delivery.envelope.body.get("op").is_some() {
+            found.push(delivery.envelope.body.clone());
+        }
+        tree.acknowledge(&fake_line(dir, &delivery, true, false), 130)
+            .unwrap();
+    }
+    found
+}
+
+/// `node`'s line says that it recovered, still on `attempt`.
+fn recovered(
+    tree: &TreeCoordinator<NativeDatabase>,
+    line: &str,
+    seq: i64,
+    node: &str,
+    attempt: Option<u32>,
+    now: i64,
+) -> Settlement {
+    use crate::orchestration::protocol::AttemptId;
+
+    let request = TreeRequest::LineRecovered {
+        line: line_for_node(ID, node).unwrap(),
+        attempt: attempt.map(|number| AttemptId::new(node, number)),
+    };
+    send(tree, line, seq, request, now).settlement
 }
 
 #[test]

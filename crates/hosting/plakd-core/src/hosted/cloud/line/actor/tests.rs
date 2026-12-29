@@ -891,9 +891,86 @@ async fn a_recovery_closes_the_turn_that_needed_it() {
     let work = actor.take_alarm().unwrap();
     super::super::ops::run_alarm_work(&actor, work).await;
     assert_eq!(recovery_notices(&actor), [1, 1]);
+    assert_eq!(told(&actor), 1);
+}
+
+/// A recovery outlives the activation that took it and a gateway that does not
+/// answer: the line closes the turn once it can, and only then tells the tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_is_done_after_a_restart_or_a_failed_start() {
+    for restarted in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut actor = unknown_then_answer(directory.path());
+        run(&actor, 2, "cmd-1").await;
+        let mut builder = (!restarted).then(|| actor.host.builder.take()).flatten();
+        assert!(actor.edit_queue(&super::super::QueueEdit::Recover).unwrap());
+        // A build from before the recovery was stored can still read the line.
+        let phase = "SELECT phase FROM line_state";
+        let phase = actor.transaction(|protocol| {
+            let read = |row: &crate::hosted::cloud::sql::Row| Ok(row.text(0)?.to_owned());
+            Ok(protocol.sql().optional(phase, &[], read)?)
+        });
+        assert_eq!(phase.unwrap().as_deref(), Some("open"));
+        if restarted {
+            actor.drop_session().await;
+            let sessions = Rc::try_unwrap(actor.sessions.into_inner()).ok().unwrap();
+            actor = LineActor::new(actor.host, actor.object, sessions);
+        } else {
+            let work = actor.take_alarm().unwrap();
+            super::super::ops::run_alarm_work(&actor, work).await;
+            assert_eq!(told(&actor), 0, "nothing was recovered yet");
+            actor.host.builder = builder.take();
+            actor.host.now.set(actor.host.now.get() + 60_000);
+        }
+        let work = actor.take_alarm().unwrap();
+        super::super::ops::run_alarm_work(&actor, work).await;
+        assert_eq!(recovery_notices(&actor), [1, 1], "restarted: {restarted}");
+        assert_eq!(told(&actor), 1);
+        assert!(!actor.state().unwrap().unwrap().unsettled());
+    }
+}
+
+/// How often the line told the tree that it recovered.
+fn told(actor: &LineActor<FakeHost>) -> usize {
     let bodies = actor.host.bodies.borrow();
     let recovered = |body: &&serde_json::Value| body["kind"] == "line_recovered";
-    assert_eq!(bodies.iter().filter(recovered).count(), 1);
+    bodies.iter().filter(recovered).count()
+}
+
+/// The tree's recovery of a line sends every record the tree lacks before it
+/// says that the line recovered, and names the attempt the line serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovering_line_sends_what_is_missing_before_it_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    let before = actor.host.bodies.borrow().len();
+    let recover = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq: 3,
+        msg_id: "recover".to_owned(),
+        expect: Expectations::default(),
+        body: json!({"op": "recover", "after": 1}),
+    };
+    actor.receive(&recover, 0).unwrap();
+    actor.drive().await;
+    let bodies = actor.host.bodies.borrow();
+    let (last, pages) = bodies[before..].split_last().unwrap();
+    assert_eq!(last["kind"], "line_recovered");
+    assert_eq!(last["attempt"], "c1-a1");
+    let records = pages
+        .iter()
+        .flat_map(|body| body["records"].as_array().unwrap());
+    let sent: Vec<_> = records
+        .map(|record| record["header"]["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sent, (2..2 + sent.len() as u64).collect::<Vec<_>>());
+    drop(bodies);
+    assert_eq!(recovery_notices(&actor), [1, 1]);
 }
 
 /// Records the tree says it does not have are sent again, once.

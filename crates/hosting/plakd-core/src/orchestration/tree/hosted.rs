@@ -949,6 +949,39 @@ impl ProductAgentTree {
         Ok(())
     }
 
+    /// Whether no turn of the current attempt of `node` ran yet since one that
+    /// needs recovery, whose end its line and this tree may not agree on.
+    pub(crate) fn hosted_recovers(&self, node: &str) -> bool {
+        let mut attempt = self.attempt(node);
+        while let Some(unstarted) = attempt.filter(|attempt| attempt.turn_id.is_none()) {
+            let prior = unstarted.retry_of.as_ref();
+            attempt = prior.and_then(|id| self.attempts.get(id));
+            if attempt.is_some_and(|prior| prior.status == AttemptStatus::RecoveryRequired) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The message that starts the attempt of `node`, held until its line
+    /// recovered.
+    pub(crate) fn hosted_held_followup(&self, node: &str) -> Option<&MailRecord> {
+        let row = self.nodes.get(node)?;
+        let sent = self.commands.values().any(|command| {
+            command.kind == super::AgentCommandKind::Followup
+                && command.recipient == node
+                && command.attempt_id == row.attempt_id
+        });
+        if sent || row.status != NodeStatus::Pending || !self.hosted_recovers(node) {
+            return None;
+        }
+        let mail = self.inbound.get(node)?.iter().rev();
+        mail.filter_map(|id| self.mail(id)).find(|mail| {
+            mail.disposition == MailDisposition::Started
+                && mail.durable == MailDurableState::Accepted
+        })
+    }
+
     /// Opens the next attempt on an idle finished child, under its result
     /// schema. The previous attempt keeps its output and usage.
     pub(super) fn open_hosted_followup(&mut self, id: &str, now: u64) {
