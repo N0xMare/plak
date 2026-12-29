@@ -332,7 +332,8 @@ impl Host {
 
 /// A turn with two tool rounds, whose prose is stored late and ahead of its
 /// tool rows, the second below thinking that never streamed; a commit while the
-/// last reply streams; a turn interrupted in a reply, and one in a tool.
+/// last reply streams; a turn interrupted in a reply, and one in a tool; a turn
+/// whose next replies start before the ones ahead of them are stored.
 fn script() -> Vec<Step> {
     let above = |anchor, slot| RowKey::new(anchor, Lane::Runtime, (1_u32 << 31) + slot);
     vec![
@@ -376,6 +377,25 @@ fn script() -> Vec<Step> {
             (key(11), tool("write", "interrupted")),
             (key(12), TranscriptRow::Interrupted),
         ]),
+        Step::Begin("t4"),
+        Step::Store(vec![(key(13), TranscriptRow::user("go"))]),
+        say("One."),
+        Step::Settle,
+        Step::Store(vec![(key(15), tool("read", "running"))]),
+        say("Two"),
+        say("."),
+        Step::Settle,
+        Step::Store(vec![(key(17), tool("grep", "running"))]),
+        say("Three"),
+        Step::Store(vec![
+            (above(14, 0), assistant("One.")),
+            (key(15), tool("read", "done")),
+            (above(16, 0), assistant("Two.")),
+            (key(17), tool("grep", "done")),
+        ]),
+        say("."),
+        Step::Settle,
+        Step::End(vec![(key(18), assistant("Three."))]),
     ]
 }
 
@@ -426,6 +446,21 @@ fn a_reply_keeps_its_identity_and_its_place_from_its_first_text_to_its_stored_ro
     assert_eq!(trace[25], and(&shown, &waiting));
     shown.extend([step("write interrupted"), row(plain(12), "-")]);
     assert_eq!(trace[26], shown);
+    // The next replies do not take away those that still wait to be stored.
+    shown.push(row(plain(13), "go"));
+    let last = |state: &str, three: &str| {
+        vec![
+            row(streaming(6), "One."),
+            step(&format!("read {state}")),
+            row(streaming(7), "Two."),
+            step(&format!("grep {state}")),
+            row(streaming(8), three),
+        ]
+    };
+    assert_eq!(trace[33], and(&shown, &last("running", "")[..3]));
+    assert_eq!(trace[36], and(&shown, &last("running", "Three")));
+    assert_eq!(trace[37], and(&shown, &last("done", "Three")));
+    assert_eq!(trace[40], and(&shown, &last("done", "Three.")));
 }
 
 #[test]
@@ -693,8 +728,44 @@ fn a_missing_reply_goes_when_its_turn_ends_or_another_reply_starts() {
     screen.set(std::slice::from_ref(&user), None);
     assert_eq!(screen.texts(), ["go"]);
     let mut screen = waiting("Hm");
-    screen.set(&[user, (live_key(2), assistant("So"))], Some("t"));
+    let next = (live_key(2), assistant("So"));
+    screen.set(&[user.clone(), next.clone()], Some("t"));
     assert_eq!(screen.texts(), ["go", "So"]);
+    // It called no tool, so the other can be this one sent anew. A tool that
+    // ran before it says nothing.
+    let mut screen = Screen::default();
+    let ran = [user.clone(), (key(11), tool("read", "running"))];
+    let live = [(live_key(1), assistant("Hm"))];
+    screen.set(&[&ran[..], &live].concat(), Some("t"));
+    screen.set(&[&ran[..], std::slice::from_ref(&next)].concat(), Some("t"));
+    assert_eq!(screen.texts(), ["go", "read running", "So"]);
+    // One that called a tool stays, until its turn ends without storing it.
+    let mut screen = waiting("Hm");
+    screen.set(&[&ran[..], &[next]].concat(), Some("t"));
+    assert_eq!(screen.texts(), ["go", "Hm", "read running", "So"]);
+    screen.set(&ran, None);
+    assert_eq!(screen.texts(), ["go", "read running"]);
+}
+
+#[test]
+fn a_reply_stored_with_other_text_while_the_next_one_streams_is_not_shown_twice() {
+    let mut screen = waiting("the key is abc");
+    let mut rows = vec![
+        (key(10), TranscriptRow::user("go")),
+        (key(13), tool("read", "running")),
+        (live_key(2), assistant("So")),
+    ];
+    screen.set(&rows, Some("t"));
+    assert_eq!(
+        screen.texts(),
+        ["go", "the key is abc", "read running", "So"]
+    );
+    rows.insert(1, (key(12), assistant("the key is [REDACTED]")));
+    screen.set(&rows, Some("t"));
+    assert_eq!(
+        screen.texts(),
+        ["go", "the key is [REDACTED]", "read running", "So"]
+    );
 }
 
 #[test]

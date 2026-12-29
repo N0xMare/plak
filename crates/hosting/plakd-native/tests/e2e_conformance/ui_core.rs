@@ -100,10 +100,8 @@ struct App {
     /// The messages that must show exactly once from now on.
     once: Vec<String>,
     failed: Vec<(Control, String)>,
-    /// A reply that is not stored can go: for good when its turn is stopped,
-    /// and until it is stored when the next one starts before that, as after a
-    /// steer.
-    unstored_goes: bool,
+    /// Its turn is being stopped: the host never stores a reply cut short.
+    stops: bool,
 }
 
 impl App {
@@ -123,7 +121,7 @@ impl App {
             lost: Arc::default(),
             once: Vec::new(),
             failed: Vec::new(),
-            unstored_goes: false,
+            stops: false,
         };
         app.act(Action::Open(session.to_owned()));
         app.connect().await;
@@ -226,7 +224,7 @@ impl App {
         }
         for (id, (before, stored)) in &self.seen {
             let Some((text, _)) = now.get(id) else {
-                assert!(self.unstored_goes && !stored, "gone: {id:?}, {before:.40}");
+                assert!(self.stops && !stored, "gone: {id:?}, {before:.40}");
                 continue;
             };
             assert!(text.starts_with(&**before), "lost text: {id:?}");
@@ -730,11 +728,11 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     apps[1].control(Control::Stop);
     let paused = |app: &App| app.client.open().unwrap().queue().unwrap().paused;
     for app in &mut apps {
-        app.unstored_goes = true;
+        app.stops = true;
     }
     both(&mut apps, "stop", |app| !app.running() && paused(app)).await;
     for app in &mut apps {
-        app.unstored_goes = false;
+        app.stops = false;
     }
     hold.release_now();
     assert_eq!(apps[0].queue(), ["two", "three"]);
@@ -754,9 +752,6 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     apps[1]
         .until("answer", |app| app.answers_taken > taken)
         .await;
-    for app in &mut apps {
-        app.unstored_goes = true;
-    }
     fs::write(stack.workspace.join("steered"), "").unwrap();
     both(&mut apps, "steered reply", |app| app.replied("echo left")).await;
     for app in &apps {
@@ -794,7 +789,7 @@ async fn e2e_ui_core_stops_a_turn_and_its_background_processes_apart() {
     app.send("work", false);
     held(&stack).await;
     app.until("turn", App::running).await;
-    app.unstored_goes = true;
+    app.stops = true;
     app.control(Control::Stop);
     app.until("stop", |app| !app.running()).await;
     hold.release_now();
@@ -931,7 +926,6 @@ async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost()
     app.send("follow dropped", false);
     app.until("tool", tool_runs).await;
     app.send_and_drop("steer", true, true).await;
-    app.unstored_goes = true;
     fs::write(stack.workspace.join("dropped"), "").unwrap();
     app.connect().await;
     app.until("reply", |app| app.replied("echo steer")).await;
