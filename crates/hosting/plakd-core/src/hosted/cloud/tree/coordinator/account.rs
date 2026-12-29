@@ -53,6 +53,8 @@ struct RootAccount {
 struct Wait {
     /// The failed turn it resubmits.
     turn: String,
+    /// When that turn's limit was reached, in Unix seconds.
+    since: u64,
     /// The Unix second it is due.
     at: u64,
     /// The resubmission is staged; the root has not started it yet.
@@ -94,8 +96,19 @@ fn continue_command(turn: &str) -> String {
 }
 
 /// The limit that stopped the root's last turn, without the accounts the
-/// root could move to, which the tree does not know.
+/// root could move to, which the tree does not know. A wait keeps the limit
+/// of its own turn, whatever becomes of a turn the host starts meanwhile.
 fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
+    let reset = account.reset.as_ref();
+    if let Some(wait) = &account.wait {
+        return Some(RootLimit {
+            turn_id: wait.turn.clone(),
+            since: wait.since,
+            resets_at: reset.map(|(_, at)| *at),
+            alternatives: Vec::new(),
+            continue_at: Some(wait.at),
+        });
+    }
     let last = state
         .last_root_turn
         .as_ref()
@@ -104,13 +117,11 @@ fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
     Some(RootLimit {
         turn_id: last.turn_id.clone(),
         since: since / 1000,
-        resets_at: account
-            .reset
-            .as_ref()
+        resets_at: reset
             .filter(|(turn, _)| *turn == last.turn_id)
             .map(|(_, at)| *at),
         alternatives: Vec::new(),
-        continue_at: account.wait.as_ref().map(|wait| wait.at),
+        continue_at: None,
     })
 }
 
@@ -232,6 +243,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 };
                 let wait = Wait {
                     turn,
+                    since: limit.since,
                     at,
                     sent: false,
                 };
@@ -330,20 +342,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     fn continue_root(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree, now: i64) -> Result<()> {
         let mut account = read(tree)?;
         // A move decides first where the root goes on.
-        let Some(turn) = account
+        let Some(wait) = account
             .wait
-            .as_ref()
+            .clone()
             .filter(|wait| !wait.sent && account.moving.is_none())
-            .map(|wait| wait.turn.clone())
         else {
             return Ok(());
         };
         self.end_wait(tx, &mut account)?;
-        if self.resubmit(tx, tree, &turn, now)? {
+        if self.resubmit(tx, tree, &wait.turn, now)? {
             account.wait = Some(Wait {
-                turn,
                 at: now.max(0).unsigned_abs() / 1000,
                 sent: true,
+                ..wait
             });
         }
         write(tree, &account)

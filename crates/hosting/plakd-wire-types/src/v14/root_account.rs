@@ -18,7 +18,8 @@ pub struct RootAccountView {
     /// The account an accepted move is still taking the root to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
-    /// Absent once a later turn starts or the root has moved.
+    /// Absent once the root has moved or a later turn starts. A turn the host
+    /// starts itself leaves it while the root waits to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RootLimit>,
 }

@@ -1,6 +1,8 @@
 //! A move of the root to another account, as Home, both lines and a client
 //! see it.
 
+use plakous::sessions::feed::FeedCancelCause;
+
 use super::*;
 use crate::hosted::cloud::tree::{HeldInput, HoldOutcome};
 
@@ -600,4 +602,55 @@ fn a_session_that_is_still_starting_does_not_move() {
     session.records = 1;
     session.send(3_000, page(ID, 1, true, Vec::new()));
     assert_eq!(session.ask(3, choose(NEXT, None)), "accepted");
+}
+
+/// The turn a wait resubmits stays the one the user is shown, whatever
+/// becomes of a turn the host starts meanwhile.
+#[test]
+fn a_wait_is_shown_ended_and_moved_by_its_own_turn() {
+    let job = "jobs:000000000000000000000002";
+    let cancelled = FeedTurnOutcome::Cancelled {
+        cause: FeedCancelCause::Requested,
+    };
+    for outcome in [
+        None,
+        Some(cancelled),
+        Some(failed(None, None)),
+        Some(quota()),
+    ] {
+        let case = format!("{outcome:?}");
+        for moves in [false, true] {
+            let mut session = limited();
+            session.continue_at_reset(2, 1);
+            session.messages(9_000);
+            session.fact(10_000, woke(job, turn(2)));
+            let runs = outcome.is_none();
+            if let Some(outcome) = outcome {
+                session.fact(11_000, ended(job, turn(2), outcome));
+            }
+            assert_eq!(
+                session.view()["limit"],
+                json!({"turn_id": turn(1), "since": 2, "resets_at": 100, "alternatives": [],
+                    "continue_at": 100}),
+                "{case}"
+            );
+            let other = RootAccountRequest::CancelContinue {
+                turn: Some(turn(2).to_string()),
+            };
+            assert_eq!(session.ask(3, other), account_refused("no_failed_turn"));
+            if !moves {
+                assert_eq!(session.cancel(4), "accepted", "{case}");
+                assert_eq!(session.waits_until(), json!(null));
+                assert_eq!(session.messages(200_000), [], "{case}");
+            } else if !runs {
+                assert_eq!(session.ask(4, choose(NEXT, Some(1))), "accepted", "{case}");
+                session.messages(12_000);
+                session.held(1, &[]);
+                session.messages(12_000);
+                session.on(1, 1, Vec::new());
+                let again = Sent::Command(format!("continue:{}", turn(1)));
+                assert!(session.messages(13_000).contains(&(1, again)), "{case}");
+            }
+        }
+    }
 }

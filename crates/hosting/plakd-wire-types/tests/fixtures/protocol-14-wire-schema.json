@@ -7300,7 +7300,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent once a later turn starts or the root has moved."
+          "description": "Absent once the root has moved or a later turn starts. A turn the host\nstarts itself leaves it while the root waits to continue."
         },
         "moving_to": {
           "description": "The account an accepted move is still taking the root to.",
