@@ -157,8 +157,8 @@ pub enum Change {
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
-    /// [`Client::messages`] of the open or an earlier session.
-    Messages,
+    /// [`Client::messages`] of this session, open or not.
+    Messages { session: String },
     /// [`Open::queue`].
     Queue,
     /// [`Open::account`].
@@ -385,14 +385,13 @@ impl Client {
             self.monitor.ask(&mut self.out);
         }
         let mut changes = std::mem::take(&mut self.out.changes);
-        let mut messages = false;
-        self.outboxes.retain(|_, outbox| {
-            messages |= outbox.changed();
+        self.outboxes.retain(|session, outbox| {
+            if outbox.changed() {
+                let session = session.clone();
+                changes.push(Change::Messages { session });
+            }
             !outbox.is_empty()
         });
-        if messages {
-            changes.push(Change::Messages);
-        }
         if account(&self.open) != account_before && !changes.contains(&Change::Open) {
             changes.push(Change::Account);
         }

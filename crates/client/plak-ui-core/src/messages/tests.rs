@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::*;
 use crate::open::tests::{
-    App, LIVE, accepted, attached, connected, draft, event, item, key, lifecycle, lost, page,
-    reply, stream, user,
+    App, LIVE, accepted, attached, connected, draft, event, item, key, lifecycle, lost,
+    messages_of, page, reply, stream, user,
 };
 use crate::tests::{directory, row};
 use crate::{Action, Change, Client};
@@ -151,7 +151,7 @@ fn a_message_goes_the_way_that_fits_the_root() {
 fn a_message_shows_as_sending_until_its_row_and_never_twice() {
     let mut app = App::idle(&[]);
     let told = app.act(send("hi", false));
-    assert_eq!(told, [Change::Messages]);
+    assert_eq!(told, [messages_of("a")]);
     assert_eq!(app.outbox(), [("hi", "sending")]);
     let (_, id, ticket) = app.sent();
     // Its row can come before its answer.
