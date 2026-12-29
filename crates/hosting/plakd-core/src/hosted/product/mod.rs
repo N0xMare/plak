@@ -27,6 +27,35 @@ pub struct SessionRow {
     pub(crate) archived: bool,
 }
 
+/// Most characters of the first message a listed title keeps.
+const TITLE_CHARS: usize = 80;
+
+/// The title of a session without a user's own: the start of its first
+/// message on one line, cut at a word. `None` for a blank message.
+pub(crate) fn listed_title(message: &str) -> Option<String> {
+    let mut title = String::new();
+    let mut room = TITLE_CHARS;
+    for word in message
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+    {
+        let size = word.chars().count() + usize::from(!title.is_empty());
+        if size > room {
+            if title.is_empty() {
+                title.extend(word.chars().take(TITLE_CHARS));
+            }
+            title.push('…');
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+        room -= size;
+    }
+    (!title.is_empty()).then_some(title)
+}
+
 /// The exact command body for a coordinator-to-line effect.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

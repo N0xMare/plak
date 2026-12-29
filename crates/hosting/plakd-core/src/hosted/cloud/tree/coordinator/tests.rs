@@ -3945,6 +3945,11 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             .unwrap()
             .contains("\"text\":\"fork\"")
     );
+
+    // Its first message is the one it carried, not the next one it is sent.
+    send(&fork, "home", 2, root_submission("next", "go on"), 4);
+    let listed = fork.directory().unwrap().unwrap().projection.body.unwrap();
+    assert_eq!(listed["title"], "hello fork");
 }
 
 #[test]

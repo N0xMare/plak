@@ -4,8 +4,8 @@ use super::{
 };
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, OperatorNotice, RootContinuation, RootInterrupt, Submission, SubmissionKind,
-    submission_identity_prefix,
+    AnchoredIntent, IMPORTED_NOTICE_PREFIX, OperatorNotice, RootContinuation, RootInterrupt,
+    Submission, SubmissionKind, submission_identity_prefix,
 };
 
 const SUBMISSIONS: &str = concat!(
@@ -44,6 +44,33 @@ pub(in super::super) fn submission(
         |r| Ok(r.clone()),
     )?
     .map(|row| verified(tx, &row, id).map(|(s, _)| s))
+    .transpose()
+}
+
+/// The session's first message as the user wrote it: the first one a fork or
+/// an import carried, else the first submitted here. Neither ever changes.
+pub(in super::super) fn first_message(tx: &impl Sql, id: &str) -> Result<Option<String>> {
+    // A row stored in chunks may be any kind until it is read.
+    let carried = cells::scan(
+        tx,
+        "SELECT row FROM operator_notices WHERE session_id=?1 AND anchor=0
+           AND substr(notice_id,1,length(?2))=?2
+           AND CASE WHEN typeof(row)='blob' THEN 1 ELSE json_extract(row,'$.kind')='user' END
+         ORDER BY ordinal",
+        &[Text(id), Text(IMPORTED_NOTICE_PREFIX)],
+    )?;
+    for row in carried {
+        if let TranscriptRow::User { text, .. } = decode(&cells::text(tx, &row, 0)?)? {
+            return Ok(Some(text));
+        }
+    }
+    tx.optional(
+        "SELECT canonical_command FROM submissions
+           WHERE session_id=?1 AND kind<>'host_wake' ORDER BY rowid LIMIT 1",
+        &[Text(id)],
+        |row| Ok(row.clone()),
+    )?
+    .map(|row| Ok(cells::text(tx, &row, 0)?))
     .transpose()
 }
 

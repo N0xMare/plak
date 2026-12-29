@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::rows;
-use crate::hosted::product::{SessionRow, line_object};
+use crate::hosted::product::{SessionRow, line_object, listed_title};
 use crate::hosted::sessions::projector::OperatorNotice;
 use crate::hosted::sessions::{SessionNode, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::NodeStatus;
@@ -348,6 +348,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 })
                 .transpose()?
                 .unwrap_or_default();
+            let title = match session.title {
+                Some(title) => Some(title),
+                None => rows::first_message(tx, &session.id)?
+                    .as_deref()
+                    .and_then(listed_title),
+            };
             let projection = TreeProjection {
                 proto: 1,
                 stream: Stream {
@@ -358,7 +364,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 body: Some(serde_json::json!({
                     "session": session.id,
                     "node": session.node,
-                    "title": session.title,
+                    "title": title,
                     "workspace": session.workspace_root,
                     "runner": session.runner,
                     "profile": context.profile_name,

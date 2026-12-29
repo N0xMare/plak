@@ -411,3 +411,44 @@ fn a_refused_root_line_is_activity_whichever_path_refused_it() {
         assert_eq!(session.first(), (true, 6), "path {path}");
     }
 }
+
+#[test]
+fn an_unnamed_session_is_listed_with_the_start_of_its_first_message() {
+    let long = "word ".repeat(20);
+    for (message, title) in [
+        (
+            "Fix the login\n\n\tredirect  loop",
+            "Fix the login redirect loop",
+        ),
+        // Eighty characters fit; one more drops the word it is part of.
+        (&"é".repeat(80), &*"é".repeat(80)),
+        (
+            &format!("{} {}", "a".repeat(40), "b".repeat(40)),
+            &format!("{}…", "a".repeat(40)),
+        ),
+        (&long, &format!("{}…", "word ".repeat(16).trim_end())),
+        // One word longer than a title has no word to cut at.
+        (&"c".repeat(40_000), &format!("{}…", "c".repeat(80))),
+    ] {
+        let mut session = Session::new();
+        assert_eq!(session.listed()["title"], json!(null));
+        session.sent = 1;
+        let submit = |session: &Session, seq, id: &str, text: &str| {
+            send(&session.tree, "home", seq, root_submission(id, text), 11);
+        };
+        submit(&session, 2, "first", message);
+        assert_eq!(session.listed()["title"], title);
+        submit(&session, 3, "second", "a later message");
+        assert_eq!(session.listed()["title"], title);
+        let rename = |name| {
+            session
+                .db
+                .transaction(|tx| session.home.bind(tx)?.rename_session(ID, name, 20))
+                .unwrap()
+        };
+        rename(Some("mine"));
+        assert_eq!(session.listed()["title"], "mine");
+        rename(None);
+        assert_eq!(session.listed()["title"], title);
+    }
+}
