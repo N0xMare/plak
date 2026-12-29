@@ -208,9 +208,11 @@ temperature and GPUs, and one state with its reason:
 `GET /api/machines/<name>` adds the CPU per thread, disks, networks, the last
 hour and the busiest processes. A process an agent started names its session;
 any other shows its program's name and no arguments. An agent's command is an
-outline without values, such as `cargo nextest run -p … --all-features`, and
-ends at the first redirection, quoted script, substitution, escape or comment.
-The session's Activity view has the full command. `jobs` counts every Plak command that
+outline with `…` for values, such as `cargo nextest run -p … --all-features`,
+and ends at the first redirection, quoted script, substitution, escape or
+comment. It does not look for secrets: a lower-case word after a program, as in
+`docker login hunter`, or a value written like an option still shows. The
+session's Activity view has the full command. `jobs` counts every Plak command that
 runs, while `load.jobs` of the runner status counts background jobs alone.
 
 Ask every two seconds while a view is open. The runner then reads its machine

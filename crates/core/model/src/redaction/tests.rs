@@ -219,7 +219,7 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
         ),
         (
             "/usr/bin/python3 train.py --lr 0.1; ./target/debug/plak serve",
-            "python3 train.py --lr … ; plak …",
+            "python3 … --lr … ; plak …",
         ),
         ("make -j8 all", "make -j… …"),
         // However curl's options are written.
@@ -265,6 +265,37 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
         ("make A=(\ndemo\n)", "make …"),
         ("make \\\ndemo", "make …"),
         ("make # it's\ndemo", "make …"),
+        // A value is no path to a program.
+        (
+            "TOKEN+=demo/End42; TOKEN[0]=abc/End43; A[$i]+=demo/End; GIT=/usr/bin/git echo demo",
+            "TOKEN=… ; TOKEN=… ; A=… ; GIT=… echo …",
+        ),
+        (
+            "'A'=demo/End; a-b=demo/git end; ./x=demo/End\n--End",
+            "… ; … ; … ; …",
+        ),
+        (
+            "export TOKEN=demo/End; env A=demo/git end",
+            "export … ; env …",
+        ),
+        // Only a wrapper starts another program, and an option may take a value.
+        (
+            "echo git demo-end; timeout 5 echo git demo-end",
+            "echo … ; timeout …",
+        ),
+        (
+            "curl -H git demo; sudo -u git demo-end",
+            "curl -H … ; sudo -u …",
+        ),
+        (
+            "if ! git diff --quiet; then nice -n 10 cargo build; fi",
+            "if ! git diff --quiet ; then nice -n … cargo build ; fi",
+        ),
+        (
+            "env A=demo /usr/bin/timeout -k 5 1.5m npm run build:web",
+            "env … timeout -k … npm run build:web",
+        ),
+        ("cargo login demo.test:abc/def", "cargo login …"),
         // A word is shown only for a known program, and only two of them.
         (
             "echo demo-end | docker login -u me --password-stdin",
@@ -295,6 +326,12 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
         (&["cargo", "test", "", "-p", "a"], "cargo test … -p …"),
         (&["demo end"], "…"),
         (&["A=demo", "demo"], "…"),
+        (&["A=demo/End", "x"], "…"),
+        (&["echo", "git", "demo-end"], "echo …"),
+        (&["env", "A=demo/git", "demo"], "env …"),
+        (&["sudo", "-u", "git", "demo-end"], "sudo -u …"),
+        (&["timeout", "60", "cargo", "test"], "timeout … cargo test"),
+        (&["cargo", "login", "demo.test:abc/def"], "cargo login …"),
     ] {
         assert_eq!(arguments(words.iter().copied()), expected);
     }
@@ -303,12 +340,13 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
 #[test]
 fn a_huge_command_is_read_in_linear_time() {
     for unit in [
-        "a ", "a;", "'a'", "'", "\"", "-a ", "a=", "\\", "$", "/", "&&",
+        "a", "a ", "a;", "'a'", "'", "\"", "-a ", "a=", "\\", "$", "/", "&&",
     ] {
         let input = unit.repeat(1_000_000 / unit.len());
         let started = process_cpu_time();
-        drop(command(&input));
+        let shown = command(&input);
         let spent = process_cpu_time().saturating_sub(started);
+        assert!(shown.len() < 1200, "{unit:?} made {} bytes", shown.len());
         let limit = std::time::Duration::from_secs(10);
         assert!(spent < limit, "{unit:?} used {spent:?} of CPU");
     }
