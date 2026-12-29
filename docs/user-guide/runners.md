@@ -207,9 +207,10 @@ temperature and GPUs, and one state with its reason:
 
 `GET /api/machines/<name>` adds the CPU per thread, disks, networks, the last
 hour and the busiest processes. A process an agent started names its session;
-any other shows its program's name and no arguments. Plak redacts the secrets
-it recognizes in an agent's command, but not a value whose name does not say it
-is one, such as `KEY=…` or `mysql -p…`. `jobs` counts every Plak command that
+any other shows its program's name and no arguments. An agent's command is an
+outline without values, such as `cargo nextest run -p … --all-features`, and
+ends at the first line end, redirection or quoted script. The session's
+Activity view has the full command. `jobs` counts every Plak command that
 runs, while `load.jobs` of the runner status counts background jobs alone.
 
 Ask every two seconds while a view is open. The runner then reads its machine

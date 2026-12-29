@@ -289,8 +289,8 @@ The uplink never answers or generates host frames. On a channel opened for
 readings it sends only its machine's readings (chapter 01 §8.4), after the
 same authentication and consent as a bind. A process is listed by its
 program's name, never its arguments, which can hold secrets. Only a command
-that a line of the asking home runs adds the start of that command, redacted
-by the daemon as in section 5; another home's looks like any other process. Every
+that a line of the asking home runs adds that command's outline, made by the
+daemon as in section 5; another home's looks like any other process. Every
 principal of a home sees all of that. The minute report, which the relay can
 read, carries no process. Idle carrier probes
 use hibernation auto-response and confer no application or owner
@@ -842,18 +842,17 @@ Keep safe usage prose/fields. Redaction followed by bounding is a fixed
 point: move any cut that would make a new match. Reapplying to imported/
 stored rows is a no-op; no exhaustive/adversarial guarantee.
 
-A command in a machine's process list passes rules of its own and then that
-redactor: `crates/core/model/src/redaction/command.rs`. They read the command
-word by word, as a shell does, and hide the whole argument that a variable,
-flag or header with a name that says secret holds, and `curl` credentials. An
-argument that is a script or document itself shows only up to its first
-secret, and so does everything after a comment or the start of a
-here-document. A command run without a shell is read by its real arguments.
-`docker build --secret` stays visible while it only says where a secret is.
-The daemon redacts the command as written, before it escapes line ends or cuts
-the text. These rules stay out of the shared redactor, because stored rows must
-remain a fixed point of it. A value whose name does not say secret, such as
-`KEY=` or `-p value`, stays visible.
+A command in a machine's process list is an outline that shows only what is
+safe by its shape (`crates/core/model/src/redaction/command.rs`); it does not
+look for secrets. It shows the name of each program, the name of a variable
+set before it, up to two lower-case words after a program on a short list of
+known ones, and then the names of options. Every value and every other word is
+`…`. A `;`, `|` or `&` starts the next program. Nothing after the first
+redirection, here-document, quoted script, escape, substitution, comment or
+line end is read. A command run without a shell is read by its real arguments.
+Program names and words also pass the redactor above. The daemon makes the
+outline, so the full command does not leave it for this list; the session's own
+Activity view has it.
 
 Explicit private wire capture is separate from normal telemetry and grant no transcript, dispatch or qualification
 authority. See chapter 05 for capture scope, safe extraction and retention.
