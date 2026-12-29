@@ -361,6 +361,7 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests {
     use super::*;
 
