@@ -66,7 +66,21 @@ fn a_long_list_is_cut_and_says_so() {
     };
     assert_eq!((repositories.len(), truncated), (MAX_REPOSITORIES, true));
     let asked = std::fs::read_to_string(directory.path().join("asked")).unwrap();
-    assert_eq!(asked.lines().count(), 3);
+    assert_eq!(asked.lines().count(), 4);
+}
+
+/// The pages of a login with exactly as many repositories as are listed.
+#[test]
+fn a_list_that_ends_at_the_limit_is_not_cut() {
+    let page = serde_json::Value::Array((0..PAGE).map(|at| entry(&format!("o/r{at}"))).collect());
+    let (_directory, gh) = fake(&format!(
+        "case \"$*\" in *page=4*) echo '[]';; *) echo '{page}';; esac"
+    ));
+    assert!(matches!(
+        list(gh),
+        GithubListing::Listed { repositories, truncated: false }
+            if repositories.len() == MAX_REPOSITORIES
+    ));
 }
 
 #[test]

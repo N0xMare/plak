@@ -10,13 +10,13 @@ use super::read::Read;
 use super::{Expected, RunnerHost};
 
 /// How long the runner may take to answer `read`: longer than its own bound
-/// on a clone search (10 s) and on `gh` (30 s).
+/// on a clone search (10 s) and on `gh` (40 s).
 const fn window_ms(read: &ProjectsRead) -> u64 {
     match read {
         ProjectsRead::MainFolder { .. } | ProjectsRead::CloneTarget { .. } => 10_000,
         ProjectsRead::Clones => 20_000,
         ProjectsRead::Folder { .. } => 30_000,
-        ProjectsRead::Repositories => 40_000,
+        ProjectsRead::Repositories => 50_000,
     }
 }
 
