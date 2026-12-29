@@ -466,8 +466,7 @@ impl Open {
         // then it is the one before, which a waiting reply depends on.
         let turn = match view.busy {
             None => self.turn.as_deref(),
-            Some(true) => view.running_turn(),
-            Some(false) => None,
+            Some(_) => view.running_turn(),
         };
         if changed.is_none() && turn == self.turn.as_deref() {
             return;
