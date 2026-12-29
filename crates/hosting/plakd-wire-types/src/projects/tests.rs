@@ -85,6 +85,12 @@ fn two_addresses_of_one_repository_share_a_key() {
         key("https://h.example/a/r")
     );
     assert_ne!(key("file:///srv/a/r"), key("file:///srv/b/r"));
+    // Only the port a scheme has anyway goes unsaid.
+    let plain = key("https://h.example/a/r");
+    assert_eq!(key("https://h.example:443/a/r"), plain);
+    assert_eq!(key("ssh://git@h.example:22/a/r"), plain);
+    assert_ne!(key("https://h.example:22/a/r"), plain);
+    assert_ne!(key("ssh://git@h.example:443/a/r"), plain);
 }
 
 #[test]

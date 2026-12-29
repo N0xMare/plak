@@ -99,16 +99,19 @@ impl Repository {
     }
 
     /// What two addresses of one repository share: `host/path`, whichever
-    /// of HTTPS and SSH reaches it. The host's case is folded, and the path's
-    /// too on github.com, which ignores it.
+    /// of HTTPS and SSH reaches it, without the port that scheme has anyway.
+    /// The host's case is folded, and the path's too on github.com, which
+    /// ignores it.
     #[must_use]
     pub fn key(&self) -> String {
         let (_, host, path) = split(&self.0).unwrap_or(("", "", ""));
         let host = host.to_ascii_lowercase();
-        let host = host
-            .strip_suffix(":443")
-            .or_else(|| host.strip_suffix(":22"))
-            .unwrap_or(&host);
+        let port = if self.0.starts_with("https://") {
+            ":443"
+        } else {
+            ":22"
+        };
+        let host = host.strip_suffix(port).unwrap_or(&host);
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         if host == "github.com" {
