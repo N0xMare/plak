@@ -27,8 +27,6 @@ pub struct Found {
 struct Save {
     id: String,
     draft: ProjectDraft,
-    /// The machine whose folder it saves.
-    machine: Option<RunnerLabel>,
     /// `None` once there was an answer that leaves it open whether it worked.
     ticket: Option<Ticket>,
     error: String,
@@ -51,9 +49,11 @@ pub struct Projects {
     found: Vec<Found>,
     /// A folder and what git says of it.
     folder: Option<(Place, Fetched<MachineRead<FolderState>>)>,
-    save: Option<Save>,
-    refused: Option<String>,
-    stored: Option<(String, Option<RunnerLabel>)>,
+    saves: Vec<Save>,
+    /// Why projects were not saved, by the ID that was sent.
+    refused: BTreeMap<String, String>,
+    /// The ID that a project was sent with, and the one it has.
+    stored: Vec<(String, String)>,
 }
 
 impl Projects {
@@ -97,13 +97,14 @@ impl Projects {
         }
     }
 
-    pub fn saving(&self) -> bool {
-        self.save.is_some()
+    /// Whether the project `id` is on its way to the host.
+    pub(crate) fn saves(&self, id: &str) -> bool {
+        self.saves.iter().any(|save| save.id == id)
     }
 
-    /// Why the last project was not saved, until another one is.
-    pub fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
+    /// Why the project `id` was not saved, until it is saved again.
+    pub(crate) fn refused(&self, id: &str) -> Option<&str> {
+        self.refused.get(id).map(String::as_str)
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&Project> {
@@ -179,8 +180,14 @@ impl Projects {
         }
     }
 
-    /// Makes a project of `repository`, with the clone at `place` if any.
-    pub(crate) fn add(&mut self, repository: Repository, place: Option<Place>, out: &mut Out) {
+    /// Makes a project of `repository`, with the clone at `place` if any, and
+    /// returns its ID.
+    pub(crate) fn add(
+        &mut self,
+        repository: Repository,
+        place: Option<Place>,
+        out: &mut Out,
+    ) -> String {
         let draft = ProjectDraft {
             name: repository.directory().to_owned(),
             repository,
@@ -188,7 +195,9 @@ impl Projects {
             profile: None,
             needs: Vec::new(),
         };
-        self.save(ClientDraftId::new().to_string(), 0, draft, place, out);
+        let id = ClientDraftId::new().to_string();
+        self.save(id.clone(), 0, draft, place, out);
+        id
     }
 
     /// Makes `place` the main folder of the project `id` on its machine.
@@ -205,7 +214,6 @@ impl Projects {
         }
     }
 
-    /// Saves one at a time.
     fn save(
         &mut self,
         id: String,
@@ -214,26 +222,21 @@ impl Projects {
         place: Option<Place>,
         out: &mut Out,
     ) {
-        if self.save.is_some() {
-            return;
-        }
-        let machine = place.map(|Place { runner, path }| {
-            draft.folders.push(ProjectFolder {
-                runner_id: runner.runner_id.clone(),
+        draft
+            .folders
+            .extend(place.map(|Place { runner, path }| ProjectFolder {
+                runner_id: runner.runner_id,
                 path,
-            });
-            runner
-        });
+            }));
         // Nothing in it can fail to become JSON.
         let Ok(body) = serde_json::to_value(&draft) else {
             return;
         };
         let call = Call::put(project_of(&id), revision.to_string(), body);
-        self.refused = None;
-        self.save = Some(Save {
+        self.refused.remove(&id);
+        self.saves.push(Save {
             id,
             draft,
-            machine,
             ticket: Some(out.call(call)),
             error: String::new(),
         });
@@ -248,10 +251,15 @@ impl Projects {
     ) -> bool {
         let list = |body: &Body| Some(json::<ProjectList>(body)?.projects);
         let mut clones = self.clones.values_mut();
-        if self.save.as_ref().and_then(|save| save.ticket) == Some(ticket) {
-            self.saved(answer, out);
+        let mut saves = self.saves.iter();
+        if let Some(at) = saves.position(|save| save.ticket == Some(ticket)) {
+            let save = self.saves.remove(at);
+            self.saved(save, answer, out);
         } else if self.list.answered(ticket, answer, list) {
-            self.settle();
+            let answered = |save: &mut Save| save.ticket.is_none();
+            for save in self.saves.extract_if(.., answered).collect::<Vec<_>>() {
+                self.settle(save);
+            }
         } else if self.github.answered(ticket, answer, json) {
             if !self.has_github() {
                 self.ask_github(out);
@@ -264,7 +272,7 @@ impl Projects {
         true
     }
 
-    fn saved(&mut self, answer: &Result<Body, NoAnswer>, out: &mut Out) {
+    fn saved(&mut self, mut save: Save, answer: &Result<Body, NoAnswer>, out: &mut Out) {
         let project = answer.as_ref().ok().and_then(json::<Project>);
         let known = match (project, self.list.value_mut()) {
             (Some(project), Some(list)) => {
@@ -275,47 +283,43 @@ impl Projects {
             }
             _ => false,
         };
-        if let Some(save) = &mut self.save {
-            save.ticket = None;
-            save.error = match answer {
-                Ok(_) => crate::UNEXPECTED.into(),
-                Err(NoAnswer::Outdated(_)) => "it changed meanwhile, so try again".into(),
-                Err(error) => reason(&error.to_string(), &project_of(&save.id)).to_owned(),
-            };
-        }
+        save.ticket = None;
+        save.error = match answer {
+            Ok(_) => crate::UNEXPECTED.into(),
+            Err(NoAnswer::Outdated(_)) => "it changed meanwhile, so try again".into(),
+            Err(error) => reason(&error.to_string(), &project_of(&save.id)).to_owned(),
+        };
         // The list tells what the host has now, also when the answer was lost.
         if !known || self.list.loading() {
             self.list.read(Call::get("/api/projects"), out);
         }
         if known {
-            self.settle();
+            self.settle(save);
+        } else {
+            self.saves.push(save);
         }
     }
 
     /// Ends a save that was answered: the list has it or it failed.
-    fn settle(&mut self) {
-        let Some(save) = self.save.take_if(|save| save.ticket.is_none()) else {
-            return;
-        };
+    fn settle(&mut self, save: Save) {
         let key = save.draft.repository.key();
         let mut all = self.list().unwrap_or_default().iter();
-        // A repository has one project. Somebody else can have made it.
-        let project = all.find(|project| project.repository.key() == key);
+        // Somebody else can have made it, which only does with the same folder.
         let holds = |project: &&Project| {
             let mut folders = save.draft.folders.iter();
-            project.id != save.id || folders.all(|folder| project.folders.contains(folder))
+            project.repository.key() == key
+                && folders.all(|folder| project.folders.contains(folder))
         };
-        if let Some(project) = project.filter(holds) {
-            self.stored = Some((project.id.clone(), save.machine));
+        if let Some(project) = all.find(holds) {
+            self.stored.push((save.id, project.id.clone()));
         } else {
-            self.refused = Some(save.error);
+            self.refused.insert(save.id, save.error);
         }
     }
 
-    /// The project that was just saved, or that has its repository already,
-    /// and the machine of its new folder, once.
-    pub(crate) const fn stored(&mut self) -> Option<(String, Option<RunnerLabel>)> {
-        self.stored.take()
+    /// The IDs that projects were just saved with, and those they have, once.
+    pub(crate) fn stored(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.stored)
     }
 
     /// Finds again which repositories are no project yet.

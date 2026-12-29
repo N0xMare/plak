@@ -58,7 +58,7 @@ pub use link::{Link, LinkEvent};
 pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
 pub use new_session::{
-    Folders, FoundFolder, NewSession, Pick, Place, Plan, Requirement, Start, Suits,
+    Folders, FoundFolder, Gone, NewSession, Pick, Place, Plan, Requirement, Start, Suits,
 };
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};

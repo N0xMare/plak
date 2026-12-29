@@ -418,6 +418,65 @@ fn the_ready_account_with_the_most_left_of_its_tightest_limit_is_filled_in() {
 }
 
 #[test]
+fn nothing_takes_the_place_of_a_pick_that_is_gone() {
+    let runner = RunnerLabel {
+        name: "tars1".into(),
+        runner_id: "tars1-id".into(),
+    };
+    let path = "/work/web".into();
+    let folder = Pick::Folder(Place { runner, path });
+    let (kind, account) = ("claude".into(), "claude/two".into());
+    let two = Pick::Account(AccountChoice { kind, account });
+    let mut all = options();
+    // So that no profile decides where it runs.
+    all["templates"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("runner");
+    all["runners"][2] = self::runner("tars3", &[("/work/plak", 10)]);
+    let without = |list: &str, at: usize| {
+        let mut less = all.clone();
+        let list = less.pointer_mut(list).unwrap();
+        list.as_array_mut().unwrap().remove(at);
+        less
+    };
+    let mut not_ready = all.clone();
+    not_ready["accounts"][0]["rows"][2]["ready"] = json!(false);
+    let machine = Pick::Machine("tars1-id".into());
+    let profile = Pick::Profile("alone".into());
+    let [no_tars1, no_two] = [
+        Gone::Machine("tars1".into()),
+        Gone::Account("claude/two".into()),
+    ];
+    for (picked, less, gone) in [
+        (machine, without("/runners", 0), no_tars1.clone()),
+        (folder, without("/runners", 0), no_tars1),
+        (
+            profile,
+            without("/profiles/rows", 0),
+            Gone::Profile("alone".into()),
+        ),
+        (two.clone(), not_ready, no_two.clone()),
+        (two, without("/accounts", 0), no_two),
+    ] {
+        let (mut client, _) = offered(all.clone());
+        pick(&mut client, picked.clone());
+        let before = client.new_session().plan().clone();
+        assert!(before.starts(), "{picked:?}");
+        offer(&mut client, less);
+        let plan = client.new_session().plan();
+        assert_eq!(plan.gone, [gone], "{picked:?}");
+        assert_eq!(plan.profile, before.profile, "{picked:?}");
+        assert!(plan.path.is_some(), "{picked:?}");
+        let text = "Fix it".into();
+        assert_eq!(client.apply(Action::Start { text }, NOW), [], "{picked:?}");
+        // It counts again once it is back.
+        offer(&mut client, all.clone());
+        assert_eq!(client.new_session().plan(), &before, "{picked:?}");
+    }
+}
+
+#[test]
 fn an_account_with_nothing_left_comes_after_one_whose_limits_are_unknown() {
     let (mut client, asked) = offered(options());
     limits(

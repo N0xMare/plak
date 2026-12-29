@@ -74,6 +74,39 @@ fn fail(client: &mut Client, asked: &[(Ticket, Call)], error: NoAnswer) -> Vec<(
     calls(&client.apply(Action::Called { ticket, answer }, NOW))
 }
 
+/// Whether the client asks for a session when it is told to start one.
+fn starts(client: &mut Client) -> bool {
+    let text = "Fix it".into();
+    !requests(&client.apply(Action::Start { text }, NOW)).is_empty()
+}
+
+fn rex() -> Repository {
+    Repository::parse("https://github.com/n0xmare/rex.git").unwrap()
+}
+
+/// Makes a project of [`rex`], with its folder on `machine` if any.
+fn add(client: &mut Client, machine: Option<&str>) -> Vec<(Ticket, Call)> {
+    let place = machine.map(|name| Place {
+        runner: RunnerLabel {
+            name: name.into(),
+            runner_id: format!("{name}-id"),
+        },
+        path: "/work/rex".into(),
+    });
+    let repository = rex();
+    calls(&client.apply(Action::AddProject { repository, place }, NOW))
+}
+
+/// The project of a call that saves one, as the host stores it.
+fn stored(call: &Call) -> Value {
+    let mut project = call.body.clone().unwrap();
+    let id = call.path.rsplit('/').next().unwrap();
+    let more = json!({"id": id, "revision": 5, "created_at": 1, "updated_at": 1});
+    let more = more.as_object().unwrap().clone();
+    project.as_object_mut().unwrap().extend(more);
+    project
+}
+
 fn planned(client: &Client) -> (&str, Option<&str>, bool) {
     let plan = client.new_session().plan();
     let runner = plan.runner.as_ref().unwrap();
@@ -147,13 +180,70 @@ fn a_picked_project_runs_where_it_was_used_last_and_a_folder_stays_a_folder() {
     let profile = client.new_session().plan().profile.as_deref();
     assert_eq!(profile, Some("team"));
 
-    // One that somebody removed is not picked any more.
+    // Nothing takes the place of one that somebody removed.
     picks(&mut client, Pick::Project(WEB.into()));
-    let asked = calls(&client.apply(Action::LoadNewSession, NOW));
+    let mut reload = |projects: Value| {
+        let asked = calls(&client.apply(Action::LoadNewSession, NOW));
+        tell(&mut client, &asked, "/api/projects", projects);
+        let gone = client.new_session().plan().gone.clone();
+        (gone, starts(&mut client))
+    };
     let mut left = projects();
     left["projects"].as_array_mut().unwrap().pop();
-    tell(&mut client, &asked, "/api/projects", left);
-    assert_eq!(planned(&client), ("mac", Some("/Users/me/plak"), true));
+    assert_eq!(reload(left), (vec![Gone::Project("web".into())], false));
+    assert_eq!(reload(projects()), (Vec::new(), true));
+}
+
+#[test]
+fn nothing_starts_until_the_picked_project_is_saved() {
+    let (mut client, _) = with_projects(projects());
+    let asked = add(&mut client, Some("tars3"));
+    let plan = client.new_session().plan();
+    assert!(plan.saving);
+    assert_eq!(plan.gone, [Gone::Project("rex".into())]);
+    assert_eq!(plan.runner.as_ref().unwrap().name, "tars3");
+    assert!(!starts(&mut client));
+    // Another machine that is picked meanwhile stays.
+    picks(&mut client, Pick::Machine("tars1-id".into()));
+    tell(&mut client, &asked, &asked[0].1.path, stored(&asked[0].1));
+    assert_eq!(planned(&client).0, "tars1");
+    let project = client.new_session().plan().project.as_ref();
+    assert_eq!(project.unwrap().name, "rex");
+
+    // So does other work, which need not wait.
+    let (mut client, _) = with_projects(projects());
+    let asked = add(&mut client, Some("tars3"));
+    picks(&mut client, Pick::Project(WEB.into()));
+    let web = ("tars1", Some("/work/web"), true);
+    assert_eq!(planned(&client), web);
+    tell(&mut client, &asked, &asked[0].1.path, stored(&asked[0].1));
+    assert_eq!(planned(&client), web);
+    let saved = client.new_session().projects().list().unwrap().iter();
+    assert!(saved.map(|project| &project.name).any(|name| name == "rex"));
+
+    // Of two that are saved at once, the last one is meant, and the first one
+    // failing says nothing of it.
+    let (mut client, _) = with_projects(projects());
+    let first = add(&mut client, Some("tars3"));
+    let second = add(&mut client, None);
+    tell(
+        &mut client,
+        &second,
+        &second[0].1.path,
+        stored(&second[0].1),
+    );
+    let list = fail(&mut client, &first, NoAnswer::Refused("taken".into()));
+    let mut all = projects();
+    all["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(stored(&second[0].1));
+    tell(&mut client, &list, "/api/projects", all);
+    let plan = client.new_session().plan();
+    let id = &plan.project.as_ref().unwrap().id;
+    assert!(second[0].1.path.ends_with(id));
+    assert!(!plan.saving && plan.gone.is_empty());
+    assert_eq!(client.new_session().not_saved(), None);
 }
 
 #[test]
@@ -184,6 +274,8 @@ fn a_machine_without_the_project_clones_it_unless_a_clone_is_in_the_way() {
     let [(_, save)] = &saves[..] else {
         panic!("{saves:?}");
     };
+    // It would clone while the folder is on its way.
+    assert!(client.new_session().plan().clones && !starts(&mut client));
     let to = format!("/api/projects/{PLAK}");
     assert_eq!((save.method, &save.path), ("PUT", &to));
     assert_eq!(save.revision.as_deref(), Some("4"));
@@ -195,13 +287,10 @@ fn a_machine_without_the_project_clones_it_unless_a_clone_is_in_the_way() {
     // The project is there also when saving its folder failed.
     let list = fail(&mut client, &saves, NoAnswer::Refused("taken".into()));
     tell(&mut client, &list, "/api/projects", projects());
-    assert_eq!(client.new_session().projects().refused(), Some("taken"));
+    assert_eq!(client.new_session().not_saved(), Some("taken"));
     assert_eq!(found(&client), ["/work/old/plak"]);
     let saves = confirm(&mut client);
-    let mut stored = projects()["projects"][1].clone();
-    stored["revision"] = json!(5);
-    stored["folders"] = body["folders"].clone();
-    tell(&mut client, &saves, &to, stored);
+    tell(&mut client, &saves, &to, stored(&saves[0].1));
     assert_eq!(planned(&client), ("tars3", Some("/work/old/plak"), true));
     let plan = client.new_session().plan();
     assert!(!plan.clones && plan.found.is_empty());
@@ -347,27 +436,6 @@ fn repositories_that_are_no_project_are_found_on_every_machine_and_of_one_login(
 
 #[test]
 fn a_repository_becomes_a_project_and_is_picked() {
-    let repository = Repository::parse("https://github.com/n0xmare/rex.git").unwrap();
-    let add = |client: &mut Client, machine: Option<&str>| {
-        let place = machine.map(|name| Place {
-            runner: RunnerLabel {
-                name: name.into(),
-                runner_id: format!("{name}-id"),
-            },
-            path: "/work/rex".into(),
-        });
-        let repository = repository.clone();
-        calls(&client.apply(Action::AddProject { repository, place }, NOW))
-    };
-    // As the host stores what was sent.
-    let stored = |call: &Call| {
-        let mut project = call.body.clone().unwrap();
-        let id = call.path.rsplit('/').next().unwrap();
-        let more = json!({"id": id, "revision": 1, "created_at": 1, "updated_at": 1});
-        let more = more.as_object().unwrap().clone();
-        project.as_object_mut().unwrap().extend(more);
-        project
-    };
     let (mut client, _) = with_projects(projects());
     let asked = add(&mut client, Some("tars3"));
     let [(_, call)] = &asked[..] else {
@@ -375,14 +443,13 @@ fn a_repository_becomes_a_project_and_is_picked() {
     };
     assert_eq!(call.revision.as_deref(), Some("0"));
     assert_eq!(call.body.as_ref().unwrap()["name"], "rex");
-    // One at a time.
-    assert_eq!(add(&mut client, None), []);
     tell(&mut client, &asked, &call.path, stored(call));
     assert_eq!(planned(&client), ("tars3", Some("/work/rex"), true));
 
     // A list from before it was saved says nothing of it.
     let (mut client, _) = with_projects(projects());
     let asked = add(&mut client, None);
+    let machine = planned(&client).0.to_owned();
     let before = calls(&client.apply(Action::LoadNewSession, NOW));
     let (_, call) = &asked[0];
     let list = tell(&mut client, &asked, &call.path, stored(call));
@@ -390,13 +457,14 @@ fn a_repository_becomes_a_project_and_is_picked() {
     tell(&mut client, &before, "/api/projects", projects());
     let plan = client.new_session().plan();
     assert_eq!(plan.project.as_ref().unwrap().name, "rex");
+    assert_eq!(planned(&client).0, machine, "as it said while saving");
 
     // The list tells whether one without an answer worked.
     let (mut client, _) = with_projects(projects());
     let asked = add(&mut client, None);
     let list = fail(&mut client, &asked, NoAnswer::Unknown("late".into()));
     assert_eq!(paths(&list), ["/api/projects"]);
-    assert!(client.new_session().projects().saving());
+    assert!(client.new_session().plan().saving);
     let mut all = projects();
     all["projects"]
         .as_array_mut()
@@ -405,24 +473,34 @@ fn a_repository_becomes_a_project_and_is_picked() {
     tell(&mut client, &list, "/api/projects", all);
     let new = client.new_session();
     assert_eq!(new.plan().project.as_ref().unwrap().name, "rex");
-    assert_eq!(
-        (new.projects().refused(), new.projects().saving()),
-        (None, false)
-    );
+    assert_eq!((new.not_saved(), new.plan().saving), (None, false));
 
-    // Somebody else made one of the same repository.
-    let (mut client, _) = with_projects(projects());
-    let asked = add(&mut client, Some("tars3"));
-    let list = fail(&mut client, &asked, NoAnswer::Refused("taken".into()));
-    let mut other = project("other", "theirs", &[]);
-    other["repository"] = json!("git@github.com:N0xMare/rex.git");
-    let mut all = projects();
-    all["projects"].as_array_mut().unwrap().push(other);
-    tell(&mut client, &list, "/api/projects", all);
-    let new = client.new_session();
-    assert_eq!(new.plan().project.as_ref().unwrap().name, "theirs");
-    assert_eq!(new.plan().runner.as_ref().unwrap().name, "tars3");
-    assert_eq!(new.projects().refused(), None);
+    // Somebody else made one of the same repository, which does when it has
+    // the folder that was asked for.
+    for (machine, folders, does) in [
+        (Some("tars3"), &[("tars3", "/work/rex")][..], true),
+        (Some("tars3"), &[("tars3", "/work/not-mine")], false),
+        (Some("tars3"), &[("tars1", "/work/rex")], false),
+        (Some("tars3"), &[], false),
+        (None, &[], true),
+    ] {
+        let (mut client, _) = with_projects(projects());
+        let asked = add(&mut client, machine);
+        let list = fail(&mut client, &asked, NoAnswer::Refused("taken".into()));
+        let mut other = project("other", "theirs", folders);
+        other["repository"] = json!("git@github.com:N0xMare/rex.git");
+        let mut all = projects();
+        all["projects"].as_array_mut().unwrap().push(other);
+        tell(&mut client, &list, "/api/projects", all);
+        let new = client.new_session();
+        let theirs = new.plan().project.as_ref().map(|project| &*project.name);
+        assert_eq!(theirs, does.then_some("theirs"), "{folders:?}");
+        assert_eq!(new.not_saved(), (!does).then_some("taken"), "{folders:?}");
+        if let Some(machine) = machine {
+            assert_eq!(planned(&client).0, machine);
+            assert_eq!(starts(&mut client), does, "{folders:?}");
+        }
+    }
 
     let (mut client, _) = with_projects(projects());
     let asked = add(&mut client, None);
@@ -430,8 +508,9 @@ fn a_repository_becomes_a_project_and_is_picked() {
     let list = fail(&mut client, &asked, NoAnswer::Refused(said));
     tell(&mut client, &list, "/api/projects", projects());
     let new = client.new_session();
-    assert_eq!(new.projects().refused(), Some("taken"));
-    assert_eq!(new.plan().project.as_ref().unwrap().name, "plak");
+    assert_eq!(new.not_saved(), Some("taken"));
+    assert_eq!(new.plan().gone, [Gone::Project("rex".into())]);
+    assert!(!starts(&mut client));
 }
 
 #[test]
