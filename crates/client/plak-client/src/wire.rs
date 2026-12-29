@@ -133,7 +133,7 @@ pub enum Received<W> {
 }
 
 /// A message that answers no request.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Event {
     /// A frame, for [`crate::View::apply`].
     Frame(HostFrame),

@@ -11,8 +11,8 @@ use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::observation::{QueueDrainState, TurnPhase};
 use plakd_wire_types::v14::{
-    self, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14, QueueItem,
-    TranscriptStream,
+    self, AgentTranscriptStream, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14,
+    QueueItem,
 };
 use plakd_wire_types::views::transcript::{
     Lane, RowKey, TranscriptPatch, TranscriptRow, TranscriptScope,
@@ -727,6 +727,11 @@ impl View {
                     SessionObservation::TranscriptPatch(patch) => self.patch(patch),
                     _ => Effect::Ignored,
                 },
+                v14::Observation::Draft(ObservationV14::AgentTranscriptStream(stream))
+                    if self.agent() == Some(&stream.agent) =>
+                {
+                    self.agent_text(stream)
+                }
                 v14::Observation::Draft(_) => Effect::Ignored,
             };
         }
@@ -735,7 +740,7 @@ impl View {
             v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
                 // Any text ends the wait, text already held too.
                 let waited = self.queued.take().is_some();
-                return match self.append(stream) {
+                return match self.append(stream.row, stream.offset, stream.end, &stream.text) {
                     Effect::Ignored if waited => Effect::Applied(Change::State),
                     effect => effect,
                 };
@@ -815,32 +820,50 @@ impl View {
         changed(before, written)
     }
 
+    /// Live text of a sub-agent, whose live row starts with its first text.
+    /// The host sends text from its start again after each snapshot.
+    fn agent_text(&mut self, delta: &AgentTranscriptStream) -> Effect {
+        if !self.paged {
+            return Effect::Ignored;
+        }
+        let new = delta.offset == 0 && !self.rows.contains_key(&delta.row);
+        if !new {
+            return self.append(delta.row, delta.offset, delta.end, &delta.text);
+        }
+        let row = Row {
+            key: delta.row,
+            row: TranscriptRow::assistant(delta.text.as_str()),
+            truncated: None,
+        };
+        self.rows.insert(delta.row, row);
+        changed(Vec::new(), vec![delta.row])
+    }
+
     /// Live text: only the bytes past those already held are added.
-    fn append(&mut self, delta: &TranscriptStream) -> Effect {
-        let Some(row) = self.rows.get_mut(&delta.row) else {
+    fn append(&mut self, key: RowKey, offset: u64, end: u64, text: &str) -> Effect {
+        let Some(row) = self.rows.get_mut(&key) else {
             return Effect::Resync;
         };
         let omitted = row.truncated;
-        let Some(text) = row.stream() else {
+        let Some(body) = row.stream() else {
             return Effect::Resync;
         };
-        let held = (text.len() as u64).saturating_add(omitted.unwrap_or(0));
-        if delta.end <= held {
+        let held = (body.len() as u64).saturating_add(omitted.unwrap_or(0));
+        if end <= held {
             return Effect::Ignored;
         }
         let new = held
-            .checked_sub(delta.offset)
-            .and_then(|skip| delta.text.get(usize::try_from(skip).ok()?..));
-        let Some(new) = new.filter(|new| held.checked_add(new.len() as u64) == Some(delta.end))
-        else {
+            .checked_sub(offset)
+            .and_then(|skip| text.get(usize::try_from(skip).ok()?..));
+        let Some(new) = new.filter(|new| held.checked_add(new.len() as u64) == Some(end)) else {
             return Effect::Resync;
         };
         match omitted {
             // Text after omitted bytes is omitted too: the row stays a prefix.
             Some(omitted) => row.truncated = Some(omitted + new.len() as u64),
-            None => text.push_str(new),
+            None => body.push_str(new),
         }
-        Effect::Applied(Change::Text(delta.row))
+        Effect::Applied(Change::Text(key))
     }
 
     /// Every row, in transcript order.
@@ -920,6 +943,7 @@ impl View {
 #[cfg(test)]
 pub(crate) mod tests {
     use plakd_wire_types::observation::{ObservationClass, TurnLifecycle};
+    use plakd_wire_types::v14::TranscriptStream;
     use plakd_wire_types::views::transcript::TranscriptItem;
     use plakd_wire_types::wire::FramedTranscriptRow;
 
@@ -1907,6 +1931,58 @@ pub(crate) mod tests {
                     "intent": {"kind": "resync_transcript", "body": {"scope": "root"}}})
             );
         }
+    }
+
+    #[test]
+    fn a_sub_agents_live_row_starts_with_its_text_and_again_after_a_snapshot() {
+        let live = RowKey::new(1 << 63, Lane::Runtime, 0);
+        let text = |agent: &str, offset, text: &str| {
+            let stream = AgentTranscriptStream {
+                agent: agent.into(),
+                row: live,
+                offset,
+                end: offset + text.len() as u64,
+                text: text.into(),
+            };
+            let stream = ObservationV14::AgentTranscriptStream(stream);
+            event(1, v14::Observation::Draft(stream))
+        };
+        let snapshot = |revision| {
+            let mut page = newest(revision, 0, &[(1, "one")]);
+            page.scope = TranscriptScope::Agent("c1".into());
+            sent(page)
+        };
+        let mut view = View::beside(1, root().node, "c1".into());
+        // The first page is still to come, and the text again after it.
+        assert_eq!(view.apply(&text("c1", 0, "wri")), Effect::Ignored);
+        view.apply(&snapshot(1));
+        assert_eq!(view.apply(&text("c2", 0, "other")), Effect::Ignored);
+        assert_eq!(view.apply(&text("c1", 3, "ting")), Effect::Resync);
+        view.resync_answered(true);
+        view.apply(&snapshot(2));
+        view.apply(&text("c1", 0, "wri"));
+        assert_eq!(
+            view.apply(&text("c1", 3, "ting")),
+            Effect::Applied(Change::Text(live))
+        );
+        assert_eq!(texts(&view), ["one", "writing"]);
+        assert_eq!(root().apply(&text("c1", 0, "wri")), Effect::Ignored);
+        // The patch that stores the text drops its live row.
+        let stored = TranscriptPatch {
+            scope: TranscriptScope::Agent("c1".into()),
+            from_revision: 2,
+            to_revision: 3,
+            upserts: vec![TranscriptItem {
+                key: key(2),
+                row: TranscriptRow::assistant("writing"),
+            }],
+            deletes: vec![live],
+        };
+        view.apply(&event(1, stored.into()));
+        assert_eq!(texts(&view), ["one", "writing"]);
+        view.apply(&text("c1", 0, "mo"));
+        view.apply(&snapshot(4));
+        assert_eq!(texts(&view), ["one"]);
     }
 
     #[test]
