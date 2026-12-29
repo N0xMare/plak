@@ -1042,8 +1042,10 @@ is there; prompts sent before wait in the tree, and the session reads busy. A
 clone that fails, or a runner that does not advertise `workspace-projects`,
 puts its reason in the row, creates no line, withdraws the waiting prompts
 with a notice and leaves the root `recovery_required`. The session can be
-deleted while its clone runs: no line is created, and a clone that still
-finishes stays on the machine.
+deleted while its clone runs: no line is created. A clone that no runner was
+sent is taken back in the same transaction, with its timer, and one that a
+runner proves it never ran is not sent again; a clone that still finishes
+stays on the machine.
 
 A forked child's line is created once its copy is minted; a failed mint fails
 the attempt `mint_failed` or `mint_unavailable`. A child that ends in its copy

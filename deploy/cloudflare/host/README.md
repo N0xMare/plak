@@ -588,9 +588,10 @@ eliminates all Durable Object KV storage in favor of SQLite tables:
    body. Expect `204`; on `412` read again rather than overwriting changes.
    Verify settings and re-pair any runners. Settings do not restore pins.
 
-- `Home` storage is written at revision `6`, `Tree` storage at revision `3`,
-  and `Line` storage at revision `10`. An object stored at an earlier revision
-  is refused without migration.
+- `Home` storage is written at revision `7`, `Tree` storage at revision `3`,
+  and `Line` storage at revision `10`. A `Home` at revision `6` is migrated in
+  place; any other object stored at an earlier revision is refused without
+  migration.
 - Each bump is **forward-only**: once an object activates on a newer Worker, an
   older Worker that reads only an earlier revision refuses to open its storage
   until rolled forward again. Keep a settings export before deploying a schema

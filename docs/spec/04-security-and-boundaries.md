@@ -186,13 +186,15 @@ only plain addresses of those three kinds, without credentials, a query or
 anything `git` could read as an option or a remote helper; every type that
 holds one admits it while decoding, and it follows `--` on the command line.
 A `file://` address holds no `%`, which git would decode after the check.
-git's error text is stripped of user information before it leaves the machine.
+git's error text repeats its configuration, which may hold a password, so it
+never leaves the machine: a failed clone answers one of a few fixed reasons.
 
 A repository's own files can send git elsewhere, so a `file://` source is
 cloned, and a folder's branch, edits and distance are read, only while all of
 its git directory stays inside the runner's roots: every link, the include,
 excludes, attributes and worktree paths of its configuration, and no
-`commondir` or alternate object store. A `file://` source is also the git
+`commondir` or alternate object store. A relative excludes or attributes path
+fails the check, because git starts it from the folder it runs in. A `file://` source is also the git
 directory itself or a folder with one, never a `.git` file. A folder that
 fails the check is answered without its state. Its remotes come from its
 configuration file alone, read without includes and only inside the roots.
