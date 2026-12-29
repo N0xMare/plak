@@ -53,7 +53,7 @@ pub enum FolderAction {
         open: bool,
     },
     /// Whether a file is looked for by its name. It takes reading every folder
-    /// below once.
+    /// below once, while the files are on screen.
     Find(bool),
     /// Choose this file.
     OpenFile(String),
@@ -201,10 +201,12 @@ impl Folder {
     }
 
     /// Whether [`Folder::find`] leaves files out for good: the host leaves
-    /// some out of a large folder, and only so many folders are read.
+    /// some out of a large folder, a folder cannot be read, and only so many
+    /// are.
     pub fn partly_found(&self) -> bool {
-        let mut listings = self.listings.values().filter_map(|held| held.told.value());
-        self.listings.len() >= SEARCHED || listings.any(|listing| listing.cut)
+        let cut = |told: &Fetched<Listing>| told.value().is_some_and(|listing| listing.cut);
+        let mut told = self.listings.values().map(|held| &held.told);
+        self.listings.len() >= SEARCHED || told.any(|told| cut(told) || told.error().is_some())
     }
 
     /// Whether folders are still to be read for [`Folder::find`].
@@ -294,7 +296,10 @@ impl Folder {
                 self.unfolded.remove(&path);
             }
             FolderAction::Unfold { path, .. } => {
-                if self.listings.get(&path).and_then(|held| held.age) != Some(self.age) {
+                let held = self.listings.get(&path);
+                let current =
+                    |held: &Listed| held.age == Some(self.age) && held.told.error().is_none();
+                if !held.is_some_and(current) {
                     self.want(Read::List(path.clone()));
                 }
                 self.unfolded.insert(path);
@@ -347,6 +352,12 @@ impl Folder {
 
     /// The session may have changed something: reads what is on screen again.
     pub(crate) fn refresh(&mut self) {
+        // What was found can be gone, however deep it is.
+        self.finding = self.finding.map(|_| self.age + 1);
+        self.refresh_shown();
+    }
+
+    fn refresh_shown(&mut self) {
         self.age += 1;
         self.pause = None;
         if self.files_shown {
@@ -354,9 +365,6 @@ impl Folder {
         }
         if self.changes_shown {
             self.refresh_changes();
-        }
-        if self.finding.is_some() {
-            self.look(ROOT);
         }
     }
 
@@ -372,6 +380,9 @@ impl Folder {
             file.again();
             self.read_anew(Read::File);
         }
+        if self.finding.is_some() {
+            self.look(ROOT);
+        }
     }
 
     fn refresh_changes(&mut self) {
@@ -384,14 +395,21 @@ impl Folder {
     pub(crate) fn waited(&mut self, ticket: Ticket) -> bool {
         let over = self.pause.take_if(|pause| *pause == ticket).is_some();
         if over {
-            self.refresh();
+            // To read every folder of a search each time would keep the machine
+            // busy.
+            self.refresh_shown();
         }
         over
     }
 
-    /// Asks for the folders below `path` that were not read since names are
+    /// Asks for the folders below `path` that were not asked for since names are
     /// looked for.
     fn look(&mut self, path: &str) {
+        let unlisted = self
+            .wanted
+            .iter()
+            .filter(|read| matches!(read, Read::List(path) if !self.listings.contains_key(path)));
+        let mut held = self.listings.len() + unlisted.count();
         let mut paths = VecDeque::from([path.to_owned()]);
         while let Some(path) = paths.pop_front() {
             match self.listings.get(&path) {
@@ -399,8 +417,12 @@ impl Folder {
                     let listing = held.told.value().into_iter();
                     paths.extend(listing.flat_map(Listing::folders).map(str::to_owned));
                 }
-                None if self.listings.len() >= SEARCHED => return,
-                _ => self.want(Read::List(path)),
+                Some(_) => self.want(Read::List(path)),
+                None if held < SEARCHED => {
+                    held += 1;
+                    self.want(Read::List(path));
+                }
+                None => {}
             }
         }
     }
@@ -458,9 +480,7 @@ impl Folder {
         let (files, changes) = (self.files_shown, self.changes_shown);
         let finding = self.finding.is_some();
         self.wanted.retain(|read| match read {
-            Read::List(path) => {
-                finding || (files && (path == ROOT || self.unfolded.contains(path)))
-            }
+            Read::List(path) => files && (finding || path == ROOT || self.unfolded.contains(path)),
             Read::File => files,
             Read::Status | Read::Diff(_) | Read::Behind => changes,
         });
@@ -469,7 +489,7 @@ impl Folder {
     /// Asks for what is wanted, as far as the machine has room, and later
     /// again. Without a connection it waits for the next one.
     pub(crate) fn ask(&mut self, connected: bool, out: &mut Out) {
-        let shown = self.files_shown || self.changes_shown || self.finding.is_some();
+        let shown = self.files_shown || self.changes_shown;
         if self.session.is_empty() || !connected || !shown {
             self.pause = None;
             return;
@@ -553,7 +573,18 @@ impl Folder {
             out.changes.push(Change::Folder(FolderPart::Tree));
         }
         let part = match read {
-            Read::List(path) => self.listed(&path, ticket, answer),
+            Read::List(path) => {
+                let part = self.listed(&path, ticket, answer);
+                if self.finding.is_some() && self.unreachable.is_none() {
+                    self.look(&path);
+                } else if self.unreachable.is_some()
+                    && let Some(held) = self.listings.get_mut(&path)
+                {
+                    // It is not this folder that failed: a search asks again.
+                    held.age = None;
+                }
+                part
+            }
             Read::File => {
                 let file = self.file.as_mut();
                 let changed = file.is_some_and(|file| file.answered(answer));
@@ -590,9 +621,6 @@ impl Folder {
         let listing = answer.as_ref().ok().and_then(Listing::parse);
         let same = listing.is_some() && listing.as_ref() == held.told.value();
         let failed = held.told.error().is_some();
-        if listing.is_none() {
-            held.age = None;
-        }
         held.told.answered(ticket, answer, |_| listing);
         if !same && let Some(listing) = self.listings[path].told.value() {
             // Folders that are gone take what was below them along.
@@ -607,9 +635,6 @@ impl Folder {
                 self.listings.remove(&path);
                 self.unfolded.remove(&path);
             }
-        }
-        if self.finding.is_some() {
-            self.look(path);
         }
         (!same || failed).then_some(FolderPart::Tree)
     }
@@ -639,22 +664,16 @@ impl Folder {
         if let Some(Some(changes)) = self.changes.value() {
             self.diffs.keep(changes);
         }
-        let entry = |entries: &[ChangesEntry], path: &str| {
-            let mut entries = entries.iter();
-            entries.find(|entry| entry.path == path).cloned()
-        };
         let chosen = self.change.take();
-        let old = known.iter().flatten().flat_map(|known| &known.entries);
-        let old: Vec<_> = old.cloned().collect();
-        let was = chosen.as_deref().and_then(|path| entry(&old, path));
-        let is = chosen
-            .as_deref()
-            .and_then(|path| entry(self.listed_changes(), path));
-        if is.is_none() || is != was {
+        let is_chosen = |entry: &&ChangesEntry| chosen.as_ref() == Some(&entry.path);
+        let mut old = known.iter().flatten().flat_map(|known| &known.entries);
+        let is = self.listed_changes().iter().find(is_chosen);
+        let same = is.is_some() && is == old.find(is_chosen);
+        let is = is.or_else(|| self.listed_changes().first());
+        self.change = is.map(|entry| entry.path.clone());
+        if !same {
             self.behind = None;
         }
-        let is = is.or_else(|| self.listed_changes().first().cloned());
-        self.change = is.map(|entry| entry.path);
         if self.change != chosen {
             out.changes.push(Change::Folder(FolderPart::Diff));
         }

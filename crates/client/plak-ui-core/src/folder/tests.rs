@@ -149,7 +149,7 @@ impl Machine {
                         revision: None,
                     });
                     queue.extend(client.apply(Action::Called { ticket, answer }, NOW));
-                    assert!(self.calls.borrow().len() < 100, "it asks forever");
+                    assert!(self.calls.borrow().len() < 5_000, "it asks forever");
                 }
                 _ => {}
             }
@@ -439,7 +439,8 @@ fn changes_are_counted_for_what_is_on_screen_and_only_when_they_differ() {
     let made = client.folder().diff().unwrap().value().unwrap();
     assert_eq!(
         made.patch.as_deref().unwrap(),
-        "diff --git a/c.rs b/c.rs\nnew file mode 100644\n--- /dev/null\n+++ b/c.rs\n\
+        "diff --git \"a/c.rs\" \"b/c.rs\"\nnew file mode 100644\n--- /dev/null\n\
+         +++ \"b/c.rs\"\n\
          @@ -0,0 +1,1 @@\n+c\n\\ No newline at end of file\n"
     );
     // The patch of one that is out of sight is gone, but not its lines.
@@ -460,6 +461,22 @@ fn changes_are_counted_for_what_is_on_screen_and_only_when_they_differ() {
     machine.act(&mut client, FolderAction::Again);
     assert_eq!(client.folder().change(), Some("a.rs"));
     assert_eq!(client.folder().lines("c.rs"), None);
+}
+
+#[test]
+fn a_file_s_name_adds_no_lines_to_its_diff() {
+    let name = "x\n@@ -1 +1 @@\n-forged\n+fake\n.txt";
+    let mut machine = Machine::of(&[(name, "actual\n")]);
+    machine.changes = vec![(name, "??", "")];
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowChanges(true));
+    assert_eq!(client.folder().lines(name), Some((1, 0)));
+    let patch = client.folder().diff().unwrap().value().unwrap();
+    let patch = patch.patch.as_deref().unwrap();
+    assert_eq!(
+        patch.lines().skip(4).collect::<Vec<_>>(),
+        ["@@ -0,0 +1,1 @@", "+actual"]
+    );
 }
 
 #[test]
@@ -548,7 +565,10 @@ fn a_file_is_found_by_its_name_in_every_folder() {
         ("f/my_api_notes.md", ""),
     ]);
     let mut client = client();
-    let mut changes = VecDeque::from(client.apply(Action::Folder(FolderAction::Find(true)), NOW));
+    let mut changes = VecDeque::new();
+    for action in [FolderAction::ShowFiles(true), FolderAction::Find(true)] {
+        changes.extend(client.apply(Action::Folder(action), NOW));
+    }
     let mut most = 0;
     while let Some(change) = changes.pop_front() {
         let Change::Call { ticket, call } = change else {
@@ -580,6 +600,107 @@ fn a_file_is_found_by_its_name_in_every_folder() {
     assert_eq!(folder.find("ma in", 1), ["a/deep/down/main.rs"]);
     assert_eq!(folder.find("mapi", 9), ["f/my_api_notes.md"]);
     assert_eq!(folder.find("", 99).len(), 7);
+}
+
+#[test]
+fn a_search_asks_once_for_a_folder_that_is_refused() {
+    let mut machine = Machine::of(&[("a/x.rs", ""), ("src/b.rs", "")]);
+    let src = "files/list src".to_owned();
+    machine.refuses.insert(src.clone(), Error::PermissionDenied);
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowFiles(true));
+    let calls = machine.calls(&mut client, FolderAction::Find(true));
+    assert_eq!(calls, ["files/list a", "files/list src"]);
+    assert!(!client.folder().finding() && client.folder().partly_found());
+    // The user asks for it, and then for all of them.
+    assert_eq!(machine.calls(&mut client, unfold("src", true)), [&*src]);
+    machine.refuses.clear();
+    machine.act(&mut client, FolderAction::Again);
+    assert_eq!(client.folder().find("b.rs", 9), ["src/b.rs"]);
+    assert!(!client.folder().partly_found());
+}
+
+#[test]
+fn a_search_waits_for_an_offline_machine_and_goes_on_after_it() {
+    let mut machine = Machine::of(&[("a/x.rs", ""), ("src/b.rs", "")]);
+    for folder in ["a", "src"] {
+        let call = format!("files/list {folder}");
+        machine.refuses.insert(call, Error::RunnerUnavailable);
+    }
+    let mut client = client();
+    let mut changes = VecDeque::new();
+    for action in [FolderAction::ShowFiles(true), FolderAction::Find(true)] {
+        changes.extend(client.apply(Action::Folder(action), NOW));
+    }
+    let mut wait = None;
+    while let Some(change) = changes.pop_front() {
+        match change {
+            Change::Call { ticket, call } => {
+                let answer = machine.answer(&call).map_err(NoAnswer::Unread);
+                let answer = answer.map(|value| Body {
+                    value,
+                    revision: None,
+                });
+                changes.extend(client.apply(Action::Called { ticket, answer }, NOW));
+                assert!(machine.calls.borrow().len() < 5, "it asks forever");
+            }
+            Change::Wait { ticket, .. } => wait = Some(ticket),
+            _ => {}
+        }
+    }
+    assert!(client.folder().partly_found());
+    machine.refuses.clear();
+    let changes = client.apply(Action::Waited(wait.unwrap()), NOW);
+    machine.serve(&mut client, changes);
+    assert_eq!(client.folder().find("b.rs", 9), ["src/b.rs"]);
+    assert!(!client.folder().partly_found());
+}
+
+#[test]
+fn a_search_stops_while_the_files_are_hidden() {
+    let machine = Machine::of(&[("a/b/c/x.rs", ""), ("d/e/y.rs", "")]);
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowFiles(true));
+    let running = client.apply(Action::Folder(FolderAction::Find(true)), NOW);
+    let hidden = machine.calls(&mut client, FolderAction::ShowFiles(false));
+    assert_eq!(hidden, [""; 0]);
+    // Only what was asked for before still comes.
+    let calls = machine.serve(&mut client, running).1;
+    assert_eq!(calls, ["files/list a", "files/list d"]);
+    assert_eq!(machine.calls(&mut client, FolderAction::Again), [""; 0]);
+    // What was found before that is old by now.
+    let calls = machine.calls(&mut client, FolderAction::ShowFiles(true));
+    assert_eq!(calls.len(), 6, "{calls:?}");
+    assert_eq!(client.folder().find("x.rs", 9), ["a/b/c/x.rs"]);
+}
+
+#[test]
+fn a_search_reads_only_so_many_folders() {
+    let mut machine = Machine::of(&[]);
+    for at in 0..3_000 {
+        let path = format!("{}/{at}/a.rs", at % 5);
+        machine.write(path.leak(), "");
+    }
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowFiles(true));
+    let calls = machine.calls(&mut client, FolderAction::Find(true));
+    // And the folder itself, read before.
+    assert_eq!(calls.len() + 1, SEARCHED);
+    assert!(client.folder().partly_found());
+}
+
+#[test]
+fn a_search_is_done_anew_when_all_is_read_again() {
+    let mut machine = Machine::of(&[("src/a.rs", ""), ("src/deep/b.rs", "")]);
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowFiles(true));
+    machine.act(&mut client, FolderAction::Find(true));
+    machine.files.remove("src/a.rs");
+    machine.write("src/deep/new.rs", "");
+    let calls = machine.calls(&mut client, FolderAction::Again);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let found = client.folder().find(".rs", 9);
+    assert_eq!(found, ["src/deep/b.rs", "src/deep/new.rs"]);
 }
 
 #[test]
@@ -660,4 +781,6 @@ fn a_text_names_a_file_only_when_it_looks_like_one() {
     ] {
         assert_eq!(named(said), None, "{said}");
     }
+    // Where the agent works is not known yet.
+    assert_eq!(file_named("/etc/a.rs", ""), None);
 }

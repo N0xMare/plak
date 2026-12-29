@@ -238,9 +238,10 @@ fn added(path: &str, body: &Body) -> Option<Diff> {
     }
     let text = String::from_utf8_lossy(&bytes);
     let lines = text.lines().count();
-    let mut made = format!(
-        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
-    );
+    // In quotes, as git has it: a path can hold line breaks.
+    let [old, new] = ["a", "b"].map(|side| format!("{side}/{path}"));
+    let mut made =
+        format!("diff --git {old:?} {new:?}\nnew file mode 100644\n--- /dev/null\n+++ {new:?}\n");
     if lines > 0 {
         let _ = writeln!(made, "@@ -0,0 +1,{lines} @@");
     }
