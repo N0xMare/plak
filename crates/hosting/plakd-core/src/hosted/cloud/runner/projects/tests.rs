@@ -1,4 +1,4 @@
-use plakd_wire_types::projects::{CloneTarget, GithubListing};
+use plakd_wire_types::projects::{CloneTarget, FolderState, GithubListing};
 use plakous::runner::protocol::{Refusal, RequestClass, RunnerFrame};
 use serde_json::{Value, json};
 
@@ -25,9 +25,13 @@ fn folder() -> ProjectsRead {
 
 #[tokio::test(start_paused = true)]
 async fn a_read_is_one_unkeyed_request_and_its_answer_is_passed_on() {
-    let runner = FakeRunner::new(&[PROJECTS], result(json!({"Ok": "/work/plak"})));
-    let main: MachineRead<Option<String>> = ask_for(Some(&runner), &folder()).await;
-    assert_eq!(main, MachineRead::Answered(Some("/work/plak".into())));
+    let state = json!({"path": "/work/plak/crates", "main": "/work/plak", "remotes": []});
+    let runner = FakeRunner::new(&[PROJECTS], result(json!({"Ok": state})));
+    let main: MachineRead<FolderState> = ask_for(Some(&runner), &folder()).await;
+    assert_eq!(
+        main,
+        MachineRead::Answered(serde_json::from_value(state).unwrap())
+    );
     let requests = runner.requests.take();
     let [request] = requests.as_slice() else {
         panic!("expected one request, got {requests:?}");
@@ -40,7 +44,7 @@ async fn a_read_is_one_unkeyed_request_and_its_answer_is_passed_on() {
 
     let refused = json!({"Err": {"kind": "outside_roots", "path": "/etc"}});
     let runner = FakeRunner::new(&[PROJECTS], result(refused));
-    let main: MachineRead<Option<String>> = ask_for(Some(&runner), &folder()).await;
+    let main: MachineRead<FolderState> = ask_for(Some(&runner), &folder()).await;
     assert_eq!(main, MachineRead::Refused("outside_roots".into()));
 }
 
@@ -50,7 +54,7 @@ async fn an_older_runner_is_named_as_one_and_is_sent_nothing() {
         &["workspace-verbs", capabilities::WORKSPACE_DIRECTORIES],
         |_| panic!("no request is sent"),
     );
-    let main: MachineRead<Option<String>> = ask_for(Some(&old), &folder()).await;
+    let main: MachineRead<FolderState> = ask_for(Some(&old), &folder()).await;
     assert_eq!(main, MachineRead::Unsupported);
     // One that advertises the reads and then refuses the verb is older too.
     let refusing = FakeRunner::new(&[PROJECTS], |request| {
@@ -61,7 +65,7 @@ async fn an_older_runner_is_named_as_one_and_is_sent_nothing() {
             },
         })
     });
-    let main: MachineRead<Option<String>> = ask_for(Some(&refusing), &folder()).await;
+    let main: MachineRead<FolderState> = ask_for(Some(&refusing), &folder()).await;
     assert_eq!(main, MachineRead::Unsupported);
 }
 

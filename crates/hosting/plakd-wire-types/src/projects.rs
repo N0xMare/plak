@@ -361,8 +361,8 @@ pub enum ProjectsRead {
         /// The folder, inside a root.
         path: String,
     },
-    /// The main folder of the checkout that holds a folder, as an optional
-    /// path: what [`FolderState::main`] says, without reading its state.
+    /// The main folder of the checkout that holds a folder, and its remotes,
+    /// as [`FolderState`] without what git has to work out.
     MainFolder {
         /// The folder, inside a root.
         path: String,
