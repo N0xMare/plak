@@ -112,6 +112,7 @@ pub struct Open {
     heard: (Option<bool>, Option<String>),
     asked: Asked,
     older_error: Option<String>,
+    refreshes: Option<u64>,
 }
 
 impl Open {
@@ -132,6 +133,7 @@ impl Open {
             heard: (None, None),
             asked: Asked::default(),
             older_error: None,
+            refreshes: None,
         }
     }
 
@@ -141,6 +143,16 @@ impl Open {
 
     pub const fn load(&self) -> &Load {
         &self.load
+    }
+
+    /// How often the host sent the whole session since it was opened or
+    /// connected again, as of the last [`Control::ReadDelivery`]. The host has
+    /// fields for more, such as dropped text, but does not count those: it
+    /// always says 0.
+    ///
+    /// [`Control::ReadDelivery`]: crate::Control::ReadDelivery
+    pub const fn refreshes(&self) -> Option<u64> {
+        self.refreshes
     }
 
     pub fn older(&self) -> Older {
@@ -341,6 +353,7 @@ impl Open {
         self.asked = Asked::default();
         self.account.detach();
         self.attached = false;
+        self.refreshes = None;
         self.older_error = None;
         if self.load != Load::Ended {
             self.load = Load::Loading;
@@ -393,6 +406,16 @@ impl Open {
         }
         match event {
             Event::Frame(frame) => {
+                if let HostFrame::Draft(status) = &frame
+                    && let HostFrameV14::AttachmentStatus {
+                        attachment,
+                        baselines_sent,
+                        ..
+                    } = **status
+                    && self.attachment() == Some(attachment)
+                {
+                    self.refreshes = Some(baselines_sent);
+                }
                 self.note(&frame);
                 if let Some(view) = &mut self.view {
                     let effect = view.apply(&frame);

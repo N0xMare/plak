@@ -152,8 +152,8 @@ pub enum Change {
     Skipped,
     /// Another session is open.
     Open,
-    /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
-    /// [`Open::running`].
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`],
+    /// [`Open::running`] or [`Open::refreshes`].
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
@@ -356,7 +356,8 @@ impl Client {
     pub fn apply(&mut self, action: Action, now: u64) -> Vec<Change> {
         let load = |open: &Open| {
             let (older, outdated) = (open.older(), open.outdated());
-            (open.load().clone(), older, outdated, open.running())
+            let load = (open.load().clone(), older, outdated);
+            (load, open.running(), open.refreshes())
         };
         let before = self.open.as_ref().map(load);
         let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());

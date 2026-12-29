@@ -41,6 +41,8 @@ pub enum Control {
     },
     /// Let a paused queue go on.
     ResumeQueue,
+    /// Read [`Open::refreshes`] again.
+    ReadDelivery,
     /// Stop the root agent's turn. Its background processes go on.
     Stop,
     /// Stop every background process of the session. Its turn goes on.
@@ -93,6 +95,10 @@ impl Control {
                     id,
                     offset: 0,
                 }));
+            }
+            Self::ReadDelivery => {
+                let attachment = live()?.attachment;
+                return Ok(v14::Op::Draft(OpV14::AttachmentStatus { attachment }));
             }
             Self::EditQueued { id, revision, text } => {
                 let items = open.and_then(Open::queue).map(|queue| &queue.items);
@@ -212,6 +218,7 @@ impl Controls {
                 }
                 None
             }
+            Ok(Answer::V14(AnswerV14::AttachmentStatusRequested)) => None,
             Ok(Answer::V14(AnswerV14::QueueItem {
                 id,
                 revision,
