@@ -5,7 +5,7 @@ mod projects;
 
 use super::*;
 use crate::tests::{NOW, directory, row};
-use crate::{Action, Change, Client, LinkEvent, Load, SendState};
+use crate::{Action, Change, Client, FolderAction, LinkEvent, Load, SendState};
 
 fn runner(name: &str, recent: &[(&str, u64)]) -> Value {
     let recent = recent.iter();
@@ -463,8 +463,13 @@ fn a_started_session_opens_and_gets_its_first_message() {
     pick(&mut client, Pick::Machine("mac-id".into()));
     assert_eq!(place(&client).0, Some("tars1"));
 
+    client.apply(Action::Folder(FolderAction::ShowFiles(true)), NOW);
     let changes = answer_with(&mut client, ticket, Ok(created("new")));
     assert!(changes.contains(&Change::Started) && changes.contains(&Change::Open));
+    // The views beside the chat are of it too.
+    let read = |change: &Change| matches!(change, Change::Call { call, .. }
+        if call.path.starts_with("/api/sessions/new/"));
+    assert!(changes.iter().any(read), "{changes:?}");
     let open = client.open().unwrap();
     assert_eq!((open.session(), open.load()), ("new", &Load::Loading));
     let message = client.messages("new").next().unwrap();

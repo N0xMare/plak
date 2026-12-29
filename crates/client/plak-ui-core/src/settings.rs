@@ -863,7 +863,9 @@ impl Settings {
 
     pub(crate) fn act(&mut self, action: SettingsAction, out: &mut Out) {
         match action {
-            SettingsAction::Load => self.saved.read(Call::get(ROUTE), out),
+            SettingsAction::Load => {
+                self.saved.read(Call::get(ROUTE), out);
+            }
             SettingsAction::Edit(part) => {
                 let Some(document) = self.document().filter(|_| self.draft(&part).is_none()) else {
                     return;
@@ -998,7 +1000,7 @@ impl Settings {
                 NotSaved::Refused(reason(said, ROUTE).into())
             }
             Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
-            Err(NoAnswer::Bound(said) | NoAnswer::Unknown(said)) => NotSaved::Unsure(said.clone()),
+            Err(unsure) => NotSaved::Unsure(unsure.to_string()),
         };
         if !matches!(failed, NotSaved::Refused(_)) {
             self.saved.read(Call::get(ROUTE), out);

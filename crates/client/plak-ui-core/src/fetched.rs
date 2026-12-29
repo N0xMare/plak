@@ -41,9 +41,21 @@ impl<T> Fetched<T> {
         self.asked.is_some()
     }
 
+    /// One that cannot be read, for this reason.
+    pub(crate) fn failed(reason: &str) -> Self {
+        Self {
+            error: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn change(&mut self, change: impl FnOnce(&mut T)) {
+        self.value.as_mut().map(change);
+    }
+
     /// Reads it with `call`, in place of a read that still runs.
-    pub(crate) fn read(&mut self, call: Call, out: &mut Out) {
-        self.asked = Some(out.call(call));
+    pub(crate) fn read(&mut self, call: Call, out: &mut Out) -> Ticket {
+        *self.asked.insert(out.call(call))
     }
 
     /// Takes what a save answered, which is newer than a read that still runs.

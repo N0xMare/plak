@@ -14,11 +14,13 @@ use plakd_wire_types::projects::{CAPABILITY, Repository};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{self, BlobChunk, ClientDraftId};
+use plakd_wire_types::workspace_view::{WorkspaceReadError, WorkspaceRefusal};
 
 mod accounts;
 mod agents;
 mod controls;
 mod fetched;
+mod folder;
 mod limit;
 mod link;
 mod machines;
@@ -45,11 +47,15 @@ pub use accounts::{
 pub use agents::{Agent, AgentAction, AgentState, Agents};
 pub use controls::Control;
 pub use fetched::Fetched;
+pub use folder::{
+    ChangeKind, Content, Diff, File, Folder, FolderAction, FolderPart, Listing, ROOT, Text,
+    file_named,
+};
 pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
 pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
-pub use new_session::{Folder, Folders, NewSession, Pick, Place, Plan, Requirement, Start, Suits};
+pub use new_session::{Folders, FoundFolder, NewSession, Pick, Place, Plan, Requirement, Start, Suits};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
 pub use processes::ProcessList;
@@ -188,6 +194,8 @@ pub enum Action {
     /// Pick what this listed session was started with, as after
     /// [`Open::clone_failed`]. [`NewSession::task`] has its text.
     PickAgain { session: String },
+    /// Do this with [`Client::folder`].
+    Folder(FolderAction),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -255,6 +263,8 @@ pub enum Change {
     /// The new session exists. It is open, and its first message is in
     /// [`Client::messages`].
     Started,
+    /// This part of [`Client::folder`].
+    Folder(FolderPart),
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -275,6 +285,8 @@ pub enum NoAnswer {
     Refused(String),
     /// The host has no such route, as an older one, or not what it names.
     Missing(String),
+    /// The host could not read the session's folder.
+    Unread(WorkspaceReadError),
     /// Another device changed it first: nothing happened.
     Outdated(String),
     /// It has the message already and did not decide on it yet.
@@ -289,6 +301,17 @@ pub enum NoAnswer {
 impl From<plak_client::Error> for NoAnswer {
     fn from(error: plak_client::Error) -> Self {
         use plak_client::Error;
+        if let Error::Http { status, path, body } = &error
+            && path.starts_with("/api/sessions/")
+        {
+            if let Ok(refusal) = serde_json::from_str::<WorkspaceRefusal>(body) {
+                return Self::Unread(refusal.error);
+            }
+            // A host from before these routes.
+            if *status == 404 {
+                return Self::Unread(WorkspaceReadError::Unsupported);
+            }
+        }
         let refusal = match &error {
             Error::Refused(refusal) => step_refusal(refusal),
             _ => None,
@@ -315,13 +338,15 @@ impl From<plak_client::Error> for NoAnswer {
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused(reason)
-        | Self::Missing(reason)
-        | Self::Outdated(reason)
-        | Self::Known(reason)
-        | Self::Bound(reason)
-        | Self::Unknown(reason)) = self;
-        formatter.write_str(reason)
+        formatter.write_str(match self {
+            Self::Refused(reason)
+            | Self::Missing(reason)
+            | Self::Outdated(reason)
+            | Self::Known(reason)
+            | Self::Bound(reason)
+            | Self::Unknown(reason) => reason,
+            Self::Unread(error) => folder::why(*error),
+        })
     }
 }
 
@@ -433,6 +458,7 @@ pub struct Client {
     settings: Settings,
     /// On the heap, so that a future with a client in it stays small.
     new: Box<NewSession>,
+    folder: Folder,
     out: Out,
 }
 
@@ -453,6 +479,10 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
         if let Some(open) = &mut self.open {
+            let ran = before.as_ref().is_some_and(|(.., running)| *running);
+            if open.changed_files() || (ran && !open.running()) {
+                self.folder.refresh();
+            }
             if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
                 open.attach(
@@ -478,9 +508,11 @@ impl Client {
             }
         }
         self.notices.seen(self.open.as_ref().map(Open::session));
-        if self.link == Link::Connected {
+        let connected = self.link == Link::Connected;
+        if connected {
             self.monitor.ask(&mut self.out);
         }
+        self.folder.ask(connected, &mut self.out);
         let mut changes = std::mem::take(&mut self.out.changes);
         if changes.iter().any(|change| self.processes.note(change)) {
             changes.push(Change::Processes);
@@ -505,15 +537,23 @@ impl Client {
         changes
     }
 
+    /// Opens `session` in place of the open one.
+    fn enter(&mut self, session: String) {
+        self.folder = self.folder.of(session.clone(), None);
+        self.open = Some(Open::new(session, None));
+        self.agents = Agents::default();
+        self.processes = Processes::default();
+    }
+
     /// Opens the new session once it exists, and keeps its plan up to date.
     fn prepare(&mut self, now: u64) {
-        let out = &mut self.out;
         if let Some((session, text)) = self.new.created() {
             let outbox = self.outboxes.entry((session.clone(), None)).or_default();
             outbox.add(text, Vec::new(), false);
-            self.open = Some(Open::new(session));
-            out.changes.extend([Change::Started, Change::Open]);
+            self.enter(session);
+            self.out.changes.extend([Change::Started, Change::Open]);
         }
+        let out = &mut self.out;
         if self.link == Link::Connected && self.extensions.is_none() {
             let projects = self.caps.iter().any(|cap| cap == CAPABILITY);
             self.new.send(projects, out);
@@ -613,6 +653,7 @@ impl Client {
                     }
                     self.controls.answers = caps.iter().any(|cap| cap == v14::QUEUE_ANSWERS);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
+                    self.folder.refresh();
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);
                     }
@@ -682,6 +723,7 @@ impl Client {
                 self.monitor.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
                     && !self.new.waited(ticket, out)
+                    && !self.folder.waited(ticket)
                 {
                     for open in self.open.iter_mut().chain(&mut self.agents.open) {
                         open.waited(ticket, out);
@@ -699,11 +741,10 @@ impl Client {
                     }
                     None
                 }
-                open => {
-                    *open = Some(Open::new(session, None));
-                    self.agents = Agents::default();
-                    self.processes = Processes::default();
-                    Some(Change::Open)
+                _ => {
+                    self.enter(session);
+                    self.out.changes.push(Change::Open);
+                    return;
                 }
             },
             Action::LoadOlder => {
@@ -783,6 +824,9 @@ impl Client {
                 None
             }
             Action::Called { ticket, answer } => {
+                if self.folder.answered(ticket, &answer, out) {
+                    return;
+                }
                 self.new.called(ticket, &answer, out);
                 let change = self.accounts.answered(ticket, &answer, now, out);
                 change
@@ -867,6 +911,10 @@ impl Client {
                 }
                 None
             }
+            Action::Folder(action) => {
+                self.folder.act(action, out);
+                None
+            }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
         out.changes.extend(change);
@@ -919,6 +967,11 @@ impl Client {
     /// [`Action::LoadAccounts`].
     pub fn left<'a>(&'a self, name: &'a str, now: u64) -> Choice<'a> {
         limit::choice(name, &self.accounts, now)
+    }
+
+    /// The folder that the open session or one of its sub-agents works in.
+    pub const fn folder(&self) -> &Folder {
+        &self.folder
     }
 
     /// The accounts that the open session can move to, those with most left

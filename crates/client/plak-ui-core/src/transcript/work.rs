@@ -64,6 +64,19 @@ impl StepKind {
     }
 }
 
+/// Whether `row` is of a step that ended and may have changed files.
+pub(crate) fn may_write(row: &TranscriptRow) -> bool {
+    match row {
+        TranscriptRow::Tool(tool) => {
+            let kind = StepKind::of(tool.operation());
+            tool.activity_state() != ActivityState::Running
+                && matches!(kind, StepKind::Edit | StepKind::Command | StepKind::Other)
+        }
+        TranscriptRow::Process(_) | TranscriptRow::Milestone(_) => true,
+        _ => false,
+    }
+}
+
 impl Work {
     pub(crate) fn of<'a>(steps: impl Iterator<Item = &'a TranscriptRow>) -> Self {
         let mut work = Self::default();

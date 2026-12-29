@@ -127,7 +127,7 @@ pub enum Start {
 pub enum Folders {
     /// `truncated` when there are more.
     Found {
-        folders: Vec<Folder>,
+        folders: Vec<FoundFolder>,
         truncated: bool,
     },
     /// The machine does not serve that place, with its reason, such as
@@ -140,7 +140,7 @@ pub enum Folders {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-pub struct Folder {
+pub struct FoundFolder {
     pub path: String,
     pub name: String,
     pub is_git: bool,

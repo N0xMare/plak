@@ -18,11 +18,12 @@ class = "repository-only"
 neutral = false
 
 [dependencies]
+base64.workspace = true
 plak-client.workspace = true
 plakd-wire-types.workspace = true
 serde = { workspace = true, features = ["derive"] }
-time = { version = "0.3", default-features = false, features = ["parsing"] }
 serde_json.workspace = true
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 
 [lints]
 workspace = true

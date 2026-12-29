@@ -13,6 +13,7 @@ mod work;
 use bodies::Bodies;
 pub use bodies::ReadState;
 use identity::Identities;
+pub(crate) use work::may_write;
 pub use work::{Done, StepKind, Work};
 
 /// What a UI keys a row by. It outlives the row's key: a reply keeps it from
@@ -39,6 +40,16 @@ pub enum Entry {
         key: RowKey,
     },
     Group(ToolGroup),
+}
+
+impl Entry {
+    /// The key of its first row.
+    pub(crate) fn key(&self) -> RowKey {
+        match self {
+            Self::Row { key, .. } => *key,
+            Self::Group(group) => group.steps[0],
+        }
+    }
 }
 
 /// A run of tool work that no other row interrupts.

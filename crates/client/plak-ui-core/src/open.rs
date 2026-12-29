@@ -14,7 +14,7 @@ use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 
 use crate::limit::{AccountStep, RootAccount, Standing};
 use crate::messages::Told;
-use crate::transcript::{Entry, Shown, Splice, ToolGroup, Transcript, Work};
+use crate::transcript::{Entry, Shown, Splice, ToolGroup, Transcript, Work, may_write};
 use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED, intent_op};
 
 /// How far following an open transcript has come. Rows shown before stay in
@@ -101,6 +101,7 @@ struct OlderPage {
 const CLONE: &str = "clone_repository";
 
 /// The transcript of the open session, or of a sub-agent of it.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Debug)]
 pub struct Open {
     session: String,
@@ -113,6 +114,10 @@ pub struct Open {
     transcript: Transcript,
     /// The turn that ran when the host last said.
     turn: Option<String>,
+    /// Whether a step that may have changed files ended.
+    changed_files: bool,
+    /// The sub-agents that the rows shown tell of.
+    agents: Vec<String>,
     queue: Option<Queue>,
     /// Whether the host says which queued messages it cut.
     sized: bool,
@@ -141,6 +146,8 @@ impl Open {
             attached: false,
             transcript: Transcript::default(),
             turn: None,
+            changed_files: false,
+            agents: Vec::new(),
             queue: None,
             sized: false,
             account: RootAccount::default(),
@@ -193,6 +200,11 @@ impl Open {
     /// [`Status::Working`]: crate::Status::Working
     pub const fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// Whether a step that may have changed files ended since this was asked.
+    pub(crate) fn changed_files(&mut self) -> bool {
+        std::mem::take(&mut self.changed_files)
     }
 
     /// Why the repository of its project could not be cloned. The session then
@@ -355,6 +367,11 @@ impl Open {
     /// The transcript's list in order; `None` until its first page.
     pub fn entries(&self) -> Option<&[Entry]> {
         self.transcript.entries()
+    }
+
+    /// The sub-agents that the transcript shown tells of, by their ids.
+    pub fn agents(&self) -> &[String] {
+        &self.agents
     }
 
     /// What to draw for a key of [`Open::entries`].
@@ -578,6 +595,18 @@ impl Open {
             return;
         }
         let changed = changed.unwrap_or_default();
+        // Rows before those shown are of older work.
+        let first = self.entries().and_then(<[Entry]>::first).map(Entry::key);
+        let mut new = changed.iter().filter(|key| Some(**key) > first);
+        let wrote = |key: &RowKey| view.row(*key).is_some_and(|row| may_write(&row.row));
+        self.changed_files |= first.is_some() && new.any(wrote);
+        for row in changed.iter().filter_map(|key| view.row(*key)) {
+            if let TranscriptRow::Milestone(event) = &row.row
+                && !self.agents.contains(&event.agent_id)
+            {
+                self.agents.push(event.agent_id.clone());
+            }
+        }
         let splice = self.transcript.update(view.rows(), &changed, turn);
         let turn = turn.map(str::to_owned);
         self.redraw(splice, out);
