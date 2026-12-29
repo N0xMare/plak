@@ -110,6 +110,8 @@ pub fn inspection_process_sessions(
     crate::JoinedProcessSessions::refusing(environment)
 }
 
+/// A job's command as one line, for a notice or a durable row: line breaks
+/// are escaped, other control characters replaced, and it is cut at 1 KiB.
 pub fn sanitize_job_command(command: &str) -> String {
     let mut text = String::new();
     for ch in command.chars() {
@@ -120,11 +122,25 @@ pub fn sanitize_job_command(command: &str) -> String {
             ch => text.push(ch),
         }
     }
-    let mut end = text.len().min(1024);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    text.truncate(text.floor_char_boundary(1024));
+    text
+}
+
+/// A job's command as it was given, for a view that shows its lines: line
+/// breaks and tabs are kept, other control characters replaced, and it is
+/// cut at 1 KiB.
+pub fn displayed_job_command(command: &str) -> String {
+    let mut text: String = command
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|ch| match ch {
+            '\n' | '\t' => ch,
+            '\r' => '\n',
+            ch if ch.is_control() => '\u{fffd}',
+            ch => ch,
+        })
+        .collect();
+    text.truncate(text.floor_char_boundary(1024));
     text
 }
 
