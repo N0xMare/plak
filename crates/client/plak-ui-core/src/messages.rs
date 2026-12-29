@@ -24,7 +24,8 @@ pub struct Message {
     pub text: String,
     pub images: Vec<DraftImage>,
     /// How it goes to the root agent. Until it leaves, the root's state can
-    /// still change this.
+    /// still change this. One to a sub-agent is always a steer, which also
+    /// starts one that finished.
     pub mode: Mode,
     pub state: SendState,
 }
@@ -240,7 +241,9 @@ impl Outbox {
         let held = &mut self.held[at];
         // The host answers for the same message, so it goes as it did before,
         // unless that is impossible now.
-        if !held.again || held.message.mode == Mode::Steer && !busy {
+        if view.agent().is_some() {
+            held.message.mode = Mode::Steer;
+        } else if !held.again || held.message.mode == Mode::Steer && !busy {
             held.message.mode = match (busy, held.steer) {
                 (true, true) => Mode::Steer,
                 (true, false) => Mode::FollowUp,
@@ -254,10 +257,15 @@ impl Outbox {
         }
         let message = &held.message;
         let draft = Draft::new(message.text.clone(), message.images.clone());
-        let mut intent = match message.mode {
-            Mode::Prompt => SessionIntent::Prompt(draft),
-            Mode::FollowUp => SessionIntent::FollowUp(draft),
-            Mode::Steer => SessionIntent::Steer(draft),
+        let mut intent = match (view.agent(), message.mode) {
+            (Some(agent), _) => SessionIntent::MailTopologyNode {
+                agent_id: agent.to_owned(),
+                message: message.text.clone(),
+                urgent: true,
+            },
+            (None, Mode::Prompt) => SessionIntent::Prompt(draft),
+            (None, Mode::FollowUp) => SessionIntent::FollowUp(draft),
+            (None, Mode::Steer) => SessionIntent::Steer(draft),
         };
         let taken = wire::take_images(&mut intent, &message.id.to_string());
         let op = plak_client::wire::op(wire::Op::Intent {

@@ -1,19 +1,21 @@
-//! The open session: its attachment, and what is asked of the host for it.
+//! An open transcript, the root agent's or a sub-agent's: its attachment, and
+//! what is asked of the host for it.
 
 use std::collections::BTreeMap;
 
 use plak_client::view::{self, Effect, Ended, Row};
 use plak_client::{Answer, Event, Skipped, View};
 use plakd_wire_types::SessionObservation;
+use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::observation::QueueDrainState;
 use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, ObservationV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
+use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 
-use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work};
-use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED};
+use crate::transcript::{Entry, Shown, Splice, ToolGroup, Transcript, Work};
+use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED, intent_op};
 
-/// How far following the open session has come. Rows shown before stay in
+/// How far following an open transcript has come. Rows shown before stay in
 /// every state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Load {
@@ -63,13 +65,22 @@ pub struct Queue {
 /// What was asked of the host on this connection and is not over.
 #[derive(Debug, Default)]
 struct Asked {
-    /// With the node, and the events since: the host can send the first page
-    /// before the caller passes the answer on.
-    attach: Option<(Ticket, NodeAddress, Vec<Event>)>,
+    attach: Option<Attach>,
     resync: Option<Ticket>,
     /// The wait before the next resync.
     pause: Option<Ticket>,
     older: Option<OlderPage>,
+}
+
+#[derive(Debug)]
+struct Attach {
+    ticket: Ticket,
+    node: NodeAddress,
+    /// The attachment of the root, which a sub-agent's transcript shares.
+    root: Option<u64>,
+    /// The events since: the host can send the first page before the caller
+    /// passes the answer on.
+    early: Vec<Event>,
 }
 
 /// The latest request for an older page.
@@ -79,15 +90,16 @@ struct OlderPage {
     op: v14::Op,
     /// Its number, once its answer told.
     id: Option<u64>,
-    /// Whether it was given up before that. Its page can still come, and
-    /// nothing would tell it from the page of a later request.
-    lost: bool,
+    /// The older pages that came before that. A page names only its request:
+    /// it can be of one given up, or of the other transcript of the attachment.
+    early: Vec<Event>,
 }
 
-/// The open session.
+/// The transcript of the open session, or of a sub-agent of it.
 #[derive(Debug)]
 pub struct Open {
     session: String,
+    agent: Option<String>,
     load: Load,
     /// The rows shown. It outlives its attachment.
     view: Option<View>,
@@ -106,9 +118,11 @@ pub struct Open {
 }
 
 impl Open {
-    pub(crate) fn new(session: String) -> Self {
+    /// The transcript of the root agent, or of sub-agent `agent`.
+    pub(crate) fn new(session: String, agent: Option<String>) -> Self {
         Self {
             session,
+            agent,
             load: Load::Loading,
             view: None,
             attached: false,
@@ -126,6 +140,11 @@ impl Open {
         &self.session
     }
 
+    /// The sub-agent whose transcript this is; `None` for the root agent's.
+    pub fn agent(&self) -> Option<&str> {
+        self.agent.as_deref()
+    }
+
     pub const fn load(&self) -> &Load {
         &self.load
     }
@@ -135,19 +154,12 @@ impl Open {
             return Older::None;
         };
         match &self.older_error {
-            _ if self.load == Load::Live && (view.loading_older() || self.lost_older()) => {
-                Older::Loading
-            }
+            _ if self.load == Load::Live && view.loading_older() => Older::Loading,
             Some(reason) => Older::Failed {
                 reason: reason.clone(),
             },
             None => Older::More,
         }
-    }
-
-    /// Whether an older page was given up whose number is still to come.
-    fn lost_older(&self) -> bool {
-        self.asked.older.as_ref().is_some_and(|older| older.lost)
     }
 
     /// Whether the transcript may miss something although it is live: the host
@@ -158,15 +170,16 @@ impl Open {
                 .is_some_and(|view| view.outdated() || view.resync_pause().is_some())
     }
 
-    /// Whether its own turn runs, as the host last said. [`Status::Working`]
-    /// also counts its sub-agents and processes.
+    /// Whether its agent's own turn runs, as the host last said.
+    /// [`Status::Working`] also counts sub-agents and processes.
     ///
     /// [`Status::Working`]: crate::Status::Working
     pub const fn running(&self) -> bool {
         self.turn.is_some()
     }
 
-    /// The queue as the host last sent it; `None` until it did.
+    /// The queue as the host last sent it; `None` until it did, and for a
+    /// sub-agent, which has none.
     pub const fn queue(&self) -> Option<&Queue> {
         self.queue.as_ref()
     }
@@ -304,8 +317,59 @@ impl Open {
                 node: node.clone(),
                 retained: None,
             }));
-            self.asked.attach = Some((ticket, node, Vec::new()));
+            self.asked.attach = Some(Attach {
+                ticket,
+                node,
+                root: None,
+                early: Vec::new(),
+            });
         }
+    }
+
+    /// Opens the sub-agent's transcript beside `root`, its session's, once that
+    /// is live and unless it is or is about to be. The host then stops sending
+    /// the one it sent before.
+    pub(crate) fn attach_beside(&mut self, root: &Self, out: &mut Out) -> Option<Ticket> {
+        if self.load != Load::Loading || self.attached || self.asked.attach.is_some() {
+            return None;
+        }
+        let view = root.live()?;
+        let agent_id = self.agent.clone()?;
+        let intent = SessionIntent::OpenAgentTranscript { agent_id };
+        match intent_op(view.attachment, intent) {
+            Ok(op) => {
+                let ticket = out.request(op);
+                self.asked.attach = Some(Attach {
+                    ticket,
+                    node: view.node.clone(),
+                    root: Some(view.attachment),
+                    early: Vec::new(),
+                });
+                Some(ticket)
+            }
+            Err(reason) => {
+                self.fail(reason);
+                None
+            }
+        }
+    }
+
+    /// Takes which turn of the sub-agent runs, which its transcript does not
+    /// tell.
+    pub(crate) fn follow_turn(&mut self, turn: Option<String>, out: &mut Out) {
+        if self.turn == turn {
+            return;
+        }
+        self.turn = turn;
+        if let Some(view) = self.view.as_ref().filter(|view| view.paged) {
+            let turn = self.turn.as_deref();
+            let splice = self.transcript.update(view.rows(), &[], turn);
+            self.redraw(splice, out);
+        }
+    }
+
+    fn redraw(&self, splice: Option<Splice>, out: &mut Out) {
+        out.redraw(self.agent.is_some(), splice);
     }
 
     /// The view, while the host sends to it.
@@ -314,23 +378,33 @@ impl Open {
     }
 
     /// Takes what the host sent outside an answer.
-    pub(crate) fn event(&mut self, event: Event, out: &mut Out) {
-        if let Some((.., early)) = &mut self.asked.attach {
-            early.push(event);
+    pub(crate) fn event(&mut self, event: &Event, out: &mut Out) {
+        if let Some(attach) = &mut self.asked.attach {
+            attach.early.push(event.clone());
             return;
         }
         if !self.attached {
             return;
         }
+        if let Some(page) = older_page(event) {
+            match &mut self.asked.older {
+                Some(older) if older.id.is_none() => {
+                    older.early.push(event.clone());
+                    return;
+                }
+                Some(older) if older.id == Some(page) => {}
+                _ => return,
+            }
+        }
         match event {
             Event::Frame(frame) => {
-                self.name(&frame);
+                self.name(frame);
                 if let Some(view) = &mut self.view {
-                    let effect = view.apply(&frame);
+                    let effect = view.apply(frame);
                     self.act(effect, out);
                 }
             }
-            Event::Skipped(skipped) => self.skipped(&skipped),
+            Event::Skipped(skipped) => self.skipped(skipped),
         }
     }
 
@@ -371,7 +445,7 @@ impl Open {
             view::Change::Text(key) => {
                 let text = view.row(key).and_then(|row| row.row.text());
                 let splice = text.and_then(|text| self.transcript.grow(key, text));
-                out.redraw(splice);
+                self.redraw(splice, out);
                 return;
             }
             view::Change::Rows { before, written } => {
@@ -402,8 +476,9 @@ impl Open {
         }
         let changed = changed.unwrap_or_default();
         let splice = self.transcript.update(view.rows(), &changed, turn);
-        out.redraw(splice);
-        self.turn = turn.map(str::to_owned);
+        let turn = turn.map(str::to_owned);
+        self.redraw(splice, out);
+        self.turn = turn;
         if more {
             self.load_older(out);
         }
@@ -419,10 +494,7 @@ impl Open {
                 return;
             }
             // What the message says of the request is not certain.
-            if let Some(older) = &mut self.asked.older {
-                older.lost = older.id.is_none();
-                view.older_failed(older.id);
-            }
+            view.older_failed(self.asked.older.take().and_then(|older| older.id));
             self.older_error = Some(UNREADABLE.into());
         }
     }
@@ -437,20 +509,23 @@ impl Open {
         out: &mut Out,
     ) {
         let asked = &mut self.asked;
-        if let Some((_, node, early)) = asked.attach.take_if(|(asked, ..)| *asked == ticket) {
-            match answer {
-                Ok(Answer::V14(AnswerV14::Attached { attachment, .. })) => {
-                    match &mut self.view {
-                        Some(view) => view.attached_again(attachment),
-                        view => *view = Some(View::new(attachment, node)),
-                    }
-                    self.attached = true;
-                    for event in early {
-                        self.event(event, out);
-                    }
+        if let Some(attach) = asked.attach.take_if(|asked| asked.ticket == ticket) {
+            let attachment = match (answer, attach.root) {
+                (Ok(Answer::V14(AnswerV14::Attached { attachment, .. })), None)
+                | (Ok(Answer::Wire(wire::Answer::Accepted { .. })), Some(attachment)) => attachment,
+                (Ok(_), _) => return self.fail(UNEXPECTED),
+                (Err(reason), _) => return self.fail(reason.to_string()),
+            };
+            match (&mut self.view, &self.agent) {
+                (Some(view), _) => view.attached_again(attachment),
+                (view, None) => *view = Some(View::new(attachment, attach.node)),
+                (view, Some(agent)) => {
+                    *view = Some(View::beside(attachment, attach.node, agent.clone()));
                 }
-                Ok(_) => self.fail(UNEXPECTED),
-                Err(reason) => self.fail(reason.to_string()),
+            }
+            self.attached = true;
+            for event in attach.early {
+                self.event(&event, out);
             }
         } else if asked.resync.take_if(|asked| *asked == ticket).is_some() {
             if let Some(view) = self.attached() {
@@ -459,20 +534,24 @@ impl Open {
         } else if let Some(older) = asked.older.take_if(|older| older.ticket == ticket)
             && let Some(view) = self.attached()
         {
-            let loading = view.loading_older();
             let error = match answer {
-                Ok(Answer::V14(AnswerV14::HistoryStarted)) if loading => {
-                    self.asked.older = Some(OlderPage { id, ..older });
+                Ok(Answer::V14(AnswerV14::HistoryStarted)) => {
+                    let early = older.early;
+                    self.asked.older = Some(OlderPage {
+                        ticket,
+                        op: older.op,
+                        id,
+                        early: Vec::new(),
+                    });
+                    for event in early {
+                        self.event(&event, out);
+                    }
                     return;
                 }
                 Ok(_) => UNEXPECTED.into(),
                 Err(reason) => reason.to_string(),
             };
-            // Its page came already, or never will.
             view.older_failed(id);
-            if !loading {
-                return;
-            }
             // A host that restarted refuses the place from before. The view
             // then has another one to read from.
             if let Some(next) = view.older().filter(|next| *next != older.op) {
@@ -504,7 +583,6 @@ impl Open {
 
     pub(crate) fn load_older(&mut self, out: &mut Out) {
         if self.load == Load::Live
-            && !self.lost_older()
             && let Some(op) = self.attached().and_then(View::older)
         {
             self.ask_older(op, out);
@@ -516,7 +594,7 @@ impl Open {
             ticket: out.request(op.clone()),
             op,
             id: None,
-            lost: false,
+            early: Vec::new(),
         });
         self.older_error = None;
     }
@@ -530,9 +608,10 @@ impl Open {
         {
             out.changes.push(Change::ReadRow {
                 attachment: view.attachment,
+                agent: self.agent.clone(),
                 row: Box::new(row.clone()),
             });
-            out.redraw(Some(splice));
+            self.redraw(Some(splice), out);
         }
     }
 
@@ -540,7 +619,19 @@ impl Open {
         let page = self.view.as_ref().and_then(|view| view.row(key));
         let row = row.map(|row| row.row);
         let splice = page.and_then(|page| self.transcript.answer(key, &page.row, row));
-        out.redraw(splice);
+        self.redraw(splice, out);
+    }
+}
+
+/// The request whose older page `event` is, or was before it was unreadable.
+fn older_page(event: &Event) -> Option<u64> {
+    match event {
+        Event::Frame(HostFrame::Draft(frame)) => match &**frame {
+            HostFrameV14::HistoryPage { id, .. } => Some(*id),
+            _ => None,
+        },
+        Event::Skipped(skipped) if skipped.kind.as_deref() == Some("history_page") => skipped.id,
+        _ => None,
     }
 }
 
