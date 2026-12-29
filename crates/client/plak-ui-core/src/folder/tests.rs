@@ -439,7 +439,8 @@ fn changes_are_counted_for_what_is_on_screen_and_only_when_they_differ() {
     let made = client.folder().diff().unwrap().value().unwrap();
     assert_eq!(
         made.patch.as_deref().unwrap(),
-        "diff --git a/c.rs b/c.rs\nnew file mode 100644\n--- /dev/null\n+++ b/c.rs\n\
+        "diff --git \"a/c.rs\" \"b/c.rs\"\nnew file mode 100644\n--- /dev/null\n\
+         +++ \"b/c.rs\"\n\
          @@ -0,0 +1,1 @@\n+c\n\\ No newline at end of file\n"
     );
     // The patch of one that is out of sight is gone, but not its lines.
@@ -460,6 +461,22 @@ fn changes_are_counted_for_what_is_on_screen_and_only_when_they_differ() {
     machine.act(&mut client, FolderAction::Again);
     assert_eq!(client.folder().change(), Some("a.rs"));
     assert_eq!(client.folder().lines("c.rs"), None);
+}
+
+#[test]
+fn a_file_s_name_adds_no_lines_to_its_diff() {
+    let name = "x\n@@ -1 +1 @@\n-forged\n+fake\n.txt";
+    let mut machine = Machine::of(&[(name, "actual\n")]);
+    machine.changes = vec![(name, "??", "")];
+    let mut client = client();
+    machine.act(&mut client, FolderAction::ShowChanges(true));
+    assert_eq!(client.folder().lines(name), Some((1, 0)));
+    let patch = client.folder().diff().unwrap().value().unwrap();
+    let patch = patch.patch.as_deref().unwrap();
+    assert_eq!(
+        patch.lines().skip(4).collect::<Vec<_>>(),
+        ["@@ -0,0 +1,1 @@", "+actual"]
+    );
 }
 
 #[test]
