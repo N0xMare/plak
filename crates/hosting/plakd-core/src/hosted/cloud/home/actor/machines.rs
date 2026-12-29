@@ -97,15 +97,19 @@ impl<P: HomePlatform> HomeActor<P> {
         {
             watched.until.set(self.watch_end());
         }
-        let live = watched
-            .as_ref()
-            .and_then(|watched| Some((watched, watched.latest.borrow().clone()?)));
-        if let Some((watched, report)) = live {
+        // Every request reads the readings, and only one machine's own view
+        // the rest.
+        let live = watched.as_ref().and_then(|watched| {
+            let latest = watched.latest.borrow();
+            let report = latest.as_ref()?;
+            let detail = detailed.then(|| report.detail.clone());
+            Some((watched, report.readings.clone(), detail))
+        });
+        if let Some((watched, readings, detail)) = live {
             row.live = true;
-            row.readings = Some(report.readings);
-            if detailed {
-                let detail = self.name_sessions(watched, &sessions, report.detail).await;
-                row.detail = Some(detail);
+            row.readings = Some(readings);
+            if let Some(detail) = detail {
+                row.detail = Some(self.name_sessions(watched, &sessions, detail).await);
             }
         } else {
             let status = self.presence(&row.name, &row.runner_id).await;
