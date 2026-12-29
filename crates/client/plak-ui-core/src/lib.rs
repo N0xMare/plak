@@ -19,12 +19,14 @@ mod fetched;
 mod link;
 mod machines;
 mod messages;
+mod notices;
 mod open;
 mod sessions;
 mod transcript;
 
 use controls::Controls;
 use messages::Outbox;
+use notices::Notices;
 
 pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
@@ -35,6 +37,7 @@ pub use fetched::Fetched;
 pub use link::{Link, LinkEvent};
 pub use machines::{Machine, MachineLoad};
 pub use messages::{Message, SendState};
+pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
 pub use sessions::{
     GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
@@ -114,6 +117,9 @@ pub enum Action {
     /// Read this account again now, or all of them, and renew logins that are
     /// due.
     RefreshAccounts(Option<String>),
+    /// Whether the user has the open session in sight: the app is in front and
+    /// shows it. Nothing is told of a session they look at.
+    Look(bool),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -155,6 +161,9 @@ pub enum Change {
     Machines,
     /// [`Client::accounts`].
     Accounts,
+    /// Tell the user, who looks at none of these sessions. It can show on a
+    /// locked screen: [`Session::title`] may be text of the transcript.
+    Tell(Notice),
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -294,6 +303,7 @@ pub struct Client {
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
+    notices: Notices,
     out: Out,
 }
 
@@ -325,6 +335,7 @@ impl Client {
                 outbox.send(told.view, &mut self.out);
             }
         }
+        self.notices.seen(self.open.as_ref().map(Open::session));
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
         let mut changes = std::mem::take(&mut self.out.changes);
         if self.shown() != messages {
@@ -362,6 +373,7 @@ impl Client {
                 self.extensions = None;
                 let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
+                    self.notices.connected();
                     changed = self.caps != *caps;
                     self.caps.clone_from(caps);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
@@ -379,6 +391,7 @@ impl Client {
                     return;
                 };
                 let changed = self.sessions.receive(snapshot, rows, now);
+                self.notices.listed(&self.sessions, out);
                 changed.then_some(Change::Sessions)
             }
             Action::Frame(frame) => {
@@ -418,7 +431,9 @@ impl Client {
                 for (session, outbox) in &mut self.outboxes {
                     outbox.waited(ticket, live == Some(session));
                 }
-                if let Some(open) = &mut self.open {
+                if !self.notices.waited(ticket, &self.sessions, now, out)
+                    && let Some(open) = &mut self.open
+                {
                     open.waited(ticket, out);
                 }
                 None
@@ -501,6 +516,10 @@ impl Client {
             Action::RefreshAccounts(name) => {
                 self.accounts.refresh(name.as_deref(), now, out);
                 Some(Change::Accounts)
+            }
+            Action::Look(looking) => {
+                self.notices.looking = looking;
+                None
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };

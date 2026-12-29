@@ -12,6 +12,7 @@ use plak_ui_core::{
     Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RowId, SendState,
 };
 use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::v14::{HostFrame, HostFrameV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
@@ -152,6 +153,10 @@ impl App {
     }
 
     fn act(&mut self, action: Action) {
+        let listed = matches!(
+            &action,
+            Action::Frame(HostFrame::Draft(frame)) if matches!(**frame, HostFrameV14::Directory { .. })
+        );
         for change in self.client.apply(action, gw_now_ms() / 1000) {
             let requests = self.link.as_ref().map(|(requests, _)| requests.clone());
             let sender = self.sender.clone();
@@ -201,6 +206,9 @@ impl App {
                     });
                 }
                 Change::Failed { control, reason } => self.failed.push((control, reason)),
+                // What the list tells waits to be told, and nobody is here to
+                // tell it to. The transcript must not wait.
+                Change::Wait { .. } if listed => {}
                 Change::Wait { .. } | Change::Skipped => panic!("{change:?}"),
                 _ => {}
             }
