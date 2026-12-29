@@ -582,6 +582,19 @@ fn without_a_limit_the_usable_accounts_of_the_provider_are_offered() {
 }
 
 #[test]
+fn an_account_with_less_than_one_percent_left_can_go_on() {
+    let mut app = App::limited(json!({}));
+    let mut nearly = meter("5h limit", 0, RESET);
+    nearly["percent_used"] = json!(99);
+    app.accounts(&[
+        ("claude/two", json!([nearly])),
+        ("claude/one", json!([nearly])),
+    ]);
+    assert_eq!(app.client.choices(NOW)[0].left, Left::Percent(0));
+    assert_eq!(app.client.reached(), None, "nor did it stop a session");
+}
+
+#[test]
 fn the_limit_that_stopped_it_is_named_only_without_a_doubt() {
     let week = NOW + 500_000;
     let five = |resets_at| meter("5h limit", 0, resets_at);

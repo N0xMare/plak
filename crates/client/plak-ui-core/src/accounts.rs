@@ -429,8 +429,10 @@ pub struct Limit {
     pub label: String,
     /// The model or function it is for, when it is not for all.
     pub group: Option<String>,
-    /// Percent.
+    /// Percent, rounded down: 0 can still be a part of one.
     pub left: Option<u8>,
+    /// Whether nothing is left.
+    pub used_up: bool,
     /// What is left or used in money, when the provider counts that.
     pub amounts: Vec<Figure>,
     pub resets: Option<Reset>,
@@ -499,6 +501,7 @@ struct Allowance {
 struct Meter {
     label: String,
     group: Option<String>,
+    percent_used: Option<f64>,
     percent_left: Option<f64>,
     amounts: Option<Vec<Figure>>,
     resets_at: Option<String>,
@@ -510,6 +513,11 @@ impl Allowance {
             label: meter.label,
             group: meter.group,
             left: meter.percent_left.map(percent),
+            // The gateway rounds both down, so 99.6 used is 99 and leaves 0.
+            used_up: match meter.percent_used {
+                Some(used) => used >= 100.0,
+                None => meter.percent_left == Some(0.0),
+            },
             amounts: meter.amounts.unwrap_or_default(),
             resets: meter.resets_at.map(Reset::from),
         });
@@ -524,6 +532,7 @@ impl Allowance {
             label: "Credit limit".into(),
             group: None,
             left: (limit > 0.0).then(|| percent(left / limit * 100.0)),
+            used_up: left <= 0.0,
             amounts: vec![Figure {
                 label: format!("of {} left", dollars(limit)),
                 value: dollars(left),

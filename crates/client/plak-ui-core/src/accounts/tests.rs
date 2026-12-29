@@ -451,6 +451,40 @@ fn a_limit_tells_only_what_the_provider_did() {
 }
 
 #[test]
+fn a_limit_is_used_up_only_when_nothing_is_left() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    host.lists(&[row("claude", "ready"), row("openrouter", "ready")]);
+    for (used, left, expected) in [
+        // The gateway rounds both down: this is what it tells of 99.6% used.
+        (json!(99), json!(0), (Some(0), false)),
+        (json!(100), json!(0), (Some(0), true)),
+        (json!(98), json!(1), (Some(1), false)),
+        (json!(null), json!(0), (Some(0), true)),
+        (json!(null), json!(null), (None, false)),
+    ] {
+        let mut told = meter(left, ());
+        told["meters"][0]["percent_used"] = used.clone();
+        host.does(Action::RefreshAccounts(Some("claude".into())));
+        host.tells("claude", told);
+        let limit = &host.account("claude").limits().unwrap().all[0];
+        assert_eq!((limit.left, limit.used_up), expected, "{used} used");
+    }
+    for (cap, left, expected) in [
+        (100.0, 0.5, (Some(0), false)),
+        (100.0, 0.0, (Some(0), true)),
+        (0.0, 0.0, (None, true)),
+        (0.0, 3.0, (None, false)),
+    ] {
+        let told = json!({"kind": "openrouter", "limit_usd": cap, "remaining_usd": left});
+        host.does(Action::RefreshAccounts(Some("openrouter".into())));
+        host.tells("openrouter", told);
+        let limit = &host.account("openrouter").limits().unwrap().all[0];
+        assert_eq!((limit.left, limit.used_up), expected, "{left} of {cap}");
+    }
+}
+
+#[test]
 fn an_account_without_limits_was_told_nothing() {
     let mut host = Host::default();
     host.does(Action::LoadAccounts);
