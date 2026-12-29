@@ -23,6 +23,8 @@ pub struct Accounts {
     asked_at: Option<u64>,
     refreshing: bool,
     all: Vec<Account>,
+    /// Whether the gateway ever listed them, be it none.
+    known: bool,
 }
 
 impl Accounts {
@@ -35,6 +37,10 @@ impl Accounts {
     /// it does not answer.
     pub fn all(&self) -> &[Account] {
         &self.all
+    }
+
+    pub(crate) const fn known(&self) -> bool {
+        self.known
     }
 
     /// What Plak used in `period` of accounts that are not in the list, as one
@@ -124,6 +130,7 @@ impl Accounts {
         let Some(listed) = listed else {
             return true;
         };
+        self.known = true;
         let held = std::mem::take(&mut self.all).into_iter();
         let mut held: BTreeMap<_, _> = held.map(|held| (held.name.clone(), held)).collect();
         for row in listed.into_iter().filter(|row| valid_account(&row.account)) {
