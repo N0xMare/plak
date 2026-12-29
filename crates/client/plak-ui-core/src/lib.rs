@@ -4,6 +4,7 @@
 //! time and redraws what the returned [`Change`]s name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use plak_client::view::Row;
@@ -37,7 +38,9 @@ pub use controls::Control;
 pub use fetched::Fetched;
 pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
-pub use machines::{Machine, MachineLoad};
+pub use machines::{
+    Last, Machine, MachineLoad, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight,
+};
 pub use messages::{Message, SendState};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
@@ -125,6 +128,9 @@ pub enum Action {
     /// Whether the user has the open session in sight: the app is in front and
     /// shows it. Nothing is told of a session they look at.
     Look(bool),
+    /// Keep [`Client::monitor`] up to date with what is in sight, or stop.
+    /// Nothing is asked for otherwise.
+    Watch(Option<Watch>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -173,6 +179,8 @@ pub enum Change {
     /// Tell the user, who looks at none of these sessions. It can show on a
     /// locked screen: [`Session::title`] may be text of the transcript.
     Tell(Notice),
+    /// [`Client::monitor`].
+    Monitor,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -186,6 +194,8 @@ pub enum NoAnswer {
     /// The host refused it or was not reached: nothing it asked for
     /// happened.
     Refused(String),
+    /// The host has no such route, as an older one, or not what it names.
+    Missing(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
     /// It has the message already and did not decide on it yet.
@@ -209,6 +219,7 @@ impl From<plak_client::Error> for NoAnswer {
             Error::Refused(refusal) if refusal.pending() => Self::Known(text),
             Error::Refused(refusal) if refusal.bound() => Self::Bound(text),
             Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Http { status: 404, .. } => Self::Missing(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
             Error::Http { status, .. }
@@ -224,6 +235,7 @@ impl From<plak_client::Error> for NoAnswer {
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (Self::Refused(reason)
+        | Self::Missing(reason)
         | Self::Outdated(reason)
         | Self::Known(reason)
         | Self::Bound(reason)
@@ -320,6 +332,7 @@ pub struct Client {
     machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
     notices: Notices,
+    monitor: Monitor,
     out: Out,
 }
 
@@ -356,6 +369,9 @@ impl Client {
             }
         }
         self.notices.seen(self.open.as_ref().map(Open::session));
+        if self.link == Link::Connected {
+            self.monitor.ask(&mut self.out);
+        }
         let mut changes = std::mem::take(&mut self.out.changes);
         let mut messages = false;
         self.outboxes.retain(|_, outbox| {
@@ -394,6 +410,7 @@ impl Client {
                 }
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
+                self.monitor.detach();
                 self.extensions = None;
                 let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
@@ -461,6 +478,7 @@ impl Client {
                 for (session, outbox) in &mut self.outboxes {
                     outbox.waited(ticket, live == Some(session));
                 }
+                self.monitor.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
                     && let Some(open) = &mut self.open
                 {
@@ -540,7 +558,11 @@ impl Client {
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
                 } else {
-                    self.accounts.answered(ticket, &answer, now, out)
+                    let change = self.accounts.answered(ticket, &answer, now, out);
+                    change.or_else(|| {
+                        let changed = self.monitor.answered(ticket, &answer, now);
+                        changed.then_some(Change::Monitor)
+                    })
                 }
             }
             Action::LoadMachines => {
@@ -554,6 +576,10 @@ impl Client {
             }
             Action::Look(looking) => {
                 self.notices.looking = looking;
+                None
+            }
+            Action::Watch(watch) => {
+                self.monitor.watch(watch);
                 None
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
@@ -601,6 +627,25 @@ impl Client {
     /// Which limit stopped the open session, once [`Client::accounts`] tells.
     pub fn reached(&self) -> Option<&Limit> {
         limit::reached(self.open.as_ref()?.root_account(), &self.accounts)
+    }
+
+    /// The machines' readings, as of the last [`Action::Watch`].
+    pub const fn monitor(&self) -> &Monitor {
+        &self.monitor
+    }
+
+    /// How many sessions work on `machine`. An older host does not say, but
+    /// the session list tells once it is there.
+    pub fn working_sessions(&self, machine: &Monitored) -> Option<usize> {
+        let told = machine.working_sessions.map(|told| told as usize);
+        told.or_else(|| {
+            let sessions = self.sessions.groups()?.iter();
+            let sessions = sessions.flat_map(|group| &group.sessions);
+            let here = |session: &&Arc<Session>| {
+                session.runs() && session.row.runner.runner_id == machine.runner_id
+            };
+            Some(sessions.filter(here).count())
+        })
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.
