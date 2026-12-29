@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 /// `ContinueAtReset`, `CancelContinue` and `MoveRootAccount`.
 pub const ROOT_ACCOUNT_CAP: &str = "root_account";
 
-/// The account a session's root runs on, and the usage limit that stopped its
-/// last turn. Times are whole Unix seconds.
+/// The account a session's root runs on, and the usage limit it is under.
+/// Times are whole Unix seconds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -18,19 +18,20 @@ pub struct RootAccountView {
     /// The account an accepted move is still taking the root to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
-    /// Absent once the root has moved or a later turn starts. A turn the host
-    /// starts itself leaves it while the root waits to continue.
+    /// Absent once the limit is over: a turn got an answer, the user sent a
+    /// prompt, or the root has moved. It stays while a turn the host started
+    /// itself runs, and when that turn fails or is cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RootLimit>,
 }
 
-/// A usage limit of the root's account that ended its last turn.
+/// A usage limit of the root's account that stopped one of its turns.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RootLimit {
-    /// The failed root turn, which the three requests name. While the root
-    /// waits to continue, the turn it waits to resubmit.
+    /// The root turn the limit stopped, which the three requests name. A turn
+    /// the host starts later does not replace it.
     pub turn_id: String,
     /// When the account reached its limit.
     pub since: u64,

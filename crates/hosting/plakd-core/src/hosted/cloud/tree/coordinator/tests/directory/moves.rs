@@ -656,3 +656,148 @@ fn a_wait_is_shown_ended_and_moved_by_its_own_turn() {
         }
     }
 }
+
+/// Until the limit is over, a turn the host starts meanwhile neither replaces
+/// the turn it stopped nor hides it.
+#[test]
+fn a_limit_keeps_its_turn_and_reset_through_the_turns_the_host_starts() {
+    let job = "jobs:000000000000000000000002";
+    let cancelled = FeedTurnOutcome::Cancelled {
+        cause: FeedCancelCause::Requested,
+    };
+    let transport = failed(Some(ModelErrorKind::Transport), None);
+    for outcome in [None, Some(cancelled), Some(transport), Some(quota())] {
+        for scheduled in [false, true] {
+            for moves in [false, true] {
+                let case = format!("{outcome:?}, scheduled: {scheduled}, moves: {moves}");
+                let mut session = limited();
+                // Home numbers its messages without a gap.
+                let mut seq = 1;
+                if scheduled {
+                    assert_eq!(session.continue_at_reset(2, 1), "accepted");
+                    seq = 3;
+                }
+                session.messages(9_000);
+                session.fact(10_000, woke(job, turn(2)));
+                let mut resets_at = 100;
+                if outcome == Some(quota()) {
+                    // The line can tell the reset ahead of the turn's end.
+                    resets_at = 500;
+                    session.send(10_999, reset(2, resets_at));
+                }
+                if let Some(outcome) = outcome {
+                    session.fact(11_000, ended(job, turn(2), outcome));
+                }
+                if scheduled {
+                    assert_eq!(session.cancel(3), "accepted", "{case}");
+                }
+                session.tree = reopen(session.dir.path(), 11_001);
+                assert_eq!(session.waits_until(), json!(null), "{case}");
+                assert_eq!(
+                    session.view()["limit"],
+                    json!({"turn_id": turn(1), "since": 2, "resets_at": resets_at,
+                        "alternatives": []}),
+                    "{case}"
+                );
+                if outcome.is_none() {
+                    let refused = if moves {
+                        session.ask(seq + 1, choose(NEXT, Some(1)))
+                    } else {
+                        session.continue_at_reset(seq + 1, 1)
+                    };
+                    assert_eq!(refused, account_refused("root_busy"), "{case}");
+                    continue;
+                }
+                assert_eq!(
+                    session.ask(seq + 1, choose(NEXT, Some(2))),
+                    account_refused("no_failed_turn"),
+                    "{case}"
+                );
+                assert_eq!(
+                    session.continue_at_reset(seq + 2, 2),
+                    account_refused("no_failed_turn"),
+                    "{case}"
+                );
+                let again = Sent::Command(format!("continue:{}", turn(1)));
+                if moves {
+                    assert_eq!(
+                        session.ask(seq + 3, choose(NEXT, Some(1))),
+                        "accepted",
+                        "{case}"
+                    );
+                    session.messages(12_000);
+                    session.held(1, &[]);
+                    session.messages(12_000);
+                    session.on(1, 1, Vec::new());
+                    assert_eq!(session.view()["limit"], json!(null), "{case}");
+                    let sent = session.messages(600_000);
+                    assert_eq!(sent.len(), 2, "{case}: {sent:?}");
+                    assert!(sent.contains(&(1, again)), "{case}: {sent:?}");
+                } else {
+                    assert_eq!(session.continue_at_reset(seq + 3, 1), "accepted", "{case}");
+                    let due = i64::try_from(resets_at).unwrap() * 1000;
+                    assert_eq!(session.messages(due - 1), [], "{case}");
+                    assert_eq!(session.messages(due), [(0, again)], "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_limit_ends_with_an_answer_or_a_prompt_and_the_next_one_has_its_own_turn() {
+    let job = "jobs:000000000000000000000002";
+    for answered in [true, false] {
+        let mut session = limited();
+        session.messages(9_000);
+        // A turn of the host that got an answer, or a prompt of the user.
+        let next = if answered {
+            session.fact(10_000, woke(job, turn(2)));
+            session.fact(11_000, ended(job, turn(2), completed()));
+            woke("jobs:000000000000000000000003", turn(3))
+        } else {
+            accepted("second", turn(3))
+        };
+        let FeedFact::CommandAccepted { command_id, .. } = &next else {
+            unreachable!()
+        };
+        let command = command_id.as_str().to_owned();
+        session.fact(12_000, next);
+        assert_eq!(session.view()["limit"], json!(null), "{answered}");
+        session.fact(13_000, ended(&command, turn(3), quota()));
+        // The reset of the first limit is not that of the second.
+        assert_eq!(
+            session.view()["limit"],
+            json!({"turn_id": turn(3), "since": 13, "alternatives": []}),
+            "{answered}"
+        );
+        session.send(13_001, reset(3, 200));
+        let shown = session.view();
+        assert_eq!(shown["limit"]["resets_at"], 200, "{answered}");
+        let job = "jobs:000000000000000000000004";
+        session.fact(14_000, woke(job, turn(4)));
+        session.fact(15_000, ended(job, turn(4), failed(None, None)));
+        assert_eq!(session.view(), shown, "{answered}");
+    }
+}
+
+/// A host from before the tree kept the limited turn stored only its time.
+#[test]
+fn a_limit_stored_without_its_turn_is_the_last_failed_turns() {
+    let session = limited();
+    let shown = session.view();
+    session
+        .tree
+        .store
+        .update_with(|_, tree| {
+            let mut row = tree.operations()["hosted:root-account"].clone();
+            let mut account: Value = serde_json::from_str(&row.canonical_request).unwrap();
+            account.as_object_mut().unwrap().remove("limited");
+            row.canonical_request = account.to_string();
+            tree.put_hosted_operation(row);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.view(), shown);
+    assert_eq!(shown["limit"]["turn_id"], json!(turn(1)));
+}

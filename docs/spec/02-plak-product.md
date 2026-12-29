@@ -1084,15 +1084,16 @@ Only the user changes a session's account: the host never falls back to
 another account or route.
 
 **A limit.** A client whose Hello names `root_account` is shown the root's
-account with a root attachment: the limit that stopped its last turn, the
-failed turn, the ready accounts of the same kind and, if the provider said
-so, when the limit resets. While the root waits to continue, it is shown the
-limit of the turn it waits to resubmit, whatever becomes of a turn the host
-starts meanwhile. A client that did not name the capability gets `unsupported`
-for the three requests below, before anything else about them is checked. The
-reset time is a fact of the live error only.
-No runtime record stores it; the line tells the tree once, in a durable
-message, so a line that dies before that never offers a continue.
+account with a root attachment: the limit it is under, the turn that limit
+stopped, the ready accounts of the same kind and, if the provider said so, when
+the limit resets. The limit lasts as long as the session list names it, until a
+turn gets an answer, the user sends a prompt or the root moves. A turn the host
+starts meanwhile never replaces the stopped turn, however it ends; if it meets
+the limit again, only the reset time changes. A client that did not name the
+capability gets `unsupported` for the three requests below, before anything
+else about them is checked. The reset time is a fact of the live error only. No
+runtime record stores it; the line tells the tree once, in a durable message,
+so a line that dies before that never offers a continue.
 
 **Continue at the reset.** `continue_at_reset` names the failed turn and is
 refused while the root runs a turn, without that failed turn, without a known
