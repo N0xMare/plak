@@ -4,6 +4,7 @@
 //! time and redraws what the returned [`Change`]s name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use plak_client::view::{Mode, Row};
@@ -33,7 +34,9 @@ pub use accounts::{
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use link::{Link, LinkEvent};
-pub use machines::{Machine, MachineLoad};
+pub use machines::{
+    Last, Machine, MachineLoad, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight,
+};
 pub use messages::{Message, SendState};
 pub use open::{Load, Older, Open, Queue};
 pub use sessions::{
@@ -114,6 +117,9 @@ pub enum Action {
     /// Read this account again now, or all of them, and renew logins that are
     /// due.
     RefreshAccounts(Option<String>),
+    /// Keep [`Client::monitor`] up to date with what is in sight, or stop.
+    /// Nothing is asked for otherwise.
+    Watch(Option<Watch>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -155,6 +161,8 @@ pub enum Change {
     Machines,
     /// [`Client::accounts`].
     Accounts,
+    /// [`Client::monitor`].
+    Monitor,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -168,6 +176,8 @@ pub enum NoAnswer {
     /// The host refused it or was not reached: nothing it asked for
     /// happened.
     Refused(String),
+    /// The host has no such route, as an older one, or not what it names.
+    Missing(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
     /// It has the message already, or did not decide on it yet.
@@ -185,6 +195,7 @@ impl From<plak_client::Error> for NoAnswer {
                 Self::Known(text)
             }
             Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Http { status: 404, .. } => Self::Missing(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
             Error::Http { status, .. }
@@ -200,6 +211,7 @@ impl From<plak_client::Error> for NoAnswer {
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (Self::Refused(reason)
+        | Self::Missing(reason)
         | Self::Outdated(reason)
         | Self::Known(reason)
         | Self::Unknown(reason)) = self;
@@ -294,6 +306,7 @@ pub struct Client {
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
+    monitor: Monitor,
     out: Out,
 }
 
@@ -326,6 +339,9 @@ impl Client {
             }
         }
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
+        if self.link == Link::Connected {
+            self.monitor.ask(&mut self.out);
+        }
         let mut changes = std::mem::take(&mut self.out.changes);
         if self.shown() != messages {
             changes.push(Change::Messages);
@@ -359,6 +375,7 @@ impl Client {
                 }
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
+                self.monitor.detach();
                 self.extensions = None;
                 let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
@@ -418,6 +435,7 @@ impl Client {
                 for (session, outbox) in &mut self.outboxes {
                     outbox.waited(ticket, live == Some(session));
                 }
+                self.monitor.waited(ticket);
                 if let Some(open) = &mut self.open {
                     open.waited(ticket, out);
                 }
@@ -490,7 +508,12 @@ impl Client {
                     Some(Change::Machines)
                 } else {
                     let accounts = &mut self.accounts;
-                    (accounts.answered(ticket, &answer, now, out)).then_some(Change::Accounts)
+                    if accounts.answered(ticket, &answer, now, out) {
+                        Some(Change::Accounts)
+                    } else {
+                        let changed = self.monitor.answered(ticket, &answer, now);
+                        changed.then_some(Change::Monitor)
+                    }
                 }
             }
             Action::LoadMachines => {
@@ -501,6 +524,10 @@ impl Client {
             Action::RefreshAccounts(name) => {
                 self.accounts.refresh(name.as_deref(), now, out);
                 Some(Change::Accounts)
+            }
+            Action::Watch(watch) => {
+                self.monitor.watch(watch);
+                None
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
@@ -535,6 +562,25 @@ impl Client {
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    /// The machines' readings, as of the last [`Action::Watch`].
+    pub const fn monitor(&self) -> &Monitor {
+        &self.monitor
+    }
+
+    /// How many sessions work on `machine`. An older host does not say, but
+    /// the session list tells once it is there.
+    pub fn working_sessions(&self, machine: &Monitored) -> Option<usize> {
+        let told = machine.working_sessions.map(|told| told as usize);
+        told.or_else(|| {
+            let sessions = self.sessions.groups()?.iter();
+            let sessions = sessions.flat_map(|group| &group.sessions);
+            let here = |session: &&Arc<Session>| {
+                session.runs() && session.row.runner.runner_id == machine.runner_id
+            };
+            Some(sessions.filter(here).count())
+        })
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.
