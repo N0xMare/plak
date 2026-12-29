@@ -516,25 +516,54 @@ impl Connection {
 
     /// Attaches `node` and waits for its first page and busy state.
     pub async fn attach(&mut self, node: &NodeAddress) -> Result<View> {
-        let attachment = match self
+        let mut view = View::new(self.attachment(node).await?, node.clone());
+        self.first_page(&mut view).await?;
+        Ok(view)
+    }
+
+    async fn attachment(&mut self, node: &NodeAddress) -> Result<u64> {
+        match self
             .request(v14::Op::Draft(OpV14::Attach {
                 node: node.clone(),
                 retained: None,
             }))
             .await?
         {
-            Answer::V14(v14::AnswerV14::Attached { attachment, .. }) => attachment,
-            other => return Err(unexpected("attach", &other)),
-        };
-        let mut view = View::new(attachment, node.clone());
+            Answer::V14(v14::AnswerV14::Attached { attachment, .. }) => Ok(attachment),
+            other => Err(unexpected("attach", &other)),
+        }
+    }
+
+    async fn first_page(&mut self, view: &mut View) -> Result<()> {
         (self.resync, self.resync_at, self.older) = (None, None, None);
         let deadline = Instant::now() + ATTACH_WAIT;
         while !view.paged || view.busy.is_none() {
-            self.read_into(&mut view, Some(deadline), "the first page")
+            self.read_into(view, Some(deadline), "the first page")
                 .await?
                 .ok_or_else(|| unreadable("the first page"))?;
         }
-        Ok(view)
+        view.used = false;
+        Ok(())
+    }
+
+    /// Brings `view` up to date before a prompt is sent on it. What the host
+    /// still has to say of an earlier turn would be taken for the prompt's: an
+    /// attachment that told of one, or carried a prompt, is replaced. A new one
+    /// never tells of turns that ended before it.
+    async fn refresh(&mut self, view: &mut View) -> Result<()> {
+        while self.events.unread() {
+            match self.read_into(view, Some(Instant::now()), "").await {
+                // The next event is on its way from the connection's task.
+                Err(Error::Timeout(_)) => tokio::task::yield_now().await,
+                read => drop(read?),
+            }
+        }
+        if view.used {
+            let attachment = self.attachment(&view.node).await?;
+            view.attached_again(attachment);
+            self.first_page(view).await?;
+        }
+        Ok(())
     }
 
     /// Sends an intent on the view's attachment and waits for its answer.
@@ -556,14 +585,16 @@ impl Connection {
 
     /// Submits a draft once. A connection that fails once the draft may
     /// have left answers [`Error::OutcomeUnknown`]: the host may hold it, so
-    /// it is never sent again.
+    /// it is never sent again. A view that served an earlier turn is attached
+    /// again first.
     pub async fn submit(
         &mut self,
-        view: &View,
+        view: &mut View,
         mode: Mode,
         text: String,
         mut images: Vec<DraftImage>,
     ) -> Result<Sent> {
+        self.refresh(view).await?;
         let sent = Sent {
             mode,
             text: text.clone(),
@@ -584,6 +615,7 @@ impl Connection {
         for chunk in taken.chunks {
             self.requests.blob(chunk).await?;
         }
+        view.used = true;
         submission(self.intent(view, intent, Some(client_id), taken.ids).await)?;
         Ok(sent)
     }

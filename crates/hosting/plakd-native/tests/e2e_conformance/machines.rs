@@ -159,7 +159,7 @@ async fn e2e_a_process_names_the_session_that_runs_it() {
     let node = stack.session(&mut conn, "coder").await;
     let mut view = conn.attach(&node).await.unwrap();
     let sent = conn
-        .submit(&view, Mode::Prompt, "machines at work".into(), vec![])
+        .submit(&mut view, Mode::Prompt, "machines at work".into(), vec![])
         .await
         .unwrap();
     let mine = |row: &Row, of: &dyn Fn(&&Process) -> bool| {

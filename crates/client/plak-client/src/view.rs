@@ -304,6 +304,10 @@ enum Resync {
 
 /// One attachment's transcript and state, as its frames left them.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent fact, not a state machine"
+)]
 pub struct View {
     pub attachment: u64,
     /// The node attached.
@@ -336,6 +340,9 @@ pub struct View {
     /// The latest `set_busy`.
     pub busy: Option<bool>,
     pub(crate) turn: Option<String>,
+    /// Whether a prompt was sent on this attachment, or the host told of a
+    /// turn on it.
+    pub(crate) used: bool,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
     /// The recorded usage of the attached agent and those below it.
@@ -372,6 +379,7 @@ impl View {
             outdated: false,
             busy: None,
             turn: None,
+            used: false,
             queue: None,
             session_usage: None,
             queued: None,
@@ -773,6 +781,7 @@ impl View {
             }
             SessionObservation::ModelRequestStarted => self.queued = None,
             SessionObservation::TurnLifecycle(lifecycle) => {
+                self.used = true;
                 if lifecycle.phase == TurnPhase::Admitted {
                     self.turn = Some(lifecycle.turn_id.clone());
                 } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {

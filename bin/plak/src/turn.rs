@@ -307,7 +307,15 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
     }
     let started = Instant::now();
     let mut view = crate::attach(&mut connection, &created.node).await?;
-    let sent = submit(&mut connection, &view, &session, Mode::Prompt, text, images).await?;
+    let sent = submit(
+        &mut connection,
+        &mut view,
+        &session,
+        Mode::Prompt,
+        text,
+        images,
+    )
+    .await?;
     if args.detach {
         return detach(
             &mut connection,
@@ -379,7 +387,7 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
         _ => Mode::Prompt,
     };
     refuse_busy(&view, mode, &row.session)?;
-    let sent = submit(&mut connection, &view, &row.session, mode, text, images).await?;
+    let sent = submit(&mut connection, &mut view, &row.session, mode, text, images).await?;
     if args.detach {
         return detach(
             &mut connection,
@@ -475,7 +483,7 @@ pub fn refuse_busy(view: &View, mode: Mode, session: &str) -> Result<(), Failure
 /// Sends the draft once. A connection lost once it may have left exits 7.
 pub async fn submit(
     connection: &mut Connection,
-    view: &View,
+    view: &mut View,
     session: &str,
     mode: Mode,
     text: String,

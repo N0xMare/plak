@@ -570,10 +570,10 @@ async fn cut_turn(
         file: stack.workspace.join(tag),
         opened: 0,
     };
-    let view = control.attach(&node).await.unwrap();
+    let mut view = control.attach(&node).await.unwrap();
     let prompt = format!("follow {tag}");
     control
-        .submit(&view, Mode::Prompt, prompt.clone(), Vec::new())
+        .submit(&mut view, Mode::Prompt, prompt.clone(), Vec::new())
         .await
         .unwrap();
 

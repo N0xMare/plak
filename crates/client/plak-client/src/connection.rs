@@ -10,6 +10,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -144,7 +145,9 @@ impl Pending {
 
 /// The half that receives everything that answers no request.
 pub struct Events {
-    events: mpsc::Receiver<Event>,
+    received: mpsc::Receiver<Event>,
+    /// How many events came and are not read yet.
+    unread: Arc<AtomicUsize>,
     end: End,
 }
 
@@ -152,7 +155,14 @@ impl Events {
     /// The next event, or why the connection ended once every event that
     /// came before is read.
     pub async fn next(&mut self) -> Result<Event> {
-        self.events.recv().await.ok_or_else(|| self.end.error())
+        let event = self.received.recv().await.ok_or_else(|| self.end.error())?;
+        self.unread.fetch_sub(1, Ordering::Relaxed);
+        Ok(event)
+    }
+
+    /// Whether an event came that [`Events::next`] did not return yet.
+    pub(crate) fn unread(&self) -> bool {
+        self.unread.load(Ordering::Relaxed) > 0
     }
 }
 
@@ -205,14 +215,16 @@ impl Connection {
             stream,
             exchange,
             unread: VecDeque::new(),
+            came: Arc::default(),
         };
         let welcome = tokio::time::timeout(WELCOME_WAIT, link.welcome(hello))
             .await
             .map_err(|_| Error::Handshake("no welcome within 10 seconds".into()))??;
         let (commands, queue) = mpsc::channel(QUEUED);
         let (held, open) = mpsc::channel(1);
-        let (sender, events) = mpsc::channel(1);
+        let (sender, received) = mpsc::channel(1);
         let end = End::default();
+        let unread = Arc::clone(&link.came);
         tokio::spawn(link.run(queue, open, sender, end.clone()));
         Ok(Self {
             requests: Requests {
@@ -220,7 +232,11 @@ impl Connection {
                 _open: held,
                 end: end.clone(),
             },
-            events: Events { events, end },
+            events: Events {
+                received,
+                unread,
+                end,
+            },
             welcome,
             host: host.clone(),
             binary_id: binary_id.to_owned(),
@@ -293,6 +309,8 @@ struct Link {
     exchange: Exchange<oneshot::Sender<Result<Answer>>>,
     /// What [`Events`] has not taken yet.
     unread: VecDeque<Event>,
+    /// Counts them for [`Events`], which also counts them down.
+    came: Arc<AtomicUsize>,
 }
 
 /// Reads one message; `None` when it holds no text. Dropping the future
@@ -417,6 +435,7 @@ impl Link {
                         Some(Received::Answer(waiter, answer)) => drop(waiter.send(answer)),
                         Some(Received::Event(event)) if !events.is_closed() => {
                             self.unread.push_back(event);
+                            self.came.fetch_add(1, Ordering::Relaxed);
                         }
                         _ => {}
                     }
@@ -442,8 +461,10 @@ mod tests {
 
     use super::*;
     use crate::View;
+    use crate::session::{Mode, Outcome, Until};
     use crate::view::tests::{event, history, newest, sent, stream};
     use plakd_wire_types::SessionObservation;
+    use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 
     /// The host's end of a connection.
     struct Peer(WebSocketStream<tokio::io::DuplexStream>);
@@ -818,7 +839,7 @@ mod tests {
             context: &mut Context<'_>,
             bytes: &[u8],
         ) -> Poll<std::io::Result<usize>> {
-            if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.1.load(Ordering::Relaxed) {
                 return Poll::Ready(Err(std::io::Error::other("no route")));
             }
             Pin::new(&mut self.0).poll_write(context, bytes)
@@ -855,7 +876,7 @@ mod tests {
         let (near, far) = tokio::io::duplex(1 << 16);
         let (connection, _peer) =
             connect_over(Box::new(Unwritable(near, Arc::clone(&broken))), far).await;
-        broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        broken.store(true, Ordering::Relaxed);
         let requests = connection.requests;
         let woken = Arc::new(Woken(requests.end.clone(), OnceLock::new()));
         let mut call = std::pin::pin!(requests.call(wire::Op::Ping));
@@ -949,7 +970,7 @@ mod tests {
             tokio::time::sleep(PING_INTERVAL).await;
         };
         tokio::join!(host, reader);
-        assert!(!connection.events.events.is_closed());
+        assert!(!connection.events.received.is_closed());
     }
 
     fn snapshot(anchor: u64, text: &str, older: u64) -> HostFrame {
@@ -1058,7 +1079,7 @@ mod tests {
         peer.frame(&stream(5, 9, "x")).await;
         let soon = Some(Instant::now() + SECOND);
         let ended = connection.wait(&mut view, None, soon, &mut |_| {}).await;
-        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+        assert_eq!(ended.unwrap().outcome, Outcome::Deadline);
 
         let host = async {
             assert_eq!(peer.read().await.unwrap()["frame"], "blob");
@@ -1077,7 +1098,7 @@ mod tests {
             assert_eq!(texts(&view), ["four", "five"]);
             let later = Some(Instant::now() + 15 * SECOND);
             let ended = connection.wait(&mut view, None, later, &mut |_| {}).await;
-            assert_ne!(ended.unwrap().outcome, crate::Outcome::Deadline);
+            assert_ne!(ended.unwrap().outcome, Outcome::Deadline);
         };
         let both = async { tokio::join!(host, client) };
         tokio::time::timeout(PING_INTERVAL, both).await.unwrap();
@@ -1099,7 +1120,7 @@ mod tests {
         let mut ignore = |_: &View| {};
         let wait = connection.wait(&mut view, None, soon, &mut ignore);
         let (ended, ()) = tokio::join!(wait, peer.frame(&moved));
-        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+        assert_eq!(ended.unwrap().outcome, Outcome::Deadline);
         assert_eq!(texts(&view), ["twenty"]);
 
         let host = async {
@@ -1130,7 +1151,7 @@ mod tests {
             .await;
         let soon = Some(Instant::now() + SECOND);
         let ended = connection.wait(&mut view, None, soon, &mut |_| {}).await;
-        assert_eq!(ended.unwrap().outcome, crate::Outcome::Deadline);
+        assert_eq!(ended.unwrap().outcome, Outcome::Deadline);
 
         let host = async {
             let request = peer.read().await.unwrap();
@@ -1306,5 +1327,162 @@ mod tests {
         };
         tokio::join!(client, host);
         assert_eq!(texts(&view), ["nineteen", "twenty"]);
+    }
+
+    const PROMPT: &str = "go on";
+
+    /// What `attachment` tells of `turn` from its start to its end: the rows
+    /// so far, of which [`PROMPT`] is a prompt.
+    fn told(attachment: u64, turn: &str, end: TurnPhase, rows: &[(u64, &str)]) -> Vec<Value> {
+        let lifecycle = |phase| {
+            let lifecycle = SessionObservation::TurnLifecycle(TurnLifecycle {
+                turn_id: turn.into(),
+                phase,
+                model_error_kind: None,
+                http_status: None,
+                usage_limit: None,
+            });
+            event(1, v14::Observation::unchanged(lifecycle).unwrap())
+        };
+        let frames = [
+            prompts(rows),
+            lifecycle(TurnPhase::Admitted),
+            lifecycle(end),
+            busy(2, false),
+        ];
+        frames.iter().map(|frame| on(attachment, frame)).collect()
+    }
+
+    /// A page of `rows`, of which [`PROMPT`] is a prompt.
+    fn prompts(rows: &[(u64, &str)]) -> HostFrame {
+        let mut page = newest(rows.len() as u64, 0, rows);
+        for item in &mut page.items {
+            if item.row.0.text() == Some(PROMPT) {
+                item.row.0 = TranscriptRow::user(PROMPT);
+            }
+        }
+        sent(page)
+    }
+
+    fn on(attachment: u64, frame: &HostFrame) -> Value {
+        let mut frame = serde_json::to_value(frame).unwrap();
+        frame["attachment"] = json!(attachment);
+        frame
+    }
+
+    /// Takes the next request, which must be `op`.
+    async fn asked(peer: &mut Peer, op: &str) -> Value {
+        let request = peer.read().await.unwrap();
+        assert_eq!(request["op"]["op"], op, "{request}");
+        request
+    }
+
+    async fn take_prompt(peer: &mut Peer, attachment: u64) {
+        let request = asked(peer, "intent").await;
+        assert_eq!(request["op"]["attachment"], attachment);
+        assert_eq!(request["op"]["intent"]["kind"], "prompt");
+        let accepted = json!({"answer":"accepted","duplicate":false});
+        peer.answer(&request, accepted).await;
+    }
+
+    /// The end of [`PROMPT`]'s turn, submitted on `view`, and its last row.
+    async fn run(connection: &mut Connection, view: &mut View) -> (TurnPhase, String) {
+        let prompt = PROMPT.to_owned();
+        let sent = connection.submit(view, Mode::Prompt, prompt, Vec::new());
+        let sent = (sent.await.unwrap(), Until::Ended);
+        let soon = Some(Instant::now() + SECOND);
+        let ended = connection.wait(view, Some(sent), soon, &mut |_| {}).await;
+        let ended = ended.unwrap();
+        let rows = view.turn(ended.start);
+        let last = rows.last().and_then(|row| row.row.text()).unwrap_or("");
+        let Outcome::Ended { phase, .. } = ended.outcome else {
+            panic!("{ended:?}");
+        };
+        (phase, last.to_owned())
+    }
+
+    /// An earlier turn of the attachment, with the same prompt, was never
+    /// waited for: `sent` here, or by another device.
+    async fn a_wait_ends_with_its_own_turn(sent: bool, late: bool) {
+        let (mut connection, mut peer) = connect().await;
+        let first = async {
+            peer.attached().await;
+            peer.frame(&snapshot(1, "hello", 0)).await;
+            peer.frame(&busy(1, false)).await;
+        };
+        let node = node();
+        let (view, ()) = tokio::join!(connection.attach(&node), first);
+        let mut view = view.unwrap();
+        if sent {
+            let prompt = PROMPT.to_owned();
+            let submit = connection.submit(&mut view, Mode::Prompt, prompt, Vec::new());
+            tokio::join!(submit, take_prompt(&mut peer, 1)).0.unwrap();
+        }
+        let mut rows = vec![(1, "hello"), (2, PROMPT), (3, "half")];
+        let earlier = told(1, "t1", TurnPhase::RecoveryRequired, &rows);
+        if !late {
+            for frame in &earlier {
+                peer.send(frame.clone()).await;
+            }
+            tokio::time::sleep(SECOND).await;
+        }
+        let host = async {
+            let attach = asked(&mut peer, "attach").await;
+            if late {
+                // They were on their way.
+                for frame in earlier {
+                    peer.send(frame).await;
+                }
+            }
+            let mode = json!({"mode":"first_page"});
+            let attached = json!({"answer":"attached","attachment":2,"transcript":mode});
+            peer.answer(&attach, attached).await;
+            peer.send(on(2, &prompts(&rows))).await;
+            peer.send(on(2, &busy(1, false))).await;
+            take_prompt(&mut peer, 2).await;
+            rows.extend([(4, PROMPT), (5, "done")]);
+            for frame in told(2, "t2", TurnPhase::Completed, &rows) {
+                peer.send(frame).await;
+            }
+        };
+        let (ended, ()) = tokio::join!(run(&mut connection, &mut view), host);
+        assert_eq!(ended, (TurnPhase::Completed, "done".to_owned()));
+        assert_eq!(texts(&view), ["hello", PROMPT, "half", PROMPT, "done"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_never_ends_with_an_earlier_turn_of_the_same_view() {
+        a_wait_ends_with_its_own_turn(true, false).await;
+        a_wait_ends_with_its_own_turn(true, true).await;
+        a_wait_ends_with_its_own_turn(false, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_view_that_told_of_no_turn_is_not_attached_again() {
+        let (mut connection, mut peer) = connect().await;
+        let node = node();
+        let host = async {
+            peer.attached().await;
+            peer.frame(&snapshot(1, "hello", 0)).await;
+            peer.frame(&busy(1, false)).await;
+            // The host sends more once a session is attached.
+            let queue = v14::ObservationV14::QueueSnapshot {
+                items: Vec::new(),
+                drain: QueueDrainState::LiveAutoDrain,
+            };
+            peer.frame(&event(2, v14::Observation::Draft(queue))).await;
+            take_prompt(&mut peer, 1).await;
+            let rows = [(1, "hello"), (2, PROMPT), (3, "done")];
+            for frame in told(1, "t1", TurnPhase::Completed, &rows) {
+                peer.send(frame).await;
+            }
+        };
+        let client = async {
+            let mut view = connection.attach(&node).await.unwrap();
+            tokio::time::sleep(SECOND).await;
+            run(&mut connection, &mut view).await
+        };
+        let (ended, ()) = tokio::join!(client, host);
+        assert_eq!(ended, (TurnPhase::Completed, "done".to_owned()));
     }
 }
