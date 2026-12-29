@@ -192,3 +192,23 @@ fn submit_nudge_escalates_once_and_names_no_token() {
         assert!(!rendered.contains("turn_token") && !rendered.contains("{schema}"));
     }
 }
+
+/// Up to 500 characters the notice has the whole message; past that its
+/// first 300 and last 150, counting characters and not bytes.
+#[test]
+fn a_notice_quotes_500_characters_whole_and_cuts_a_longer_message() {
+    let whole = "é".repeat(500);
+    assert_eq!(cut_user_message(&whole), whole);
+    let long = format!("{}{}{}", "a".repeat(300), "é".repeat(51), "z".repeat(150));
+    assert_eq!(
+        cut_user_message(&long),
+        format!(
+            "{} [… 51 characters left out …] {}",
+            "a".repeat(300),
+            "z".repeat(150)
+        )
+    );
+    let notice = user_message_notice("c4", "use {agent}");
+    assert!(notice.contains("your sub-agent c4"), "{notice}");
+    assert!(notice.ends_with("use {agent}"), "{notice}");
+}

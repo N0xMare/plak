@@ -114,6 +114,8 @@ pub(in super::super) fn command_effect(
                 }),
             )
         }
+        // A notice that joins the root's running turn, whichever that is.
+        (AgentCommandKind::Wake, true) => (None, None),
         (AgentCommandKind::RootBatch, false) | (_, true) => {
             return Err(TreeStoreError::corrupt(
                 "command effect names a different role",

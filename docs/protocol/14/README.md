@@ -73,7 +73,10 @@ resets it; retained catch-up patches are still numbered from one.
   sub-agent takes it into its running turn or starts a new turn with it, and
   `urgent` has no effect. `client_id` is required and names the message:
   after a lost answer, send the same request again with the same `client_id`
-  and it is accepted once, with `duplicate` true.
+  and it is accepted once, with `duplicate` true. `mail_refused` says why an
+  agent can never run again, and `node_closed` that it was closed.
+- A `notice` row in the transcript of the agent that started the sub-agent
+  says what you wrote to it, and whether that agent could be told.
 - In a sub-agent's transcript only a `user` or `steer` row of the user's own
   message carries `sent_at_ms`; the assignment and other agents' messages do
   not.

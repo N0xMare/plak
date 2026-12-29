@@ -31,8 +31,8 @@ pub use history::{
 pub use lifecycle::{MAX_IMAGES_PER_SUBMIT, StagedImageInput, StoredImage, UsageEvent};
 pub use mcp::{McpListingEntry, McpListingReport};
 pub use sessions::{
-    CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
-    SubmitSession,
+    CloseNode, ForkSession, MessageNode, NewSession, SessionCreation, SessionStop, StopSession,
+    SubmitMode, SubmitSession,
 };
 pub use settings::{PairingChange, PairingProof, RunnerPin, RunnerRoots, SettingsUpdate};
 

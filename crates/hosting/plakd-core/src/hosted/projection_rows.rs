@@ -95,7 +95,7 @@ impl ReadItem {
                         sent_at_ms,
                     });
                 }
-                for line in mail {
+                for line in mail.into_iter().flatten() {
                     emit(TranscriptRow::info(NoticeScope::Tree, line));
                 }
                 if let Some(loss) = loss {

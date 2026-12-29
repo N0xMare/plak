@@ -626,8 +626,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         host: &dyn VcsHost,
     ) -> Result<()> {
         let now = host.now_ms();
-        self.store
-            .update_with(|tx, tree| self.record(tx, tree, id, intent, ran, now))
+        self.store.update_with(|tx, tree| {
+            self.record(tx, tree, id, intent, ran, now)?;
+            // A sealed or freed copy may let a message start a turn.
+            self.deliver_user_mail(tx, tree, now)
+        })
     }
 
     /// Removes what a deleted session's tree holds on its runner: opens

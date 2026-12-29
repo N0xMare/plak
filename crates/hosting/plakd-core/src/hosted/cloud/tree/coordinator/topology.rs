@@ -199,6 +199,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 continue;
             }
             tree.hosted_withdraw_starts(id);
+            tree.hosted_hold_user_mail(id);
             self.object
                 .bind(tx)
                 .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))?;
@@ -553,20 +554,27 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         delivery: HostedDelivery,
         now: i64,
     ) -> Result<()> {
-        let (command, kind, text) = match delivery {
+        let (command, kind, text, ids) = match delivery {
             HostedDelivery::Inbox => return Ok(()),
             HostedDelivery::Steer => (
                 format!("mail:{}", mail.message_id),
                 AgentCommandKind::Wake,
                 crate::hosted::projection_text::child_message_block(mail, true),
+                vec![mail.message_id.clone()],
             ),
             HostedDelivery::Followup => {
                 let node = tree.node(&mail.to).map_err(topology_error)?;
                 let attempt = tree
                     .attempt(&mail.to)
                     .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
-                let mut text =
-                    self.assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
+                let from_user = mail.user_message().map(|(_, words)| words);
+                let message = from_user.is_none().then_some(mail.body.as_str());
+                let mut text = self.assignment(tx, tree, &mail.to, &node.prompt, message)?;
+                if let Some(words) = from_user {
+                    text.push_str("\n\n");
+                    text.push_str(crate::hosted::child_prompts::PLAK_USER_MESSAGE_LEAD);
+                    text.push_str(words);
+                }
                 // A child reopened from recovery is told its last tool
                 // call's outcome is unknown; nothing replays it.
                 if attempt
@@ -580,23 +588,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE
                     );
                 }
+                // What else the child has not read rides along.
+                let (text, mut ids) = framed_mail(tree, &mail.to, &text, Some(&mail.message_id));
+                ids.insert(0, mail.message_id.clone());
                 (
                     format!("followup:{}", attempt.attempt_id),
                     AgentCommandKind::Followup,
                     text,
+                    ids,
                 )
             }
         };
-        self.stage_child(
-            tx,
-            tree,
-            &mail.to,
-            &command,
-            kind,
-            &text,
-            vec![mail.message_id.clone()],
-            now,
-        )
+        self.stage_child(tx, tree, &mail.to, &command, kind, &text, ids, now)
     }
 
     /// Stages a schema-bound child's corrective round after a turn that
@@ -622,7 +625,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .replace("{agents}", &live.join(", "))
         };
         let command = format!("corrective:{}:{round}", attempt.attempt_id);
-        let (text, mail) = framed_mail(tree, id, &nudge);
+        let (text, mail) = framed_mail(tree, id, &nudge, None);
         tree.hosted_prune_commands();
         if tree.hosted_command_capacity() {
             tree.hosted_line_refused(id);
@@ -640,7 +643,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         )
     }
 
-    fn stage_child(
+    pub(super) fn stage_child(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
@@ -1234,7 +1237,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             else {
                 return Ok(None);
             };
-            let (prompt, mail) = framed_mail(tree, id, &node.prompt);
+            let (prompt, mail) = framed_mail(tree, id, &node.prompt, None);
             // The child's first Start is its assignment: template, tier,
             // workspace, brief and how its result is returned.
             let prompt = if tree.attempt(id).is_some() {
@@ -1292,14 +1295,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 }
 
+/// `prompt` and the unread mail of `node` that fits behind it, but not
+/// `carried`, which the prompt holds already.
 pub(super) fn framed_mail(
     tree: &ProductAgentTree,
     node: &str,
     prompt: &str,
+    carried: Option<&str>,
 ) -> (String, Vec<String>) {
     let mut text = prompt.to_owned();
     let mut ids = Vec::new();
     for id in tree.hosted_mail_ids(node) {
+        if carried == Some(id.as_str()) {
+            continue;
+        }
         if let Some(mail) = tree.mail(&id) {
             let block = crate::hosted::projection_text::child_message_block(mail, ids.is_empty());
             if text.len().saturating_add(block.len()) > crate::hosted::sessions::MAX_PROMPT_BYTES {

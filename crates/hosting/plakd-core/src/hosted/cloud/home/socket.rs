@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, NewSession, SessionCreation, SessionStop, StagedImageInput,
-    StopSession, SubmitMode, SubmitSession,
+    CloseNode, IngressIdentity, MessageNode, NewSession, SessionCreation, SessionStop,
+    StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -209,6 +209,13 @@ pub trait HomeBinding {
         kind: NodeRequest,
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>>;
+
+    /// Reserves and delivers the user's message to a sub-agent.
+    fn message_node<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>>;
 
     /// Asks each line of `tree`, or of its node `agent`, to stop its
     /// processes, or the one `process`; answers the wire reply kind.
@@ -715,20 +722,24 @@ where
                 urgent,
                 client_id,
             } => {
-                // Hosted operator mail reaches the root as a root submission:
-                // urgent steers its running turn, otherwise it queues a
-                // follow-up or starts a turn when idle. Child mail has no
-                // hosted delivery path, so it is refused before any write.
+                // Mail to the root is a root submission: urgent steers its
+                // running turn, otherwise it queues a follow-up or starts a
+                // turn when idle. A sub-agent's is the tree's to deliver.
                 let Some(node) = self.attached(attachment, &[])? else {
                     return Ok(());
                 };
                 if node.tree_id != node.agent_id {
                     self.refuse(root_only())?;
-                } else if target != node.tree_id {
-                    self.refuse(RequestRefusal::MailRefused {
-                        detail: "hosted operator mail reaches only the root".to_owned(),
-                    })?;
                 } else if let Some(client_id) = client_id {
+                    if target != node.tree_id {
+                        let request = MessageNode {
+                            request_id: client_id.to_string(),
+                            tree_id: node.tree_id.clone(),
+                            target,
+                            text,
+                        };
+                        return self.message(client_id, request).await;
+                    }
                     let mode = match (&node.turn, urgent) {
                         (None, _) => SubmitMode::Prompt,
                         (Some(_), true) => SubmitMode::Steer,
@@ -1456,6 +1467,33 @@ where
         let frame = frames::control(self.request_id()?, result, false, None, false)?;
         self.answer(frame)?;
         Ok(())
+    }
+
+    async fn message(
+        &mut self,
+        client_id: wire::ClientDraftId,
+        request: MessageNode,
+    ) -> Result<()> {
+        use crate::orchestration::protocol::TopologyErrorCode as Code;
+        let identity = self.identity();
+        let Submitted { duplicate, receipt } =
+            self.sockets.message_node(&identity, &request).await?;
+        match receipt {
+            // The agent can never run again; the detail says why.
+            SessionStop::Rejected {
+                code:
+                    Code::RecipientRecoveryRequired | Code::FollowupClosed | Code::FollowupWorkspaceGone,
+                message: detail,
+            } => self
+                .refuse(RequestRefusal::MailRefused { detail })
+                .map(drop),
+            receipt => {
+                let id = self.request_id()?;
+                let frame = frames::control(id, receipt, false, Some(client_id), duplicate)?;
+                self.answer(frame)?;
+                Ok(())
+            }
+        }
     }
 
     /// A request id is scoped to its connection; this UUID names the

@@ -30,6 +30,7 @@ mod rows;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod topology;
+mod user_mail;
 mod vcs;
 mod waits;
 
@@ -195,6 +196,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 // reclamation; it is recorded in the same transaction.
                 if let Some(tree) = tree.as_mut() {
                     self.settle_vcs(tx, tree, now)?;
+                    self.deliver_user_mail(tx, tree, now)?;
                     date_refusal(tx, baseline, tree, now)?;
                 }
                 Ok(delivery)
@@ -249,6 +251,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TreeRequest::StopAll { caller } => {
                     self.stop_all(tx, tree, &caller, &frame.msg_id, now)
                 }
+                TreeRequest::MessageNode {
+                    target,
+                    text,
+                    sent_at_ms,
+                } => Self::message_node(tx, tree, &target, &text, sent_at_ms),
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -441,7 +448,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             {
                 (submission.canonical_command.clone(), Vec::new())
             }
-            _ => topology::framed_mail(tree, &node, &submission.canonical_command),
+            _ => topology::framed_mail(tree, &node, &submission.canonical_command, None),
         };
         let command = AgentCommand::intent(
             &submission.command_id,

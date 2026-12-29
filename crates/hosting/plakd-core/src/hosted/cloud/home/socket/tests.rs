@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use super::super::wire;
 use super::super::wire::{AttachmentRead, GatewayAccount, Viewport};
 use super::super::{
-    CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
-    RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
+    CloseNode, DirectoryProjection, Home, IngressIdentity, MessageNode, NewSession, PairingChange,
+    PairingProof, RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession,
+    SubmitSession,
 };
 use super::{
     ForkRequest, HomeBinding, HomeHost, HomeSockets, Inbound, NodeRequest, Noted, Opened,
@@ -399,6 +400,19 @@ impl HomeBinding for HomeSockets<Host> {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>> {
         Box::pin(async move { self.host.tree_request(&format!("{kind:?}"), request) })
+    }
+
+    fn message_node<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>> {
+        Box::pin(async move {
+            Ok(Submitted {
+                duplicate: false,
+                receipt: self.host.tree_request("Message", request)?,
+            })
+        })
     }
 
     fn stop_processes<'a>(
@@ -1356,7 +1370,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn operator_mail_reaches_only_the_root_as_a_submission() {
+async fn mail_to_the_root_is_a_submission_and_to_a_sub_agent_a_message() {
     let sockets = attached(Some(TURN));
     let mail = |target: &str, urgent: bool| {
         json!({"kind": "mail_topology_node", "body": {"agent_id": target, "message": "look",
@@ -1366,9 +1380,25 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         .route(&0, &intent(6, &mail("c1", true), &[]), false, false)
         .await
         .unwrap();
+    assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(sockets.host().submitted.borrow().len(), 0);
+    let (kind, message) = sockets.host().tree_requests.take().pop().unwrap();
+    // The client's id names the message, whichever connection sends it.
+    assert_eq!(kind, "Message");
+    assert_eq!(
+        message,
+        json!({"request_id": DRAFT, "tree_id": TREE, "target": "c1", "text": "look"})
+    );
+    // An agent that can never run again refuses with the reason.
+    *sockets.host().tree_receipt.borrow_mut() = json!({"kind": "rejected",
+        "code": "followup_workspace_gone", "message": "its copy is gone"});
+    sockets
+        .route(&0, &intent(60, &mail("c1", true), &[]), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"]["refused"],
-        json!({"refusal":"mail_refused","detail":"hosted operator mail reaches only the root"})
+        json!({"refusal": "mail_refused", "detail": "its copy is gone"})
     );
     sockets
         .route(&0, &intent(7, &mail(TREE, true), &[]), false, false)
@@ -1392,6 +1422,16 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         8,
         &json!({"op": "intent", "attachment": 2, "blobs": [],
         "intent": mail(TREE, false)}),
+    );
+    sockets.route(&0, &anonymous, false, false).await.unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "malformed"
+    );
+
+    let anonymous = request(
+        10,
+        &json!({"op": "intent", "attachment": 2, "blobs": [], "intent": mail("c1", false)}),
     );
     sockets.route(&0, &anonymous, false, false).await.unwrap();
     assert_eq!(

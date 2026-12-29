@@ -428,8 +428,9 @@ orphaned.
 
 ### 5.3 Re-tasking a finished child
 
-Only the direct parent with grant re-tasks an idle completed, failed,
-interrupted or recovery-required child, by messaging it; the new attempt
+Only the direct parent with grant, or the user (section 15.1), re-tasks an
+idle completed, failed, interrupted or recovery-required child, by messaging
+it; the new attempt
 keeps the node's result schema and continues the child's conversation. The
 prior attempt keeps its output, usage and candidate; an interrupted
 predecessor stays cancelled without result. A forked child reuses its copy
@@ -734,7 +735,8 @@ data, not instructions. A root prompt that fits only without mail carries
 none. Feed acceptance acknowledges the batch, rejection releases it, and a
 wake withheld before its turn returns its mail to unread. Corrective and
 mail Starts name their triggering mail; the parent's mail is framed as
-assignment and others as escaped, untrusted blocks.
+assignment and others as escaped, untrusted blocks. What else the child has
+not read rides along.
 
 ## 9. Interrupt, close, and resume
 
@@ -742,7 +744,7 @@ A root interrupt cascades to running descendants, does not close or spend
 their attempts, and reports how many are interrupting. The cascade reaches
 each child line as a control in the tree's outbox; the requesting path does
 not wait for release. An interrupted child keeps its attempt without a seal,
-result or failure. A message from its parent re-tasks it on a new attempt
+result or failure. A message from its parent or the user re-tasks it on a new attempt
 (section 5.3).
 
 Close permanently ends the node and descendants but retains rows and sealed
@@ -1066,11 +1068,45 @@ close is terminal-subtree, and stop-all closes nonroot work in postorder
 (section 9). Interrupt and close of a node are checked against the attached
 node's topology grant. This is not a second control plane.
 
+### 15.1 Messages from the user to a sub-agent
+
+Any attached root connection can message any nonroot agent that is not
+closed. The tree takes a tree's messages in the order Home reserved them, and
+the client draft id admits each one once (chapter 02 section 4.3). One
+transaction saves the message, the notice of it and the line about it, so
+none exists without the others.
+
+A message steers the turn its recipient is working in. A completed, failed,
+interrupted or recovery-required agent starts its next attempt with it on the
+same conversation, under section 5.3 without a refresh and without the
+attempt budget. Otherwise it waits: for a turn that is starting, a result
+that was submitted, a seal or an interrupt to finish. Each message is one
+command and never part of a mail batch, and one that a turn ended without
+taking starts the next. A message starts at most one attempt, and stopping
+the agent keeps the messages it has not read from starting any; they reach it
+in order once something else does. An agent that can never run again refuses
+with the reasons of section 5.3. The user's unread messages have the bounds
+of an inbox but take none of its room.
+
+The recipient reads that the user wrote to it directly. Its transcript shows
+the user's words alone, with their send time, which no other row there has.
+
+The agent that started the recipient is told, and no other. The notice names
+the recipient and says that the user wrote and that it is for information
+only. It quotes up to 500 characters whole, and of a longer message the
+first 300 and last 150 with the number left out; no model writes it. A
+parent working in a turn reads it at its next step, one parked in
+`wait_agents` when that wait ends, and an idle one with its next turn. It
+never starts a turn, ends a wait early or wakes the root. A parent whose
+inbox has no room is not told. Its transcript has one line for the message
+either way, which then says so.
+
 ## 16. Hosted tree access and child retirement
 
 **Agent transcript.** A root attachment can open the transcript of one
 nonroot agent of its tree at a time, any status; opening another replaces
-it. The view reads the rows the tree projects for that agent's own
+it. Any number of attachments can have the same agent open, each with its own
+place. The view reads the rows the tree projects for that agent's own
 conversation, in the same transaction as the tree revision, with the keys,
 redaction and bounds of root rows (chapter 02 section 2.6). An agent whose
 projector position has not moved since the last read is answered without

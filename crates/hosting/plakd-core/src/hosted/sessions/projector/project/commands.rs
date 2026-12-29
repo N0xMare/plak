@@ -5,6 +5,7 @@ use super::{
     ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey, TranscriptProjector, TranscriptRow,
     control_error_label, host_owns_subject, session_wide, tool_row,
 };
+use crate::hosted::projection_text::split_child_mail;
 use crate::hosted::sessions::projector::LastRootTurn;
 use crate::hosted::sessions::projector::{
     RootContinuationCause, RootContinuationDecision, RootStopAnchor,
@@ -199,6 +200,25 @@ impl TranscriptProjector<'_> {
                 if round_anchor.is_some() {
                     self.writes.open_turns.insert(turn.to_owned());
                 }
+            }
+            // The user's words alone, not the host's brief around them; the
+            // mail the command also carried keeps its rows.
+            if let Some(message) = item
+                .user_text()
+                .and_then(|text| self.intents.user_message(self.views, text))
+            {
+                let text = message.words.clone();
+                let sent_at_ms = Some(message.sent_at_ms);
+                self.push(if segment == Kind::Steering {
+                    TranscriptRow::Steer { text, sent_at_ms }
+                } else {
+                    TranscriptRow::User { text, sent_at_ms }
+                });
+                let mail = split_child_mail(&message.command).map_or_default(|(_, mail)| mail);
+                for line in mail.into_iter().flatten() {
+                    self.push(TranscriptRow::info(NoticeScope::Tree, line));
+                }
+                continue;
             }
             let ordinal = first_ordinal.saturating_add(index as u64);
             prompt = item.project(

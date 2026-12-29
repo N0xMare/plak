@@ -19,11 +19,11 @@ pub(crate) use intents::submission_identity_prefix;
 pub use intents::{
     AnchoredIntent, OperatorNotice, ProductIntents, RootContinuation, RootContinuationCause,
     RootContinuationDecision, RootInterrupt, RootInterruptCause, RootStopAnchor, Submission,
-    SubmissionKind,
+    SubmissionKind, UserMessage,
 };
 #[cfg(test)]
 use project::rebuild_behind_retention;
-pub use project::{apply_nested, project};
+pub use project::{append_notice, apply_nested, project};
 pub use reads::{
     ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart, ReadRequest, ReadValue, load_reads,
     plan_reads, record_checkpoint,

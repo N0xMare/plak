@@ -28,6 +28,7 @@ use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use super::*;
 
 mod directory;
+mod user_mail;
 mod vcs;
 
 const ID: &str = "00000000-0000-4000-8000-000000000001";

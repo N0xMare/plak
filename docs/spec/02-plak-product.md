@@ -883,7 +883,10 @@ receipt or, for a pending wait, its later wait result. Operator topology
 requests on the wire travel through Home's durable outbox to the tree;
 close and interrupt of a node are checked against the attached node's
 topology grant. Operator mail reaches the root as a root
-submission: urgent mail steers a running turn, otherwise it queues.
+submission: urgent mail steers a running turn, otherwise it queues. Mail to
+a sub-agent travels as `TreeRequest::MessageNode` (chapter 03 section 15.1).
+Its client draft id fences it like a prompt, so a device that lost the answer
+sends it again.
 
 **Call detail.** A request names the attached session and a call,
 optionally a child node of that session's tree. The tree names the line
@@ -919,7 +922,8 @@ attachment loss accounting.
   frame carries is 64-bit at most.
 - **Handshake.** The client's first frame is `hello`. Home answers `welcome`
   with protocol version 14, its binary id, its host generation, the state
-  key `hosted:<home id>`, no capabilities, no extension and no session, or
+  key `hosted:<home id>`, the optional functions in `caps` that both sides
+  named, no extension and no session, or
   `refused` (`version_mismatch` or `malformed`) and closes. A client that
   sends no `hello` within the handshake deadline is closed. Compare host
   generations for equality only; the generation advances on each Home
