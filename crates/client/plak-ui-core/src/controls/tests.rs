@@ -107,28 +107,66 @@ fn a_change_is_told_by_its_own_answer() {
     assert_eq!(told, [Change::Link, Change::Load]);
 }
 
+/// An older host can take a change and never say what became of it.
 #[test]
-fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
+fn a_change_without_a_verdict_ends_as_unknown_and_a_late_one_is_not_the_next_ones() {
+    let live = QueueDrainState::LiveAutoDrain;
+    for taken in [true, false] {
+        let mut app = App::live(0, &[]);
+        app.act(queue(vec![queued("one", 1, "old", false)], live));
+        app.act(Action::Control(edit(1)));
+        let edited = app.asked();
+        let told = if taken {
+            assert_eq!(app.answer(edited, Ok(accepted())), []);
+            let [(ticket, _)] = app.waits[..] else {
+                panic!("{:?}", app.waits);
+            };
+            app.act(Action::Waited(ticket))
+        } else {
+            app.answer(edited, Err(NoAnswer::Unknown("timed out".into())))
+        };
+        let reason = if taken { UNTOLD } else { "timed out" };
+        assert!(told.contains(&failed(&edit(1), reason)[0]), "{told:?}");
+
+        // The session is attached again, and shows its queue as it is.
+        assert_eq!(app.op()["op"], "attach");
+        let attach = app.asked();
+        app.answer(attach, Ok(attached(2)));
+        app.act(page(2, 1, 0, &[]));
+        let items = vec![queued("one", 1, "old", false)];
+        let now = ObservationV14::QueueSnapshot { items, drain: live };
+        app.act(event(2, v14::Observation::Draft(now)));
+        app.act(Action::Control(delete(1)));
+        assert_eq!(app.op()["attachment"], 2);
+        let deleted = app.asked();
+        // The host's word on the first change is not that on the second.
+        assert_eq!(app.act(verdict(false, "one")), []);
+        assert_eq!(app.answer(deleted, Ok(accepted())), []);
+        let id = "one".into();
+        let refused = SessionObservation::QueueEditRefused { id };
+        let refused = v14::Observation::unchanged(refused).unwrap();
+        let told = app.act(event(2, refused));
+        assert_eq!(told, failed(&delete(1), "the host refused the change"));
+    }
+}
+
+/// The wait for a verdict that came is over.
+#[test]
+fn a_verdict_in_time_ends_the_wait_for_it() {
     let live = QueueDrainState::LiveAutoDrain;
     let mut app = App::live(0, &[]);
     app.act(queue(vec![queued("one", 1, "old", false)], live));
     app.act(Action::Control(edit(1)));
-    let edited = app.asked();
-    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
-    assert_eq!(told, failed(&edit(1), "timed out"));
-
-    // The verdict names only the message, so the next change must wait for it.
-    let told = app.act(Action::Control(delete(1)));
-    let waits = "another change of the message is not over";
-    assert_eq!(told, failed(&delete(1), waits));
-    app.quiet();
-    app.act(queue(vec![queued("one", 2, "new", false)], live));
-    assert_eq!(app.act(verdict(true, "one")), []);
+    let ticket = app.asked();
+    app.answer(ticket, Ok(accepted()));
+    app.act(verdict(true, "one"));
+    let [(wait, _)] = app.waits[..] else {
+        panic!("{:?}", app.waits);
+    };
     app.act(Action::Control(delete(2)));
     app.asked();
-    app.act(queue(vec![queued("one", 3, "theirs", false)], live));
-    let told = app.act(verdict(false, "one"));
-    assert_eq!(told, failed(&delete(2), CHANGED));
+    assert_eq!(app.act(Action::Waited(wait)), []);
+    assert_eq!(app.client.open().unwrap().attachment(), Some(1));
 }
 
 #[test]

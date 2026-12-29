@@ -1,5 +1,7 @@
 //! What a UI asks the host to do at once, apart from sending messages.
 
+use std::time::Duration;
+
 use plak_client::Answer;
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
@@ -158,9 +160,8 @@ struct Asked {
     attachment: Option<u64>,
     /// The text read so far.
     text: String,
-    /// Whether it was told that no answer came. The host's word on it still
-    /// can, and must not be taken for that on a later change.
-    told: bool,
+    /// The wait for the host's word on whether a queued message was changed.
+    wait: Option<Ticket>,
 }
 
 /// The controls asked for on this connection.
@@ -193,7 +194,7 @@ impl Controls {
                 attachment: open.and_then(Open::live).map(|view| view.attachment),
                 control,
                 text: String::new(),
-                told: false,
+                wait: None,
             }),
             Err(reason) => out.fail(control, reason),
         }
@@ -201,7 +202,7 @@ impl Controls {
 
     /// The connection is over, and with it what was asked on it.
     pub(crate) fn detach(&mut self, out: &mut Out) {
-        for asked in self.asked.drain(..).filter(|asked| !asked.told) {
+        for asked in self.asked.drain(..) {
             let reason = "the connection ended before the host answered; it may be done";
             out.fail(asked.control, reason.into());
         }
@@ -215,7 +216,7 @@ impl Controls {
             let waits = !self.answers && asked.control.changes().is_some();
             (reads || waits) && asked.attachment != attachment
         };
-        for asked in self.asked.extract_if(.., left).filter(|asked| !asked.told) {
+        for asked in self.asked.extract_if(.., left) {
             out.fail(asked.control, LEFT.into());
         }
     }
@@ -241,6 +242,7 @@ impl Controls {
                 | wire::Answer::Renamed { .. },
             )) => {
                 if waits {
+                    asked.wait = Some(out.wait(VERDICT_WITHIN));
                     return true;
                 }
                 None
@@ -272,8 +274,7 @@ impl Controls {
             }
             Ok(_) => Some(UNEXPECTED.into()),
             Err(NoAnswer::Unknown(reason)) if waits => {
-                asked.told = true;
-                out.fail(asked.control.clone(), reason.clone());
+                self.give_up(at, reason.clone(), open, out);
                 return true;
             }
             Err(NoAnswer::Outdated(_)) => Some(CHANGED.into()),
@@ -290,6 +291,24 @@ impl Controls {
             out.changes.push(Change::Archived { session });
         }
         true
+    }
+
+    /// The time for the host's word on a change of a queued message is over.
+    pub(crate) fn waited(&mut self, ticket: Ticket, open: Option<&mut Open>, out: &mut Out) {
+        let mut asked = self.asked.iter();
+        if let Some(at) = asked.position(|asked| asked.wait == Some(ticket)) {
+            self.give_up(at, UNTOLD.into(), open, out);
+        }
+    }
+
+    /// Tells that nobody knows whether the queued message was changed. The
+    /// host's word can still come and names only the message, so the session
+    /// is attached again: a later change then does not hear it.
+    fn give_up(&mut self, at: usize, reason: String, open: Option<&mut Open>, out: &mut Out) {
+        out.fail(self.asked.remove(at).control, reason);
+        if let Some(open) = open {
+            open.detach();
+        }
     }
 
     /// Takes the host's word on whether a queued message was changed, which
@@ -322,7 +341,7 @@ impl Controls {
             return;
         };
         let asked = self.asked.remove(at);
-        if !applied && !asked.told {
+        if !applied {
             // The host sends the queue as it is before it refuses.
             let mut items = open
                 .and_then(Open::queue)
@@ -339,6 +358,10 @@ impl Controls {
     }
 }
 
+/// How long the host has to say whether it changed a queued message, after it
+/// took the request.
+const VERDICT_WITHIN: Duration = Duration::from_secs(30);
+const UNTOLD: &str = "the host did not say whether it did this; it may be done";
 const LEFT: &str = "the session was left before the host said whether it did this";
 const CHANGED: &str = "the message changed or left the queue in the meantime";
 
