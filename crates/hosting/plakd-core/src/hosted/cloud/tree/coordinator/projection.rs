@@ -8,11 +8,12 @@ use crate::hosted::sessions::projector::{
     self, ProductIntents, ReadItem, ReadValue, SessionViews, SubmissionKind, UserMessage,
     ViewWrites,
 };
+use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::tree::hosted::line_create_id;
 use crate::orchestration::tree::{AgentCommand, AgentCommandKind, CommandFact};
 
 use super::super::{
-    LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS,
+    FactsGap, LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS,
     MAX_LINE_FACT_RECORDS,
 };
 use super::genesis::seeded_root;
@@ -107,6 +108,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "foreign line feed",
                 );
             }
+        }
+        // An earlier page was refused, which stopped the node. It runs again,
+        // so the line sends what is missing. A stopped node asks for nothing:
+        // the page it refused would only be refused again.
+        if facts.resends
+            && records
+                .first()
+                .is_some_and(|record| Some(record.header().seq) != cursor.checked_next())
+            && !matches!(
+                tree.node(&node).map_err(super::topology_error)?.status,
+                NodeStatus::Closed | NodeStatus::RecoveryRequired
+            )
+        {
+            self.retire_cell_answers(tx, tree, &node, &facts.cell_answers)?;
+            return encode(FactsGap {
+                resend_after: cursor.get(),
+            });
         }
         for record in records {
             let header = record.header();

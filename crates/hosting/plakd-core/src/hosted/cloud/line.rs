@@ -40,7 +40,7 @@ use super::sql::{
     Row, SchemaStep, Sql, sql_i64,
 };
 use super::tree::{
-    CreatedLine, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts,
+    CreatedLine, FactsGap, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts,
     MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS,
     MAX_LINE_NOTICES, MovedSession, NestedCallFact, TopologyCall, TopologyReply, TopologyTool,
     TreeRequest,
@@ -51,7 +51,7 @@ use super::{
 };
 use crate::hosted::product::{CommandEffect, EffectOutcome, QueueStep, line_object};
 use crate::hosted::sessions::projector::{
-    ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
+    ProjectorReads as _, ReadCache, SubmissionKind, plan_reads,
 };
 use crate::hosted::sessions::{MAX_PENDING_PROMPTS, MAX_PENDING_QUEUE_BYTES, MAX_PROMPT_BYTES};
 use crate::orchestration::protocol::TopologyErrorCode;
@@ -337,6 +337,17 @@ impl LineState {
             Phase::Closing | Phase::Holding(_) => true,
             Phase::Held(_) | Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
         }
+    }
+
+    /// Whether the line's session was created and nothing runs or starts on it.
+    /// A turn whose end is recorded only waits to be settled.
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        let ended = |turn: &ActiveTurn| turn.held || turn.fact.is_some();
+        self.phase == Phase::Open
+            && self.created
+            && self.compaction.is_none()
+            && self.turn.as_ref().is_none_or(ended)
     }
 
     /// What the line's own feed sequences are added to where the tree and
@@ -2032,30 +2043,6 @@ pub fn record_created<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()>
     Ok(())
 }
 
-/// The reads the tree's projector needs for `record`, beyond those the
-/// record names: a cancelled root turn's abandonment report.
-#[must_use]
-pub fn reads_for(record: &FeedRecord) -> Vec<ReadRequest> {
-    let mut reads = plan_reads(record);
-    if let Some(checkpoint) = record_checkpoint(record) {
-        for fact in record.facts() {
-            if let FeedFact::TurnTerminal {
-                turn_id,
-                outcome: FeedTurnOutcome::Cancelled { .. },
-                ..
-            } = fact
-            {
-                reads.push(ReadRequest::Abandoned {
-                    branch: record.header().branch_id,
-                    checkpoint,
-                    turn_id: *turn_id,
-                });
-            }
-        }
-    }
-    reads
-}
-
 /// Queues committed feed records not yet published, in order, in facts
 /// messages of at most [`FACTS_RECORDS`] records with the reads each record
 /// needs, and moves the published head with each record of the line's
@@ -2085,6 +2072,12 @@ pub fn publish_feed<S: Sql>(
     let mut incomplete = false;
     let mut head = state.head;
     let mut seq = state.feed_seq;
+    // Records missing between the published position and these are gone from
+    // the feed, so asking for them again would not help the tree.
+    let resends = records
+        .iter()
+        .find(|record| record.header().seq.get() > seq)
+        .is_some_and(|record| record.header().seq.get() == seq + 1);
     let empty_batch = || LineFacts {
         records: Vec::new(),
         reads: Vec::new(),
@@ -2093,6 +2086,7 @@ pub fn publish_feed<S: Sql>(
         presentation: presentation.map(str::to_owned),
         timing: None,
         notices: Vec::new(),
+        resends,
     };
     let mut batch = empty_batch();
     let mut bytes = 0;
@@ -2156,7 +2150,7 @@ pub fn publish_feed<S: Sql>(
                 _ => {}
             }
         }
-        let record_reads: Vec<_> = reads_for(record)
+        let record_reads: Vec<_> = plan_reads(record)
             .into_iter()
             .filter_map(|request| {
                 let value = reads.read(&request)?.clone();
@@ -2256,6 +2250,7 @@ pub fn publish_cells<S: Sql>(
         presentation: presentation.map(str::to_owned),
         timing: None,
         notices: Vec::new(),
+        resends: false,
     });
     enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS)?;
     Ok((nested.len(), cell_answers.len()))
@@ -2319,6 +2314,7 @@ fn publish_notices<S: Sql>(
         presentation: None,
         timing: None,
         notices,
+        resends: false,
     });
     match enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS) {
         Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
@@ -2365,13 +2361,46 @@ fn queue_facts<S: Sql>(
         .records
         .last()
         .map_or(0, |record| record.header().seq.get());
-    enqueue(
-        protocol,
-        tree,
-        &format!("facts:{}:{last}", genesis.session_id()),
-        TreeRequest::Facts(facts),
-        now + FIRST_RETRY_MS,
-    )
+    let request = TreeRequest::Facts(facts);
+    let base = format!("facts:{}:{last}", genesis.session_id());
+    let mut id = base.clone();
+    let mut again = 0_u32;
+    // Records the tree asked for again take the next free name.
+    while let Err(error) = enqueue(protocol, tree, &id, request.clone(), now + FIRST_RETRY_MS) {
+        if !matches!(error, Error::MessageIdInUse) {
+            return Err(error);
+        }
+        again += 1;
+        id = format!("{base}:{again}");
+    }
+    Ok(())
+}
+
+/// Moves the published position back to the last record the tree has when the
+/// tree answers facts with a gap. Returns whether records must be sent again.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn rewind_feed<S: Sql>(protocol: &ObjectTransaction<'_, S>, receipt: &Receipt) -> Result<bool> {
+    let Settlement::Applied(body) = &receipt.settlement else {
+        return Ok(false);
+    };
+    let Ok(FactsGap { resend_after }) = FactsGap::deserialize(body) else {
+        return Ok(false);
+    };
+    let state = require_state(protocol)?;
+    // Records before a line took the session over are not this line's.
+    let Some(seq) = resend_after
+        .checked_sub(state.feed_base())
+        .filter(|seq| *seq < state.feed_seq)
+    else {
+        return Ok(false);
+    };
+    protocol.sql().run(
+        "UPDATE line_state SET feed_seq=?1 WHERE singleton=1",
+        &[I64(i64::try_from(seq).map_err(|_| Error::CounterExhausted)?)],
+    )?;
+    Ok(true)
 }
 
 /// Records the runtime turn the start acknowledged.
@@ -2746,8 +2775,9 @@ pub enum QueueEdit {
     },
     /// The operator's `ResumeQueueDrain`: queued follow-ups drain again.
     Resume,
-    /// The operator's `Recover`: reopen a refused line in place, or retry a
-    /// line backing off a failed start or reopen now.
+    /// The operator's `Recover`: reopen a refused line in place, retry a line
+    /// backing off a failed start or reopen now, or reopen the session of an
+    /// idle one, whose last turn may need it.
     Recover,
     /// The operator's interrupt of a prompt the line has not started:
     /// withdraw it instead of starting it.
@@ -2760,7 +2790,8 @@ pub enum QueueEdit {
 /// Reopens a refused line in place, as the native `Recover`: the failure
 /// count and configure backoff reset, the drive runs now, the follow-ups
 /// the tree already rejected are dropped, the queue pauses, and the tree
-/// learns the node can run again. An open line backing off retries now.
+/// learns the node can run again. An open line backing off retries now, and
+/// the tree learns the same of an idle one, whose session the actor reopens.
 /// Returns false when there is nothing to recover.
 fn recover_line<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
@@ -2775,8 +2806,19 @@ fn recover_line<S: Sql>(
             |_| Ok(()),
         )?
         .is_some();
+    let recovered = || {
+        let request = TreeRequest::LineRecovered {
+            line: state.line.clone(),
+        };
+        let id = format!("line-recovered:{now}");
+        match enqueue(protocol, &state.tree, &id, request, now) {
+            Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
     match state.phase {
         Phase::Open if backing_off => {}
+        Phase::Open if state.idle() => recovered()?,
         Phase::Refused => {
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
@@ -2801,13 +2843,7 @@ fn recover_line<S: Sql>(
             )?;
             tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
             pause_drain(protocol, &state)?;
-            enqueue(
-                protocol,
-                &state.tree,
-                &format!("line-recovered:{now}"),
-                TreeRequest::LineRecovered { line: state.line },
-                now,
-            )?;
+            recovered()?;
         }
         _ => return Ok(false),
     }

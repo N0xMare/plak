@@ -233,6 +233,20 @@ impl TranscriptProjector<'_> {
         Ok(true)
     }
 
+    /// A turn that needs recovery leaves work on the head. A later commit that
+    /// leaves none closed it.
+    pub(super) fn end_recovery_pause(&mut self) {
+        let anchor = self.seq();
+        if let Some(pause) = &mut self.views.state.pause
+            && matches!(pause.value, Some(PauseCause::RecoveryRequired { .. }))
+        {
+            *pause = Anchored {
+                anchor,
+                value: None,
+            };
+        }
+    }
+
     fn settle_turn_calls(&mut self, turn: &str, interrupted: bool, completed: bool) {
         let open: Vec<(RowKey, bool)> = self
             .views

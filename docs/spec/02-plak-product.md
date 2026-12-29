@@ -875,8 +875,12 @@ replaces recovery pending. Capacity commits its error, pause and head
 together. The commit that closes a fenced root turn carries no fact of its
 own: its closing note, in a record with no `TurnTerminal`, marks it, and the
 notice is derived from the abandonment the turn's `RecoveryRequired`
-terminal now carries unless that terminal already published it. The
-wording is owned by `crates/hosting/plakd-core/src/hosted/projection_text.rs`.
+terminal now carries unless that terminal already published it. A later
+commit that leaves the head quiescent closed the turn and ends its
+`recovery_required` pause; one commit that both ends and closes a turn keeps
+the pause until the next prompt. The operator's recover reopens an idle
+line's session, which makes that commit, and tells the tree that the node can
+run. The wording is owned by `crates/hosting/plakd-core/src/hosted/projection_text.rs`.
 
 No terminal evidence means an unknown outcome. Projection debt alone is not
 a fence. A pause holds prompts waiting at its start; the newest anchored

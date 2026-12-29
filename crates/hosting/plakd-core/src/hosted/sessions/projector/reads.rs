@@ -330,10 +330,20 @@ pub fn plan_reads(record: &FeedRecord) -> Vec<ReadRequest> {
         checkpoint,
         target,
     };
+    let abandoned = |turn_id| ReadRequest::Abandoned {
+        branch,
+        checkpoint,
+        turn_id,
+    };
+    let ends = record
+        .facts()
+        .iter()
+        .any(|fact| matches!(fact, FeedFact::TurnTerminal { .. }));
     let mut reads = Vec::new();
     for fact in record.facts() {
         match fact {
             FeedFact::HistoryAppended {
+                turn_id,
                 segment,
                 first_ordinal,
                 count,
@@ -357,6 +367,9 @@ pub fn plan_reads(record: &FeedRecord) -> Vec<ReadRequest> {
                         .iter()
                         .map(|call_id| call(CallTarget::Call(*call_id))),
                 );
+                // History after a turn's end can be what closes a turn that
+                // needed recovery. Only the views know whether it ended.
+                reads.extend(turn_id.filter(|_| !ends).map(abandoned));
             }
             FeedFact::OperationAdvanced {
                 operation_id,
@@ -377,6 +390,11 @@ pub fn plan_reads(record: &FeedRecord) -> Vec<ReadRequest> {
                 checkpoint,
                 turn_id: *turn_id,
             }),
+            FeedFact::TurnTerminal {
+                turn_id,
+                outcome: FeedTurnOutcome::RecoveryRequired,
+                ..
+            } => reads.push(abandoned(*turn_id)),
             _ => {}
         }
     }

@@ -48,6 +48,8 @@
 //! 13. A limited session that moves to another account while a sub-agent runs,
 //!     with a queued follow-up and its image, and a restart after it.
 //! 14. A session with a background process, which moves once that is stopped.
+//! 15. A root's and a sub-agent's turn whose runner restarts under a command:
+//!     what is shown, a recovery, and the next message (`recovery.rs`).
 
 #![allow(
     clippy::expect_used,
@@ -110,6 +112,8 @@ mod accounts;
 mod machines;
 #[path = "e2e_conformance/projects.rs"]
 mod projects;
+#[path = "e2e_conformance/recovery.rs"]
+mod recovery;
 #[path = "e2e_conformance/subagents.rs"]
 mod subagents;
 #[path = "e2e_conformance/ui_core.rs"]
@@ -816,6 +820,9 @@ fn script_step(body: &Value) -> ScriptStep {
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
 
     if let Some(step) = subagents::script(&all_user_text, &prompt, turn_calls.len()) {
+        return step;
+    }
+    if let Some(step) = recovery::script(&prompt, turn_calls.len()) {
         return step;
     }
     let task = ["survey the machines", prompt.as_str()]
@@ -1652,6 +1659,23 @@ impl Drop for RealRunner {
 impl RealRunner {
     fn stop(self) {
         drop(self);
+    }
+
+    /// Ends the runner under whatever it runs and starts it again, as another
+    /// process of the same machine.
+    async fn restart(&mut self) {
+        for task in [&mut self.uplink_task, &mut self.serve_task] {
+            task.abort();
+            let _ = task.await;
+        }
+        let _ = fs::remove_file(&self.socket_path);
+        self.machine.host_instance = uuid::Uuid::new_v4().to_string();
+        let machine = self.machine.clone();
+        self.serve_task = tokio::spawn(async move {
+            let _ = plakd_runner::machine::serve(&machine).await;
+        });
+        wait_for_unix_socket(&self.socket_path, Duration::from_secs(10)).await;
+        self.uplink_task = Self::uplink(self.machine.clone());
     }
 
     fn uplink(machine: Machine) -> tokio::task::JoinHandle<()> {

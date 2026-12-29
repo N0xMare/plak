@@ -50,7 +50,7 @@ use crate::hosted::cloud::tree::{HistorySeed, HoldOutcome, LineDeltas, TreeProje
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
 };
-use crate::hosted::sessions::projector::{ReadCache, load_reads};
+use crate::hosted::sessions::projector::{ReadCache, load_reads, plan_reads};
 use plakd_wire_types::CompositionSelection;
 
 /// A boxed local future; hosted objects run on one thread.
@@ -331,9 +331,9 @@ pub struct LineActor<H: LineHost> {
     /// Tasks waiting for the running drive to end.
     drive_waiters: RefCell<Vec<std::task::Waker>>,
     published_alarm: Cell<AlarmPublication>,
-    /// A user stop found no open session or held owner: the drive opens
-    /// the idle line's session, whose newer owner the stop runs as.
-    open_for_stop: Cell<bool>,
+    /// The drive opens the idle line's session: a user stop runs as its newer
+    /// owner, and a recovery closes the turn that needed it.
+    open_idle: Cell<bool>,
     flushing: Cell<bool>,
     flush_again: Cell<bool>,
     opens: Cell<u32>,
@@ -472,7 +472,7 @@ impl<H: LineHost> LineActor<H> {
             driving: Cell::new(false),
             again: Cell::new(false),
             drive_waiters: RefCell::new(Vec::new()),
-            open_for_stop: Cell::new(false),
+            open_idle: Cell::new(false),
             published_alarm: Cell::new(AlarmPublication::Unknown),
             flushing: Cell::new(false),
             flush_again: Cell::new(false),
@@ -618,12 +618,21 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub fn edit_queue(&self, edit: &super::QueueEdit) -> Result<bool> {
         let now = self.host.now_ms();
+        let idle = self.state()?.is_some_and(|state| state.idle());
         let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
         if applied {
             match edit {
-                super::QueueEdit::Delete { .. }
-                | super::QueueEdit::DiscardHeld
-                | super::QueueEdit::Recover => self.host.wake_flush(),
+                super::QueueEdit::Recover => {
+                    if idle {
+                        // The driver of a turn that needs recovery stopped.
+                        self.reopen_before_next_turn();
+                        self.open_idle.set(true);
+                    }
+                    self.host.wake_flush();
+                }
+                super::QueueEdit::Delete { .. } | super::QueueEdit::DiscardHeld => {
+                    self.host.wake_flush();
+                }
                 _ => {}
             }
         }
@@ -772,6 +781,8 @@ impl<H: LineHost> LineActor<H> {
         if let Some((tree, seq)) = work.retry_head.take() {
             self.back_off_delivery(&tree, seq, now)?;
         }
+        // An idle line has no work of its own that would drive it.
+        work.drive |= self.open_idle.get();
         Ok(work)
     }
 
@@ -835,7 +846,7 @@ impl<H: LineHost> LineActor<H> {
     /// Has the drive open the idle line's session and waits until it ran:
     /// a drive already running opens it in a further step.
     pub(in crate::hosted::cloud::line) async fn open_session_for_stop(&self) {
-        self.open_for_stop.set(true);
+        self.open_idle.set(true);
         self.drive().await;
         std::future::poll_fn(|cx| {
             if self.driving.get() {
@@ -846,7 +857,7 @@ impl<H: LineHost> LineActor<H> {
             }
         })
         .await;
-        self.open_for_stop.set(false);
+        self.open_idle.set(false);
     }
 
     async fn drive_steps(&self) {
@@ -1028,7 +1039,8 @@ impl<H: LineHost> LineActor<H> {
             // An evicted activation's owner is not this one's to adopt: the
             // runner refuses it to a successor. A user stop on the idle line
             // opens its session, which holds a newer owner.
-            Phase::Open if state.created && self.open_for_stop.replace(false) => {
+            // A recovery opens it to close the turn that needed it.
+            Phase::Open if state.created && self.open_idle.replace(false) => {
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
                     Ensured::Ready(..) => Ok(Step::Idle),
@@ -1274,9 +1286,15 @@ impl<H: LineHost> LineActor<H> {
             ));
             request.max_records = page_size;
             let page = self.sessions().feed_page(request).await.map_err(failure)?;
-            let FeedPage::Records { records, .. } = page else {
-                // The tree repairs a retention gap from a snapshot.
-                return Err(Error::Protocol("line feed fell behind retention"));
+            let records = match page {
+                FeedPage::Records { records, .. } => records,
+                // The tree asked for records the feed no longer has. It
+                // refuses the rest, which stops the node.
+                FeedPage::BehindRetention { retained_from, .. } => {
+                    seq = retained_from.get().saturating_sub(1);
+                    continue;
+                }
+                _ => return Err(Error::Protocol("unknown line feed page")),
             };
             let Some(last) = records.last() else {
                 break;
@@ -1286,7 +1304,7 @@ impl<H: LineHost> LineActor<H> {
             load_reads(
                 &self.sessions(),
                 state.genesis.session_id(),
-                records.iter().flat_map(super::reads_for),
+                records.iter().flat_map(plan_reads),
                 &mut reads,
             )
             .await
@@ -2243,14 +2261,16 @@ impl<H: LineHost> LineActor<H> {
                 }
             };
             let now = self.host.now_ms();
-            let settled = self.transaction(|protocol| {
+            let (settled, resend) = self.transaction(|protocol| {
                 let mut settled = 0;
+                let mut resend = false;
                 for delivery in &deliveries {
                     if let Delivery::Receipt(receipt) = delivery
                         && protocol.acknowledge(
                             receipt,
                             now + FIRST_RETRY_MS,
                             |protocol, envelope, receipt| {
+                                resend |= super::rewind_feed(protocol, receipt)?;
                                 super::record_topology_receipt(protocol, envelope, receipt)
                             },
                         )? == Acknowledgement::Settled
@@ -2258,9 +2278,12 @@ impl<H: LineHost> LineActor<H> {
                         settled += 1;
                     }
                 }
-                Ok(settled)
+                Ok((settled, resend))
             })?;
             self.answer_topology();
+            if resend {
+                self.publish_feed().await?;
+            }
             if settled == 0 {
                 self.retry(&tree, first)?;
                 return Ok(());

@@ -23,6 +23,8 @@ struct FakeHost {
     delivered: RefCell<Vec<String>>,
     /// Every delivered frame's body, in delivery order.
     bodies: RefCell<Vec<serde_json::Value>>,
+    /// The tree's answer to the next facts, when it is not the usual one.
+    answer: RefCell<Option<serde_json::Value>>,
     /// Every live delta the line sent.
     live: RefCell<Vec<serde_json::Value>>,
     /// Builds the line's agent; without one, configuring fails transiently.
@@ -107,7 +109,12 @@ impl LineHost for FakeHost {
                         stream: frame.stream.clone(),
                         seq: frame.seq,
                         msg_id: frame.msg_id.clone(),
-                        settlement: Settlement::Applied(serde_json::Value::Null),
+                        settlement: Settlement::Applied(
+                            (frame.body["kind"] == "facts")
+                                .then(|| self.answer.take())
+                                .flatten()
+                                .unwrap_or_default(),
+                        ),
                     })
                 })
                 .collect())
@@ -176,6 +183,7 @@ fn actor_with(
         gate: RefCell::new(Some(gate)),
         delivered: RefCell::new(Vec::new()),
         bodies: RefCell::new(Vec::new()),
+        answer: RefCell::default(),
         live: RefCell::new(Vec::new()),
         builder,
         flush_wakes: Cell::new(0),
@@ -726,6 +734,215 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
             assert!((tool..answer).contains(&after), "{delta} {saved:?}");
         }
     }
+}
+
+/// A tool whose outcome is unknown.
+struct Unknown;
+
+impl plakous::tools::ToolExecutor for Unknown {
+    fn execute(
+        self: std::sync::Arc<Self>,
+        _: plakous::tools::ToolInvocation,
+        _: plakous::tools::ToolContext,
+    ) -> plakous::tools::ToolFuture {
+        Box::pin(async {
+            plakous::tools::ToolOutcome::outcome_unknown_text("the runner cannot tell")
+        })
+    }
+}
+
+/// A line whose first turn runs a tool with an unknown outcome and whose
+/// second one answers.
+fn unknown_then_answer(directory: &std::path::Path) -> LineActor<FakeHost> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    use plakous_offline_crash_harness::protocol::CrashBoundary;
+    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
+    use plakous_offline_crash_harness::{
+        BoundaryController, scripted_agent_builder_with_extensions,
+    };
+
+    let workspace = directory.to_path_buf();
+    let controller = BoundaryController::quiet_from_evidence_path(
+        CrashBoundary::None,
+        workspace.join("evidence.jsonl"),
+    )
+    .unwrap();
+    let plan: Arc<ScriptPlan> = Arc::new(
+        serde_json::from_value(json!({
+            "version": SCRIPT_VERSION,
+            "steps": [
+                {"output": {"tool": {"name": "unknown", "arguments": {}}}, "finish": "tool_calls"},
+                {"output": {"text": "Going on."}}
+            ]
+        }))
+        .unwrap(),
+    );
+    let cursor = Arc::new(AtomicU64::new(1));
+    let build = move || {
+        let unknown = super::super::construct::actor_registration(
+            "test",
+            "unknown",
+            "Ends without a known outcome.".to_owned(),
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+            }),
+            plakous::model::ToolEffect::Mutating,
+            Arc::new(Unknown),
+        );
+        scripted_agent_builder_with_extensions(
+            &workspace,
+            controller.clone(),
+            Arc::clone(&plan),
+            Arc::clone(&cursor),
+            vec![unknown.unwrap()],
+        )
+        .unwrap()
+    };
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let sessions = SessionBackend::sqlite(directory.join("runtime.sqlite"))
+        .and_then(AgentSessions::new)
+        .unwrap();
+    actor_with(gate, sessions, Some(Box::new(build)))
+}
+
+/// Runs `command` as the line's frame `seq` until no turn is left.
+async fn run(actor: &LineActor<FakeHost>, seq: i64, command: &str) {
+    use crate::hosted::cloud::line::tests::{expect, submit};
+
+    let start = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq,
+        msg_id: command.to_owned(),
+        expect: expect("c1-a1", None),
+        body: submit(command, "go"),
+    };
+    actor.receive(&start, 0).unwrap();
+    // The driver of a turn that needs recovery refuses the next start, so
+    // its session is reopened.
+    for _ in 0..3 {
+        actor.drive().await;
+        actor.host.now.set(actor.host.now.get() + 60_000);
+    }
+    assert!(actor.state().unwrap().unwrap().turn.is_none(), "{command}");
+}
+
+/// How many notices of the projected transcript offer a recovery, and how
+/// many say that a turn was recovered.
+fn recovery_notices(actor: &LineActor<FakeHost>) -> [usize; 2] {
+    use plakd_wire_types::notice_remedy::NoticeRemedy;
+    use plakd_wire_types::views::transcript::TranscriptRow;
+
+    let rows = projected(actor);
+    let count = |wanted: &dyn Fn(&plakd_wire_types::views::transcript::NoticeRow) -> bool| {
+        let notices = rows.values().filter_map(|row| match row {
+            TranscriptRow::Notice(notice) => Some(notice),
+            _ => None,
+        });
+        notices.filter(|notice| wanted(notice)).count()
+    };
+    [
+        count(&|notice| notice.remedy == Some(NoticeRemedy::RecoverSession {})),
+        count(&|notice| {
+            notice
+                .text
+                .starts_with("plakd: recovered an interrupted turn")
+        }),
+    ]
+}
+
+/// The tree gets every read it needs for a turn that ends
+/// `recovery_required` and for the commit that closes it when the next
+/// prompt reopens the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_needs_recovery_and_its_closure_reach_the_tree() {
+    use plakd_wire_types::views::transcript::TranscriptRow;
+
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    assert_eq!(recovery_notices(&actor), [1, 0]);
+    run(&actor, 3, "cmd-2").await;
+    assert_eq!(recovery_notices(&actor), [1, 1]);
+    assert_eq!(
+        projected(&actor).into_values().next_back(),
+        Some(TranscriptRow::assistant("Going on."))
+    );
+}
+
+/// A recovery reopens an idle line's session, which closes the turn that
+/// needed it, and tells the tree that the node can run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_closes_the_turn_that_needed_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    assert!(actor.edit_queue(&super::super::QueueEdit::Recover).unwrap());
+    let work = actor.take_alarm().unwrap();
+    super::super::ops::run_alarm_work(&actor, work).await;
+    assert_eq!(recovery_notices(&actor), [1, 1]);
+    let bodies = actor.host.bodies.borrow();
+    let recovered = |body: &&serde_json::Value| body["kind"] == "line_recovered";
+    assert_eq!(bodies.iter().filter(recovered).count(), 1);
+}
+
+/// Records the tree says it does not have are sent again, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_sends_again_what_the_tree_does_not_have() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    let sent = || -> Vec<u64> {
+        let bodies = actor.host.bodies.borrow();
+        let facts = bodies.iter().filter(|body| body["kind"] == "facts");
+        let records = facts.flat_map(|body| body["records"].as_array().unwrap().clone());
+        records
+            .map(|record| record["header"]["seq"].as_u64().unwrap())
+            .collect()
+    };
+    let tail = *sent().last().unwrap();
+    let missing = tail - 2;
+    actor.host.bodies.borrow_mut().clear();
+    *actor.host.answer.borrow_mut() = Some(json!({"resend_after": missing}));
+    run(&actor, 3, "cmd-2").await;
+    let sent = sent();
+    let again = sent.iter().rposition(|seq| *seq == missing + 1).unwrap();
+    assert!(sent[..again].iter().all(|seq| *seq > tail), "{sent:?}");
+    let last = *sent.last().unwrap();
+    assert_eq!(sent[again..], (missing + 1..=last).collect::<Vec<_>>());
+}
+
+/// A line asked for records its feed trimmed sends the rest once and does not
+/// offer to send them again, so the tree refuses them and stops the node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_offers_no_resend_of_records_its_feed_trimmed() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    let runtime = rusqlite::Connection::open(directory.path().join("runtime.sqlite")).unwrap();
+    runtime
+        .execute_batch("DELETE FROM feed WHERE seq < 3; UPDATE sessions SET feed_floor = 3;")
+        .unwrap();
+    actor.host.bodies.borrow_mut().clear();
+    *actor.host.answer.borrow_mut() = Some(json!({"resend_after": 0}));
+    run(&actor, 3, "cmd-2").await;
+    let bodies = actor.host.bodies.borrow();
+    let pages: Vec<_> = bodies
+        .iter()
+        .filter(|body| body["kind"] == "facts" && body["records"][0]["header"]["seq"] == 3)
+        .collect();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].get("resends").is_none(), "{}", pages[0]);
 }
 
 /// The `configured` mark says how the turn got its session: the first turn

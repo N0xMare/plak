@@ -56,8 +56,7 @@ pub const NOT_RETAINED_ROW: &str = "earlier output not retained";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProjectError {
     /// A read the record names was not performed; run [`super::plan_reads`]
-    /// and load it first. A read the views ask for (an abandonment) is
-    /// reported here too: load it and apply the page again.
+    /// and load it first.
     MissingRead(ReadRequest),
     /// A record of another runtime session.
     ForeignSession,
@@ -293,6 +292,9 @@ impl<'a> TranscriptProjector<'a> {
                 .find(|turn| !self.views.state.open_turns.contains_key(&turn.to_string()))
         {
             self.project_recovery_abandonment(turn)?;
+        }
+        if !terminal && record_checkpoint(self.record).is_some() && !self.views.state.head_working {
+            self.end_recovery_pause();
         }
         Ok(())
     }
