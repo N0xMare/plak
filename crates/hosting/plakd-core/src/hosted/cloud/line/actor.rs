@@ -350,6 +350,8 @@ pub struct LineActor<H: LineHost> {
     live_pending: RefCell<Vec<u8>>,
     /// The running turn's model response that live text belongs to.
     live_segment: Cell<u32>,
+    /// Whether text of that response was sent.
+    live_begun: Cell<bool>,
     /// The feed position the current model response started from.
     live_after: Cell<Option<u64>>,
     /// What the session's feed sequences are past this line's own.
@@ -482,6 +484,7 @@ impl<H: LineHost> LineActor<H> {
             live_waiting: Cell::new(false),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
+            live_begun: Cell::new(false),
             live_after: Cell::new(None),
             feed_base: Cell::new(0),
             timing: RefCell::default(),
@@ -1540,6 +1543,7 @@ impl<H: LineHost> LineActor<H> {
         let turn_text = turn_id.to_string();
         self.live_pending.borrow_mut().clear();
         self.live_segment.set(0);
+        self.live_begun.set(false);
         self.live_after.set(None);
         self.feed_base.set(state.feed_base());
         self.live_waiting.set(false);
@@ -2084,6 +2088,7 @@ impl<H: LineHost> LineActor<H> {
                     if live.sent_at.is_some() {
                         self.send_live(tree, turn, true);
                         self.live_segment.set(self.live_segment.get() + 1);
+                        self.live_begun.set(false);
                         live.sent_at = None;
                     }
                     continue;
@@ -2141,7 +2146,9 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Sends the pending live text of the current segment. A settled send
-    /// goes even without text: it tells Home the segment is complete.
+    /// goes even without text: it tells Home the segment is complete. The
+    /// first send says so: batches can be lost or overtake each other, and
+    /// Home shows only text it holds from the segment's start on.
     fn send_live(&self, tree: &str, turn: &str, settled: bool) {
         let text = {
             let mut pending = self.live_pending.borrow_mut();
@@ -2160,6 +2167,7 @@ impl<H: LineHost> LineActor<H> {
             "kind": "text",
             "turn": turn,
             "segment": self.live_segment.get(),
+            "first": !self.live_begun.replace(true),
             "after": self.live_after.get(),
             "text": text,
         });

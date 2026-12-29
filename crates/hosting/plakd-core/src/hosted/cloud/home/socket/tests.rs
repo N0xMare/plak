@@ -3506,6 +3506,71 @@ async fn another_agents_commit_leaves_a_streaming_reply_as_it_is() {
     );
 }
 
+/// Live batches can be lost on their way to Home or overtake each other. A
+/// client is shown a reply from its start on or not at all, and all of it once
+/// Home has all of it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_is_never_shown_without_its_start() {
+    let reply = ["First", " 0", " 1", " 2"];
+    // The batches in the order they arrive, and how many of them are shown.
+    let orders: [(&[u64], usize); 7] = [
+        (&[1, 2, 3, 4], 4),
+        (&[2, 1, 3, 4], 4),
+        (&[4, 3, 2, 1], 4),
+        (&[1, 3, 4, 2], 4),
+        (&[2, 3, 4], 0),
+        (&[1, 3, 4], 1),
+        (&[2, 1, 4], 2),
+    ];
+    for (arrive, count) in orders {
+        let sockets = attached(Some(TURN));
+        let host = sockets.host();
+        host.answer("queue", None);
+        let rows = [(said_at(1), TranscriptRow::user("go"))];
+        host.tree.replace(Some((4, BTreeMap::from(rows))));
+        let batch = |revision: u64, segment: u64, first: bool, text: &str| {
+            let chunk = json!([{"kind": "text", "turn": TURN, "segment": segment, "after": 1,
+                "first": first, "text": text}]);
+            sockets
+                .deltas_changed(&format!("tree:{TREE}"), "l1", revision, &chunk.to_string())
+                .unwrap();
+        };
+        let mut shown = String::new();
+        for revision in arrive {
+            let text = reply[usize::try_from(*revision).unwrap() - 1];
+            batch(*revision, 0, *revision == 1, text);
+            settle(&sockets).await;
+            read_live(&sockets, &mut shown);
+            assert!(reply.concat().starts_with(&shown), "{arrive:?}: {shown:?}");
+        }
+        assert_eq!(shown, reply[..count].concat(), "{arrive:?}");
+        // The next reply does not wait for what the one before it lost.
+        batch(5, 1, true, "Second");
+        batch(6, 1, false, " 0");
+        settle(&sockets).await;
+        read_live(&sockets, &mut shown);
+        assert_eq!(shown, "Second 0", "{arrive:?}");
+    }
+}
+
+/// Applies what the client was sent since to the live reply it shows.
+fn read_live(sockets: &HomeSockets<Host>, shown: &mut String) {
+    for frame in sent(sockets).concat() {
+        if frame["frame"] == "snapshot" {
+            let live = &frame["live_rows"][0]["row"];
+            let mut items = frame["items"].as_array().unwrap().iter();
+            let row = items.find(|item| item["key"] == *live);
+            *shown = row
+                .map_or("", |row| row["row"]["text"].as_str().unwrap())
+                .to_owned();
+        } else {
+            let text = &frame["observation"]["body"];
+            assert_eq!(text["offset"], shown.len());
+            shown.push_str(text["text"].as_str().unwrap());
+        }
+    }
+}
+
 /// What Home hears at the end of a reply, from two actors.
 #[derive(Clone, Copy, Debug)]
 enum End {
