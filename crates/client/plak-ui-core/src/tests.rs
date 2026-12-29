@@ -288,6 +288,35 @@ fn only_a_quiet_session_becomes_inactive_and_only_after_a_day() {
             (GroupKey::Inactive, vec!["stopped", "idle"]),
         ]
     );
+    // A clock that is set back makes them active again.
+    assert_eq!(
+        client.apply(Action::Tick, NOW + INACTIVE_AFTER - 1),
+        [Change::Sessions]
+    );
+}
+
+#[test]
+fn the_list_is_arranged_again_only_when_a_session_turns_inactive() {
+    let mut client = Client::default();
+    let quiet = |session, since: u64| row(session, json!({"updated_at": NOW - since}));
+    let rows = [("old", INACTIVE_AFTER + 9), ("next", 50), ("last", 20)];
+    let rows = rows.map(|(session, since)| quiet(session, since));
+    client.apply(directory(true, rows.into()), NOW);
+    let place = |client: &Client| client.sessions().groups().unwrap().as_ptr();
+    let mut was = place(&client);
+    for (after, moved) in [
+        (1, false),
+        (INACTIVE_AFTER - 51, false),
+        (INACTIVE_AFTER - 50, true),
+        (INACTIVE_AFTER - 21, false),
+        (INACTIVE_AFTER - 20, true),
+        (9 * INACTIVE_AFTER, false),
+    ] {
+        let changes = client.apply(Action::Tick, NOW + after);
+        assert_eq!(changes == [Change::Sessions], moved, "{after}");
+        assert_eq!(place(&client) != was, moved, "{after}");
+        was = place(&client);
+    }
 }
 
 #[test]
