@@ -371,8 +371,9 @@ fn choice<'a>(name: &'a str, account: Option<&'a Account>, reads: bool, now: u64
     }
 }
 
-/// The accounts that `root` can move to, those with most left first. With a
-/// limit the host names them; else they are the usable ones of its provider.
+/// The accounts that `root` can move to, those with most left first: the
+/// usable ones of its provider. Until the gateway listed any they are those
+/// that the host named with the limit, which it does only once.
 pub(crate) fn choices<'a>(
     root: &'a RootAccount,
     accounts: &'a Accounts,
@@ -381,17 +382,14 @@ pub(crate) fn choices<'a>(
     let Some(told) = &root.told else {
         return Vec::new();
     };
-    let names: Vec<&str> = if let Some(limit) = &told.limit {
-        limit.alternatives.iter().map(String::as_str).collect()
-    } else {
-        let ready = accounts.all().iter().filter(|account| account.ready);
-        let names = ready.map(|account| &*account.name);
-        names
-            .filter(|name| name.split('/').next() == Some(&told.kind))
-            .collect()
-    };
+    let usable = accounts.all().iter().filter(|account| account.ready);
+    let usable = usable.map(|account| &*account.name);
+    let usable = usable.filter(|name| name.split('/').next() == Some(&told.kind));
+    let offered = told.limit.as_ref().map(|limit| &limit.alternatives);
+    let offered = offered.filter(|_| accounts.all().is_empty());
+    let offered = offered.into_iter().flatten().map(String::as_str);
     let reads = accounts.gateway().loading();
-    let names = names.into_iter().filter(|name| *name != told.account);
+    let names = usable.chain(offered).filter(|name| *name != told.account);
     let mut all: Vec<_> = names
         .map(|name| choice(name, find(accounts, name), reads, now))
         .collect();

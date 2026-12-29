@@ -138,8 +138,8 @@ impl App {
         self.client.sessions().get("a").unwrap()
     }
 
-    /// What the gateway tells of `accounts` and their limits. `claude/out`
-    /// needs a login.
+    /// What the gateway tells of `accounts` and their limits, which it cannot
+    /// read where they are null. `claude/out` needs a login.
     fn accounts(&mut self, accounts: &[(&str, Value)]) {
         self.act(Action::LoadAccounts);
         let row = |name: &str| {
@@ -158,7 +158,11 @@ impl App {
         for (name, meters) in accounts {
             let mut row = row(name);
             row["allowance"] = json!({"kind": "meters", "meters": meters});
-            self.called(name, Ok(json!({"account": row})));
+            let answer = match meters {
+                Value::Null => Err(NoAnswer::Refused("no answer".into())),
+                _ => Ok(json!({"account": row})),
+            };
+            self.called(name, answer);
         }
     }
 
@@ -576,6 +580,7 @@ fn without_a_limit_the_usable_accounts_of_the_provider_are_offered() {
         ("claude", json!([meter("5h limit", 20, RESET)])),
         ("claude/one", json!([])),
         ("claude/out", json!([])),
+        ("claude/unread", Value::Null),
         ("codex", json!([])),
     ]);
     assert_eq!(app.choices(), listed(&[("claude", "20%")]));
@@ -591,6 +596,21 @@ fn the_limit_that_stopped_it_is_named_only_without_a_doubt() {
     for (changes, meters, name) in [
         (
             &resets,
+#[test]
+fn what_the_gateway_lists_replaces_what_the_host_named_with_the_limit() {
+    // The host had not heard of its gateway when it told of the limit.
+    let mut app = App::limited(json!({"alternatives": []}));
+    assert_eq!(app.choices(), listed(&[]));
+    let two = json!([meter("5h limit", 73, RESET)]);
+    app.accounts(&[("claude/two", two.clone()), ("claude/out", json!([]))]);
+    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
+    // One that it named needs a login by now.
+    let mut app = App::limited(json!({"alternatives": ["claude/two", "claude/out"]}));
+    assert_eq!(app.choices().len(), 2);
+    app.accounts(&[("claude/two", two), ("claude/out", json!([]))]);
+    assert_eq!(app.choices(), listed(&[("claude/two", "73%")]));
+}
+
             json!([five(RESET + 40), weekly(41)]),
             Some("5h limit"),
         ),
