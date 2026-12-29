@@ -1937,6 +1937,130 @@ async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
     assert_eq!(saved(&sockets)["node"]["seq"], 6);
 }
 
+/// A tree over the frame bound still reaches the client: without prompts and
+/// long descriptions, then without the settled agents that matter least: the
+/// closed before the completed before the failed, the first to end first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_tree_too_large_for_a_frame_is_sent_without_what_no_client_needs() {
+    let node = |id: String, status: &str, ended: Option<u64>, prompt: usize, about: usize| {
+        json!({"runner": {"name": "mac", "runner_id": "mac-runner"}, "agent_id": id,
+            "parent_agent_id": "root", "depth": 1, "status": status, "attempt_status": null,
+            "attempt_seq": null, "attempt_id": null, "attempts": [], "tier": "mutate",
+            "description": "é".repeat(about / 2), "prompt": "p".repeat(prompt),
+            "workspace_path": "/checkout", "workspace_mode": "inherit", "workspace_status": null,
+            "candidate_id": null, "blocked": null, "usage": null, "active_turn": false,
+            "live_progress": null, "unread_mail": 0, "has_session": true, "template": "builder",
+            "model_account": "claude", "model_tuple": "model", "model_effort": null,
+            "turns": null, "started_at_unix": null, "ended_at_unix": ended,
+            "recovery_abandoned": false, "fault": null, "waiting_on": null,
+            "dormancy": {"parked": false, "conversation_retired": false,
+                "workspace_reclaimed": false, "closed": status == "closed"},
+            "interrupt_cause": null, "continuation": null})
+    };
+    // Settled agents are listed in the reverse of the order they ended in.
+    let settled = |status: &'static str, count: u64, prompt: usize| {
+        let ended = (1..=count).rev();
+        ended.map(move |at| node(format!("{status}{at}"), status, Some(at), prompt, 40))
+    };
+    let root = |status: &str| {
+        let mut root = node("root".to_owned(), status, None, 0, 0);
+        root["parent_agent_id"] = Value::Null;
+        root["depth"] = json!(0);
+        std::iter::once(root)
+    };
+    let open = |count: u64, about: usize| {
+        (0..count).map(move |at| node(format!("o{at}"), "running", None, 4_096, about))
+    };
+    for (nodes, dropped, prompts) in [
+        (
+            open(1, 40)
+                .chain(settled("closed", 100, 4_096))
+                .collect::<Vec<_>>(),
+            "",
+            true,
+        ),
+        (
+            open(1, 40).chain(settled("closed", 400, 4_096)).collect(),
+            "",
+            false,
+        ),
+        (open(65, 60_000).collect(), "", false),
+        (
+            open(64, 60_000)
+                .chain(root("closed"))
+                .chain(settled("completed", 20, 0))
+                .chain(settled("closed", 5_000, 0))
+                .collect(),
+            "closed",
+            false,
+        ),
+        (
+            open(64, 60_000)
+                .chain(root("recovery_required"))
+                .chain(settled("failed", 20, 0))
+                .chain(settled("closed", 20, 0))
+                .chain(settled("completed", 5_000, 0))
+                .collect(),
+            "completed",
+            false,
+        ),
+        (
+            root("completed")
+                .chain(settled("completed", 20, 0))
+                .chain(settled("interrupted", 5_000, 0))
+                .collect(),
+            "interrupted",
+            false,
+        ),
+    ] {
+        let count = nodes.len();
+        let sockets = attached(None);
+        let mut tree = topology_tree(4);
+        tree["nodes"] = json!(nodes);
+        sockets.host().answer("topology", Some(tree));
+        let refresh = json!({"kind": "refresh_topology_tree"});
+        sockets
+            .route(&0, &intent(7, &refresh, &[]), false, false)
+            .await
+            .unwrap();
+        let frames = sent(&sockets);
+        assert_eq!(tags(&frames), [["response"], ["event"]], "{count} agents");
+        assert!(frames[1][0].to_string().len() <= 513 * 1024);
+        let sent = frames[1][0]["observation"]["body"]["nodes"]
+            .as_array()
+            .unwrap();
+        assert_eq!(sent.len() < count, !dropped.is_empty());
+        assert_eq!(sent[0]["prompt"] != "", prompts);
+        let ids = |nodes: &[Value], status: &str| {
+            let agents = nodes
+                .iter()
+                .filter(|node| node["status"] == status && node["agent_id"] != "root");
+            agents
+                .map(|node| node["agent_id"].clone())
+                .collect::<Vec<_>>()
+        };
+        let root = |nodes: &[Value]| nodes.iter().any(|node| node["agent_id"] == "root");
+        assert_eq!(root(sent), root(&nodes));
+        assert_eq!(ids(sent, "running"), ids(&nodes, "running"));
+        // What matters less than those dropped is gone, what matters more is
+        // all there, and of the rest those that ended last, as many as fit.
+        let order = ["closed", "completed", "failed", "interrupted"];
+        let last = order.iter().position(|status| *status == dropped);
+        for (at, status) in order.into_iter().enumerate() {
+            let (left, all) = (ids(sent, status), ids(&nodes, status));
+            match last.map(|last| at.cmp(&last)) {
+                Some(std::cmp::Ordering::Less) => assert!(left.is_empty(), "{status}"),
+                Some(std::cmp::Ordering::Equal) => {
+                    assert_eq!(left, all[..left.len()]);
+                    assert!(frames[1][0].to_string().len() > 510 * 1024);
+                }
+                _ => assert_eq!(left, all),
+            }
+        }
+        assert_eq!(saved(&sockets)["node"]["topologyRev"], 4);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn history_reads_send_the_trees_frames_for_the_attached_cursor() {
     let sockets = sockets(
@@ -4156,29 +4280,6 @@ async fn a_session_stop_answers_its_receipt_unless_the_tree_accepted_it() {
             "detail":"outcome unknown; read state before retrying"}})
     );
     assert_eq!(sockets.host().now.get(), NOW);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_topology_too_large_for_one_frame_is_not_sent() {
-    let sockets = attached(None);
-    let mut tree = topology_tree(4);
-    tree["nodes"] = json!([{"agent_id": TREE, "label": "x".repeat(1024 * 1024)}]);
-    sockets.host().answer("topology", Some(tree));
-    sockets
-        .route(
-            &0,
-            &intent(7, &json!({"kind": "refresh_topology_tree"}), &[]),
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        reply(&sockets)["outcome"],
-        json!({"ok":{"answer":"accepted","duplicate":false}})
-    );
-    let node = &saved(&sockets)["node"];
-    assert_eq!((&node["seq"], node.get("topologyRev")), (&json!(5), None));
 }
 
 #[tokio::test(flavor = "current_thread")]

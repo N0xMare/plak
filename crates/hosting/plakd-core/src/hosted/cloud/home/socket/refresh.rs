@@ -4,15 +4,17 @@
 //! queue views; Home keeps the latest of each here, in memory, so a
 //! refresh reads no other object for them.
 
+use plakd_wire_types::topology::NodeStatus;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::intake::Change;
-use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
+use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets};
 use super::{MAX_CALL_ID, OpenAgent};
 use crate::hosted::cloud::home::wire::{
     self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveText,
@@ -21,6 +23,7 @@ use crate::hosted::cloud::home::wire::{
 use crate::hosted::cloud::line::{QueueEdit, QueueView};
 use crate::hosted::cloud::{Error, Result};
 use crate::hosted::sessions::digest_parts;
+use crate::orchestration::tree::bounded_text;
 
 /// The directory sessions that changed since a socket's last refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,11 @@ const LIVE_STREAM_LIMIT: usize = 64;
 const LIVE_BATCH_BYTES: usize = 64 * 1024;
 /// Root lines whose latest queue view Home keeps.
 const QUEUE_LIMIT: usize = 64;
+/// The most bytes of an agent tree. Each change sends it whole, and a slow
+/// client may have several buffered before its socket closes.
+const TREE_BYTES: usize = 512 * 1024;
+/// The most bytes of an agent's description in a tree that had to shrink.
+const DESCRIPTION_BYTES: usize = 256;
 /// How long a refresh that failed waits before it is tried again.
 const REFRESH_RETRY_MS: i64 = 500;
 
@@ -922,20 +930,24 @@ where
     }
 
     /// Sends the committed `tree` (JSON) unless the client holds its
-    /// revision and it is not `force`d, or it is too large to send.
+    /// revision and it is not `force`d.
     pub(super) fn send_topology(
         &mut self,
         node: &mut Attached,
         tree: &str,
         force: bool,
     ) -> Result<()> {
-        let tree: TreeView = serde_json::from_str(tree)?;
+        let bytes = tree.len();
+        let mut tree: TreeView = serde_json::from_str(tree)?;
         if !force && node.topology_rev == Some(tree.revision) {
             return Ok(());
         }
+        if bytes > TREE_BYTES {
+            shrink(&mut tree)?;
+        }
         let (seq, revision) = (node.seq + 1, tree.revision);
         let frame = frames::topology_snapshot(node.attachment, seq, tree)?;
-        if frame.len() as u64 > MAX_OUTPUT / 2 || !self.send(&[frame])? {
+        if !self.send(&[frame])? {
             return Ok(());
         }
         node.seq = seq;
@@ -1362,6 +1374,43 @@ fn read_mark<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<Mark>, D::Error> {
     let mark = Value::deserialize(deserializer)?;
     Ok(Mark::read(&mark.to_string()))
+}
+
+/// Makes `tree` fit [`TREE_BYTES`]. Prompts and long descriptions go first,
+/// then agents that settled: closed ones, then completed ones, then those that
+/// did not succeed, each the earliest to end first. The root and every agent
+/// at work stay: a tree holds few of them.
+fn shrink(tree: &mut TreeView) -> Result<()> {
+    for node in &mut tree.nodes {
+        node.prompt.clear();
+        node.description = bounded_text(&node.description, DESCRIPTION_BYTES);
+    }
+    let mut excess = serde_json::to_string(tree)?
+        .len()
+        .saturating_sub(TREE_BYTES);
+    let mut settled = Vec::new();
+    for node in &tree.nodes {
+        if node.parent_agent_id.is_some() && node.status.settles_a_wait() {
+            let worth = match node.status {
+                NodeStatus::Closed => 0,
+                NodeStatus::Completed => 1,
+                _ => 2,
+            };
+            let bytes = serde_json::to_string(node)?.len() + 1;
+            settled.push((worth, node.ended_at_unix, node.agent_id.clone(), bytes));
+        }
+    }
+    settled.sort_unstable();
+    let mut dropped = HashSet::new();
+    for (_, _, agent, bytes) in settled {
+        if excess == 0 {
+            break;
+        }
+        excess = excess.saturating_sub(bytes);
+        dropped.insert(agent);
+    }
+    tree.nodes.retain(|node| !dropped.contains(&node.agent_id));
+    Ok(())
 }
 
 /// The queued item `edit` names, if it names one.

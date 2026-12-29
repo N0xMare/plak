@@ -29,6 +29,12 @@ so one batch can start a full row of children, and one root prompt opens at
 most 64 attempts across every agent in its tree (a tree can be bound up to
 256).
 
+A client gets the whole tree in one frame. A tree over 512 KiB is sent without
+prompts and with descriptions cut to 256 bytes, then without agents that
+finished: closed ones first, then completed ones, then those that failed or
+were interrupted, each the earliest to end first. At least several hundred
+agents fit. The root and agents still at work are always sent.
+
 ## Gateway accounts
 
 The gateway runs at most `max_inflight_per_account` model relays at once for
