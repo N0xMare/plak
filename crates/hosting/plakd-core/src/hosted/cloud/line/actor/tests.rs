@@ -645,8 +645,8 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         assert!(turn.fact.is_none(), "the turn is still running");
         // After the tool call, the model holds the turn.
         for _ in 0..500 {
-            let (_, now) = activity(&actor).pop().unwrap();
-            if now["tool_calls"] == 1 && now["activity"] == "Thinking" {
+            let now = activity(&actor).pop();
+            if now.is_some_and(|(_, now)| now["tool_calls"] == 1 && now["activity"] == "Thinking") {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
