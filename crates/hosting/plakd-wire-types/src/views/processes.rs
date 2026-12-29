@@ -7,7 +7,7 @@
 pub struct ProcessView {
     /// Host-local opaque identity, stable across same-branch reopen.
     pub id: String,
-    /// One-line command.
+    /// The command as it was given, line breaks included, cut at 1 KiB.
     pub command: String,
     /// Owning agent identifier (`root` or a child id).
     pub owner: String,

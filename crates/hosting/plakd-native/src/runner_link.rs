@@ -16,6 +16,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use plakd_core::line::actor::{HostError, LocalFuture};
 use plakd_core::runner::RunnerBusy;
 use plakd_core::runner::channel::{RelayGuard, RelayLegOpener, RelayMessage, RelaySocket};
+use plakd_wire_types::machines::Readings;
 use plakous::model::{Clock, SystemClock};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -32,7 +33,10 @@ use crate::io_file::read_private_bytes;
 const ROLE_HEADER: &str = "plak-runner-role";
 const CHANNEL_HEADER: &str = "plak-runner-channel";
 const CHANNELS_HEADER: &str = "plak-runner-channels";
-const LOAD_RESPONSE_HEADER: &str = "plak-runner-load";
+/// Asks a runner's primary leg for its machine's load and, as `2`, its
+/// readings.
+pub(crate) const LOAD_RESPONSE_HEADER: &str = "plak-runner-load";
+pub(crate) const LOAD_RESPONSE: &str = "2";
 
 const PROBE: &str = "edge-probe-v1";
 const IDLE: &str = "edge-idle-v1";
@@ -63,7 +67,7 @@ pub const DEFAULT_MAX_PENDING_HANDSHAKES: usize = 128;
 
 const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TOKEN_FILE_BYTES: usize = 4096;
-const MAX_LOAD_MESSAGE_BYTES: usize = 512;
+const MAX_LOAD_MESSAGE_BYTES: usize = 4096;
 
 /// Failure loading or parsing the runner-link outer relay authentication token.
 #[derive(Debug, thiserror::Error)]
@@ -183,6 +187,8 @@ pub struct RunnerLoad {
     pub mem_total: Option<u64>,
     /// Unix timestamp in milliseconds when this sample was recorded.
     pub sampled_at_ms: i64,
+    /// The machine's readings, from a runner that takes them.
+    pub readings: Option<Readings>,
 }
 
 /// Live presence and load view of one runner machine.
@@ -219,7 +225,7 @@ pub struct AdmittedUpgrade {
 
 impl AdmittedUpgrade {
     /// True when this upgrade is a primary runner leg (which should receive the
-    /// `plak-runner-load: 1` response header).
+    /// `plak-runner-load: 2` response header).
     pub const fn is_primary(&self) -> bool {
         self.channel.is_none()
     }
@@ -427,9 +433,10 @@ impl RunnerLink {
                 match link.validate_upgrade(uri.path(), uri.query(), request.headers()) {
                     Ok(upgrade) => {
                         if upgrade.is_primary() {
-                            response
-                                .headers_mut()
-                                .insert(LOAD_RESPONSE_HEADER, HeaderValue::from_static("1"));
+                            response.headers_mut().insert(
+                                LOAD_RESPONSE_HEADER,
+                                HeaderValue::from_static(LOAD_RESPONSE),
+                            );
                         }
                         admitted = Some(upgrade);
                         Ok(response)
@@ -1134,6 +1141,8 @@ struct RawLoad {
     load1: Option<f64>,
     mem_used: Option<u64>,
     mem_total: Option<u64>,
+    #[serde(default)]
+    readings: serde_json::Value,
 }
 
 fn parse_machine_load(message: &str) -> Option<RunnerLoad> {
@@ -1153,6 +1162,8 @@ fn parse_machine_load(message: &str) -> Option<RunnerLoad> {
         mem_used: raw.mem_used,
         mem_total: raw.mem_total,
         sampled_at_ms: now_ms(),
+        // Readings this build cannot decode do not cost the load.
+        readings: serde_json::from_value(raw.readings).ok(),
     })
 }
 
@@ -1533,7 +1544,7 @@ mod tests {
                     resp.headers()
                         .get(LOAD_RESPONSE_HEADER)
                         .and_then(|v| v.to_str().ok()),
-                    Some("1")
+                    Some("2")
                 );
 
                 // Probe -> idle and load sample -> presence updated.
@@ -1559,6 +1570,22 @@ mod tests {
                 assert_eq!(load.jobs, Some(2));
                 assert_eq!(load.mem_used, Some(2048));
                 assert_eq!(load.mem_total, Some(8192));
+                // This runner is older than the readings.
+                assert_eq!(load.readings, None);
+
+                let cpu = "a processor".repeat(60);
+                let load = serde_json::json!({"jobs": 0, "load1": null, "mem_used": null, "mem_total": null,
+                    "readings": {"sampled_at": 9, "cpu_percent": 12.5, "system": {"cpu": cpu}, "added_later": 1}});
+                primary_ws
+                    .send(Message::Text(format!("{LOAD}{load}").into()))
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let presence = link.runner_presence(DEPLOYMENT, &machine, HOME);
+                let readings = presence.load.unwrap().readings.unwrap();
+                assert_eq!(readings.cpu_percent, Some(12.5));
+                assert_eq!(readings.system.cpu, Some(cpu));
+                assert_eq!(readings.memory_used, None);
 
                 // Prepare mutually pinned Ed25519 keys.
                 let host_priv = generate_key().unwrap();

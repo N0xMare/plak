@@ -18,7 +18,14 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/gateway/accounts` | `GET`, `HEAD` | Gateway readiness without allowances; see [Gateway](gateway.md#gateway-status-on-the-host). |
 | `/api/gateway/account/<account>` | `GET`, `HEAD`, `POST` | One account's row and allowance; `POST` also refreshes that account's token if due. |
 | `/api/runners/status` | `GET`, `HEAD` | Relay presence and known roots of each paired runner. |
+| `/api/machines` | `GET`, `HEAD` | What every paired machine is doing; see [Runners](runners.md#read-what-machines-are-doing). |
+| `/api/machines/<name>` | `GET`, `HEAD` | One machine, with its threads, disks, networks, processes and last hour. |
 | `/api/runners/<name>/dirs` | `POST` | Directories inside a paired runner's roots; see [Runners](runners.md#list-directories). |
+| `/api/runners/<name>/clones` | `GET`, `HEAD` | Repository clones inside a paired runner's roots; see [Projects](runners.md#projects). |
+| `/api/runners/<name>/folder` | `POST` | Branch, uncommitted files and distance from the remote of one folder. |
+| `/api/runners/<name>/repositories` | `GET`, `HEAD` | GitHub repositories of the runner's `gh` login. |
+| `/api/projects` | `GET`, `HEAD` | The stored projects. |
+| `/api/projects/<id>` | `PUT`, `DELETE` | Saves or forgets a project under `If-Match`. |
 | `/api/sessions/<session>/files/list` | `POST` | Lists a directory in the session's workspace. |
 | `/api/sessions/<session>/files/read` | `POST` | Reads a file in the session's workspace. |
 | `/api/sessions/<session>/files/search` | `POST` | Searches the session's workspace. |
@@ -44,7 +51,7 @@ Ingress refuses a request unless:
 - it arrives on exactly the deployment's `WEB_ORIGIN` (HTTPS on Cloudflare or
   a TLS-terminated `plak-host`, `http://127.0.0.1:<port>` locally), with a
   matching `Host`;
-- any `Origin` header equals `WEB_ORIGIN`, and a `PUT` or `POST` carries one;
+- any `Origin` header equals `WEB_ORIGIN`, and a `PUT`, `POST` or `DELETE` carries one;
 - a WebSocket upgrade is a `GET` to `/wire` with `Origin` equal to
   `WEB_ORIGIN` and no query string, and `/wire` is never fetched without an
   upgrade;

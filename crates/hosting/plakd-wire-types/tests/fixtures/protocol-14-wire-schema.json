@@ -133,6 +133,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "The provider did not say when the limit resets.",
+          "properties": {
+            "refusal": {
+              "const": "no_reset_time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The host could not apply it; the reason is operator-facing.",
           "properties": {
             "reason": {
@@ -313,6 +327,67 @@
         "agent_id",
         "attempt_id",
         "attention"
+      ],
+      "type": "object"
+    },
+    "AgentActivity": {
+      "additionalProperties": false,
+      "description": "What one agent of the attached tree is doing now.",
+      "properties": {
+        "agent": {
+          "description": "The agent's `agent_id` in the tree.",
+          "type": "string"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces the node's `live_progress`; null once its turn ended."
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "AgentTranscriptStream": {
+      "additionalProperties": false,
+      "description": "Assistant text a sub-agent is streaming, for the sub-agent transcript this\nattachment has open. Text at offset zero starts a live row at `row`, which\nsorts after every committed row. The patch that saves or drops the text\ndeletes that key; a snapshot of the agent drops the row without naming it,\nand text still streaming then starts again at offset zero.",
+      "properties": {
+        "agent": {
+          "description": "The open sub-agent, as its transcript scope names it.",
+          "type": "string"
+        },
+        "end": {
+          "description": "Exclusive byte offset after this delta: offset + UTF-8 length of text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Inclusive byte offset before this delta.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row": {
+          "$ref": "#/$defs/RowKey"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "row",
+        "offset",
+        "end",
+        "text"
       ],
       "type": "object"
     },
@@ -913,6 +988,15 @@
             "account": {
               "type": "string"
             },
+            "continue_at": {
+              "description": "When the host resubmits the failed turn, while the user has asked\nit to. Sent only to a client whose `Hello.caps` names\n`root_account`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "reason": {
               "const": "usage_limit",
               "type": "string"
@@ -1326,7 +1410,7 @@
       "description": "Non-authoritative, bounded observation of one running child's turn.",
       "properties": {
         "activity": {
-          "description": "Current activity verb, shared with the root HUD's classification.",
+          "description": "What the turn is doing now, as one line, such as `Thinking`,\n`Writing` or `Running cargo test`.",
           "type": [
             "string",
             "null"
@@ -5182,6 +5266,45 @@
         },
         {
           "additionalProperties": false,
+          "description": "Live text of the open sub-agent transcript. Sent only when both sides\nnamed [`AGENT_UPDATES`].",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/AgentTranscriptStream"
+            },
+            "kind": {
+              "const": "agent_transcript_stream",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What agents are doing now, for each agent where it changed. Sent only\nwhen both sides named [`AGENT_UPDATES`]; `tree_snapshot` carries it for\nevery agent.",
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/$defs/AgentActivity"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "agent_activity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "body": {
               "additionalProperties": false,
@@ -5236,6 +5359,24 @@
             },
             "kind": {
               "const": "session_usage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "State: replaces the attachment's root account. Sent with a root\nattach and on every change, only to a client whose `Hello.caps` names\n[`ROOT_ACCOUNT_CAP`].",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/RootAccountView"
+            },
+            "kind": {
+              "const": "root_account",
               "type": "string"
             }
           },
@@ -5484,6 +5625,54 @@
             "attachment"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resubmit the root turn a usage limit stopped, once, when the limit\nresets ([`RootLimit`]). Kept across host restarts.",
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "continue_at_reset",
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "turn_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Withdraw that request before the host acts on it.",
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "cancel_continue",
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "turn_id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5693,7 +5882,7 @@
       "description": "A live or recently finished background process.",
       "properties": {
         "command": {
-          "description": "One-line command.",
+          "description": "The command as it was given, line breaks included, cut at 1 KiB.",
           "type": "string"
         },
         "elapsed_ms": {
@@ -6875,6 +7064,24 @@
             "reason"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The answer to a refused `ChooseAccount`, `ContinueAtReset` or\n`CancelContinue`. Nothing changed.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/AccountChoiceRefusal"
+            },
+            "refusal": {
+              "const": "account_choice_refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal",
+            "reason"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7034,6 +7241,90 @@
         "host_generation",
         "revision",
         "token"
+      ],
+      "type": "object"
+    },
+    "RootAccountView": {
+      "additionalProperties": false,
+      "description": "The account a session's root runs on, and the usage limit that stopped its\nlast turn. Times are whole Unix seconds.",
+      "properties": {
+        "account": {
+          "description": "Full account reference the root's next turn uses.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Provider kind, spelled as in `SessionOptions.accounts`.",
+          "type": "string"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent once a later turn starts or the root has moved."
+        },
+        "moving_to": {
+          "description": "The account an accepted move is still taking the root to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "account"
+      ],
+      "type": "object"
+    },
+    "RootLimit": {
+      "additionalProperties": false,
+      "description": "A usage limit of the root's account that ended its last turn.",
+      "properties": {
+        "alternatives": {
+          "description": "Other ready accounts of the same kind.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "continue_at": {
+          "description": "When the host resubmits the failed turn, if the user asked for it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resets_at": {
+          "description": "When the limit resets, if the provider said so. Without it the host\nrefuses `ContinueAtReset`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "When the account reached its limit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turn_id": {
+          "description": "The failed root turn; `ContinueAtReset` and `CancelContinue` name it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "since",
+        "alternatives"
       ],
       "type": "object"
     },
@@ -8293,7 +8584,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Tree mail from the operator to one exact node: a steer into its\nrunning turn (`urgent`) or a deferred follow-up.",
+          "description": "The operator's message to one exact node. A sub-agent takes it as a\nsteer of its running turn, or as the start of a new turn once it has\nfinished, whatever `urgent` says. The root takes it as a steer\n(`urgent`) or a deferred follow-up. The request's `client_id` names\nthe message: sent again, it is accepted once.",
           "properties": {
             "body": {
               "additionalProperties": false,
@@ -8307,7 +8598,7 @@
                   "type": "string"
                 },
                 "urgent": {
-                  "description": "Whether it steers the node's running turn.",
+                  "description": "Whether it steers the root's running turn.",
                   "type": "boolean"
                 }
               },
@@ -8665,6 +8956,25 @@
       "maxLength": 160,
       "type": "string"
     },
+    "SessionProject": {
+      "additionalProperties": false,
+      "description": "The project a session belongs to, on its directory row.",
+      "properties": {
+        "id": {
+          "description": "The project's id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its display name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
     "SessionResidency": {
       "description": "Whether the host holds a session (spec 02 §4.4, residency in a host).",
       "oneOf": [
@@ -8762,6 +9072,17 @@
             "string",
             "null"
           ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionProject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project whose folder on this machine the session works in. Sent\nonly on a socket whose hello and welcome both name the `projects`\ncapability."
         },
         "residency": {
           "$ref": "#/$defs/SessionResidency"
@@ -11647,6 +11968,67 @@
             "op",
             "runner",
             "workspace",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Creates a session of a stored project on one machine: in the\nproject's main folder there, or in a clone the session makes first.\nAnswered as `new_session` is.",
+          "properties": {
+            "accounts": {
+              "description": "As [`Op::NewSession`]'s.",
+              "items": {
+                "$ref": "#/$defs/AccountChoice2"
+              },
+              "type": "array"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CreationModel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Advanced root-only model override."
+            },
+            "op": {
+              "const": "new_project_session",
+              "type": "string"
+            },
+            "profile": {
+              "description": "Exact profile; the project's default when neither it, `template`\nnor `model` is given. Not combined with those.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project": {
+              "description": "The project's id.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "As [`Op::NewSession`]'s: a retry of one action answers its session.",
+              "type": "string"
+            },
+            "runner": {
+              "$ref": "#/$defs/RunnerLabel",
+              "description": "The paired machine."
+            },
+            "template": {
+              "description": "The root template.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "runner",
+            "project",
             "request_id"
           ],
           "type": "object"

@@ -1,13 +1,19 @@
 //! `plak-ui-core` follows a live turn on the real host, over the real wire
 //! client. The connection is cut after each message that changes the
 //! transcript, one per turn, and the result must be what a fresh load shows.
+//! It also sends messages, changes the queue and stops turns, with a second
+//! device on the same session and with connections that drop.
 
 use std::collections::{HashMap, HashSet};
 
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
-use plak_ui_core::{Action, Change, Client, Entry, LinkEvent, Load, NoAnswer, RowId};
+use plak_ui_core::{
+    Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RowId, SendState,
+};
+use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::views::transcript::RowKey;
+use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -38,7 +44,19 @@ fn replies() -> [String; 2] {
 }
 
 /// The scripted turn: a reply, a tool that waits for the file `tag`, a reply.
+/// The one of `process` leaves a process in the background.
 pub(super) fn script(tag: &str, begins: bool) -> ScriptStep {
+    if tag == "process" {
+        return if begins {
+            ScriptStep::ToolCall {
+                text: None,
+                name: "bash".to_owned(),
+                args: json!({ "command": "sleep 300", "timeout": 0 }),
+            }
+        } else {
+            ScriptStep::Text("started".to_owned())
+        };
+    }
     let [first, second] = replies();
     if begins {
         ScriptStep::ToolCall {
@@ -51,6 +69,17 @@ pub(super) fn script(tag: &str, begins: bool) -> ScriptStep {
     }
 }
 
+/// What becomes of the requests an app sends.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Net {
+    #[default]
+    Fine,
+    /// The host answers, but the answer is lost.
+    Deaf,
+    /// They never leave.
+    Dead,
+}
+
 /// An app without a window: it does what the changes say.
 struct App {
     client: Client,
@@ -58,11 +87,21 @@ struct App {
     link: Option<(Requests, Events)>,
     sender: mpsc::UnboundedSender<Action>,
     answers: mpsc::UnboundedReceiver<Action>,
-    /// What each row showed last, and every tool step seen.
-    seen: HashMap<RowId, String>,
+    /// What each row showed last and whether it was stored, and every tool
+    /// step seen.
+    seen: HashMap<RowId, (String, bool)>,
     steps: HashSet<RowKey>,
     /// How often the transcript changed.
     redraws: usize,
+    net: Net,
+    /// The answers taken, and those lost, so far.
+    answers_taken: usize,
+    lost: Arc<AtomicU64>,
+    /// The messages that must show exactly once from now on.
+    once: Vec<String>,
+    failed: Vec<(Control, String)>,
+    /// Its turn is being stopped: the host never stores a reply cut short.
+    stops: bool,
 }
 
 impl App {
@@ -77,6 +116,12 @@ impl App {
             seen: HashMap::new(),
             steps: HashSet::new(),
             redraws: 0,
+            net: Net::Fine,
+            answers_taken: 0,
+            lost: Arc::default(),
+            once: Vec::new(),
+            failed: Vec::new(),
+            stops: false,
         };
         app.act(Action::Open(session.to_owned()));
         app.connect().await;
@@ -94,6 +139,7 @@ impl App {
         self.act(Action::Link(LinkEvent::Connected(caps)));
         self.until("the first page", |app| *app.load() == Load::Live)
             .await;
+        while self.step().await {}
     }
 
     fn cut(&mut self) {
@@ -112,6 +158,10 @@ impl App {
             match change {
                 Change::Request { ticket, blobs, op } => {
                     let requests = requests.unwrap();
+                    let (net, lost) = (self.net, Arc::clone(&self.lost));
+                    if net == Net::Dead {
+                        continue;
+                    }
                     tokio::spawn(async move {
                         for blob in blobs {
                             // The request after it fails too.
@@ -121,6 +171,10 @@ impl App {
                             Ok(mut pending) => (Some(pending.id()), pending.answer().await),
                             Err(error) => (None, Err(error)),
                         };
+                        if net == Net::Deaf {
+                            lost.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
                         let answer = answer.map_err(NoAnswer::from);
                         let _ = sender.send(Action::Answered { ticket, id, answer });
                     });
@@ -139,6 +193,14 @@ impl App {
                     });
                 }
                 Change::Transcript(_) => self.redraws += 1,
+                // A message the host took waits for its row.
+                Change::Wait { ticket, time } if self.messages().next().is_some() => {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(time).await;
+                        let _ = sender.send(Action::Waited(ticket));
+                    });
+                }
+                Change::Failed { control, reason } => self.failed.push((control, reason)),
                 Change::Wait { .. } | Change::Skipped => panic!("{change:?}"),
                 _ => {}
             }
@@ -154,21 +216,135 @@ impl App {
             match entry {
                 Entry::Row { id, key } => {
                     let text = self.row(*key).text().unwrap_or_default().to_owned();
-                    assert!(now.insert(*id, text).is_none(), "twice: {id:?}");
+                    let row = (text, key.anchor < LIVE);
+                    assert!(now.insert(*id, row).is_none(), "twice: {id:?}");
                 }
                 Entry::Group(group) => steps.extend(&group.steps),
             }
         }
-        for (id, before) in &self.seen {
-            let text = now.get(id).unwrap_or_else(|| panic!("gone: {id:?}"));
-            assert!(text.starts_with(before), "lost text: {id:?}");
+        for (id, (before, stored)) in &self.seen {
+            let Some((text, _)) = now.get(id) else {
+                assert!(self.stops && !stored, "gone: {id:?}, {before:.40}");
+                continue;
+            };
+            assert!(text.starts_with(&**before), "lost text: {id:?}");
         }
         for start in ["First", "Second"] {
-            let count = now.values().filter(|text| text.starts_with(start)).count();
+            let count = now
+                .values()
+                .filter(|(text, _)| text.starts_with(start))
+                .count();
             assert!(count < 2, "{start} is shown twice");
         }
         assert!(self.steps.is_subset(&steps), "a step is gone");
         (self.seen, self.steps) = (now, steps);
+        for text in &self.once {
+            assert_eq!(self.count(text), 1, "{text}");
+        }
+    }
+
+    fn session(&self) -> &str {
+        self.client.open().unwrap().session()
+    }
+
+    /// What was sent and does not show yet.
+    fn messages(&self) -> impl Iterator<Item = (&str, &SendState)> {
+        let messages = self.client.messages(self.session());
+        messages.map(|message| (&*message.text, &message.state))
+    }
+
+    fn queue(&self) -> Vec<&str> {
+        let queue = self.client.open().unwrap().queue().into_iter();
+        let items = queue.flat_map(|queue| &queue.items);
+        items.map(|item| &*item.text).collect()
+    }
+
+    /// The ID and revision of the queued message `text`.
+    fn queued(&self, text: &str) -> (String, u64) {
+        let queue = self.client.open().unwrap().queue().unwrap();
+        let item = queue.items.iter().find(|item| item.text == text).unwrap();
+        (item.id.clone(), item.revision)
+    }
+
+    /// What users said, in order.
+    fn said(&self) -> Vec<&str> {
+        let rows = self.entries().iter().filter_map(|entry| match entry {
+            Entry::Row { key, .. } => Some(self.row(*key)),
+            Entry::Group(_) => None,
+        });
+        rows.filter(|row| {
+            matches!(
+                row,
+                TranscriptRow::User { .. } | TranscriptRow::Steer { .. }
+            )
+        })
+        .filter_map(TranscriptRow::text)
+        .collect()
+    }
+
+    /// Whether the reply `text` is stored and no turn runs. It need not be the
+    /// last: a steer moves the tool that runs to the background, and its end
+    /// starts another turn.
+    fn replied(&self, text: &str) -> bool {
+        let reply = TranscriptRow::assistant(text);
+        let stored = |entry: &Entry| matches!(entry, Entry::Row { key, .. } if key.anchor < LIVE && *self.row(*key) == reply);
+        !self.running() && self.entries().iter().any(stored)
+    }
+
+    fn running(&self) -> bool {
+        self.client.open().unwrap().running()
+    }
+
+    /// How often the message `text` shows, wherever it is.
+    fn count(&self, text: &str) -> usize {
+        let sent = self.messages().map(|(text, _)| text);
+        let shown = self.said().into_iter().chain(self.queue()).chain(sent);
+        shown.filter(|shown| *shown == text).count()
+    }
+
+    fn send(&mut self, text: &str, steer: bool) {
+        self.act(Action::Send {
+            text: text.to_owned(),
+            images: Vec::new(),
+            steer,
+        });
+    }
+
+    fn control(&mut self, control: Control) {
+        self.act(Action::Control(control));
+    }
+
+    /// The only message that does not show yet: its ID.
+    fn unsure(&self) -> ClientDraftId {
+        let messages: Vec<_> = self.client.messages(self.session()).collect();
+        let [message] = messages[..] else {
+            panic!("{messages:?}");
+        };
+        assert!(
+            matches!(message.state, SendState::Unsure { .. }),
+            "{message:?}"
+        );
+        message.id
+    }
+
+    /// Sends `text`, loses the answer and the connection. The host has the
+    /// message only if `arrives`.
+    async fn send_and_drop(&mut self, text: &str, steer: bool, arrives: bool) {
+        self.net = if arrives { Net::Deaf } else { Net::Dead };
+        let lost = self.lost.load(Ordering::SeqCst);
+        self.send(text, steer);
+        let wait = async {
+            while arrives && self.lost.load(Ordering::SeqCst) == lost {
+                tokio::time::sleep(QUIET).await;
+            }
+        };
+        assert!(
+            timeout(LIMIT, wait).await.is_ok(),
+            "the host did not answer"
+        );
+        self.net = Net::Fine;
+        self.cut();
+        self.unsure();
     }
 
     fn entries(&self) -> &[Entry] {
@@ -183,7 +359,10 @@ impl App {
     async fn step(&mut self) -> bool {
         let (_, events) = self.link.as_mut().unwrap();
         let action = tokio::select! {
-            answer = self.answers.recv() => answer.unwrap(),
+            answer = self.answers.recv() => {
+                self.answers_taken += 1;
+                answer.unwrap()
+            }
             event = events.next() => match event.unwrap() {
                 Event::Frame(frame) => Action::Frame(frame),
                 Event::Skipped(skipped) => Action::Skipped(skipped),
@@ -200,7 +379,15 @@ impl App {
                 self.step().await;
             }
         };
-        assert!(timeout(LIMIT, wait).await.is_ok(), "no {what}");
+        let ended = timeout(LIMIT, wait).await.is_ok();
+        let messages: Vec<_> = self.messages().collect();
+        let load = self.load();
+        assert!(
+            ended,
+            "no {what}: {load:?}, {messages:?}, {:?}, runs: {}",
+            self.said(),
+            self.running()
+        );
     }
 
     /// Whether the turn is over and everything it said is stored.
@@ -302,15 +489,8 @@ impl At {
     }
 }
 
-/// Runs the scripted turn in a new session and cuts the connection once, when
-/// `when` first says so, with the host going on while the client is `away` or
-/// not. Answers where that was, if the turn came there.
-async fn cut_turn(
-    stack: &E2eStack,
-    tag: &str,
-    away: bool,
-    when: impl Fn(&App) -> bool,
-) -> Option<At> {
+/// A new session, and the connection that made it.
+async fn session(stack: &E2eStack) -> (Connection, String, NodeAddress) {
     let mut control = Connection::open(&stack.client_host, "control")
         .await
         .unwrap();
@@ -327,6 +507,19 @@ async fn cut_turn(
         })
         .await
         .unwrap();
+    (control, session, node)
+}
+
+/// Runs the scripted turn in a new session and cuts the connection once, when
+/// `when` first says so, with the host going on while the client is `away` or
+/// not. Answers where that was, if the turn came there.
+async fn cut_turn(
+    stack: &E2eStack,
+    tag: &str,
+    away: bool,
+    when: impl Fn(&App) -> bool,
+) -> Option<At> {
+    let (mut control, session, node) = session(stack).await;
     let mut app = App::open(&stack.client_host, &session).await;
     while app.step().await {}
     app.redraws = 0;
@@ -409,5 +602,459 @@ async fn e2e_ui_core_shows_a_live_turn_cut_at_any_message_as_a_fresh_load_does()
             }
         }
     }
+    stack.shutdown().await;
+}
+
+/// Lets two devices take what the host sends until both are `done`.
+async fn both(apps: &mut [App; 2], what: &str, done: impl Fn(&App) -> bool) {
+    let wait = async {
+        while !apps.iter().all(&done) {
+            for app in &mut *apps {
+                app.step().await;
+            }
+        }
+    };
+    let ended = timeout(LIMIT, wait).await.is_ok();
+    let state = |app: &App| {
+        let messages = app.messages().map(|sent| format!("{sent:?}"));
+        let messages: Vec<_> = messages.collect();
+        format!(
+            "{:?}, {:?}, {messages:?}, {}",
+            app.said(),
+            app.queue(),
+            app.running()
+        )
+    };
+    assert!(ended, "no {what}: {:?}", apps.each_ref().map(state));
+}
+
+async fn two(stack: &E2eStack, session: &str) -> [App; 2] {
+    [
+        App::open(&stack.client_host, session).await,
+        App::open(&stack.client_host, session).await,
+    ]
+}
+
+/// Whether the scripted turn waits for its tool.
+fn tool_runs(app: &App) -> bool {
+    matches!(app.entries().last(), Some(Entry::Group(group)) if group.latest.is_some())
+}
+
+/// Whether the scripted turn's first reply is stored.
+fn first_stored(app: &App) -> bool {
+    app.entries().iter().any(|entry| {
+        matches!(entry, Entry::Row { key, .. } if key.anchor < LIVE
+            && app.row(*key).text().is_some_and(|text| text.starts_with("First")))
+    })
+}
+
+/// Waits until the turn stands at the gateway.
+async fn held(stack: &E2eStack) {
+    let hold = &stack.gateway.state.hold;
+    timeout(LIMIT, hold.wait_entered()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(&stack).await;
+    let mut apps = two(&stack, &id).await;
+
+    // A prompt shows at once on its own device, and once on both.
+    apps[0].send("hello", false);
+    apps[0].once.push("hello".to_owned());
+    assert_eq!(
+        apps[0].messages().collect::<Vec<_>>(),
+        [("hello", &SendState::Sending)]
+    );
+    both(&mut apps, "reply", |app| app.replied("echo hello")).await;
+    for app in &apps {
+        assert_eq!((app.said(), app.messages().count()), (vec!["hello"], 0));
+    }
+
+    // While the root works, messages wait in the queue both devices see.
+    hold.arm();
+    apps[0].send("work", false);
+    held(&stack).await;
+    both(&mut apps, "turn", App::running).await;
+    for text in ["one", "two", "three"] {
+        apps[0].send(text, false);
+        apps[0].once.push(text.to_owned());
+    }
+    both(&mut apps, "queue", |app| {
+        app.queue() == ["one", "two", "three"]
+    })
+    .await;
+
+    // Both edit the same revision: the second is refused and says so.
+    let (one, revision) = apps[1].queued("one");
+    let edit = |text: &str| Control::EditQueued {
+        id: one.clone(),
+        revision,
+        text: text.to_owned(),
+    };
+    apps[0].once.retain(|text| text != "one");
+    apps[1].control(edit("uno"));
+    apps[1].until("edit", |app| app.queue()[0] == "uno").await;
+    // The other device did not hear of it yet.
+    assert_eq!(apps[0].queued("one").1, revision);
+    apps[0].control(edit("eins"));
+    apps[0].until("refusal", |app| !app.failed.is_empty()).await;
+    let reason = "the message changed or left the queue in the meantime";
+    assert_eq!(apps[0].failed, [(edit("eins"), reason.to_owned())]);
+
+    let (id, revision) = apps[0].queued("three");
+    apps[0].control(Control::MoveQueued {
+        id,
+        revision,
+        to: 0,
+    });
+    both(&mut apps, "move", |app| {
+        app.queue() == ["three", "uno", "two"]
+    })
+    .await;
+    let (id, revision) = apps[1].queued("uno");
+    apps[1].control(Control::DeleteQueued { id, revision });
+    both(&mut apps, "deletion", |app| app.queue() == ["three", "two"]).await;
+    let (id, revision) = apps[1].queued("two");
+    apps[1].control(Control::SendQueuedNow { id, revision });
+    both(&mut apps, "move to the front", |app| {
+        app.queue() == ["two", "three"]
+    })
+    .await;
+
+    // Either stops the turn, which pauses the queue until one resumes it.
+    apps[1].control(Control::Stop);
+    let paused = |app: &App| app.client.open().unwrap().queue().unwrap().paused;
+    for app in &mut apps {
+        app.stops = true;
+    }
+    both(&mut apps, "stop", |app| !app.running() && paused(app)).await;
+    for app in &mut apps {
+        app.stops = false;
+    }
+    hold.release_now();
+    assert_eq!(apps[0].queue(), ["two", "three"]);
+    apps[0].once.clear();
+    apps[0].control(Control::ResumeQueue);
+    both(&mut apps, "queued turns", |app| app.replied("echo three")).await;
+    for app in &apps {
+        assert_eq!(app.said(), ["hello", "work", "two", "three"]);
+    }
+
+    // A steer joins the turn that runs.
+    apps[0].send("follow steered", false);
+    both(&mut apps, "tool", tool_runs).await;
+    let taken = apps[1].answers_taken;
+    apps[1].send("left", true);
+    apps[1].once.push("left".to_owned());
+    apps[1]
+        .until("answer", |app| app.answers_taken > taken)
+        .await;
+    fs::write(stack.workspace.join("steered"), "").unwrap();
+    both(&mut apps, "steered reply", |app| app.replied("echo left")).await;
+    for app in &apps {
+        assert_eq!(app.said()[4..], ["follow steered", "left"]);
+        assert!(first_stored(app));
+        assert_eq!(app.messages().count(), 0);
+        let mut rows = app.entries().iter().filter_map(|entry| match entry {
+            Entry::Row { key, .. } => Some(app.row(*key)),
+            Entry::Group(_) => None,
+        });
+        assert!(rows.any(|row| *row == TranscriptRow::steer("left")));
+    }
+    assert!(apps[0].failed.len() == 1 && apps[1].failed.is_empty());
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_stops_a_turn_and_its_background_processes_apart() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    let path = format!("/api/sessions/{id}/processes");
+    let processes = async || {
+        let read = routes::post(&stack.client_host, &path, &json!({})).await;
+        let read = read.unwrap()["processes"].as_array().unwrap().clone();
+        let running = read.iter().filter(|process| process["status"] == "running");
+        running.count()
+    };
+    app.send("follow process", false);
+    app.until("reply", |app| app.replied("started")).await;
+    assert_eq!(processes().await, 1);
+
+    hold.arm();
+    app.send("work", false);
+    held(&stack).await;
+    app.until("turn", App::running).await;
+    app.stops = true;
+    app.control(Control::Stop);
+    app.until("stop", |app| !app.running()).await;
+    hold.release_now();
+    while app.step().await {}
+    assert_eq!(processes().await, 1);
+
+    app.control(Control::StopProcesses);
+    let ended = async {
+        while processes().await > 0 {
+            app.step().await;
+        }
+    };
+    assert!(
+        timeout(LIMIT, ended).await.is_ok(),
+        "the process still runs"
+    );
+    assert_eq!(app.failed, []);
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_shows_the_same_text_from_two_devices_as_what_it_is() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    for _ in 0..5 {
+        let (_control, id, _) = session(&stack).await;
+        let mut apps = two(&stack, &id).await;
+        for app in &mut apps {
+            while app.step().await {}
+        }
+        // Both see an idle root and prompt it.
+        hold.arm();
+        for app in &mut apps {
+            app.send("same", false);
+        }
+        held(&stack).await;
+        both(&mut apps, "turn", |app| {
+            app.running() && app.said() == ["same"]
+        })
+        .await;
+        // One ran. The other comes back to its own device, with the reason,
+        // once the host says whose the row is.
+        let verdict = async {
+            while apps.iter().flat_map(App::messages).count() != 1
+                || apps
+                    .iter()
+                    .flat_map(App::messages)
+                    .any(|(_, state)| *state == SendState::Sending)
+            {
+                for app in &mut apps {
+                    app.step().await;
+                }
+            }
+        };
+        let ended = timeout(LIMIT, verdict).await.is_ok();
+        let refused: Vec<_> = apps.iter().flat_map(App::messages).collect();
+        assert!(ended, "{refused:?}");
+        let [("same", SendState::Refused { reason })] = refused[..] else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("another turn is running"), "{reason}");
+
+        // In the queue both stand, each once.
+        for app in &mut apps {
+            app.send("next", false);
+        }
+        both(&mut apps, "queue", |app| {
+            app.queue() == ["next", "next"] && app.messages().all(|(text, _)| text != "next")
+        })
+        .await;
+        hold.release_now();
+        both(&mut apps, "end", |app| {
+            app.said() == ["same", "next", "next"] && !app.running()
+        })
+        .await;
+    }
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(&stack).await;
+    let [mut app, mut other] = two(&stack, &id).await;
+
+    // The host has it and says so to the next connection.
+    app.send_and_drop("arrived", false, true).await;
+    app.connect().await;
+    app.until("reply", |app| app.replied("echo arrived")).await;
+    assert_eq!((app.said(), app.messages().count()), (vec!["arrived"], 0));
+
+    // The host never had it: it stays, and goes once the user says so.
+    app.send_and_drop("lost", false, false).await;
+    app.connect().await;
+    while app.step().await {}
+    let message = app.unsure();
+    assert_eq!(app.said(), ["arrived"]);
+    app.act(Action::SendAgain(message));
+    app.until("reply", |app| app.replied("echo lost")).await;
+    assert_eq!(
+        (app.said(), app.messages().count()),
+        (vec!["arrived", "lost"], 0)
+    );
+
+    // Another prompt followed, so the host no longer names this one.
+    app.send_and_drop("early", false, true).await;
+    other.until("reply", |app| app.replied("echo early")).await;
+    other.send("late", false);
+    other.until("reply", |app| app.replied("echo late")).await;
+    app.connect().await;
+    while app.step().await {}
+    let message = app.unsure();
+    app.act(Action::SendAgain(message));
+    app.until("proof", |app| app.messages().next().is_none())
+        .await;
+
+    // A queued one is named by the queue.
+    hold.arm();
+    app.send("work", false);
+    held(&stack).await;
+    app.until("turn", |app| {
+        app.running() && app.messages().next().is_none()
+    })
+    .await;
+    app.send_and_drop("queued", false, true).await;
+    app.connect().await;
+    app.until("queue", |app| app.queue() == ["queued"]).await;
+    assert_eq!(app.messages().count(), 0);
+    hold.release_now();
+    app.until("reply", |app| app.replied("echo queued")).await;
+
+    // A steer is never named, and is sent again as a prompt.
+    app.send("follow dropped", false);
+    app.until("tool", tool_runs).await;
+    app.send_and_drop("steer", true, true).await;
+    fs::write(stack.workspace.join("dropped"), "").unwrap();
+    app.connect().await;
+    app.until("reply", |app| app.replied("echo steer")).await;
+    let message = app.unsure();
+    app.act(Action::SendAgain(message));
+    app.until("proof", |app| app.messages().next().is_none())
+        .await;
+    while app.step().await {}
+
+    let said = [
+        "arrived",
+        "lost",
+        "early",
+        "late",
+        "work",
+        "queued",
+        "follow dropped",
+        "steer",
+    ];
+    assert_eq!(app.said(), said);
+    let fresh = App::open(&stack.client_host, &id).await;
+    assert_eq!(fresh.said(), said);
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_sends_images_and_gives_refused_ones_back() {
+    let stack = E2eStack::start().await;
+    let (_control, id, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    // The largest the host takes, and as many as fit in one message.
+    let image = |bytes: usize| {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+        png.resize(bytes, 7);
+        DraftImage {
+            name: "a.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            bytes: png,
+            source_dimensions: None,
+        }
+    };
+    let most = 3_932_160;
+    app.act(Action::Send {
+        text: "look".to_owned(),
+        images: vec![image(most); 3],
+        steer: false,
+    });
+    app.until("prompt", |app| app.messages().next().is_none())
+        .await;
+    let said = app.said();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].matches("[image: png").count(), 3, "{said:?}");
+    app.until("end of the turn", |app| !app.running()).await;
+
+    let images = vec![image(most + 1)];
+    app.act(Action::Send {
+        text: "again".to_owned(),
+        images: images.clone(),
+        steer: false,
+    });
+    let reason = "an image is too large".to_owned();
+    let refused = SendState::Refused { reason };
+    app.until("refusal", |app| app.messages().eq([("again", &refused)]))
+        .await;
+    let message = app.client.messages(&id).next().unwrap();
+    assert_eq!((&*message.text, &message.images), ("again", &images));
+    assert_eq!(app.said().len(), 1);
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_renames_and_archives_sessions_it_does_not_show() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_first, busy, _) = session(&stack).await;
+    let (_second, shown, _) = session(&stack).await;
+    // One device keeps the session open that the other archives.
+    let mut open = App::open(&stack.client_host, &busy).await;
+    let mut app = App::open(&stack.client_host, &shown).await;
+    hold.arm();
+    open.send("work", false);
+    held(&stack).await;
+    let runs = |app: &App| {
+        app.client
+            .sessions()
+            .get(&busy)
+            .map(plak_ui_core::Session::runs)
+    };
+    app.until("running session", |app| runs(app) == Some(true))
+        .await;
+
+    let rename = |title: &str| Control::Rename {
+        session: busy.clone(),
+        title: Some(title.to_owned()),
+    };
+    app.control(rename("New"));
+    let title = |app: &App| app.client.sessions().get(&busy)?.row.title.clone();
+    app.until("title", |app| title(app).as_deref() == Some("New"))
+        .await;
+    app.control(rename(""));
+    app.until("refusal", |app| !app.failed.is_empty()).await;
+    assert_eq!(app.failed[0].0, rename(""));
+
+    // Its turn goes on, but it takes no messages.
+    let archive = |archived| Control::Archive {
+        session: busy.clone(),
+        archived,
+    };
+    app.control(archive(true));
+    app.until("archive", |app| runs(app).is_none()).await;
+    open.until("turn", App::running).await;
+    open.send("more", false);
+    open.until("refusal", |app| {
+        app.messages()
+            .all(|(_, state)| *state != SendState::Sending)
+    })
+    .await;
+    let message = open.messages().next();
+    assert!(
+        matches!(message, Some(("more", SendState::Refused { .. }))),
+        "{message:?}"
+    );
+    hold.release_now();
+    open.until("reply", |app| app.replied("echo work")).await;
+
+    app.control(archive(false));
+    app.until("listed session", |app| runs(app) == Some(false))
+        .await;
+    assert_eq!(app.session(), shown);
+    assert_eq!(app.failed.len(), 1);
     stack.shutdown().await;
 }

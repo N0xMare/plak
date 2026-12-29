@@ -391,6 +391,7 @@ impl SessionViewState {
                 .map(|(_, at)| AttentionReason::UsageLimit {
                     account: account.to_owned(),
                     since: at / 1000,
+                    continue_at: None,
                 });
         pause.into_iter().chain(limit).collect()
     }

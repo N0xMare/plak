@@ -1283,7 +1283,7 @@ async fn runner_link_on_main_tcp_pairs_and_reports_online_presence_to_home() {
         resp.headers()
             .get("plak-runner-load")
             .and_then(|v| v.to_str().ok()),
-        Some("1")
+        Some("2")
     );
 
     // Background runner task handles `edge-open-v2:<channel>` -> real RFC 7250 Ed25519 TLS 1.3 carrier
@@ -1444,8 +1444,8 @@ async fn pre_migration_backup_runs_before_home_admission_on_older_revision() {
     assert!(
         entries
             .iter()
-            .any(|name| name.ends_with("-pre-migrate-r5-to-r6")),
-        "expected pre-migrate-r5-to-r6 backup in {entries:?}"
+            .any(|name| name.ends_with("-pre-migrate-r5-to-r7")),
+        "expected pre-migrate-r5-to-r7 backup in {entries:?}"
     );
 }
 

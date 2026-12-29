@@ -87,12 +87,12 @@ impl Bodies {
     }
 
     /// Takes every row the view holds, in order, and the text that streamed
-    /// for the one just stored.
+    /// for each one just stored.
     pub(super) fn update(
         &mut self,
         rows: &[&Row],
         changed: impl Fn(RowKey) -> bool,
-        mut streamed: Option<(RowKey, String)>,
+        mut streamed: BTreeMap<RowKey, String>,
     ) {
         let mut old = std::mem::take(&mut self.0);
         for row in rows {
@@ -119,7 +119,7 @@ impl Bodies {
                             new.fill(&row.row, text);
                         }
                     }
-                    if let Some((_, text)) = streamed.take_if(|(key, _)| *key == row.key) {
+                    if let Some(text) = streamed.remove(&row.key) {
                         new.fill(&row.row, text);
                     }
                     new

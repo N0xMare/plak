@@ -73,4 +73,4 @@ impl<T> Fetched<T> {
     }
 }
 
-const UNREADABLE: &str = "the host sent what this client cannot read";
+pub(crate) const UNREADABLE: &str = "the host sent what this client cannot read";

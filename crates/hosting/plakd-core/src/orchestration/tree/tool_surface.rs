@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 
 use super::ProductAgentTree;
 use super::text::{
-    PLAK_TOPOLOGY_APPLY_DESCRIPTION, PLAK_TOPOLOGY_LIST_DESCRIPTION_TEMPLATE,
-    PLAK_TOPOLOGY_MESSAGE_DESCRIPTION, PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE,
-    PLAK_TOPOLOGY_STOP_DESCRIPTION, PLAK_TOPOLOGY_SUBMIT_DESCRIPTION,
-    PLAK_TOPOLOGY_WAIT_DESCRIPTION,
+    PLAK_MACHINES_DESCRIPTION, PLAK_TOPOLOGY_APPLY_DESCRIPTION,
+    PLAK_TOPOLOGY_LIST_DESCRIPTION_TEMPLATE, PLAK_TOPOLOGY_MESSAGE_DESCRIPTION,
+    PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE, PLAK_TOPOLOGY_STOP_DESCRIPTION,
+    PLAK_TOPOLOGY_SUBMIT_DESCRIPTION, PLAK_TOPOLOGY_WAIT_DESCRIPTION,
 };
 use crate::orchestration::protocol::{
     DEFAULT_LIST_AGENTS_LIMIT, MAX_DIRECT_CHILDREN, MAX_LIST_AGENTS_BYTES, MAX_LIST_AGENTS_LIMIT,
@@ -132,6 +132,10 @@ fn tool_schema(name: &str, spawnable_templates: &[String], result_schema: &str) 
     }
 }
 
+/// The read-only machines tool. Its calls share the history calls' path from
+/// a line to Home.
+pub const MACHINES_TOOL: &str = "list_machines";
+
 /// One granted topology tool as presented to the model.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,7 +150,8 @@ pub struct ToolContract {
 
 impl ProductAgentTree {
     /// The caller's granted topology tools in the Plak vocabulary, with its
-    /// own spawn menu and cards.
+    /// own spawn menu and cards, and the machines tool, which every agent
+    /// gets and Home answers.
     ///
     /// # Errors
     /// Refuses an unknown caller or a missing epoch.
@@ -195,6 +200,11 @@ impl ProductAgentTree {
                 schema: tool_schema(name, &spawnable, &node.output_schema_json),
             });
         }
+        tools.push(ToolContract {
+            name: MACHINES_TOOL.to_owned(),
+            description: PLAK_MACHINES_DESCRIPTION.to_owned(),
+            schema: object_schema(json!({}), &[]),
+        });
         Ok(tools)
     }
 }

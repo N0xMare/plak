@@ -14,6 +14,7 @@ use plakd_wire_types::topology::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::fetched::UNREADABLE;
 use crate::{Fetched, NoAnswer, Out, Ticket};
 
 const ROUTE: &str = "/api/settings";
@@ -991,9 +992,11 @@ impl Settings {
                     self.received();
                     return true;
                 }
-                None => NotSaved::Unsure("the host sent what this client cannot read".into()),
+                None => NotSaved::Unsure(UNREADABLE.into()),
             },
-            Err(NoAnswer::Refused(said)) => NotSaved::Refused(reason(said).into()),
+            Err(NoAnswer::Refused(said) | NoAnswer::Known(said)) => {
+                NotSaved::Refused(reason(said).into())
+            }
             Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
             Err(NoAnswer::Unknown(said)) => NotSaved::Unsure(said.clone()),
         };

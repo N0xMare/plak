@@ -13,6 +13,7 @@ use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
 
+mod accounts;
 mod controls;
 mod fetched;
 mod link;
@@ -27,6 +28,10 @@ use controls::Controls;
 use messages::Outbox;
 use settings::{Settings, SettingsAction};
 
+pub use accounts::{
+    Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
+    Period, Reset, Usage, Used,
+};
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use link::{Link, LinkEvent};
@@ -105,6 +110,12 @@ pub enum Action {
     },
     /// Read [`Client::machines`] again.
     LoadMachines,
+    /// Read [`Client::accounts`] again when they were not read for a minute.
+    /// Pass it all the time while they are shown.
+    LoadAccounts,
+    /// Read this account again now, or all of them, and renew logins that are
+    /// due.
+    RefreshAccounts(Option<String>),
     /// Read, edit or save [`Client::settings`].
     Settings(SettingsAction),
     /// Call quiet sessions inactive after this many seconds, or never.
@@ -148,6 +159,8 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
+    /// [`Client::accounts`].
+    Accounts,
     /// [`Client::settings`].
     Settings,
     /// Pass [`Action::Waited`] after this time.
@@ -165,6 +178,8 @@ pub enum NoAnswer {
     Refused(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
+    /// It has the message already, or did not decide on it yet.
+    Known(String),
     /// None came in time, or an unreadable one: it may have happened.
     Unknown(String),
 }
@@ -174,8 +189,10 @@ impl From<plak_client::Error> for NoAnswer {
         use plak_client::Error;
         let text = error.to_string();
         match error {
-            Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
-            Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Refused(refusal) if refusal.pending() || text.contains(BOUND) => {
+                Self::Known(text)
+            }
+            Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
             Error::Http { status, .. }
@@ -190,11 +207,16 @@ impl From<plak_client::Error> for NoAnswer {
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused(reason) | Self::Outdated(reason) | Self::Unknown(reason)) = self;
+        let (Self::Refused(reason)
+        | Self::Outdated(reason)
+        | Self::Known(reason)
+        | Self::Unknown(reason)) = self;
         formatter.write_str(reason)
     }
 }
 
+/// What the host says of a message it has when that is sent another way.
+const BOUND: &str = "already bound to different input";
 const UNEXPECTED: &str = "the host answered something else";
 
 /// Which request or wait an action belongs to. One the client no longer
@@ -279,6 +301,7 @@ pub struct Client {
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
+    accounts: Accounts,
     settings: Settings,
     out: Out,
 }
@@ -293,6 +316,8 @@ impl Client {
         let before = self.open.as_ref().map(load);
         let messages = self.shown();
         self.act(action, now);
+        let attachment = self.open.as_ref().and_then(Open::attachment);
+        self.controls.leave(attachment, &mut self.out);
         if let Some(open) = &mut self.open {
             if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
@@ -303,10 +328,10 @@ impl Client {
             }
             open.pause(&mut self.out);
             if let Some(outbox) = self.outboxes.get_mut(open.session())
-                && let Some((view, names, taken)) = open.told()
+                && let Some(told) = open.told()
             {
-                outbox.settle(view, names, &taken);
-                outbox.send(view, &mut self.out);
+                outbox.settle(&told, &mut self.out);
+                outbox.send(told.view, &mut self.out);
             }
         }
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
@@ -344,14 +369,17 @@ impl Client {
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
                 self.extensions = None;
+                let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
+                    changed = self.caps != *caps;
                     self.caps.clone_from(caps);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);
                     }
                 }
-                self.link.apply(event, now).then_some(Change::Link)
+                changed |= self.link.apply(event, now);
+                changed.then_some(Change::Link)
             }
             Action::Frame(HostFrame::Draft(frame))
                 if matches!(*frame, HostFrameV14::Directory { .. }) =>
@@ -394,6 +422,11 @@ impl Client {
                 None
             }
             Action::Waited(ticket) => {
+                let open = self.open.as_ref().filter(|open| open.live().is_some());
+                let live = open.map(Open::session);
+                for (session, outbox) in &mut self.outboxes {
+                    outbox.waited(ticket, live == Some(session));
+                }
                 if let Some(open) = &mut self.open {
                     open.waited(ticket, out);
                 }
@@ -465,8 +498,13 @@ impl Client {
                 if machines.answered(ticket, &answer, machines::parse) {
                     Some(Change::Machines)
                 } else {
-                    let settings = self.settings.answered(ticket, &answer, out);
-                    settings.then_some(Change::Settings)
+                    let accounts = &mut self.accounts;
+                    if accounts.answered(ticket, &answer, now, out) {
+                        Some(Change::Accounts)
+                    } else {
+                        let settings = self.settings.answered(ticket, &answer, out);
+                        settings.then_some(Change::Settings)
+                    }
                 }
             }
             Action::Settings(action) => {
@@ -480,6 +518,11 @@ impl Client {
             Action::LoadMachines => {
                 self.machines.read(machines::call(), out);
                 Some(Change::Machines)
+            }
+            Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
+            Action::RefreshAccounts(name) => {
+                self.accounts.refresh(name.as_deref(), now, out);
+                Some(Change::Accounts)
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
         };
@@ -508,6 +551,12 @@ impl Client {
     /// The machines, as of the last [`Action::LoadMachines`].
     pub fn machines(&self) -> &Fetched<Vec<Machine>> {
         &self.machines
+    }
+
+    /// The accounts, as of the last [`Action::LoadAccounts`] and
+    /// [`Action::RefreshAccounts`].
+    pub const fn accounts(&self) -> &Accounts {
+        &self.accounts
     }
 
     /// The host's settings, as of the last [`SettingsAction::Load`], and the

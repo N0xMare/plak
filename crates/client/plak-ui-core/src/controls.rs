@@ -43,7 +43,7 @@ pub enum Control {
     ResumeQueue,
     /// Stop the root agent's turn. Its background processes go on.
     Stop,
-    /// Stop the root agent's background processes.
+    /// Stop every background process of the session. Its turn goes on.
     StopProcesses,
     /// Take a session off the list, or put it back. What runs in it goes on,
     /// see [`Session::runs`](crate::Session::runs), and it takes no messages.
@@ -177,6 +177,15 @@ impl Controls {
         }
     }
 
+    /// Only `attachment` still hears whether a queued message was changed.
+    pub(crate) fn leave(&mut self, attachment: Option<u64>, out: &mut Out) {
+        let left =
+            |asked: &mut Asked| asked.control.changes().is_some() && asked.attachment != attachment;
+        for asked in self.0.extract_if(.., left) {
+            out.fail(asked.control, LEFT.into());
+        }
+    }
+
     /// Takes the answer to a control; whether `ticket` was for one.
     pub(crate) fn answered(
         &mut self,
@@ -287,6 +296,7 @@ impl Controls {
     }
 }
 
+const LEFT: &str = "the session was left before the host said whether it did this";
 const CHANGED: &str = "the message changed or left the queue in the meantime";
 
 impl Out {
@@ -294,3 +304,7 @@ impl Out {
         self.changes.push(Change::Failed { control, reason });
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests;

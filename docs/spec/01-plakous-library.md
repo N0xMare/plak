@@ -2975,6 +2975,23 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   command and output cleared. Each names its host, line, accepted owner,
   whether its holder holds it (`adopted`) and its jobs in the
   `jobs.snapshot` schema.
+- **Machine readings.** The edge uplink takes them, because it outlives the
+  daemon: every two seconds while a host watches and once a minute
+  otherwise. An authenticated host watches by opening a channel with intent
+  `3` in place of a bind. No Hello follows. The uplink sends length-prefixed
+  `Report` frames (`plakd-wire-types/src/machines.rs`) until the host closes
+  the channel, so the open channel is the only lease. An older runner closes
+  the channel, so a host opens one only to a runner whose minute report
+  carried readings. That report travels on the primary leg to a relay that
+  answers the upgrade with `plak-runner-load: 2`; one that answers another
+  value gets the load alone. The uplink holds the last hour in memory, minute
+  by minute, across reconnects but not across its own restart. The state and
+  its reason follow from that hour and from what work waits for now: Linux
+  pressure, or macOS's memory pressure level and the load per thread. The
+  rules and limits live in `crates/hosting/plakd-runner/src/edge/readings/`.
+  A reading the machine cannot give is null, never zero. The uplink asks its
+  daemon for the running commands with `Processes`, which only the machine's
+  own inspecting connection may ask; it starts no daemon to ask one.
 - A promoted job is re-adoptable; an unpromoted process belongs to its call
   and holder. Serialize starts and promotions with transfer and check holder
   and instance lease at actual admission. Terminate foreground work before
@@ -3097,6 +3114,24 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   following a link or running a process, under count, depth and time
   bounds that `crates/hosting/plakd-runner/src/catalog.rs` owns. A runner
   without configured roots lists nothing.
+  `workspace.projects` requires advertised `workspace-projects` in the same
+  way and is read the same way. Its payload is one
+  `plakd_wire_types::projects::ProjectsRead`: the clones below the roots by
+  git remote, each with its git worktrees and jj workspaces; the branch,
+  uncommitted files and distance from the remote of one folder; the main
+  folder a checkout belongs to; where a new clone would go; and the GitHub
+  repositories of the machine's `gh` login. A folder is read as it stands:
+  the runner never fetches, pulls, resets or stashes, so the distance is from
+  the remote as last fetched. Reading a jj workspace lets `jj` record the
+  working copy in its operation log, as any `jj` command does. A path is read
+  and answered only inside the roots, and a search ends at the bounds in
+  `crates/hosting/plakd-runner/src/catalog/projects.rs`.
+  The tree step `VcsCall::Clone` needs the same capability. It clones a
+  repository beside its destination, the folder named after the repository in
+  the first root, and moves it there whole, so a failed or interrupted clone
+  leaves nothing. It replaces nothing but an empty folder. A clone Plak
+  itself made there of the same address answers success, so the step can be
+  repeated.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.
 

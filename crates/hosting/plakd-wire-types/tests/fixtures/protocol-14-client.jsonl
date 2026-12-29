@@ -1,4 +1,4 @@
-{"frame":"hello","proto":14,"binary_id":"example-client","caps":[]}
+{"frame":"hello","proto":14,"binary_id":"example-client","caps":["agent_updates"]}
 {"frame":"request","id":1,"op":{"op":"attach","node":{"tree_id":"tree-1","agent_id":"root"}}}
 {"frame":"request","id":2,"op":{"op":"older_history","attachment":7,"cursor":"older-30"}}
 {"frame":"request","id":3,"op":{"op":"read_transcript_row","attachment":7,"row":{"anchor":41,"lane":"runtime","ordinal":0},"offset":3}}
@@ -7,3 +7,7 @@
 {"frame":"request","id":7,"op":{"op":"older_history","attachment":7,"cursor":"expired-20"}}
 {"frame":"request","id":9,"op":{"op":"read_transcript_row","attachment":7,"row":{"anchor":31,"lane":"runtime","ordinal":0},"offset":2}}
 {"frame":"request","id":15,"op":{"op":"watch_sessions","include_archived":false}}
+{"frame":"request","id":16,"op":{"op":"continue_at_reset","attachment":7,"turn_id":"t2"}}
+{"frame":"request","id":17,"op":{"op":"cancel_continue","attachment":7,"turn_id":"t2"}}
+{"frame":"request","id":18,"op":{"op":"intent","attachment":7,"intent":{"kind":"extension","body":{"choose_account":{"kind":"claude","account":"claude/work","continue_failed":true}}},"blobs":[]}}
+{"frame":"request","id":91,"op":{"op":"intent","attachment":7,"intent":{"kind":"mail_topology_node","body":{"agent_id":"c1","message":"Use the other parser.","urgent":false}},"client_id":"6fa1c0de-0000-4000-8000-000000000091","blobs":[]}}

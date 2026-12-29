@@ -33,7 +33,7 @@ pub(super) fn output_within(
 
 /// Files instead of pipes keep a surviving descendant from pinning the caller
 /// on stdin or an output drain. Bound both the wait and the final reads.
-pub(super) fn capture_output(
+pub(crate) fn capture_output(
     command: Command,
     timeout: std::time::Duration,
     input: Option<&[u8]>,
@@ -200,7 +200,7 @@ pub(super) fn reject_configured_git_filters(
 
 // Status and divergence do not publish possibly bypassed filter output. If no
 // driver is configured, reading them cannot execute a filter at all.
-fn reject_observed_git_filters(path: &Path) -> Result<(), VcsError> {
+pub(super) fn reject_observed_git_filters(path: &Path) -> Result<(), VcsError> {
     check_attribute_git_version(path)?;
     if reject_config_filter_drivers(path)? {
         inspect_filter_attributes(path, true)?;
@@ -1633,7 +1633,7 @@ fn hash_one_worktree_path(root: &Path, path: &str) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
-fn status_z(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn status_z(path: &Path) -> Option<Vec<u8>> {
     let output = git_query(
         path,
         &[

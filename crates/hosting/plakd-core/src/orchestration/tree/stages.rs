@@ -102,6 +102,11 @@ impl ProductAgentTree {
         })
     }
 
+    /// Whether the root waits on its repository's clone.
+    pub(crate) fn cloning(&self) -> bool {
+        self.vcs_stage_open(|intent| intent.stage == VcsStageKind::Clone)
+    }
+
     /// Whether `agent_id` waits on its mint.
     pub(crate) fn mint_open(&self, agent_id: &str) -> bool {
         self.vcs_stage_open(|intent| {

@@ -49,7 +49,8 @@ impl DirectoryQuery {
     }
 }
 
-fn absolute_path(path: &str) -> bool {
+/// Whether `path` is an absolute path this end sends or passes on.
+pub fn absolute_path(path: &str) -> bool {
     path.starts_with('/') && path.len() <= PATH_BYTES && !path.chars().any(char::is_control)
 }
 
@@ -131,16 +132,18 @@ fn bounded(mut listing: DirectoryListing) -> Result<Directories, LinkError> {
     Ok(Directories::Listed(listing))
 }
 
+/// Whether `kind` is spelled like a workspace refusal, so it is passed on.
+pub(super) fn refusal_kind(kind: &str) -> bool {
+    (1..=32).contains(&kind.len())
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+}
+
 fn decode(payload: serde_json::Value) -> Result<Directories, LinkError> {
     match serde_json::from_value(payload) {
         Ok(Answer::Ok(listing)) => bounded(listing),
-        Ok(Answer::Err(Refused { kind }))
-            if !kind.is_empty()
-                && kind.len() <= 32
-                && kind
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_') =>
-        {
+        Ok(Answer::Err(Refused { kind })) if refusal_kind(&kind) => {
             Ok(Directories::Refused { reason: kind })
         }
         _ => Err(LinkError::Refused("malformed directory listing")),
@@ -203,4 +206,4 @@ async fn ask(
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(super) mod tests;

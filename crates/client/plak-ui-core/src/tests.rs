@@ -78,6 +78,21 @@ fn a_session_needs_you_before_it_works_and_works_while_anything_in_it_runs() {
         let session = client.sessions().get("a").unwrap();
         assert_eq!(session.status, status, "{changes}");
     }
+    // What needs the user can run all the same, and archiving would not stop it.
+    for (changes, runs) in [
+        (work(0, 0, 1), false),
+        (work(1, 0, 1), true),
+        (work(0, 1, 1), true),
+        (json!({"activity": "busy"}), true),
+        (json!({"activity": "stopped"}), false),
+    ] {
+        client.apply(directory(true, vec![row("a", changes.clone())]), NOW);
+        assert_eq!(
+            client.sessions().get("a").unwrap().runs(),
+            runs,
+            "{changes}"
+        );
+    }
 }
 
 #[test]
@@ -283,7 +298,13 @@ fn working_sessions_do_not_swap_places_with_each_turn() {
 fn a_host_offers_what_its_latest_welcome_names() {
     let mut client = Client::default();
     let mut offers = |event| {
-        client.apply(Action::Link(event), NOW);
+        let before = client.caps.clone();
+        let changes = client.apply(Action::Link(event), NOW);
+        let told = changes.contains(&Change::Link);
+        assert!(
+            told || client.caps == before,
+            "a UI is told to read it again"
+        );
         (client.offers("one"), client.offers("two"))
     };
     assert_eq!(offers(LinkEvent::Connecting), (false, false));
@@ -339,10 +360,18 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
         Error::Timeout("the host's answer"),
         Error::Closed("the connection ended".into()),
         Error::Decode("not JSON".into()),
-        refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()})),
     ] {
         let told = error.to_string();
         assert_eq!(NoAnswer::from(error), NoAnswer::Unknown(told));
+    }
+    for error in [
+        refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()})),
+        // The host has the message, sent another way.
+        refusal(json!({"refusal": "malformed",
+            "detail": "request id is already bound to different input"})),
+    ] {
+        let told = error.to_string();
+        assert_eq!(NoAnswer::from(error), NoAnswer::Known(told));
     }
 }
 

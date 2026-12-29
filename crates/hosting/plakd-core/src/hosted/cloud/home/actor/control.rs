@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
+use futures_util::future::join;
 use serde_json::json;
 
 use super::super::socket::{ForkRequest, HomeBinding, NodeRequest, ProcessStop, Submitted};
 use super::super::{
-    CloseNode, DocumentRefusal, ForkSession, NewSession, SessionCreation, SessionExport,
+    CloseNode, DocumentRefusal, ForkSession, NewSession, RowFields, SessionCreation, SessionExport,
     SessionStop, StagedImageInput, StopSession, SubmitSession, stage_key, wire,
 };
 use super::{
@@ -104,7 +105,7 @@ impl<P: HomePlatform> HomeActor<P> {
             return Ok(refuse(404, "unknown_session", "no such session"));
         };
         let title = self
-            .run(|tx| tx.directory_rows(Some(&tree), false))?
+            .run(|tx| tx.directory_rows(Some(&tree), RowFields::default()))?
             .into_iter()
             .next()
             .and_then(|row| row.body)
@@ -165,13 +166,12 @@ impl<P: HomePlatform> HomeActor<P> {
             ));
         }
         let runner = &document.source.runner;
-        let workspace = self
-            .placement(
-                &runner.name,
-                &runner.runner_id,
-                &runner.workspace_root.to_string_lossy(),
-            )
-            .await;
+        let path = runner.workspace_root.to_string_lossy();
+        let (workspace, main) = join(
+            self.placement(&runner.name, &runner.runner_id, &path),
+            self.main_folder(&runner.name, &runner.runner_id, &path),
+        )
+        .await;
         let tree = self.host().random_id();
         let session = self.host().random_id();
         let request = self.host().random_id();
@@ -181,7 +181,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 || self.owner(identity),
                 || {
                     self.run(|tx| {
-                        tx.import_session(
+                        let created = tx.import_session(
                             identity,
                             &request,
                             &document,
@@ -189,7 +189,11 @@ impl<P: HomePlatform> HomeActor<P> {
                             &tree,
                             &session,
                             self.now(),
-                        )
+                        )?;
+                        if let (SessionCreation::Pending { .. }, Some(main)) = (&created, &main) {
+                            tx.keep_folder(&tree, main, None)?;
+                        }
+                        Ok(created)
                     })
                 },
             )
@@ -277,13 +281,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
             if !request.valid() || !self.allowed(identity)? {
                 return Ok(SessionCreation::REFUSED);
             }
-            let workspace = self
-                .placement(
-                    &request.runner.name,
-                    &request.runner.runner_id,
-                    &request.workspace,
-                )
-                .await;
+            let place = self.place(request).await?;
             let tree = self.host().random_id();
             let session = self.host().random_id();
             Ok(self
@@ -292,14 +290,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
                     || self.allowed(identity).unwrap_or(false),
                     || {
                         self.run(|tx| {
-                            tx.new_session(
-                                identity,
-                                request,
-                                &workspace,
-                                &tree,
-                                &session,
-                                self.now(),
-                            )
+                            tx.new_session(identity, request, &place, &tree, &session, self.now())
                         })
                     },
                 )

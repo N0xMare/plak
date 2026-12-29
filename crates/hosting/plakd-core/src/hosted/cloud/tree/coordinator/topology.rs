@@ -942,7 +942,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         (line == named && owned).then(|| node.agent_id.clone())
     }
 
-    fn refuse_creation(
+    pub(super) fn refuse_creation(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,

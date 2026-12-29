@@ -894,6 +894,11 @@ where
                 self.sockets
                     .remember_queue(&tree, &line, mark, read.clone())
             });
+            // The line's own push of this view can come later. It is stale
+            // then and tells no one, so this read tells the other sockets.
+            if kept && key.as_ref() != Some(&read) {
+                self.sockets.notice(&node.tree_id, Change::Queue)?;
+            }
             key = Some(if kept {
                 read
             } else {

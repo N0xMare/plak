@@ -183,14 +183,17 @@ pub enum SessionIntent {
         /// Exact agent id.
         agent_id: String,
     },
-    /// Tree mail from the operator to one exact node: a steer into its
-    /// running turn (`urgent`) or a deferred follow-up.
+    /// The operator's message to one exact node. A sub-agent takes it as a
+    /// steer of its running turn, or as the start of a new turn once it has
+    /// finished, whatever `urgent` says. The root takes it as a steer
+    /// (`urgent`) or a deferred follow-up. The request's `client_id` names
+    /// the message: sent again, it is accepted once.
     MailTopologyNode {
         /// Exact agent id.
         agent_id: String,
         /// The message.
         message: String,
-        /// Whether it steers the node's running turn.
+        /// Whether it steers the root's running turn.
         urgent: bool,
     },
     /// Host stop-all: postorder-close every non-root non-terminal node.

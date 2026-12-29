@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+mod github;
+mod projects;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "isolated workspace fixtures")]
 mod tests;
@@ -767,6 +769,11 @@ pub(super) fn serve(
                     let request: DirectoryRequest =
                         serde_json::from_value(payload).map_err(|_| ServeFailure::Unsupported)?;
                     serde_json::to_value(catalog.directories(&request))
+                }
+                RunnerVerb::WorkspaceProjects => {
+                    let read =
+                        serde_json::from_value(payload).map_err(|_| ServeFailure::Unsupported)?;
+                    catalog.projects(&read)
                 }
                 RunnerVerb::WorkspaceValidate => {
                     let request: ValidationRequest =

@@ -50,6 +50,11 @@ pub struct SessionRow {
     pub source_kind: Option<SessionSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_revision: Option<u64>,
+    /// The project whose folder on this machine the session works in. Sent
+    /// only on a socket whose hello and welcome both name the `projects`
+    /// capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::projects::SessionProject>,
     pub differences: Vec<ProfileDifference>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -136,6 +141,11 @@ pub enum AttentionReason {
     UsageLimit {
         account: String,
         since: u64,
+        /// When the host resubmits the failed turn, while the user has asked
+        /// it to. Sent only to a client whose `Hello.caps` names
+        /// `root_account`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continue_at: Option<u64>,
     },
     /// Quiet notice; not an operator-action badge.
     InterruptedByUpgrade {

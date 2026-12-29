@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Subcommand;
+use jiff::{Timestamp, tz::TimeZone};
 use plak_client::routes;
 use serde_json::{Value, json};
 
@@ -245,8 +246,20 @@ pub async fn profiles(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
     Ok(Exit::Completed)
 }
 
+/// A limit's reset on the clock of `zone`, labelled UTC when the machine's
+/// zone is unknown. Text that is no instant prints as it came: a gateway
+/// older than this build sends a time already written out.
+fn reset_text(sent: &str, zone: &TimeZone) -> String {
+    let Ok(at) = sent.parse::<Timestamp>() else {
+        return sent.to_owned();
+    };
+    let label = if zone.is_unknown() { " UTC" } else { "" };
+    let at = at.to_zoned(zone.clone());
+    format!("{}{label}", at.strftime("%H:%M on %-d %b"))
+}
+
 /// One account row with its allowance meters.
-fn account_line(row: &Value) -> String {
+fn account_line(row: &Value, zone: &TimeZone) -> String {
     let ready = if row["ready"] == true {
         "ready"
     } else {
@@ -272,7 +285,7 @@ fn account_line(row: &Value) -> String {
             let _ = write!(line, " {used}% used");
         }
         if let Some(resets) = meter["resets_at"].as_str() {
-            let _ = write!(line, " resets {resets}");
+            let _ = write!(line, " resets {}", reset_text(resets, zone));
         }
     }
     line
@@ -352,11 +365,12 @@ pub async fn accounts(
             .hint("plak status")
         });
     };
+    let zone = TimeZone::system();
     for row in &rows {
         if out.json {
             out.object(row);
         } else {
-            out.line(&account_line(row));
+            out.line(&account_line(row, &zone));
         }
     }
     Ok(Exit::Completed)
@@ -429,7 +443,8 @@ pub fn skill(out: &Out) -> Exit {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use jiff::tz::{TimeZone, offset};
+    use serde_json::{Value, json};
 
     use super::{account_line, listing_failure};
     use crate::Exit;
@@ -438,7 +453,7 @@ mod tests {
     /// a real listing, even an empty one, does not.
     #[test]
     fn a_listing_without_entries_fails_by_its_reason() -> Result<(), &'static str> {
-        let reply = |field: Option<(&str, serde_json::Value)>| {
+        let reply = |field: Option<(&str, Value)>| {
             let mut listing = json!({"runner": "worker-1", "roots": [], "entries": [],
                 "truncated": false});
             if let Some((key, value)) = field {
@@ -469,22 +484,28 @@ mod tests {
     }
 
     /// A ready credential whose allowance has nothing left reads exhausted;
-    /// one with some left does not.
+    /// one with some left does not. A reset reads on the operator's clock,
+    /// where it can fall on another day, and an older gateway's text as sent.
     #[test]
     fn an_account_with_nothing_left_reads_exhausted_beside_ready() {
+        let zone = TimeZone::fixed(offset(-5));
+        let account_line = |row: &Value| account_line(row, &zone);
         let row = |allowance| {
             json!({"account": "claude", "provider": "claude", "status": "ready",
                 "ready": true, "allowance": allowance})
         };
         let weekly = |used, left| {
             json!({"kind": "meters", "meters": [
-                {"label": "5h limit", "percent_used": 3, "percent_left": 97},
-                {"label": "Weekly limit", "percent_used": used, "percent_left": left},
+                {"label": "5h limit", "percent_used": 3, "percent_left": 97,
+                    "resets_at": "05:46 on 15 Jan"},
+                {"label": "Weekly limit", "percent_used": used, "percent_left": left,
+                    "resets_at": "2027-01-15T03:30:00Z"},
             ]})
         };
         assert_eq!(
             account_line(&row(weekly(100, 0))),
-            "claude  claude  ready  ready  exhausted  5h limit 3% used  Weekly limit 100% used"
+            "claude  claude  ready  ready  exhausted  5h limit 3% used resets 05:46 on 15 Jan  \
+             Weekly limit 100% used resets 22:30 on 14 Jan"
         );
         assert!(!account_line(&row(weekly(99, 1))).contains("exhausted"));
         assert!(!account_line(&row(weekly(99, 0))).contains("exhausted"));

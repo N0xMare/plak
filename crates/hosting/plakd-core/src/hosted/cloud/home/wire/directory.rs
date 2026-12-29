@@ -63,6 +63,9 @@ struct ProjectionRow {
     attention: Vec<AttentionReason>,
     #[serde(default)]
     working_children: u32,
+    // Home adds it for a connection that asked for projects.
+    #[serde(default)]
+    project: Option<plakd_wire_types::projects::SessionProject>,
 }
 
 fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<SessionRow> {
@@ -104,6 +107,7 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                     name: row.runner.name,
                     runner_id: row.runner.runner_id,
                 },
+                project: row.project,
                 runner_status: v14::RunnerStatus::Unknown,
                 attention: row.attention,
                 preview: None,

@@ -358,13 +358,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         host: &dyn VcsHost,
     ) -> Result<bool> {
         let runner = route.host.as_ref();
+        let (needed, lacking) = if intent.stage == VcsStageKind::Clone {
+            (
+                capabilities::WORKSPACE_PROJECTS,
+                "the runner is too old to clone a repository; update plak-runner",
+            )
+        } else {
+            (
+                capabilities::WORKSPACE_VERBS,
+                "the runner serves no workspace verbs",
+            )
+        };
         if !link
             .hello()
             .capabilities
             .iter()
-            .any(|capability| capability == capabilities::WORKSPACE_VERBS)
+            .any(|capability| capability == needed)
         {
-            let refused = Ran::Refused("the runner serves no workspace verbs".to_owned());
+            let refused = Ran::Refused(lacking.to_owned());
             self.settle(id, intent, refused, host)?;
             return Ok(false);
         }
@@ -684,6 +695,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let agent = intent.agent_id.as_str();
         let workspace = intent.workspace_id.clone().unwrap_or_default();
         match intent.stage {
+            VcsStageKind::Clone => {
+                self.finish_clone(tx, tree, id, decode::<()>(ran), now)?;
+            }
             VcsStageKind::Mint => {
                 match tree.hosted_finish_mint(agent, decode::<MintedCopy>(ran), clock) {
                     // A deleted session's tree creates no line; its

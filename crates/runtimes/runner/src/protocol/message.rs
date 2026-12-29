@@ -16,6 +16,9 @@ pub mod verbs {
     /// Bounded directory listing inside the runner's roots. Sent only to a
     /// runner that advertises [`super::capabilities::WORKSPACE_DIRECTORIES`].
     pub const WORKSPACE_DIRECTORIES: &str = "workspace.directories";
+    /// Bounded project reads. Sent only to a runner that advertises
+    /// [`super::capabilities::WORKSPACE_PROJECTS`].
+    pub const WORKSPACE_PROJECTS: &str = "workspace.projects";
     /// Fresh workspace admission on the runner.
     pub const WORKSPACE_VALIDATE: &str = "workspace.validate";
     /// Fixed bounded operator status or single-entry diff read.
@@ -65,6 +68,9 @@ pub mod capabilities {
     pub const STREAMS: &str = "streams";
     /// The read-only `workspace.directories` verb for a workspace picker.
     pub const WORKSPACE_DIRECTORIES: &str = "workspace-directories";
+    /// The read-only `workspace.projects` verb, and the `clone` effect of
+    /// `vcs.effect`.
+    pub const WORKSPACE_PROJECTS: &str = "workspace-projects";
 }
 
 /// Diagnostic report of a foreground process stopped when authority ended.
@@ -254,6 +260,22 @@ pub struct TransferOwner {
     /// Sending the accepted owner again is accepted whatever `from` says, so
     /// a lost acknowledgement can be retried.
     pub to: LineOwner,
+}
+
+/// One command a line runs, as [`RunnerFrame::Processes`] lists it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldProcess {
+    /// The host the line belongs to.
+    pub host_id: String,
+    /// The line.
+    pub line: String,
+    /// The process leader and its process group.
+    pub pid: u32,
+    /// The bounded command text the line shows.
+    pub command: String,
+    /// Whether it is a job rather than a command a tool call waits for.
+    pub job: bool,
 }
 
 /// One line a runner holds processes for, as [`RunnerFrame::Lines`] lists it.
@@ -504,6 +526,12 @@ pub enum HostFrame {
         /// Names the answer.
         request_id: String,
     },
+    /// Asks which commands every host's lines run now, for the machine's own
+    /// readings. Only this machine's inspecting connection may ask.
+    Processes {
+        /// Names the answer.
+        request_id: String,
+    },
     /// Reads terminal evidence for one exact accepted owner, without consumption.
     /// Neither inspection nor qualification admits this request.
     JobTerminals {
@@ -613,6 +641,13 @@ pub enum RunnerFrame {
         request_id: String,
         /// The lines, in line order.
         lines: Vec<LineStatus>,
+    },
+    /// The answer to [`HostFrame::Processes`].
+    Processes {
+        /// The question.
+        request_id: String,
+        /// The running commands, in line order.
+        processes: Vec<HeldProcess>,
     },
     /// One bounded page of terminal evidence of jobs this runner instance ran.
     JobTerminals {

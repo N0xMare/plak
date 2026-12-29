@@ -1,3 +1,4 @@
+use crate::views::ChildProgress;
 use crate::views::transcript::{RowKey, TranscriptScope};
 use crate::wire::{AttachmentId, FramedTranscriptRow};
 use serde::{Deserialize, Serialize};
@@ -85,4 +86,34 @@ pub struct TranscriptStream {
     /// Exclusive byte offset after this delta: offset + UTF-8 length of text.
     pub end: u64,
     pub text: String,
+}
+
+/// Assistant text a sub-agent is streaming, for the sub-agent transcript this
+/// attachment has open. Text at offset zero starts a live row at `row`, which
+/// sorts after every committed row. The patch that saves or drops the text
+/// deletes that key; a snapshot of the agent drops the row without naming it,
+/// and text still streaming then starts again at offset zero.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AgentTranscriptStream {
+    /// The open sub-agent, as its transcript scope names it.
+    pub agent: String,
+    pub row: RowKey,
+    /// Inclusive byte offset before this delta.
+    pub offset: u64,
+    /// Exclusive byte offset after this delta: offset + UTF-8 length of text.
+    pub end: u64,
+    pub text: String,
+}
+
+/// What one agent of the attached tree is doing now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AgentActivity {
+    /// The agent's `agent_id` in the tree.
+    pub agent: String,
+    /// Replaces the node's `live_progress`; null once its turn ended.
+    pub progress: Option<ChildProgress>,
 }

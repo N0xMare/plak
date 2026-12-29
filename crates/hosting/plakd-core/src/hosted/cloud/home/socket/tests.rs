@@ -707,6 +707,18 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
         (&state["conn"], state["rate"].as_f64()),
         (&json!("c"), Some(60.0))
     );
+    assert_eq!((&welcome["caps"], state.get("caps")), (&json!([]), None));
+
+    // The answer is what both sides know, and the connection keeps it.
+    let named = self::sockets(json!({}));
+    let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client",
+        "caps": ["later", "agent_updates", "agent_updates"]});
+    named
+        .route(&0, &hello.to_string(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&named)["caps"], json!(["agent_updates"]));
+    assert_eq!(saved(&named)["caps"], json!(["agent_updates"]));
 
     let refused = self::sockets(json!({}));
     refused.route(&0, "{}", true, false).await.unwrap();
@@ -3620,6 +3632,62 @@ async fn queue_views_are_kept_by_mark_and_sent_once_each() {
     );
 }
 
+/// The read of an edit's own socket can overtake the line's push of the same
+/// queue, which is then stale. The other sockets must hear of it all the same.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_read_before_its_push_reaches_every_socket_once() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let tree = format!("tree:{TREE}");
+    let mark = |seq: u64| json!({"generation": "1", "seq": seq});
+    let old = queue_view(&[("a", 1, "one"), ("b", 1, "two")]).to_string();
+    sockets
+        .queue_changed(&tree, "l1", &mark(1).to_string(), &old)
+        .unwrap();
+    let other = peer(
+        &sockets,
+        "p",
+        json!({"node": {"tree_id": TREE, "agent_id": TREE, "attachment": 3,
+        "seq": 5, "turn": null, "line": "l1"}}),
+    );
+    settle(&sockets).await;
+    sent(&sockets);
+    peer_sent(&sockets, other);
+
+    // The line marks its push 2 and the read 3; the read arrives first.
+    let new = queue_view(&[("b", 2, "two"), ("a", 1, "one")]);
+    let mut read = new.clone();
+    read["mark"] = mark(3);
+    host.answer("queue", Some(read));
+    host.edit_applies.set(Some(true));
+    let edit = json!({"kind": "move_queued", "body": {"id": "b", "revision": 1, "new_index": 0}});
+    sockets.message(&0, Some(intent(1, &edit, &[]))).await;
+    settle(&sockets).await;
+    let pushed = sockets
+        .queue_changed(&tree, "l1", &mark(2).to_string(), &new.to_string())
+        .unwrap();
+    assert_eq!(pushed, "unchanged");
+    settle(&sockets).await;
+
+    let queues = |frames: Vec<Vec<Value>>| -> Vec<Value> {
+        let shown = frames
+            .into_iter()
+            .flatten()
+            .map(|mut frame| frame["observation"].take());
+        shown
+            .filter(|shown| shown["kind"] == "queue_snapshot")
+            .map(|shown| shown["body"]["items"][0]["id"].clone())
+            .collect()
+    };
+    assert_eq!(
+        queues(peer_sent(&sockets, other)),
+        ["b"],
+        "the other device"
+    );
+    assert_eq!(queues(sent(&sockets)), ["b"], "the one that asked");
+    assert_eq!(host.reads(), ["queue"]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everything() {
     // A connection last refreshed in another generation of Home woke.
@@ -4655,4 +4723,77 @@ async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
         .await
         .unwrap();
     assert_eq!(sockets.host().reads(), ["wire_agent"]);
+}
+
+/// Projects reach the sockets that asked for them in their `hello`, and no
+/// other.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_socket_that_asked_for_projects_is_sent_them() {
+    use plakd_wire_types::projects::{ProjectDraft, Repository};
+
+    let sockets = sockets(json!({}));
+    let asked = peer(&sockets, "asked", json!({}));
+    sockets
+        .run(|home| {
+            home.project_directory(&DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: "tree:t".into(),
+                    dst: "home".into(),
+                },
+                revision: 1,
+                body: Some(json!({"session":"t","node":{"tree_id":"t","agent_id":"root"},
+                    "workspace":"/work/plak/crates","runner":{"name":"runner","runner_id":"machine",
+                    "workspace_root":"/work/plak","workspace_cwd":"/work/plak"},"status":"completed",
+                    "created_at":1000,"updated_at":1000,"archived":false})),
+            })
+        })
+        .unwrap();
+    let watch = json!({"op": "watch_sessions", "include_archived": true});
+    for (socket, caps) in [(0, json!([])), (asked, json!(["projects", "unheard_of"]))] {
+        let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": caps});
+        sockets
+            .route(&socket, &hello.to_string(), true, false)
+            .await
+            .unwrap();
+        sockets
+            .route(&socket, &request(7, &watch), false, false)
+            .await
+            .unwrap();
+    }
+    let plain = sent(&sockets);
+    assert_eq!(tags(&plain), [["welcome"], ["response"], ["directory"]]);
+    assert!(!plain[0][0].to_string().contains("projects"), "{plain:?}");
+    assert!(!plain[2][0].to_string().contains("project"), "{plain:?}");
+    let named = peer_sent(&sockets, asked);
+    let caps = named[0][0]["caps"].as_array().unwrap();
+    assert!(caps.contains(&json!("projects")), "{caps:?}");
+    assert_eq!(named[2][0]["frame"], "directory");
+    assert!(!named[2][0].to_string().contains("project\""), "{named:?}");
+
+    let draft = ProjectDraft {
+        name: "Plak".into(),
+        repository: Repository::parse("https://github.com/n0xmare/plak").unwrap(),
+        folders: vec![plakd_wire_types::projects::ProjectFolder {
+            runner_id: "machine".into(),
+            path: "/work/plak".into(),
+        }],
+        profile: None,
+        needs: Vec::new(),
+    };
+    let id = "00000000-0000-4000-8000-0000000000a1";
+    sockets
+        .run(|home| home.put_project(id, 0, &draft, NOW).map(drop))
+        .unwrap();
+    sockets.projects_changed().unwrap();
+    settle(&sockets).await;
+    assert_eq!(sent(&sockets), NOTHING, "the other socket is left alone");
+    let named = peer_sent(&sockets, asked);
+    assert_eq!(tags(&named), [["directory"]]);
+    let row = &named[0][0]["rows"][0];
+    assert_eq!(
+        row["project"],
+        json!({"id": id, "name": "Plak"}),
+        "{named:?}"
+    );
 }

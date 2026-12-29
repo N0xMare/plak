@@ -178,7 +178,8 @@ impl NodeDormancy {
 pub struct ChildProgress {
     /// Exact turn identity; never inferred from a tree revision.
     pub turn_id: String,
-    /// Current activity verb, shared with the root HUD's classification.
+    /// What the turn is doing now, as one line, such as `Thinking`,
+    /// `Writing` or `Running cargo test`.
     pub activity: Option<String>,
     /// Original account while waiting for its login; absent outside that wait.
     pub credential_wait: Option<String>,

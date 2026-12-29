@@ -213,6 +213,7 @@ where
             ids: Vec::new(),
             rate: RATE_BURST,
             rate_at: now,
+            caps: Vec::new(),
             rest: Map::new(),
         };
         self.save(&socket, &connection)?;
@@ -390,6 +391,28 @@ where
             let watching = connection.watch.is_some();
             if self.claim(&connection.conn, |work| {
                 work.note(change, tree, attached, watching);
+            }) {
+                drains.push((socket, connection));
+            }
+        }
+        self.start(drains);
+        Ok(())
+    }
+
+    /// Sends the sockets that asked for projects their directory again: any
+    /// row may name another project now.
+    pub(in super::super) fn projects_changed(&self) -> Result<()> {
+        let mut drains = Vec::new();
+        for socket in self.host.sockets()? {
+            let Some(connection) = self.open_connection(&socket).filter(|connection| {
+                connection.generation.is_some() && connection.row_fields().projects
+            }) else {
+                continue;
+            };
+            if self.claim(&connection.conn, |work| {
+                if connection.watch.is_some() || work.running {
+                    work.noted.changed = Some(Changed::Many);
+                }
             }) {
                 drains.push((socket, connection));
             }

@@ -775,6 +775,50 @@ pub(super) fn jj_workspace_dirty(path: &Path) -> bool {
     .unwrap_or(true)
 }
 
+/// What a project's folder read asks of a JJ workspace.
+pub(super) struct FolderFacts {
+    /// Files the working-copy commit changes. Absent when it could not be
+    /// recorded; the rest then describes the last recorded one.
+    pub(super) uncommitted: Option<u64>,
+    /// The working-copy commit's parents.
+    pub(super) parents: Vec<String>,
+    /// The nearest local bookmarks at or below the working copy, by name.
+    pub(super) bookmarks: Vec<String>,
+}
+
+/// Reads `path`'s workspace. Like `jj status`, it records the working copy
+/// in JJ's own operation log first; no file or bookmark changes.
+pub(super) fn folder(path: &Path) -> Result<FolderFacts, VcsError> {
+    let repo = Repo::open(path)?;
+    let _lock = repo.lock()?;
+    let recorded = repo.snapshot_commit().is_ok();
+    let log = |revset, template| {
+        repo.jj(
+            false,
+            [
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                revset,
+                "-T",
+                template,
+            ],
+        )
+    };
+    let changed = log("@", "self.diff().files().len() ++ \"\\n\"")?;
+    let mut bookmarks = parse_paths(&log(
+        "heads(::@ & bookmarks())",
+        r#"local_bookmarks.map(|b| json(b.name()) ++ "\n").join("")"#,
+    )?)?;
+    bookmarks.sort();
+    Ok(FolderFacts {
+        uncommitted: recorded.then(|| changed.trim().parse().ok()).flatten(),
+        parents: repo.commit("@")?.parents,
+        bookmarks,
+    })
+}
+
 /// Non-empty commits only the child has since `base`, and those the parent
 /// has gained since `base`'s parents, other than copies of `base`'s tree.
 pub(super) fn jj_ahead_behind(

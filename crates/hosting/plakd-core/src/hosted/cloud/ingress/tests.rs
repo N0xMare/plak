@@ -57,7 +57,7 @@ fn denied(result: Decision, code: u16) -> Headers {
 
 fn browser(method: &str, path: &str, expected: Api) {
     let mut req = request(method, path);
-    if matches!(method, "POST" | "PUT") {
+    if matches!(method, "POST" | "PUT" | "DELETE") {
         denied(decide(&req, &config(), USER), 403);
         req.origin = Some(WEB.into());
     }
@@ -83,6 +83,14 @@ fn browser_operations_require_user_and_writes_require_origin() {
         browser(method, "/api/gateway/status", Api::GatewayStatus);
         browser(method, "/api/gateway/accounts", Api::GatewayAccounts);
         browser(method, "/api/runners/status", Api::RunnersStatus);
+        browser(method, "/api/machines", Api::Machines);
+        browser(
+            method,
+            "/api/machines/mac",
+            Api::Machine {
+                runner: "mac".into(),
+            },
+        );
     }
     browser(
         "PUT",
@@ -109,6 +117,40 @@ fn browser_operations_require_user_and_writes_require_origin() {
         "/api/runners/mac/dirs",
         Api::RunnerDirectories {
             runner: "mac".into(),
+        },
+    );
+    let runner = || "mac".to_owned();
+    for method in ["GET", "HEAD"] {
+        browser(method, "/api/projects", Api::ListProjects);
+        for (route, expected) in [
+            ("clones", Api::RunnerClones { runner: runner() }),
+            ("repositories", Api::RunnerRepositories { runner: runner() }),
+        ] {
+            browser(method, &format!("/api/runners/mac/{route}"), expected);
+        }
+    }
+    browser(
+        "POST",
+        "/api/runners/mac/folder",
+        Api::RunnerFolder { runner: runner() },
+    );
+    let project = || "00000000-0000-4000-8000-0000000000a1".to_owned();
+    let path = format!("/api/projects/{}", project());
+    let expected_revision = || "7".to_owned();
+    browser(
+        "PUT",
+        &path,
+        Api::PutProject {
+            project: project(),
+            expected_revision: expected_revision(),
+        },
+    );
+    browser(
+        "DELETE",
+        &path,
+        Api::DeleteProject {
+            project: project(),
+            expected_revision: expected_revision(),
         },
     );
     for route in [
@@ -228,6 +270,13 @@ fn method_and_precondition_ordering() {
         ("HEAD", "/api/runners/mac/dirs", "POST"),
         ("GET", "/api/sessions/s/processes", "POST"),
         ("POST", "/api/gateway/accounts", "GET, HEAD"),
+        ("GET", "/api/runners/mac/folder", "POST"),
+        ("POST", "/api/projects", "GET, HEAD"),
+        (
+            "GET",
+            "/api/projects/00000000-0000-4000-8000-0000000000a1",
+            "PUT, DELETE",
+        ),
     ] {
         let req = request(verb, path);
         assert_eq!(

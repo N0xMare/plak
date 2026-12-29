@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::holder::HostLock;
 use crate::io_file::{ensure_private_dir, reject_unsafe_path, write_private};
-use crate::lifecycle::HOME_SCHEMA_REVISION;
+use crate::lifecycle::{HOME_OLDEST_REVISION, HOME_SCHEMA_REVISION};
 use crate::storage::validate_actor_id;
 
 /// Default number of completed snapshots retained under `<state_dir>/backups/`.
@@ -364,7 +364,7 @@ fn verify_snapshot_sqlite(
                 detail: "malformed cloud_admission schema_revision".to_owned(),
             })?;
         let stored = u64::from_be_bytes(arr);
-        if stored != HOME_SCHEMA_REVISION {
+        if !(HOME_OLDEST_REVISION..=HOME_SCHEMA_REVISION).contains(&stored) {
             return Err(RestoreError::IncompatibleSchemaRevision {
                 stored,
                 supported: HOME_SCHEMA_REVISION,
@@ -1475,6 +1475,24 @@ mod tests {
             .query_row("SELECT v FROM kv WHERE k = 'state'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(val, "v1");
+        drop(conn);
+
+        // One taken before the last migration restores: Home migrates it. Home
+        // opens no store with a table it does not know.
+        let old = Connection::open(snap.path.join("home.sqlite3")).unwrap();
+        old.execute_batch(
+            "DROP TABLE kv; DROP TABLE home_project; DROP TABLE home_session_folder;",
+        )
+        .unwrap();
+        old.execute(
+            "UPDATE cloud_admission SET schema_revision = ?1",
+            [HOME_OLDEST_REVISION.to_be_bytes().as_slice()],
+        )
+        .unwrap();
+        drop(old);
+        restore_backup(&state_dir, &snap.path, &lock).unwrap();
+        let home = manager.open_home().unwrap();
+        plakd_core::home::Home::open(&*home, "ignored", 1).unwrap();
     }
 
     #[test]
@@ -1560,8 +1578,8 @@ mod tests {
             Err(RestoreError::InvalidSnapshot(_))
         ));
 
-        // 5. Incompatible cloud_admission schema revision (older or newer) is refused.
-        for bad_rev in [HOME_SCHEMA_REVISION - 1, HOME_SCHEMA_REVISION + 1] {
+        // 5. A cloud_admission schema revision Home cannot open (older or newer) is refused.
+        for bad_rev in [HOME_OLDEST_REVISION - 1, HOME_SCHEMA_REVISION + 1] {
             let rev_dir = root.join(format!("snap-rev-{bad_rev}"));
             fs::create_dir(&rev_dir).unwrap();
             fs::set_permissions(&rev_dir, fs::Permissions::from_mode(0o700)).unwrap();
