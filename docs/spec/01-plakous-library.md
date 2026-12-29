@@ -2987,8 +2987,11 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   value gets the load alone. The uplink holds the last hour in memory, minute
   by minute, across reconnects but not across its own restart. The state and
   its reason follow from that hour and from what work waits for now: Linux
-  pressure, or macOS's memory pressure level and the load per thread. The
-  rules and limits live in `crates/hosting/plakd-runner/src/edge/readings/`.
+  pressure, or macOS's memory pressure level and the load per thread. An hour
+  without a closed minute judges heavy use only once half a minute is seen;
+  until then the state is null. The minutes move with a clock set back, and
+  time asleep is a gap that ends a run of heavy minutes. The rules and limits
+  live in `crates/hosting/plakd-runner/src/edge/readings/`.
   A reading the machine cannot give is null, never zero. That holds for a GPU
   list that lacks a GPU: a machine with an NVIDIA card or `nvidia-smi` whose
   GPUs could not be read reports null, not an empty list. `nvidia-smi` runs
