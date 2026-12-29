@@ -29,7 +29,7 @@ pub struct Machine {
 /// Each figure is `None` when the machine reports none.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct MachineLoad {
-    /// Running commands.
+    /// Commands that run in the background.
     pub jobs: Option<u64>,
     /// The average of the last minute.
     pub load1: Option<f64>,
@@ -85,6 +85,9 @@ pub struct Last {
     /// The load averages of the last 1, 5 and 15 minutes. An older host tells
     /// only the first.
     pub load: Vec<f64>,
+    /// How many commands run in the background, which is all that an older
+    /// host counts. A newer one counts every command, in [`Readings::jobs`].
+    pub background_jobs: Option<u32>,
     /// Only of a machine that was watched alone.
     pub detail: Option<Detail>,
 }
@@ -99,6 +102,7 @@ impl Monitored {
                 at: now.saturating_sub(age),
                 live: machine.live,
                 load: readings.load.map_or_default(Vec::from),
+                background_jobs: None,
                 readings,
                 detail: machine.detail,
             }
@@ -120,12 +124,12 @@ impl Monitored {
                 live: false,
                 readings: Readings {
                     sampled_at,
-                    jobs: load.jobs.and_then(|jobs| u32::try_from(jobs).ok()),
                     memory_used: load.mem_used,
                     memory_total: load.mem_total,
                     ..Readings::default()
                 },
                 load: load.load1.into_iter().collect(),
+                background_jobs: load.jobs.and_then(|jobs| u32::try_from(jobs).ok()),
                 detail: None,
             }
         });

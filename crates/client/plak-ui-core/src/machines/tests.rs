@@ -293,7 +293,9 @@ fn an_older_host_tells_less_until_it_is_updated() {
     assert_eq!(last.load, [0.5]);
     let readings = &last.readings;
     let memory = (readings.memory_used, readings.memory_total);
-    assert_eq!((readings.jobs, memory), (Some(2), (Some(3), None)));
+    assert_eq!(memory, (Some(3), None));
+    let jobs = (readings.jobs, last.background_jobs);
+    assert_eq!(jobs, (None, Some(2)), "it does not count every command");
     assert_eq!(readings.cpu_percent, None);
     assert_eq!(mac.age(app.now), Some(100));
 
