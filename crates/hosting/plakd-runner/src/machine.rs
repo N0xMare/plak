@@ -577,11 +577,14 @@ pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
     Ok(inspect(machine).await?.map(|(_, lines)| lines))
 }
 
+/// The one request an inspection sends, which its answer has to name.
+const INSPECTION: &str = "ps";
+
 /// The commands this machine's daemon runs for every host, or none when it
 /// does not answer. No daemon runs none.
 pub(crate) async fn held_processes(machine: &Machine) -> Option<Vec<HeldProcess>> {
     let ask = HostFrame::Processes {
-        request_id: "ps".into(),
+        request_id: INSPECTION.into(),
     };
     match tokio::time::timeout(Duration::from_secs(10), inspect_with(machine, ask)).await {
         Ok(Ok(None)) => Some(Vec::new()),
@@ -593,7 +596,7 @@ pub(crate) async fn held_processes(machine: &Machine) -> Option<Vec<HeldProcess>
 /// The actual serving build and its lines from the same inspection connection.
 pub async fn inspect(machine: &Machine) -> Result<Option<(VersionTriple, Vec<LineStatus>)>> {
     let ask = HostFrame::Lines {
-        request_id: "ps".into(),
+        request_id: INSPECTION.into(),
     };
     match inspect_with(machine, ask).await? {
         None => Ok(None),
@@ -653,6 +656,12 @@ async fn ask_daemon(
     match read(&mut stream).await? {
         RunnerFrame::Refused { refusal, .. } => {
             Err(Error::other(format!("inspection refused: {refusal:?}")))
+        }
+        RunnerFrame::Lines { ref request_id, .. }
+        | RunnerFrame::Processes { ref request_id, .. }
+            if request_id != INSPECTION =>
+        {
+            Err(Error::other("unexpected runner inspection response"))
         }
         answer => Ok((hello.version, answer)),
     }

@@ -76,7 +76,8 @@ pub struct Readings {
     /// reading to judge by.
     pub state: Option<State>,
     /// Plak commands running on it, for every host, whether an agent waits for
-    /// them or they are background jobs.
+    /// them or they are background jobs. `null` when the runner could not find
+    /// out, and then no [`Process::plak`] of the same report is known either.
     pub jobs: Option<u32>,
     /// CPU in use across all threads since the previous reading.
     pub cpu_percent: Option<f32>,
@@ -252,7 +253,9 @@ pub struct Process {
     pub memory: Option<u64>,
     /// When it started.
     pub started_at: Option<u64>,
-    /// What started it, when that was a session of this host.
+    /// What started it, when that was a session of this host. While
+    /// [`Readings::jobs`] is `null` nothing is known of that, and this is `null`
+    /// for every process.
     pub plak: Option<PlakProcess>,
 }
 

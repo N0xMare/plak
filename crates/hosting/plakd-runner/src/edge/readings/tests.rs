@@ -1,4 +1,5 @@
 use plakd_wire_types::machines::{Detail, Gpu, PlakProcess, Process};
+use plakous::runner::protocol::VersionTriple;
 
 use super::*;
 
@@ -154,4 +155,51 @@ fn a_relay_gets_the_readings_only_in_the_message_that_carries_them() {
     ]);
     let load = Load::new(&readings, None);
     assert_eq!(load.full, load.brief);
+}
+
+/// A daemon that cannot say what it runs is not one that runs nothing.
+#[tokio::test]
+async fn a_failed_look_up_leaves_the_owners_of_processes_unknown() {
+    // A socket's path has to be short, which macOS's own folder is not.
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let machine = Machine {
+        home: home.path().to_owned(),
+        version: VersionTriple::current("test", "test"),
+        host_instance: "test".into(),
+    };
+    let reported = async || {
+        let monitor = Monitor::new();
+        let (mut client, server) = tokio::io::duplex(1 << 20);
+        let read = async {
+            let frame = crate::edge::read_first(&mut client).await.unwrap();
+            frame::decode::<serde_json::Value>(&frame[4..]).unwrap()
+        };
+        tokio::select! {
+            () = monitor.run(&machine) => unreachable!(),
+            _ = monitor.serve(server, PEER) => unreachable!(),
+            report = read => report,
+        }
+    };
+    assert_eq!(
+        reported().await["readings"]["jobs"],
+        0,
+        "no daemon runs none"
+    );
+
+    let run = machine.runner_home().run_directory();
+    std::fs::create_dir_all(&run).unwrap();
+    let daemon = tokio::net::UnixListener::bind(run.join("s.sock")).unwrap();
+    let hang_up = async {
+        loop {
+            drop(daemon.accept().await.unwrap());
+        }
+    };
+    let report = tokio::select! {
+        () = hang_up => unreachable!(),
+        report = reported() => report,
+    };
+    assert_eq!(report["readings"]["jobs"], json!(null));
+    let processes = report["detail"]["processes"].as_array().unwrap();
+    assert_ne!(processes.len(), 0);
+    assert!(processes.iter().all(|process| process["plak"].is_null()));
 }

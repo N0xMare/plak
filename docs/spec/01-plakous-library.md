@@ -3003,7 +3003,10 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   beside the other readings and never delays them for long; when it fails or
   hangs, it ends with whatever it started. The uplink asks its
   daemon for the running commands with `Processes`, which only the machine's
-  own inspecting connection may ask; it starts no daemon to ask one.
+  own inspecting connection may ask; it starts no daemon to ask one. When the
+  daemon does not answer, `jobs` is null, which says that the owner of every
+  listed process is unknown. An inspection takes only the answer that names its
+  own request.
 - A promoted job is re-adoptable; an unpromoted process belongs to its call
   and holder. Serialize starts and promotions with transfer and check holder
   and instance lease at actual admission. Terminate foreground work before
