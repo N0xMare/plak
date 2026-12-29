@@ -50,9 +50,15 @@ fn on(mut app: App, caps: &[&str]) -> App {
     app
 }
 
+/// What was asked for in session `a` failed.
 fn failed(control: &Control, reason: &str) -> Vec<Change> {
     let (control, reason) = (control.clone(), reason.into());
-    vec![Change::Failed { control, reason }]
+    let session = Some("a".into());
+    vec![Change::Failed {
+        session,
+        control,
+        reason,
+    }]
 }
 
 #[test]
@@ -102,9 +108,14 @@ fn a_change_is_told_by_its_own_answer() {
     app.act(queue(vec![queued("one", 2, "new", false)], live));
     let told = app.answer(deleted, Err(NoAnswer::Outdated("changed".into())));
     assert_eq!(told, failed(&delete(1), CHANGED));
+    // Another session is open by the time of the answer.
+    app.act(Action::Control(edit(2)));
+    let edited = app.asked();
+    app.act(Action::Open("b".into()));
+    let told = app.answer(edited, Err(NoAnswer::Outdated("changed".into())));
+    assert_eq!(told, failed(&edit(2), CHANGED));
     // Nothing is left to be told.
-    let told = app.act(lost());
-    assert_eq!(told, [Change::Link, Change::Load]);
+    assert_eq!(app.act(lost()), [Change::Link]);
 }
 
 #[test]
@@ -306,7 +317,13 @@ fn a_session_is_renamed_and_archived_without_being_open() {
     );
     let ticket = app.asked();
     let told = app.answer(ticket, Err(NoAnswer::Refused("too long".into())));
-    assert_eq!(told, failed(&rename, "too long"));
+    let (session_open, reason) = (None, "too long".into());
+    let failed = Change::Failed {
+        session: session_open,
+        control: rename,
+        reason,
+    };
+    assert_eq!(told, [failed]);
 
     for archived in [true, false] {
         app.act(Action::Control(Control::Archive {

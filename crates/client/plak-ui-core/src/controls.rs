@@ -153,6 +153,8 @@ fn op(op: wire::Op) -> Result<v14::Op, String> {
 #[derive(Debug)]
 struct Asked {
     control: Control,
+    /// The session that was open.
+    session: Option<String>,
     ticket: Ticket,
     /// The attachment that will hear whether a queued message was changed.
     attachment: Option<u64>,
@@ -187,15 +189,17 @@ impl Controls {
         } else {
             control.op(open)
         };
+        let session = open.map(|open| open.session().to_owned());
         match op {
             Ok(op) => self.asked.push(Asked {
+                session,
                 ticket: out.request(op),
                 attachment: open.and_then(Open::live).map(|view| view.attachment),
                 control,
                 text: String::new(),
                 told: false,
             }),
-            Err(reason) => out.fail(control, reason),
+            Err(reason) => out.fail(session, control, reason),
         }
     }
 
@@ -203,7 +207,7 @@ impl Controls {
     pub(crate) fn detach(&mut self, out: &mut Out) {
         for asked in self.asked.drain(..).filter(|asked| !asked.told) {
             let reason = "the connection ended before the host answered; it may be done";
-            out.fail(asked.control, reason.into());
+            out.fail(asked.session, asked.control, reason.into());
         }
     }
 
@@ -216,7 +220,7 @@ impl Controls {
             (reads || waits) && asked.attachment != attachment
         };
         for asked in self.asked.extract_if(.., left).filter(|asked| !asked.told) {
-            out.fail(asked.control, LEFT.into());
+            out.fail(asked.session, asked.control, LEFT.into());
         }
     }
 
@@ -273,7 +277,7 @@ impl Controls {
             Ok(_) => Some(UNEXPECTED.into()),
             Err(NoAnswer::Unknown(reason)) if waits => {
                 asked.told = true;
-                out.fail(asked.control.clone(), reason.clone());
+                out.fail(asked.session.clone(), asked.control.clone(), reason.clone());
                 return true;
             }
             Err(NoAnswer::Outdated(_)) => Some(CHANGED.into()),
@@ -281,7 +285,7 @@ impl Controls {
         };
         let asked = self.asked.remove(at);
         if let Some(reason) = error {
-            out.fail(asked.control, reason);
+            out.fail(asked.session, asked.control, reason);
         } else if let Control::Archive {
             session,
             archived: true,
@@ -334,7 +338,7 @@ impl Controls {
             } else {
                 CHANGED
             };
-            out.fail(asked.control, reason.into());
+            out.fail(asked.session, asked.control, reason.into());
         }
     }
 }
@@ -343,8 +347,12 @@ const LEFT: &str = "the session was left before the host said whether it did thi
 const CHANGED: &str = "the message changed or left the queue in the meantime";
 
 impl Out {
-    fn fail(&mut self, control: Control, reason: String) {
-        self.changes.push(Change::Failed { control, reason });
+    pub(crate) fn fail(&mut self, session: Option<String>, control: Control, reason: String) {
+        self.changes.push(Change::Failed {
+            session,
+            control,
+            reason,
+        });
     }
 }
 

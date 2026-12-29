@@ -567,7 +567,7 @@ fn a_message_to_a_sub_agent_shows_until_its_transcript_has_it() {
         text: text.into(),
     };
     let shown = |app: &App| {
-        let sent = app.client.agent_messages("c1");
+        let sent = app.client.agent_messages("a", "c1");
         sent.map(|held| (held.text.clone(), held.state.clone()))
             .collect::<Vec<_>>()
     };
@@ -604,7 +604,7 @@ fn a_message_to_a_sub_agent_shows_until_its_transcript_has_it() {
     app.answer(asked, 9, Err(NoAnswer::Refused("it is closed".into())));
     let reason = "it is closed".into();
     assert_eq!(shown(&app), [("no".into(), SendState::Refused { reason })]);
-    let id = app.client.agent_messages("c1").next().unwrap().id;
+    let id = app.client.agent_messages("a", "c1").next().unwrap().id;
     let agent = "c1".into();
     app.agent(AgentAction::Discard { agent, id });
     assert_eq!(shown(&app), []);
@@ -622,7 +622,7 @@ fn a_message_that_an_agent_at_rest_never_shows_does_not_stay_sending() {
     app.accept("mail_topology_node");
     let state = |app: &App| {
         app.client
-            .agent_messages("c1")
+            .agent_messages("a", "c1")
             .next()
             .unwrap()
             .state
@@ -654,7 +654,7 @@ fn a_message_that_may_have_been_sent_is_sent_again_under_the_same_id() {
     let first = sent.unwrap().1["client_id"].clone();
     app.act(Action::Link(LinkEvent::Lost("cut".into())));
     app.asked.clear();
-    let message = app.client.agent_messages("c1").next().unwrap();
+    let message = app.client.agent_messages("a", "c1").next().unwrap();
     assert!(matches!(message.state, SendState::Unsure { .. }));
     let id = message.id;
     app.connect();
