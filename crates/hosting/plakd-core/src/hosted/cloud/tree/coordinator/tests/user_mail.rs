@@ -140,6 +140,10 @@ fn messages_join_a_running_turn_in_the_order_they_arrive() {
             .into_iter()
             .find(|delivery| delivery.envelope.stream.dst == child)
         {
+            // The first message moves the session on, which must not make the
+            // second one stale: it is bound to the attempt alone.
+            let expect = &delivery.envelope.expect;
+            assert!(expect.attempt.is_some() && expect.line_head.is_none());
             sent.push(delivery.envelope.msg_id.clone());
             tree.acknowledge(&fake_line(dir.path(), &delivery, true, false), 210)
                 .unwrap();

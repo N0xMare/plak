@@ -1082,7 +1082,8 @@ same conversation, under section 5.3 without a refresh and without the
 attempt budget. Otherwise it waits: for a turn that is starting, a result
 that was submitted, a seal or an interrupt to finish. Each message is one
 command and never part of a mail batch, and one that a turn ended without
-taking starts the next. A message starts at most one attempt, and stopping
+taking starts the next. A command that joins a running turn expects the
+attempt and no line head, which that turn's own commits move. A message starts at most one attempt, and stopping
 the agent keeps the messages it has not read from starting any; they reach it
 in order once something else does. An agent that can never run again refuses
 with the reasons of section 5.3. The user's unread messages have the bounds

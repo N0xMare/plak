@@ -206,8 +206,8 @@ fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
             "b-child",
             CHILD,
             None,
-            AgentCommandKind::Wake,
-            "child wake",
+            AgentCommandKind::MailStart,
+            "child mail",
             vec![],
         ),
     ] {
