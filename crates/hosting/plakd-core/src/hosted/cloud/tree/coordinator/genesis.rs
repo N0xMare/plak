@@ -9,7 +9,7 @@ use crate::hosted::sessions::{SessionNode, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::store::conversations::child_id;
 use crate::orchestration::tree::hosted::{HostedRunners, line_create_id, line_for_node};
-use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
+use crate::orchestration::tree::{NodePlacement, NodeRecord, NodeWorkspace, OperationRecord};
 
 use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProfile, TreeProjection};
 use super::{
@@ -203,7 +203,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Some(tree) = tree else {
                 return Ok(None);
             };
-            if tree.nodes().values().any(|node| node.active_turn)
+            if super::account::moving(tree)?
+                || tree.nodes().values().any(|node| node.active_turn)
                 || tree.commands().values().any(AgentCommand::unresolved)
             {
                 return Ok(None);
@@ -217,6 +218,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let context = genesis_context(tree)?;
 
             let session = rows::root_session(tx, tree)?;
+            // The frozen epoch names the account the source was created on.
+            let mut epoch = tree
+                .caller_epoch(&tree.root_agent_id)
+                .map_err(topology_error)?
+                .clone();
+            if epoch.root_account != root.account {
+                epoch = epoch.with_root_bind(
+                    root.account.clone(),
+                    epoch.root_tuple.clone(),
+                    epoch.root_effort.clone(),
+                );
+            }
             let runner = session
                 .runner
                 .ok_or_else(|| TreeStoreError::corrupt("root session has no runner"))?;
@@ -228,10 +241,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 settings_revision: context.settings_revision,
                 profile: TreeProfile {
                     name: context.profile_name,
-                    epoch: tree
-                        .caller_epoch(&tree.root_agent_id)
-                        .map_err(topology_error)?
-                        .clone(),
+                    epoch,
                     composition: session.composition,
                 },
                 runner,
@@ -247,8 +257,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         id: &str,
         now: i64,
     ) -> Result<()> {
+        let node = tree.node(id).map_err(topology_error)?.clone();
+        let seed = (id == tree.root_agent_id)
+            .then(|| genesis_context(tree))
+            .transpose()?
+            .and_then(|context| context.seed);
+        self.create_line(tx, tree, node, line_create_id(&tree.tree_id, id), seed, now)
+    }
+
+    /// Creates the line `node` names, as the tree records that agent now.
+    pub(super) fn create_line(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        node: NodeRecord,
+        operation_id: String,
+        seed: Option<HistorySeed>,
+        now: i64,
+    ) -> Result<()> {
         let context = genesis_context(tree)?;
-        let node = tree.node(id).map_err(topology_error)?;
+        let id = node.agent_id.as_str();
         let template = match &node.template {
             Some(template) => Some(template.as_str().to_owned()),
             None => tree
@@ -273,25 +301,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let tools = tree.line_tool_contracts(id).map_err(topology_error)?;
         let line = node
             .line_id
-            .as_ref()
+            .clone()
             .ok_or_else(|| TreeStoreError::corrupt("node has no line"))?;
+        let composition = (id == tree.root_agent_id)
+            .then(|| rows::root_session(tx, tree))
+            .transpose()?
+            .map(|session| session.composition);
         self.enqueue_control(
             tx,
-            line,
+            &line,
             &format!("create:{line}"),
             Expectations::default(),
             &LineControl::Create {
                 line: line.clone(),
-                operation_id: line_create_id(&tree.tree_id, id),
-                node: Box::new(node.clone()),
+                operation_id,
+                node: Box::new(node),
                 home_id: context.home_id,
                 settings_revision: context.settings_revision,
-                seed: (id == tree.root_agent_id).then_some(context.seed).flatten(),
-                composition: if id == tree.root_agent_id {
-                    Some(rows::root_session(tx, tree)?.composition)
-                } else {
-                    None
-                },
+                seed,
+                composition,
                 template,
                 runner,
                 tools,
@@ -387,6 +415,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .values()
                 .filter(|node| node.status == NodeStatus::Closed)
                 .filter_map(|node| node.line_id.as_ref().map(line_object))
+                .chain(super::account::retired_lines(tree)?)
                 .collect();
             Ok(Some(DirectoryUpdate {
                 projection,

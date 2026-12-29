@@ -141,6 +141,64 @@ pub struct HistorySeed {
     /// model, every segment identity in order and each named value's
     /// canonical bytes. The destination create operation is not part of it.
     pub history_digest: String,
+    /// Set when the line takes over its source's session on another account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<MovedSession>,
+}
+
+/// What a line that takes over a session continues.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovedSession {
+    /// The last feed sequence the source published: the session's records go
+    /// on from it, so its transcript keeps one order.
+    pub feed_base: u64,
+    /// What the line's first turn ends with, telling the root of the move.
+    pub notice: String,
+}
+
+/// Input a line accepted and has not used, handed to the line that takes
+/// over its session. A message carries one, since a queue can be larger than
+/// a message.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HeldInput {
+    /// A queued follow-up, as the operator last left it.
+    Turn {
+        /// The follow-up's command id.
+        command: String,
+        /// Its queue revision.
+        revision: u64,
+        /// The text the turn will start with.
+        text: String,
+        /// Whether it starts as the host's instruction.
+        instruction: bool,
+    },
+    /// A recovered runner answer the next turn takes.
+    Steer {
+        /// Its command id.
+        command: String,
+        /// The answer.
+        text: String,
+    },
+}
+
+/// What a line answers a [`LineControl::Hold`] with, once it stands still.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HoldOutcome {
+    /// It runs nothing until released, and exports exactly this head.
+    Held {
+        /// The committed head.
+        head: String,
+        /// The export's [`HistorySeed::history_digest`].
+        history_digest: String,
+    },
+    /// Its history cannot be handed over; it goes on as before.
+    Refused {
+        /// Redacted reason.
+        reason: String,
+    },
 }
 
 /// Line effects other than the product's untagged [`CommandEffect`].
@@ -182,6 +240,26 @@ pub enum LineControl {
     },
     /// Close the line, not the Durable Object or its receipts.
     Close,
+    /// Stand still for account move `move_no` of the session: start nothing,
+    /// hand over what is queued and say which head to seed from.
+    Hold {
+        /// The move, counted within the tree.
+        move_no: u64,
+    },
+    /// That move failed: go on as before the hold.
+    Release {
+        /// The move.
+        move_no: u64,
+    },
+    /// Take over input the session's previous line held. It arrives before
+    /// the create, and waits in the paused queue.
+    Adopt {
+        /// The input.
+        input: HeldInput,
+    },
+    /// Close a line whose session another line runs. What it still holds is
+    /// that line's, so nothing of it is discarded.
+    Retire,
     /// Complete a parked topology wait by its original call identity.
     WaitResult {
         /// Original call identity.
@@ -408,6 +486,20 @@ pub enum TreeRequest {
         /// The reset, in whole Unix seconds.
         resets_at: u64,
     },
+    /// One input the held line hands over, ahead of its `LineHeld`.
+    HeldInput {
+        /// The move it belongs to.
+        move_no: u64,
+        /// The input.
+        input: HeldInput,
+    },
+    /// The line's answer to a hold.
+    LineHeld {
+        /// The move it belongs to.
+        move_no: u64,
+        /// Whether it stands still.
+        outcome: HoldOutcome,
+    },
     /// What the user asked about the root's account.
     RootAccount(RootAccountRequest),
     /// Append an explicit profile epoch from Home.
@@ -463,6 +555,13 @@ pub enum TreeRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum RootAccountRequest {
+    /// Move the root to another account of its provider.
+    Choose {
+        /// The account.
+        account: String,
+        /// Resubmit the root's failed turn there.
+        continue_failed: bool,
+    },
     /// Resubmit the turn a usage limit stopped, once, when the limit resets.
     ContinueAtReset {
         /// The failed root turn.

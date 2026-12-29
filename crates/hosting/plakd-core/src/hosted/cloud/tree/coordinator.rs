@@ -121,7 +121,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 coordinator.rebuild_wait_timers(tx, tree)?;
                 coordinator.rebuild_child_start_timers(tx, tree)?;
                 coordinator.rebuild_vcs_timers(tx, tree, now)?;
-                coordinator.rebuild_limit_timer(tx, tree)?;
+                coordinator.rebuild_account_timers(tx, tree)?;
                 Ok(())
             })?;
         }
@@ -259,7 +259,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TreeRequest::StopAll { caller } => {
                     self.stop_all(tx, tree, &caller, &frame.msg_id, now)
                 }
-                TreeRequest::RootAccount(request) => self.root_account(tx, tree, request),
+                TreeRequest::RootAccount(request) => self.root_account(tx, tree, request, now),
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -284,6 +284,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(reply)
             }
             TreeRequest::Facts(facts) => {
+                self.finish_move(tx, tree, &line, &facts, now)?;
                 // The line's session warnings, posted once each per
                 // message: a redelivered page finds its notices posted.
                 if !facts.notices.is_empty() {
@@ -397,6 +398,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             TreeRequest::LimitReset { turn, resets_at } => {
                 self.limit_reset(tx, tree, &line, turn, resets_at)
             }
+            TreeRequest::HeldInput { move_no, input } => {
+                self.hand_over(tx, tree, &line, move_no, input, now)
+            }
+            TreeRequest::LineHeld { move_no, outcome } => {
+                self.line_held(tx, tree, &line, move_no, outcome, now)
+            }
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }?;
         // A refusal, withdrawal or fact may have ended a prompt's wait.
@@ -483,6 +490,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map_err(topology_error)?
                 .session_locator
                 .is_some()
+            && !account::keep_for_move(tree, &submission.command_id)?
         {
             let effect = rows::command_effect(tx, tree, &submission.command_id)?;
             rows::enqueue_effect(tx, &self.object, &effect, now)?;
@@ -573,8 +581,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
                 DueTimer::Local {
                     kind: LocalTimerKind::LimitReset,
-                    ..
-                } => self.limit_is_over(&timer, now)?,
+                    key,
+                } => self.account_timer(&timer, key, now)?,
                 // A VCS step runs from `run_vcs`, outside this transaction.
                 DueTimer::Local {
                     kind: LocalTimerKind::VcsStep,
@@ -1058,7 +1066,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Some(tree) = tree else {
                 return Ok(true);
             };
-            let busy = tree.nodes().values().any(|node| node.active_turn)
+            let busy = account::moving(tree)?
+                || tree.nodes().values().any(|node| node.active_turn)
                 || tree.commands().values().any(|command| {
                     command.unresolved()
                         && !(command.recipient == tree.root_agent_id
@@ -1119,12 +1128,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if outstanding.is_some() {
                 return Ok(None);
             }
-            Ok(Some(tree.as_ref().map_or_else(Vec::new, |tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(Some(Vec::new()));
+            };
+            Ok(Some(
                 tree.nodes()
                     .values()
                     .filter_map(|node| node.line_id.as_ref().map(line_object))
-                    .collect()
-            })))
+                    .chain(account::retired_lines(tree)?)
+                    .collect(),
+            ))
         })
     }
 

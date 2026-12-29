@@ -210,6 +210,7 @@ pub struct ProductAgentTree {
     root_pending_spawns: bool,
 }
 
+mod account_notice;
 mod commands;
 mod epoch_bound;
 mod lineage;
@@ -224,6 +225,7 @@ pub mod tool_surface;
 mod tree_store;
 mod turns;
 
+pub use account_notice::{account_notice, without_account_notice};
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};

@@ -19,6 +19,8 @@ use crate::orchestration::protocol::{NodeStatus, Tier};
 use crate::orchestration::tree::{AgentCommand, AgentCommandKind, NodePlacement, NodeRecord};
 use plakous::sessions::feed::FeedRecord;
 
+mod moves;
+
 pub(super) const TREE: &str = "tree:t1";
 pub(super) const OPERATION: &str = "tree:t1:root:create";
 
@@ -389,6 +391,7 @@ fn a_seeded_create_records_only_its_exact_seed() {
         source_line: other,
         source_head: line_id_head(),
         history_digest: "11".repeat(32),
+        moved: None,
     };
     let seeded = |seed: HistorySeed| {
         let LineControl::Create {
@@ -733,6 +736,7 @@ fn a_refused_seed_settles_and_reports_once() {
         source_line: other,
         source_head: line_id_head(),
         history_digest: "11".repeat(32),
+        moved: None,
     };
     let LineControl::Create {
         line: id,

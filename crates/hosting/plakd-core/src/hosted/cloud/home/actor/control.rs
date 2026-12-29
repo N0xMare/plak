@@ -356,6 +356,18 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
         request: &'a RootAccountRequest,
     ) -> LocalFuture<'a, Result<SessionStop>> {
         Box::pin(async move {
+            // A process belongs to the line that started it, which a move
+            // leaves. The line refuses too; here the user learns which one.
+            if matches!(request, RootAccountRequest::Choose { .. })
+                && self.allowed(identity)?
+                && let Some(command) = self.root_process(tree).await
+            {
+                return Ok(SessionStop::AccountRefused {
+                    reason: plakd_wire_types::AccountChoiceRefusal::Failed {
+                        reason: format!("stop the session's background process first: {command}"),
+                    },
+                });
+            }
             Ok(self
                 .send_tree_request(
                     tree,

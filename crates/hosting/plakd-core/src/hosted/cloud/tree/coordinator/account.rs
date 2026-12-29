@@ -1,5 +1,6 @@
 //! The account the root runs on, the usage limit that stopped its last turn,
-//! and the user's request to go on once that limit resets (spec 02 §4.4.1).
+//! the user's request to go on once that limit resets, and a move of the root
+//! to another account (spec 02 §4.4.1).
 
 use plakd_wire_types::AccountChoiceRefusal as Refusal;
 use plakd_wire_types::v14::{RootAccountView, RootLimit};
@@ -16,6 +17,10 @@ use crate::hosted::product::QueueStep;
 use crate::hosted::sessions::projector::{LastRootOutcome, SessionViewState};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::orchestration::tree::OperationRecord;
+
+mod moving;
+use moving::{MOVE, Moving};
+pub(super) use moving::{keep_for_move, moving, retired_lines};
 
 /// The operation row that holds [`RootAccount`], and its timer's key.
 const ROOT_ACCOUNT: &str = "hosted:root-account";
@@ -35,6 +40,13 @@ struct RootAccount {
     reset: Option<(String, u64)>,
     /// The resubmission the user asked for.
     wait: Option<Wait>,
+    /// Moves started so far; each names a line of its own.
+    moves: u64,
+    /// The move under way.
+    moving: Option<Moving>,
+    /// Lines the root ran on before a move, or that a failed move started.
+    /// They stay closed until the session is deleted.
+    retired: Vec<NodeLineId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -117,7 +129,7 @@ pub(super) fn view(
     Ok(kind_of(&root.account).map(|kind| RootAccountView {
         kind,
         account: root.account.clone(),
-        moving_to: None,
+        moving_to: account.moving.as_ref().map(|moving| moving.account.clone()),
         limit: limit(&account, state),
     }))
 }
@@ -183,13 +195,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         request: RootAccountRequest,
+        now: i64,
     ) -> Result<Value> {
         let mut account = read(tree)?;
         let limit = limit(&account, &Self::root_state(tx, tree)?);
         let limited = |turn: &String| limit.as_ref().is_some_and(|limit| limit.turn_id == *turn);
         match request {
+            RootAccountRequest::Choose {
+                account: to,
+                continue_failed,
+            } => return self.start_move(tx, tree, account, to, continue_failed, now),
             RootAccountRequest::ContinueAtReset { turn } => {
-                if tree.hosted_active_turn(&tree.root_agent_id).is_some() {
+                if account.moving.is_some()
+                    || tree.hosted_active_turn(&tree.root_agent_id).is_some()
+                {
                     return refuse(Refusal::RootBusy);
                 }
                 let Some(limit) = limit.filter(|limit| limit.turn_id == turn) else {
@@ -255,23 +274,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// Timers do not outlive an activation of the tree; the wait does.
-    pub(super) fn rebuild_limit_timer(
+    pub(super) fn rebuild_account_timers(
         &self,
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
     ) -> Result<()> {
-        match read(tree)?.wait.filter(|wait| !wait.sent) {
+        let account = read(tree)?;
+        if let Some(moving) = &account.moving {
+            self.arm_move(tx, moving)?;
+        }
+        match account.wait.filter(|wait| !wait.sent) {
             Some(wait) => self.arm_wait(tx, &wait),
             None => Ok(()),
         }
     }
 
-    pub(super) fn limit_is_over(&self, timer: &Timer, now: i64) -> Result<()> {
+    pub(super) fn account_timer(&self, timer: &Timer, key: &str, now: i64) -> Result<()> {
         self.store.update_with(|tx, tree| {
-            if self.object.bind(tx)?.take_timer(timer, now)? {
-                self.continue_root(tx, tree, now)?;
+            if !self.object.bind(tx)?.take_timer(timer, now)? {
+                return Ok(());
             }
-            Ok(())
+            if key == MOVE {
+                return self.fail_move(tx, tree, "it did not finish in time", now);
+            }
+            self.continue_root(tx, tree, now)
         })
     }
 
@@ -280,20 +306,42 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// user's, and the history says what is left to do.
     fn continue_root(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree, now: i64) -> Result<()> {
         let mut account = read(tree)?;
+        // A move decides first where the root goes on.
         let Some(turn) = account
             .wait
             .as_ref()
-            .filter(|wait| !wait.sent)
+            .filter(|wait| !wait.sent && account.moving.is_none())
             .map(|wait| wait.turn.clone())
         else {
             return Ok(());
         };
+        self.end_wait(tx, &mut account)?;
+        if self.resubmit(tx, tree, &turn, now)? {
+            account.wait = Some(Wait {
+                turn,
+                at: now.max(0).unsigned_abs() / 1000,
+                sent: true,
+            });
+        }
+        write(tree, &account)
+    }
+
+    /// Submits the failed root turn `turn` once more, on the line the root
+    /// runs on now. False, with a warning in the transcript, when the session
+    /// refused it.
+    fn resubmit(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        turn: &str,
+        now: i64,
+    ) -> Result<bool> {
         let text = Self::root_state(tx, tree)?
             .last_root_turn
             .filter(|last| last.turn_id == turn && !last.committed_after_prompt)
             .and_then(|last| last.prompt)
             .unwrap_or_else(|| CONTINUE_TEXT.to_owned());
-        let command = continue_command(&turn);
+        let command = continue_command(turn);
         let reply = self.submit(
             tx,
             tree,
@@ -308,29 +356,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             },
             now,
         )?;
-        self.end_wait(tx, &mut account)?;
         if reply.as_str() == Some(&command) {
-            account.wait = Some(Wait {
-                turn,
-                at: now.max(0).unsigned_abs() / 1000,
-                sent: true,
-            });
-        } else {
-            let id = rows::root_session_id(tx, tree)?;
-            let reason = reply["message"]
-                .as_str()
-                .unwrap_or("the session refused it");
-            rows::post_notice(
-                tx,
-                &id,
-                None,
-                TranscriptRow::warning(
-                    NoticeScope::Session,
-                    format!("the stopped request was not continued: {reason}"),
-                ),
-            )?;
+            return Ok(true);
         }
-        write(tree, &account)
+        let reason = reply["message"]
+            .as_str()
+            .unwrap_or("the session refused it");
+        Self::warn(
+            tx,
+            tree,
+            format!("the stopped request was not continued: {reason}"),
+        )?;
+        Ok(false)
+    }
+
+    fn warn(tx: &D::Tx<'_>, tree: &ProductAgentTree, text: String) -> Result<()> {
+        let id = rows::root_session_id(tx, tree)?;
+        let row = TranscriptRow::warning(NoticeScope::Session, text);
+        rows::post_notice(tx, &id, None, row)
     }
 
     /// Ends the wait once the resubmission started or was refused, or the
@@ -343,7 +386,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<()> {
         let mut account = read(tree)?;
-        let Some(wait) = &account.wait else {
+        let Some(wait) = account.wait.as_ref().filter(|_| account.moving.is_none()) else {
             return Ok(());
         };
         if wait.sent {

@@ -40,6 +40,9 @@
 //!    resync and an attach during a held reply.
 //! 10. A session whose account reached its limit: what a client is shown, and
 //!     one resubmission at the reset, across a host restart (`accounts.rs`).
+//! 11. A limited session that moves to another account while a sub-agent runs,
+//!     with a queued follow-up and its image, and a restart after it.
+//! 12. A session with a background process, which moves once that is stopped.
 
 #![allow(
     clippy::expect_used,
@@ -1139,6 +1142,13 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
         "type": "response.created",
         "response": { "id": id, "object": "response", "status": "in_progress", "model": model }
     })];
+
+    if let Some(item) = accounts::reasoning(step, &id) {
+        for event in ["response.output_item.added", "response.output_item.done"] {
+            stream.push(json!({"type": event, "output_index": 0, "item": item}));
+        }
+        output.push(item);
+    }
 
     let text_opt = match step {
         ScriptStep::Text(text) => Some(text.as_str()),

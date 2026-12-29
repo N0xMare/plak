@@ -39,12 +39,13 @@ use serde_json::json;
 use super::link::{LinkJob, RunnerTools};
 use super::topology::{TopologyMessage, TopologyRequest};
 use super::{
-    ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
+    ActiveTurn, AlarmWork, ExportReply, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState,
+    Phase, TurnFact,
 };
 use crate::hosted::cloud::runner::{Link, LinkError, RunnerBusy, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::NestedCallFact;
-use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
+use crate::hosted::cloud::tree::{HistorySeed, HoldOutcome, LineDeltas, TreeProjection};
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
 };
@@ -347,6 +348,8 @@ pub struct LineActor<H: LineHost> {
     live_segment: Cell<u32>,
     /// The feed position the current model response started from.
     live_after: Cell<Option<u64>>,
+    /// What the session's feed sequences are past this line's own.
+    feed_base: Cell<u64>,
     /// The command whose turn is timed and the phases this activation saw.
     timing: RefCell<(String, TurnTiming)>,
     seed_failures: Cell<u32>,
@@ -474,6 +477,7 @@ impl<H: LineHost> LineActor<H> {
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
             live_after: Cell::new(None),
+            feed_base: Cell::new(0),
             timing: RefCell::default(),
             seed_failures: Cell::new(0),
             reclaimed: Cell::new(false),
@@ -949,6 +953,12 @@ impl<H: LineHost> LineActor<H> {
                 self.drop_session().await;
                 Ok(Step::Idle)
             }
+            Phase::Holding(move_no) => self.hold(&state, move_no).await,
+            // The session's next line may own the runner's checkout now.
+            Phase::Held(_) => {
+                self.drop_session().await;
+                Ok(Step::Idle)
+            }
             // A compaction is admitted only while no turn is unsettled, so a
             // turn that arrived since waits for it.
             Phase::Open if state.created && state.compaction.is_some() => {
@@ -1011,6 +1021,36 @@ impl<H: LineHost> LineActor<H> {
             }
             Phase::Open => Ok(Step::Idle),
         }
+    }
+
+    /// Settles the line for an account move: everything it committed is
+    /// published and its session released before it answers, so the tree's
+    /// record of the session is complete at the head it names.
+    async fn hold(&self, state: &LineState, move_no: u64) -> Result<Step> {
+        self.publish_feed().await?;
+        let head = self.state()?.map_or(state.head, |state| state.head);
+        let reply = super::ops::export_history(self, &head.to_string())
+            .await
+            .map_err(|error| failure(error.to_string()))?;
+        let outcome = match serde_json::from_str(&reply)? {
+            ExportReply::Export(export) => {
+                self.drop_session().await;
+                self.publish_feed().await?;
+                HoldOutcome::Held {
+                    head: export.head,
+                    history_digest: export.history_digest,
+                }
+            }
+            ExportReply::Refused {
+                processes: true, ..
+            } => HoldOutcome::Refused {
+                reason: "a background process of the session has no recorded end yet".to_owned(),
+            },
+            ExportReply::Refused { reason, .. } => HoldOutcome::Refused { reason },
+        };
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::answer_hold(protocol, move_no, outcome, now))?;
+        Ok(Step::Progress)
     }
 
     /// Withdraws the interrupted turn unless the session's feed shows the
@@ -1453,13 +1493,11 @@ impl<H: LineHost> LineActor<H> {
         let command_id = CommandId::new(turn.command.as_str()).map_err(failure)?;
         // A host wake or corrective round is the host's instruction, so the
         // runtime records it with a host-wake origin rather than as input.
+        let text = self.inspect(|protocol| super::turn_text(protocol, state, &turn))?;
         let start = if turn.instruction {
-            TurnCommand::StartInstruction {
-                command_id,
-                text: turn.text.clone(),
-            }
+            TurnCommand::StartInstruction { command_id, text }
         } else {
-            match self.build_user_input(&turn.command, &turn.text).await {
+            match self.build_user_input(&turn.command, &text).await {
                 Ok(input) => TurnCommand::Start { command_id, input },
                 Err(error) => {
                     self.host.report(&format!("line command images: {error}"));
@@ -1497,6 +1535,7 @@ impl<H: LineHost> LineActor<H> {
         self.live_pending.borrow_mut().clear();
         self.live_segment.set(0);
         self.live_after.set(None);
+        self.feed_base.set(state.feed_base());
         self.live_waiting.set(false);
         self.transaction(|protocol| {
             super::record_turn(protocol, &turn.command, &turn_text)?;
@@ -1996,7 +2035,8 @@ impl<H: LineHost> LineActor<H> {
         while let Ok(event) = events.recv().await {
             self.record_turn_event(event.kind(), &mut live.first);
             if matches!(event.kind(), AgentEventKind::ModelStarted) {
-                self.live_after.set(event.feed_seq().map(FeedSeq::get));
+                self.live_after
+                    .set(event.feed_seq().map(|seq| seq.get() + self.feed_base.get()));
             }
             match event.kind() {
                 AgentEventKind::ModelRequestQueued { slots } => {

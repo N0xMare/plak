@@ -29,6 +29,7 @@ use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::{ControlReply, RootAccountRequest};
 use crate::hosted::cloud::{Error, Result};
+use plakd_wire_types::AccountChoiceRefusal;
 
 /// The most bytes one send, or a socket's buffer, may hold.
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
@@ -819,6 +820,12 @@ where
                 request,
             } => {
                 if let Some(node) = self.root(attachment)? {
+                    if let RootAccountRequest::Choose { account, .. } = &request
+                        && let Some(reason) = self.unready(account).await?
+                    {
+                        self.answer(frames::account_refused(self.request_id()?, reason)?)?;
+                        return Ok(());
+                    }
                     let result = self.root_account(&node.tree_id, &request).await?;
                     let frame = frames::control(self.request_id()?, result, false, None, false)?;
                     self.answer(frame)?;
@@ -1505,6 +1512,25 @@ where
         let frame = frames::control(self.request_id()?, result, false, None, false)?;
         self.answer(frame)?;
         Ok(())
+    }
+
+    /// Why no session can move to `account` now, by the gateway's own list.
+    async fn unready(&self, account: &str) -> Result<Option<AccountChoiceRefusal>> {
+        let Some(accounts) = self.sockets.option_accounts().await? else {
+            return Ok(Some(AccountChoiceRefusal::Failed {
+                reason: "the credential gateway did not list its accounts".to_owned(),
+            }));
+        };
+        let reason = match accounts.iter().find(|row| row.account == account) {
+            Some(row) if row.ready => return Ok(None),
+            Some(_) => "it is not ready",
+            None => "the credential gateway does not have it",
+        };
+        Ok(Some(AccountChoiceRefusal::AccountChoiceInvalid {
+            kind: frames::kind_of(account).unwrap_or_default(),
+            account: account.to_owned(),
+            reason: reason.to_owned(),
+        }))
     }
 
     async fn root_account(&self, tree: &str, request: &RootAccountRequest) -> Result<SessionStop> {

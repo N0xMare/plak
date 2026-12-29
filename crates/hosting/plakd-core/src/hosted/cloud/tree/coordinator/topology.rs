@@ -123,7 +123,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<()> {
         let root = tree.root_agent_id.clone();
         let node = tree.node(&root).map_err(topology_error)?;
-        if node.session_locator.is_none()
+        if super::account::moving(tree)?
+            || node.session_locator.is_none()
             || matches!(
                 node.status,
                 NodeStatus::Closed | NodeStatus::RecoveryRequired
@@ -683,6 +684,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .strip_prefix("line:")
             .ok_or_else(|| TreeStoreError::corrupt("misrouted line control"))?;
         let line = NodeLineId::parse(line).map_err(TreeStoreError::corrupt)?;
+        if self.reconcile_move(tx, tree, &line, &control, receipt, now)? {
+            return Ok(());
+        }
         let node = tree
             .hosted_line_node(&line)
             .ok_or_else(|| TreeStoreError::corrupt("unknown line control target"))?
@@ -757,7 +761,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 self.settle_waits(tx, tree, now)?;
             }
-            LineControl::WaitResult { .. } | LineControl::WaitRefused { .. } => {}
+            LineControl::WaitResult { .. }
+            | LineControl::WaitRefused { .. }
+            | LineControl::Hold { .. }
+            | LineControl::Release { .. }
+            | LineControl::Adopt { .. }
+            | LineControl::Retire => {}
         }
         Ok(())
     }
@@ -771,6 +780,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
+        if self.refuse_moved_line(tx, tree, line, reason, now)? {
+            return encode(ControlReply::Accepted);
+        }
         let Some(node) = tree.hosted_line_node(line) else {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };
@@ -797,6 +809,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
+        if self.refuse_moved_line(tx, tree, line, reason, now)? {
+            return encode(ControlReply::Accepted);
+        }
         let Some(node) = tree.hosted_line_node(line) else {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };

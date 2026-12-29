@@ -9,7 +9,7 @@ use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::tree::RootAccountRequest;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
-use plakd_wire_types::{SessionIntent, wire};
+use plakd_wire_types::{AccountChoiceRefusal, SessionIntent, SurfaceIntent, wire};
 use serde::Serialize;
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
@@ -243,7 +243,7 @@ pub(super) fn hello(
         binary_id: binary.to_owned(),
         host_generation: home.generation(),
         state_key: format!("hosted:{}", home.id()),
-        caps: Vec::new(),
+        caps: vec![v14::ROOT_ACCOUNT_CAP.to_owned()],
         session: None,
     };
     let admitted = match wire::decode_line::<v14::ClientFrame>(line) {
@@ -577,6 +577,29 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
             SessionIntent::CloseAgentTranscript => {
                 return Ok(Request::CloseAgent { attachment });
             }
+            SessionIntent::Extension(SurfaceIntent::ChooseAccount {
+                kind,
+                account,
+                continue_failed,
+            }) => {
+                let kind = serde_json::to_value(kind).ok();
+                let kind = kind.as_ref().and_then(serde_json::Value::as_str);
+                if kind != kind_of(&account).as_deref() {
+                    let reason = AccountChoiceRefusal::AccountChoiceInvalid {
+                        kind: kind.unwrap_or_default().to_owned(),
+                        account,
+                        reason: "it is not an account of that kind".to_owned(),
+                    };
+                    return Ok(Request::reply(account_refused(id, reason)?, Vec::new()));
+                }
+                Request::RootAccount {
+                    attachment,
+                    request: RootAccountRequest::Choose {
+                        account,
+                        continue_failed,
+                    },
+                }
+            }
             _ => return Ok(Request::reply(not_supported(id)?, blobs)),
         },
         _ => return Ok(Request::reply(not_supported(id)?, Vec::new())),
@@ -807,7 +830,7 @@ pub(super) fn offer_accounts(
 
 pub(super) fn account_refused(
     id: RequestId,
-    reason: plakd_wire_types::AccountChoiceRefusal,
+    reason: AccountChoiceRefusal,
 ) -> Result<String, WireError> {
     draft_refusal(
         id,

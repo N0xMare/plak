@@ -7,6 +7,8 @@ use plakous::model::ModelErrorKind;
 use super::*;
 use crate::hosted::cloud::home::{Home, wire};
 
+mod moves;
+
 /// The root's account and the subagents' differ, so a row that names the
 /// wrong one shows it.
 const ACCOUNT: &str = "claude/root";
@@ -23,9 +25,12 @@ struct Session {
 
 impl Session {
     fn new() -> Self {
+        Self::with(RosterInput::test_working_set("fixture-tuple"))
+    }
+
+    fn with(mut roster: RosterInput) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let tree = reopen(dir.path(), 10);
-        let mut roster = RosterInput::test_working_set("fixture-tuple");
         roster.root.account = ACCOUNT.to_owned();
         create_with(&tree, None, roster);
         drain(&tree, dir.path(), 10);

@@ -824,6 +824,7 @@ fn seed_fixture() -> HistorySeed {
         source_line: NodeLineId::parse("00000000-0000-4000-8000-000000000100").unwrap(),
         source_head: head("source").to_string(),
         history_digest: "1".repeat(64),
+        moved: None,
     }
 }
 
@@ -3881,6 +3882,7 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             source_line: line_for_node("other-tree", "other-tree").unwrap(),
             source_head: source.source_head.clone(),
             history_digest: "ab".repeat(32),
+            moved: None,
         }),
         imported_rows: source.imported_rows.clone(),
     };

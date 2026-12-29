@@ -726,6 +726,7 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
         (&welcome["frame"], &welcome["proto"], &welcome["binary_id"]),
         (&json!("welcome"), &json!(14), &json!("build"))
     );
+    assert_eq!(welcome["caps"], json!(["root_account"]));
     let state = saved(&sockets);
     assert_eq!(state["generation"], welcome["host_generation"].to_string());
     assert!(state.get("helloBy").is_none(), "{state}");
@@ -3822,6 +3823,90 @@ async fn a_continue_reaches_the_tree_and_its_refusal_says_why() {
         json!({"refused": {"refusal": "account_choice_refused",
             "reason": {"refusal": "no_reset_time"}}})
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_reaches_the_tree_only_for_a_ready_account_of_its_kind() {
+    let choose = |kind: &str, account: &str| {
+        json!({"kind": "extension", "body": {"choose_account": {
+            "kind": kind, "account": account, "continue_failed": true}}})
+    };
+    let sockets = attached(None);
+    for (kind, account, listed, reason) in [
+        (
+            "codex",
+            "claude/work",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "claude/work",
+                "reason": "it is not an account of that kind"}),
+        ),
+        (
+            "codex",
+            "codex/broken",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/broken",
+                "reason": "it is not ready"}),
+        ),
+        (
+            "codex",
+            "codex/gone",
+            true,
+            json!({"refusal": "account_choice_invalid", "kind": "codex", "account": "codex/gone",
+                "reason": "the credential gateway does not have it"}),
+        ),
+        (
+            "codex",
+            "codex/work",
+            false,
+            json!({"refusal": "failed",
+                "reason": "the credential gateway did not list its accounts"}),
+        ),
+        ("codex", "codex/work", true, Value::Null),
+    ] {
+        *sockets.host().accounts.borrow_mut() = listed.then(|| {
+            vec![
+                ("codex/work", true),
+                ("codex/broken", false),
+                ("claude/work", true),
+            ]
+        });
+        sockets
+            .route(&0, &intent(3, &choose(kind, account), &[]), false, false)
+            .await
+            .unwrap();
+        let outcome = reply(&sockets)["outcome"].take();
+        let requests = sockets.host().tree_requests.take();
+        if reason.is_null() {
+            assert_eq!(
+                outcome,
+                json!({"ok": {"answer": "accepted", "duplicate": false}})
+            );
+            let choice = json!({"request": "choose", "account": account, "continue_failed": true});
+            assert_eq!(
+                requests,
+                [("root_account".to_owned(), json!([TREE, choice]))]
+            );
+        } else {
+            assert_eq!(
+                outcome,
+                json!({"refused": {"refusal": "account_choice_refused", "reason": reason}})
+            );
+            assert!(requests.is_empty(), "{account}");
+        }
+    }
+
+    let child = sockets_on_child();
+    child
+        .route(
+            &0,
+            &intent(9, &choose("codex", "codex/work"), &[]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(reply(&child)["outcome"]["refused"].is_object());
+    assert_eq!(child.host().tree_requests.take(), []);
 }
 
 /// An archived session runs nothing, so it must not go on by itself.

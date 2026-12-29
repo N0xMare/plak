@@ -570,6 +570,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             source_line: source.source_line.clone(),
                             source_head: source.source_head.clone(),
                             history_digest: history_digest.to_owned(),
+                            moved: None,
                         }),
                         imported_rows: source.imported_rows.clone(),
                     },

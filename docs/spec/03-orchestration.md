@@ -71,8 +71,8 @@ epoch references. A spawn on a frozen card that names a runner refuses
 `mint_unavailable`; the spawn's `machine` places a child (section 2).
 
 A hosted fork seeds a separate root-only tree from the source line's exact
-head and history commitment. It keeps the source's frozen profile, account,
-settings revision, runner and workspace. Children, mail and candidates stay
+head and history commitment. It keeps the source's frozen profile, the account
+its root runs on, its settings revision, runner and workspace. Children, mail and candidates stay
 with the source. A different profile requires a new session. Compaction is
 a separate operation. A library rebind does not select a new hosted profile.
 
@@ -81,6 +81,8 @@ boundary. The tree classifies an account by kind and keeps the full named
 reference. It never parses provider names, admits unenrolled siblings or
 falls back. A root-only account change moves only the line binding, not
 the card roster or epoch; the root receives its own exact runtime admission.
+It leaves every existing child on its account, and the root's first turn after
+it names both accounts (chapter 02 section 4.4.1).
 A child controller provides only its declared bind, mail,
 cancellation and recovery services; an undeclared service grants none.
 

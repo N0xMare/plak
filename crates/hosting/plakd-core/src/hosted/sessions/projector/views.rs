@@ -438,6 +438,19 @@ impl SessionViewState {
             })
     }
 
+    /// Follows another runtime session from its genesis on, whose records are
+    /// numbered from `from`. It runs on another account, which met no limit.
+    pub fn follow(&mut self, genesis: plakous::sessions::SessionLocator, from: FeedSeq) {
+        self.runtime_session_id = Some(genesis.session_id());
+        self.lineage.push(LineageStep {
+            branch_id: genesis.branch_id(),
+            from_seq: from.get(),
+        });
+        if let Some(times) = &mut self.directory_attention {
+            times.quota_at_ms = None;
+        }
+    }
+
     /// Settles historical intents without inventing feed facts.
     pub fn consume_before_retention(&mut self, intents: &ProductIntents) {
         for submission in &intents.submissions {

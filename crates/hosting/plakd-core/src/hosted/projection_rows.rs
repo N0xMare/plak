@@ -3,6 +3,7 @@
 use super::projection_text::{mail_row, split_child_mail};
 use super::sessions::projector::{ReadActor, ReadItem, ReadPart};
 use super::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
+use crate::orchestration::tree::without_account_notice;
 
 impl ReadItem {
     /// Calls use the projector's keyed rows rather than a new prose key. A
@@ -67,7 +68,9 @@ impl ReadItem {
             }
         }
         self.prose(text, sent_at_ms, |row| emit(sink, row));
-        prompt
+        // The account notice belongs to the turn that carried it, not to a
+        // prompt that is sent again.
+        prompt.map(without_account_notice)
     }
 
     fn prose(&self, text: String, sent_at_ms: Option<u64>, mut emit: impl FnMut(TranscriptRow)) {
@@ -83,7 +86,8 @@ impl ReadItem {
         }
         match self.actor {
             ReadActor::User => {
-                // Neither child mail nor the loss notice is the operator's words.
+                // Neither child mail nor a host notice is the operator's words.
+                let text = without_account_notice(text);
                 let (text, loss) = match crate::orchestration::tree::split_loss_notice(&text) {
                     Some((before, loss)) => (before.to_owned(), Some(loss)),
                     None => (text, None),

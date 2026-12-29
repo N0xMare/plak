@@ -1,9 +1,12 @@
-//! Scenario 10: a session goes on after its root's account reached its limit.
+//! Scenarios 10 to 12: a session goes on after its root's account reached its
+//! limit, at the reset or on another account.
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{WebSocketStream, client_async};
+
+use plakd_wire_types::DraftImage;
 
 use super::*;
 
@@ -80,13 +83,67 @@ impl Accounts {
     }
 }
 
-/// The scripted replies of this scenario.
+/// The scripted replies of these scenarios. A turn may carry the notice of a
+/// move after its prompt.
 pub(super) fn script(
-    _prompt: &str,
-    _calls: &[&Value],
-    _output_of: impl Fn(&str) -> Option<String>,
+    prompt: &str,
+    calls: &[&Value],
+    output_of: impl Fn(&str) -> Option<String>,
 ) -> Option<ScriptStep> {
-    None
+    let call = |name: &str, args: Value| ScriptStep::ToolCall {
+        text: None,
+        name: name.to_owned(),
+        args,
+    };
+    if let Some(task) = ["hold the fort", "scout ahead"]
+        .into_iter()
+        .find(|task| prompt.starts_with(&format!("send someone to {task}")))
+    {
+        if !calls.is_empty() {
+            return Some(ScriptStep::Text(format!("sent someone to {task}")));
+        }
+        return Some(call(
+            "spawn_agent",
+            json!({"template": "helper", "description": task, "prompt": task, "tier": "mutate"}),
+        ));
+    }
+    if prompt.contains("fort held: true") {
+        return Some(ScriptStep::Text("the fort was held".to_owned()));
+    }
+    if prompt.contains("hold the fort") {
+        if calls.is_empty() {
+            let command = "touch holding.flag; for i in $(seq 600); do \
+                [ -f relief.flag ] && echo relieved && break; sleep 0.1; done";
+            return Some(call("bash", json!({"command": command})));
+        }
+        let output = output_of("bash").unwrap_or_default();
+        let relieved = output.contains("relieved");
+        return Some(ScriptStep::Text(format!("fort held: {relieved}")));
+    }
+    if prompt.starts_with("leave a server running") {
+        if !calls.is_empty() {
+            return Some(ScriptStep::Text("it is running".to_owned()));
+        }
+        let args = json!({"command": "exec sleep 61", "timeout": 0});
+        return Some(call("bash", args));
+    }
+    prompt
+        .contains("<account_notice")
+        .then(|| ScriptStep::Text("went on after the move".to_owned()))
+}
+
+/// What only the account that produced it may be sent back.
+const REASONING: &str = "reasoning-of-the-first-account";
+
+/// The reasoning that comes with the call for a sub-agent to hold the fort.
+pub(super) fn reasoning(step: &ScriptStep, response: &str) -> Option<Value> {
+    match step {
+        ScriptStep::ToolCall { args, .. } if args["description"] == "hold the fort" => Some(
+            json!({"type": "reasoning", "id": format!("rs_{response}"), "summary": [],
+                "encrypted_content": REASONING}),
+        ),
+        _ => None,
+    }
 }
 
 /// A client on the raw protocol.
@@ -234,6 +291,29 @@ async fn transcript(stack: &E2eStack, node: &wire::NodeAddress) -> (Option<Strin
     (reply, users)
 }
 
+/// Asks to move the root of `attachment` to `account`.
+fn choose(attachment: u64, account: &str, continue_failed: bool) -> Value {
+    let choice = json!({"choose_account": {
+        "kind": "openai", "account": account, "continue_failed": continue_failed
+    }});
+    json!({"op": "intent", "attachment": attachment, "blobs": [],
+        "intent": {"kind": "extension", "body": choice}})
+}
+
+/// Waits until a fresh client is shown `reply` as the last answer; answers
+/// every user row.
+async fn replied(stack: &E2eStack, node: &wire::NodeAddress, reply: &str) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (shown, users) = transcript(stack, node).await;
+        if shown.as_deref() == Some(reply) {
+            return users;
+        }
+        assert!(Instant::now() < deadline, "no {reply:?}, last {shown:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn session(stack: &E2eStack, conn: &mut Connection) -> wire::NodeAddress {
     let runner = conn.runner("devbox").await.unwrap();
     let new = NewSession {
@@ -257,6 +337,8 @@ async fn restart(stack: &mut E2eStack) {
 }
 
 const SECOND: &str = "openai/second";
+/// The header of a one pixel PNG, which is as far as anyone here looks.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_a_limited_session_goes_on_once_at_the_reset_across_a_restart() {
@@ -354,6 +436,200 @@ async fn e2e_a_limited_session_goes_on_once_at_the_reset_across_a_restart() {
     assert_eq!(sent, [(GATEWAY_ACCOUNT, true), (GATEWAY_ACCOUNT, false)]);
     assert!(requests[1].at_ms >= resets_at * 1000);
     assert_eq!(requests[1].users().last().unwrap(), "sum it up");
+    assert_eq!(gateway.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs() {
+    let settings = subagents_settings_json(&["alice@example.test"], false);
+    let mut stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let gateway = Arc::clone(&stack.gateway.state);
+    gateway.accounts.others.lock().unwrap().push(SECOND);
+    let mut conn = Connection::open(&stack.client_host, "e2e-move")
+        .await
+        .unwrap();
+    let node = session(&stack, &mut conn).await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let first = "send someone to hold the fort";
+    let reply = run_prompt_and_settle(&mut conn, &mut view, first).await;
+    assert_eq!(reply, "sent someone to hold the fort");
+    let holding = stack.workspace.join("holding.flag");
+    wait_until(Duration::from_secs(20), "the sub-agent's command", || {
+        holding.exists()
+    })
+    .await;
+
+    // The root meets the limit while its sub-agent runs a command.
+    let mut wire = Wire::open(&stack).await;
+    let attachment = wire.attach(&node.tree_id).await;
+    let resets_at = gateway.accounts.limit(GATEWAY_ACCOUNT, 6);
+    conn.submit(&view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
+        .await
+        .unwrap();
+    let limited = wire
+        .account("the limit", |body| body["limit"]["resets_at"].is_u64())
+        .await;
+    let turn = &limited["limit"]["turn_id"];
+    let ask = json!({"op": "continue_at_reset", "attachment": attachment, "turn_id": turn});
+    assert_eq!(wire.ask(ask).await["ok"]["answer"], "accepted");
+    // It is held in the queue, and must survive the move there.
+    let picture = DraftImage {
+        name: "plan.png".to_owned(),
+        media_type: "image/png".to_owned(),
+        bytes: PNG.to_vec(),
+        source_dimensions: None,
+    };
+    conn.submit(&view, Mode::FollowUp, "then this".to_owned(), vec![picture])
+        .await
+        .unwrap();
+
+    let refused = wire.ask(choose(attachment, "openai/third", true)).await;
+    assert_eq!(
+        refused["refused"]["reason"]["refusal"], "account_choice_invalid",
+        "{refused}"
+    );
+    let moved = wire.ask(choose(attachment, SECOND, true)).await;
+    assert_eq!(moved["ok"]["answer"], "accepted", "{moved}");
+    let moved = wire
+        .account("the new account", |body| body["account"] == SECOND)
+        .await;
+    assert_eq!(moved, json!({"kind": "openai", "account": SECOND}));
+    let users = replied(&stack, &node, "echo then this").await;
+    let pictured = "then this\n[image: png 1x1 1 KB]";
+    assert_eq!(users, [first, "sum it up", "sum it up", pictured]);
+
+    // The turn went on once, on the new account and at once, with the whole
+    // conversation and the notice, and without running a tool again.
+    let of = |account: &str| -> Vec<Relayed> {
+        let requests = gateway.accounts.requests();
+        let on_it = requests.into_iter().filter(|it| it.account == account);
+        on_it.collect()
+    };
+    let sent = of(SECOND);
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].at_ms < resets_at * 1000);
+    let said = sent[0].users();
+    let again = said.last().unwrap();
+    assert!(again.starts_with("sum it up\n\n[harness]\n<account_notice"));
+    assert!(again.contains(&format!("from account {GATEWAY_ACCOUNT} to {SECOND}")));
+    let spawns = |request: &Relayed| {
+        let input = request.body["input"].as_array().unwrap();
+        input
+            .iter()
+            .filter(|item| item["type"] == "function_call" && item["name"] == "spawn_agent")
+            .count()
+    };
+    assert_eq!(spawns(&sent[0]), 1);
+    // The first account's reasoning went back to it, and to no other.
+    let reasoned = |requests: &[Relayed]| {
+        requests
+            .iter()
+            .any(|request| request.body.to_string().contains(REASONING))
+    };
+    assert!(reasoned(&of(GATEWAY_ACCOUNT)));
+    assert!(!reasoned(&sent));
+    assert!(sent[1].body["input"].to_string().contains("data:image/png"));
+    assert_eq!(sent[1].users().last().unwrap(), "then this");
+    let tree = conn.topology(&mut view).await.unwrap();
+    assert_eq!(tree.nodes.len(), 2, "{tree:?}");
+
+    // The sub-agent went on through it all, on the account it started with.
+    tokio::time::sleep(Duration::from_millis(
+        (resets_at * 1000).saturating_sub(gw_now_ms()),
+    ))
+    .await;
+    let before = of(GATEWAY_ACCOUNT).len();
+    fs::write(stack.workspace.join("relief.flag"), "").unwrap();
+    wait_until(Duration::from_secs(20), "the sub-agent's end", || {
+        of(GATEWAY_ACCOUNT).len() > before
+    })
+    .await;
+    let last = of(GATEWAY_ACCOUNT).pop().unwrap();
+    assert!(!last.refused);
+    assert!(last.body["input"].to_string().contains("relieved"));
+    // Its result wakes the root on the new account.
+    replied(&stack, &node, "the fort was held").await;
+    assert_eq!(of(SECOND).len(), 3);
+
+    // After a restart the session still runs there, and so does a sub-agent
+    // spawned since.
+    drop(wire);
+    drop(conn);
+    restart(&mut stack).await;
+    let mut conn = Connection::open(&stack.client_host, "e2e-moved")
+        .await
+        .unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
+    let before = of(GATEWAY_ACCOUNT).len();
+    let reply = run_prompt_and_settle(&mut conn, &mut view, "send someone to scout ahead").await;
+    assert_eq!(reply, "sent someone to scout ahead");
+    wait_until(Duration::from_secs(20), "the second sub-agent", || {
+        of(SECOND).iter().any(|request| {
+            request.users().last().is_some_and(|text| {
+                text.contains("scout ahead") && !text.starts_with("send someone")
+            })
+        })
+    })
+    .await;
+    assert_eq!(of(GATEWAY_ACCOUNT).len(), before);
+    assert_eq!(gateway.invalid.load(Ordering::Relaxed), 0);
+    stack.shutdown().await;
+}
+
+/// A process belongs to the line that started it, so the user stops it first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
+    let stack = E2eStack::start().await;
+    let gateway = Arc::clone(&stack.gateway.state);
+    gateway.accounts.others.lock().unwrap().push(SECOND);
+    let mut conn = Connection::open(&stack.client_host, "e2e-process")
+        .await
+        .unwrap();
+    let node = session(&stack, &mut conn).await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let reply = run_prompt_and_settle(&mut conn, &mut view, "leave a server running").await;
+    assert_eq!(reply, "it is running");
+
+    let mut wire = Wire::open(&stack).await;
+    let attachment = wire.attach(&node.tree_id).await;
+    let refused = wire.ask(choose(attachment, SECOND, false)).await;
+    let reason = &refused["refused"]["reason"];
+    assert_eq!(reason["refusal"], "failed", "{refused}");
+    assert!(reason["reason"].as_str().unwrap().contains("exec sleep 61"));
+
+    let stop = json!({"op": "intent", "attachment": attachment, "blobs": [],
+        "intent": {"kind": "stop_processes", "body": {"id": null, "interrupt": false}}});
+    let stopped = wire.ask(stop).await;
+    assert!(stopped["ok"].is_object(), "{stopped}");
+    // Its end wakes the root, which records it.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let outcome = wire.ask(choose(attachment, SECOND, false)).await;
+        if outcome["refused"]["reason"]["reason"] == "the session already runs on it" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never moved: {outcome}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // A client that attaches during the reply sees what it streamed so far,
+    // behind everything the session already held.
+    gateway.hold.arm();
+    conn.submit(&view, Mode::Prompt, "carry on".to_owned(), Vec::new())
+        .await
+        .unwrap();
+    gateway.hold.wait_entered().await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while transcript(&stack, &node).await.0.as_deref() != Some("went ") {
+        assert!(Instant::now() < deadline, "the reply is not shown");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    gateway.hold.release_now();
+    let users = replied(&stack, &node, "went on after the move").await;
+    assert_eq!(users, ["leave a server running", "carry on"]);
+    let last = gateway.accounts.requests().pop().unwrap();
+    assert_eq!(last.account, SECOND);
+    assert!(last.body["input"].to_string().contains("exec sleep 61"));
     assert_eq!(gateway.invalid.load(Ordering::Relaxed), 0);
     stack.shutdown().await;
 }
