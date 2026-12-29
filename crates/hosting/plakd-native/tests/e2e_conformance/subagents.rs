@@ -268,8 +268,10 @@ impl Screen {
         self.root.iter().any(|row| row["text"] == text)
     }
 
+    /// Whether the sub-agent said `text`, all of it and stored.
     fn says(&self, text: &str) -> bool {
-        self.shown().iter().any(|(_, shown)| shown == text)
+        let said = ("assistant".to_owned(), text.to_owned());
+        self.shown().contains(&said)
     }
 }
 
