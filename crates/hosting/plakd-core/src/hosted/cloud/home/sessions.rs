@@ -11,7 +11,7 @@ use super::super::tree::{
     TreeProfile, TreeRequest,
 };
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
-use super::{HomeTransaction, IngressIdentity};
+use super::{HomeTransaction, IngressIdentity, SessionPlace};
 use crate::hosted::line_settings::default_profile_name;
 use crate::{hosted::sessions::RunnerDisplay, orchestration::protocol::TopologyErrorCode};
 
@@ -38,22 +38,31 @@ pub struct NewSession {
     /// One account per provider kind, for every template of that kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<AccountChoice>,
+    /// The project to start in. Home then finds the workspace, so
+    /// `workspace` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl NewSession {
     /// Check the request identity and placement without opening the store.
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.placement().is_some()
+        let workspace = match &self.project {
+            Some(project) if request_uuid(project) && self.workspace.is_empty() => "/",
+            Some(_) => return false,
+            None => &self.workspace,
+        };
+        self.placement(workspace).is_some()
             && (self.profile.is_none() || (self.template.is_none() && self.model.is_none()))
     }
 
-    fn placement(&self) -> Option<RunnerDisplay> {
+    fn placement(&self, workspace: &str) -> Option<RunnerDisplay> {
         let runner = RunnerDisplay {
             name: self.runner.name.clone(),
             runner_id: self.runner.runner_id.clone(),
-            workspace_root: self.workspace.clone().into(),
-            workspace_cwd: self.workspace.clone().into(),
+            workspace_root: workspace.into(),
+            workspace_cwd: workspace.into(),
         };
         (request_uuid(&self.request_id) && runner.name != "local" && runner.validate().is_ok())
             .then_some(runner)
@@ -341,19 +350,19 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// Reserve IDs and enqueue Tree creation atomically. Replays return the
     /// same pending or settled result; differing inputs cannot reuse an ID.
     /// A fresh request is refused when the runner refused its workspace:
-    /// `workspace` is its verdict, read before this transaction.
+    /// `place` was read before this transaction.
     pub fn new_session(
         &self,
         identity: &IngressIdentity,
         request: &NewSession,
-        workspace: &WorkspaceVerdict,
+        place: &SessionPlace,
         candidate_tree_id: &str,
         candidate_session_id: &str,
         now: i64,
     ) -> Result<SessionCreation> {
-        let Some(runner) = request.placement().filter(|_| request.valid()) else {
+        if !request.valid() {
             return Ok(SessionCreation::REFUSED);
-        };
+        }
         let settings = self.settings()?;
         if !settings.allows(identity, now) {
             return Ok(SessionCreation::REFUSED);
@@ -364,27 +373,61 @@ impl<S: Sql> HomeTransaction<'_, S> {
             return Ok(recorded);
         }
         if self
-            .runner_pin(&runner.name)?
-            .is_none_or(|pin| runner.runner_id != pin.machine)
+            .runner_pin(&request.runner.name)?
+            .is_none_or(|pin| request.runner.runner_id != pin.machine)
         {
             return Ok(SessionCreation::REFUSED);
         }
-        if let Some(refused) = workspace_refusal(&runner.name, workspace)? {
+        let refused = |message: String| {
+            Ok(SessionCreation::Refused {
+                code: None,
+                message: Some(message),
+            })
+        };
+        let (workspace, verdict, main, project, clone) = match place {
+            SessionPlace::At {
+                workspace,
+                verdict,
+                main,
+                project,
+                clone,
+            } => (workspace, verdict, main, project.as_deref(), *clone),
+            SessionPlace::Refused(reason) => return refused(reason.clone()),
+        };
+        let Some(runner) = request.placement(workspace) else {
+            return Ok(SessionCreation::REFUSED);
+        };
+        if let Some(refused) = workspace_refusal(&runner.name, verdict)? {
             return Ok(refused);
         }
+        if let Some(project) = project
+            && self.project(&project.id)?.as_ref() != Some(project)
+        {
+            return refused("the project changed while the session started; try again".to_owned());
+        }
+        let profile = request.profile.as_deref().or_else(|| {
+            project
+                .filter(|_| request.template.is_none() && request.model.is_none())
+                .and_then(|project| project.profile.as_deref())
+        });
         let Some(document) = settings.document else {
             return Ok(SessionCreation::REFUSED);
         };
-        let (epoch, composition) = match profile::freeze_profile(&document, request, &runner.name) {
-            Ok(frozen) => frozen,
-            Err(error) => {
-                return Ok(SessionCreation::Refused {
-                    code: Some(TopologyErrorCode::SchemaMismatch),
-                    message: Some(error.to_string()),
-                });
-            }
-        };
+        let (epoch, composition) =
+            match profile::freeze_profile(&document, request, profile, &runner.name) {
+                Ok(frozen) => frozen,
+                Err(error) => {
+                    return Ok(SessionCreation::Refused {
+                        code: Some(TopologyErrorCode::SchemaMismatch),
+                        message: Some(error.to_string()),
+                    });
+                }
+            };
         let tree_id = candidate_tree_id.to_owned();
+        if let Some(main) = main {
+            let cloning = project.filter(|_| clone).map(|project| project.id.as_str());
+            self.keep_folder(&tree_id, main, cloning)?;
+        }
         tx.run(
             "INSERT INTO home_new_session(request_id,request,tree_id,settings_revision) VALUES(?1,?2,?3,?4)",
             &[Text(&request.request_id), Text(&input), Text(&tree_id), U64(settings.revision)],
@@ -406,9 +449,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             // The directory row shows what the session was
                             // created from: its profile, its root template,
                             // or else the default's name.
-                            name: request
-                                .profile
-                                .clone()
+                            name: profile
+                                .map(str::to_owned)
                                 .or_else(|| request.template.clone())
                                 .or_else(|| default_profile_name(&document).map(str::to_owned)),
                             epoch,
@@ -416,6 +458,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         },
                         seed: None,
                         imported_rows: Vec::new(),
+                        clone: project
+                            .filter(|_| clone)
+                            .map(|project| project.repository.clone()),
                     },
                 )))?)
             },
@@ -512,6 +557,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 message: Some("a fork keeps its source's account".to_owned()),
             });
         }
+        self.copy_folder(&request.tree_id, candidate_tree_id)?;
         self.reserve_seeded(
             &request.request_id,
             &input,
@@ -566,6 +612,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             history_digest: history_digest.to_owned(),
                         }),
                         imported_rows: source.imported_rows.clone(),
+                        clone: None,
                     },
                 )))?)
             },
@@ -911,6 +958,10 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         };
                         if matches!(result, SessionCreation::Refused { .. }) {
                             self.release_import(&tree_id)?;
+                            self.object.sql().run(
+                                "DELETE FROM home_session_folder WHERE tree=?1",
+                                &[Text(&tree_id)],
+                            )?;
                         }
                         (
                             "UPDATE home_new_session SET result=CASE WHEN json_extract(?1,'$.kind')='refused'

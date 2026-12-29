@@ -68,6 +68,8 @@ const fn host_variant(frame: &HostFrame) -> &'static str {
         HostFrame::Ack { .. } => "ack",
         HostFrame::TransferOwner(_) => "transfer_owner",
         HostFrame::Lines { .. } => "lines",
+        // Pinned apart below, so protocol 11's own frames stay as they were.
+        HostFrame::Processes { .. } => "processes",
         HostFrame::JobTerminals { .. } => "job_terminals",
         HostFrame::Ping { .. } => "ping",
         HostFrame::RenewOwnerLease { .. } => "renew_owner_lease",
@@ -89,6 +91,7 @@ const fn runner_variant(frame: &RunnerFrame) -> &'static str {
         RunnerFrame::TransferRefused { .. } => "transfer_refused",
         RunnerFrame::Expired { .. } => "expired",
         RunnerFrame::Lines { .. } => "lines",
+        RunnerFrame::Processes { .. } => "processes",
         RunnerFrame::JobTerminals { .. } => "job_terminals",
         RunnerFrame::Refused { .. } => "refused",
         RunnerFrame::Pong { .. } => "pong",
@@ -391,5 +394,34 @@ fn a_frame_changes_only_with_a_protocol_version_bump() {
         encoded == PINNED,
         "a frame, verb or capability changed under protocol {PROTOCOL_VERSION}: bump \
          PROTOCOL_VERSION and pin the new frames in place of the old ones. Now:\n{encoded}"
+    );
+}
+
+/// A runner's uplink asks its own daemon, which is always the same build, so
+/// these frames came without a protocol version of their own.
+#[test]
+fn the_machines_own_process_frames_are_pinned_separately() {
+    let ask = HostFrame::Processes {
+        request_id: "request".into(),
+    };
+    let answer = RunnerFrame::Processes {
+        request_id: "request".into(),
+        processes: vec![crate::protocol::HeldProcess {
+            host_id: "host".into(),
+            line: "line".into(),
+            pid: 15,
+            command: "command".into(),
+            job: true,
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(ask).unwrap(),
+        json!({"kind": "processes", "request_id": "request"})
+    );
+    assert_eq!(
+        serde_json::to_value(answer).unwrap(),
+        json!({"kind": "processes", "request_id": "request", "processes": [
+            {"host_id": "host", "line": "line", "pid": 15, "command": "command", "job": true}
+        ]})
     );
 }

@@ -49,7 +49,9 @@ primary leg upgrade with a `plak-runner-load` header; only then does the
 uplink send `edge-load-v1:{jobs, load1, mem_used, mem_total}` on it, once a
 minute, because an older relay closes a leg on text it does not know. `load`
 is the last such report with its `sampled_at`, or `null`; a malformed one
-closes the leg. Each report wakes the object, which a probe does not.
+closes the leg. The header's value is `2`, which asks a newer uplink for its
+machine's `readings` too, at most 4096 bytes in all; the relay passes them on
+unchecked. Each report wakes the object, which a probe does not.
 Channel pairs have the same chunk and credit bounds as the primary pair and
 fail alone, as does an expired leg; a new generation or reset closes every
 leg. Hosted legs live at most 15 minutes (`HOSTED_TTL_MS` may shorten it),

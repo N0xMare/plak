@@ -81,6 +81,11 @@ A runner that cannot list still answers `200` with empty `roots` and
 `refused: "<reason>"`. `GET /api/runners/status` adds each runner's `roots`
 from its last listing, `null` until one succeeds.
 
+`GET /api/machines` and `GET /api/machines/<name>` answer what the paired
+machines are doing. Home keeps one relay channel open per machine until ten
+seconds after the last such request, which also keeps the object awake;
+`list_machines` reads the last minute report and opens none.
+
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
 ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private
@@ -113,14 +118,15 @@ before the deploy, in its alarm. It does not read its lines, so their storage
 and any runner copies and pins stay, and its delete does not wait for an
 active turn. Deploy a format cut only when no Tree or Line storage exists.
 Home
-storage is revision 6: revision 2 adds `home_session_override`,
+storage is revision 7: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled and adds `home_wire_ticket` and `home_wire_upload`;
 revision 5 keeps the lines' MCP tool listings; revision 6 moves runner roots,
 staged imports and redelivery failure counters into SQLite so no Durable Object
-uses KV storage. The session store is the
+uses KV storage; revision 7 adds `home_project` and `home_session_folder`, and
+a store at revision 6 is migrated in place. The session store is the
 facade's epoch-44 row store; open upgrades epoch 43 in place. Epoch 43 is
 the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,
@@ -147,7 +153,8 @@ credential-shaped text, keeps 16 KiB per entry and the newest 10,000 entries,
 and deletes a session's history with the session. Only root lines offer the
 read-only `sessions_list`, `sessions_search` (FTS5, falling back to a literal
 phrase), `sessions_read` and `sessions_query` tools, which Home answers over
-`historyTool` in a transaction it rolls back. `sessions_query` admits only one
+`historyTool` in a transaction it rolls back. Every line offers
+`list_machines` over the same call. `sessions_query` admits only one
 `SELECT`/`WITH` statement over the three views and `home_history_fts`, checked
 token by token with comments removed, and returns at most 200 rows and 64 KiB. Model calls
 use OpenAI Platform Responses, Anthropic Messages, xAI Platform Responses or

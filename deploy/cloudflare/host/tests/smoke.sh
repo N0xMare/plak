@@ -153,6 +153,10 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # through the real Home, Tree and Line.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:deletion"
+# A project's session cloned at its start, one whose clone fails and an older
+# runner, through the real Home, Tree and Line.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:projects"
 # A Claude turn with one Bash call whose terminal the Tree commits and then
 # fails to answer reaches the attached socket at once.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

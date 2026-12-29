@@ -399,6 +399,28 @@ where
         Ok(())
     }
 
+    /// Sends the sockets that asked for projects their directory again: any
+    /// row may name another project now.
+    pub(in super::super) fn projects_changed(&self) -> Result<()> {
+        let mut drains = Vec::new();
+        for socket in self.host.sockets()? {
+            let Some(connection) = self.open_connection(&socket).filter(|connection| {
+                connection.generation.is_some() && connection.row_fields().projects
+            }) else {
+                continue;
+            };
+            if self.claim(&connection.conn, |work| {
+                if connection.watch.is_some() || work.running {
+                    work.noted.changed = Some(Changed::Many);
+                }
+            }) {
+                drains.push((socket, connection));
+            }
+        }
+        self.start(drains);
+        Ok(())
+    }
+
     /// Detaches the other sockets attached to `tree` after `conn` released it.
     pub(super) fn release_peers(&self, conn: &str, tree: &str) -> Result<()> {
         let mut drains = Vec::new();

@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
+pub(crate) mod clone;
+pub(crate) mod folder;
 mod git;
 mod jj;
 pub mod maintenance;
@@ -31,6 +33,7 @@ mod pins;
 pub(crate) mod refresh;
 pub(crate) mod transfer;
 
+pub(crate) use git::capture_output;
 pub use git::git_query;
 #[cfg(test)]
 use git::{

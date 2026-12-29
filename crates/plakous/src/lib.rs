@@ -629,7 +629,8 @@ pub mod tools {
     pub use plakous_tools::internal::runner;
     #[doc(hidden)]
     pub use plakous_tools::internal::{
-        live_foreground, stop_foreground_after_owner_loss, stop_matching_foreground,
+        LiveProcess, live_foreground, live_processes, stop_foreground_after_owner_loss,
+        stop_matching_foreground,
     };
     pub use plakous_tools::{
         AlwaysAllowPolicy, ArgumentLimits, CompiledSurface, Earned, EffectAuthorizationBinding,

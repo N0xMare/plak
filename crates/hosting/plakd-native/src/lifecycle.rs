@@ -36,7 +36,9 @@ use crate::storage::{ActorStoreManager, StorageError};
 use crate::supervisor::{ActorBus, ActorSupervisor, SupervisorError, SupervisorParams};
 
 /// Current Home SQLite schema revision written by `plakd-core`.
-pub const HOME_SCHEMA_REVISION: u64 = 6;
+pub const HOME_SCHEMA_REVISION: u64 = 7;
+/// Oldest Home SQLite schema revision `plakd-core` migrates when it opens.
+pub const HOME_OLDEST_REVISION: u64 = 6;
 const MAX_SECRET_FILE_BYTES: usize = 8_192;
 const WS_DRAIN_WAIT: Duration = Duration::from_secs(2);
 

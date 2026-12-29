@@ -13,6 +13,7 @@ pub use refresh::{Changed, Noted};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use plakd_wire_types::projects;
 use plakd_wire_types::v14::BlobRefusal;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
@@ -21,8 +22,8 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, NewSession, SessionCreation, SessionStop, StagedImageInput,
-    StopSession, SubmitMode, SubmitSession,
+    CloseNode, IngressIdentity, NewSession, RowFields, SessionCreation, SessionStop,
+    StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -333,6 +334,14 @@ pub struct Connection {
 impl Connection {
     fn extended(&self) -> bool {
         self.rest.get("extensions") == Some(&Value::Bool(true))
+    }
+
+    /// The directory row fields this connection asked for.
+    fn row_fields(&self) -> RowFields {
+        RowFields {
+            extended: self.extended(),
+            projects: self.caps.iter().any(|cap| cap == projects::CAPABILITY),
+        }
     }
 }
 
@@ -661,9 +670,13 @@ where
                     self.refuse(RequestRefusal::UnknownSession)?;
                     return Ok(());
                 };
-                let rows = self
-                    .sockets
-                    .run(|home| home.directory_rows(Some(&tree), true))?;
+                let rows = self.sockets.run(|home| {
+                    let fields = RowFields {
+                        extended: true,
+                        ..self.connection.row_fields()
+                    };
+                    home.directory_rows(Some(&tree), fields)
+                })?;
                 self.answer(frames::list(
                     self.request_id()?,
                     rows,
@@ -883,7 +896,7 @@ where
             Request::List(read) => {
                 let directory = self
                     .sockets
-                    .run(|home| home.directory_rows(None, self.connection.extended()))?;
+                    .run(|home| home.directory_rows(None, self.connection.row_fields()))?;
                 let frame = frames::list(self.request_id()?, directory, &read)?;
                 self.send(&[frame])?;
             }
@@ -1595,8 +1608,8 @@ where
 
     fn watch_frame(&self, watch: &Watch, changed: Option<String>) -> Result<Option<String>> {
         let directory = self.sockets.run(|home| {
-            let extended = self.connection.extended();
-            let rows = home.directory_rows(changed.as_deref(), extended)?;
+            let fields = self.connection.row_fields();
+            let rows = home.directory_rows(changed.as_deref(), fields)?;
             if changed.is_some()
                 && !rows.iter().any(|row| {
                     row.body
@@ -1604,7 +1617,7 @@ where
                         .is_some_and(|body| watch.include_archived || body["archived"] != true)
                 })
             {
-                home.directory_rows(None, extended)
+                home.directory_rows(None, fields)
             } else {
                 Ok(rows)
             }

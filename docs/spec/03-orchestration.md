@@ -166,6 +166,8 @@ needs a menu. `list_agents` and `message_agent` require it or peers;
 `apply_agent_changes` requires it, and adopting also needs `may_adopt` (root
 or an eligible template). `submit_result` compiles only on a child whose
 current attempt has an `output_schema`, with that schema as its arguments.
+Every node, children included, gets `list_machines`; a line created before
+it keeps the tools it was created with.
 Recovery has no model slot (section 14.2). The topology paragraph
 requires compiled spawn. Start states the child's actual composition, tier,
 workspace (shared checkout, own fork, or machine and directory) and how its
@@ -378,7 +380,16 @@ reopen. An old discarding row whose occupants closed can be retried once per
 process. Already absent Git directory and registration count as removed;
 remove only the owned branch.
 
-### 4.8 Error codes
+### 4.8 `list_machines`
+
+Read-only, without arguments. Home answers it, not the tree: each paired
+machine with its state and reason, what it is, its use and free CPU, memory
+and GPU memory, this host's working sessions and the age of the reading. It
+reads the last report and never makes a machine report more often. It names no
+process, and a missing reading is null. Plak ranks and reserves nothing: two
+agents may choose the same machine.
+
+### 4.9 Error codes
 
 `TopologyErrorCode` in `plakd-wire-types` owns the closed wire vocabulary.
 Unknown spellings do not deserialize.
@@ -1019,6 +1030,16 @@ instance's `NotSeen`, `Spent` or `Expired` cannot be learned: every stage
 but an adopt reruns under the next step, and an adopt faults, leaving its
 copy `adopting` and answering the adopter `recovery_required`. An
 unreachable runner backs the stage off with a bounded backoff.
+
+A session created to clone its project's repository opens a clone stage with
+its genesis. The stage's row, `clone_repository`, is the first of the root's
+transcript and is updated in place. The root's line is created once the clone
+is there; prompts sent before wait in the tree, and the session reads busy. A
+clone that fails, or a runner that does not advertise `workspace-projects`,
+puts its reason in the row, creates no line, withdraws the waiting prompts
+with a notice and leaves the root `recovery_required`. The session can be
+deleted while its clone runs: no line is created, and a clone that still
+finishes stays on the machine.
 
 A forked child's line is created once its copy is minted; a failed mint fails
 the attempt `mint_failed` or `mint_unavailable`. A child that ends in its copy

@@ -11,6 +11,7 @@ use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 
 use crate::limit::{AccountStep, RootAccount, Standing};
+use crate::messages::Told;
 use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work};
 use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED};
 
@@ -103,6 +104,8 @@ pub struct Open {
     names: BTreeMap<RowKey, ClientDraftId>,
     /// The messages the host said it has, until they are asked for.
     taken: Vec<ClientDraftId>,
+    /// Whether the host withdrew the prompt that had not started.
+    withdrawn: bool,
     asked: Asked,
     older_error: Option<String>,
 }
@@ -120,6 +123,7 @@ impl Open {
             account: RootAccount::default(),
             names: BTreeMap::new(),
             taken: Vec::new(),
+            withdrawn: false,
             asked: Asked::default(),
             older_error: None,
         }
@@ -208,12 +212,20 @@ impl Open {
         self.view.as_ref().filter(|_| self.load == Load::Live)
     }
 
+    /// The attachment the host sends to.
+    pub(crate) fn attachment(&self) -> Option<u64> {
+        let view = self.view.as_ref().filter(|_| self.attached)?;
+        Some(view.attachment)
+    }
+
     /// While the session is live: what tells which messages it has.
-    pub(crate) fn told(
-        &mut self,
-    ) -> Option<(&View, &BTreeMap<RowKey, ClientDraftId>, Vec<ClientDraftId>)> {
-        let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
-        Some((view, &self.names, std::mem::take(&mut self.taken)))
+    pub(crate) fn told(&mut self) -> Option<Told<'_>> {
+        Some(Told {
+            view: self.view.as_ref().filter(|_| self.load == Load::Live)?,
+            names: &self.names,
+            taken: std::mem::take(&mut self.taken),
+            withdrawn: std::mem::take(&mut self.withdrawn),
+        })
     }
 
     /// Takes the whole text of a queued message.
@@ -268,11 +280,11 @@ impl Open {
                 v14::Observation::Draft(ObservationV14::TranscriptAdmission { row, client_id }) => {
                     self.names.insert(*row, *client_id);
                 }
-                v14::Observation::Shared(observed) => {
-                    if let SessionObservation::DraftAccepted(_) = &observed.as_inner().0 {
-                        self.taken.extend(client_id);
-                    }
-                }
+                v14::Observation::Shared(observed) => match &observed.as_inner().0 {
+                    SessionObservation::DraftAccepted(_) => self.taken.extend(client_id),
+                    SessionObservation::PromptCorrelationReset => self.withdrawn = true,
+                    _ => {}
+                },
                 v14::Observation::Draft(ObservationV14::RootAccount(told)) => {
                     self.account.tell(told);
                 }
@@ -588,4 +600,4 @@ const UNREADABLE: &str = "the host sent rows this app cannot read";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
-mod tests;
+pub(crate) mod tests;

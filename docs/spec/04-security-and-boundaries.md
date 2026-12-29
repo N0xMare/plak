@@ -175,6 +175,22 @@ tree-scoped markers and pins until their recorded removal; automatic cleanup
 retains unadopted work, explicit discard relinquishes it. Recover unrecorded
 same-id copy/branch/registration before mint.
 
+A clone of a project's repository is the one git step that uses the machine's
+own git configuration, credential helpers and SSH keys, and for github.com
+its `gh` login. It runs before any session has files there, without hooks,
+prompts or submodules, over HTTPS, SSH and local files only. A repository
+address is untrusted input: `plakd_wire_types::projects::Repository` admits
+only plain addresses of those three kinds, without credentials, a query or
+anything `git` could read as an option or a remote helper; every type that
+holds one admits it while decoding, and it follows `--` on the command line.
+A `file://` source lies inside the runner's roots. git's error text is stripped of
+user information before it leaves the machine.
+
+`gh` lists the repositories of the login the machine already has. The runner
+asks for their names, addresses and visibility, never for a token, and passes
+on neither its error text nor a repository whose address is not admitted. No
+GitHub credential reaches the host, the relay or the gateway.
+
 JJ workspace operations run the `jj` CLI under the same bounds (chapter 03
 §6.2): neutral Git environment, no user or repository JJ configuration,
 pager, fsmonitor or signing, private scratch and a process-group kill at the
@@ -256,7 +272,14 @@ it hosts an endpoint; a compromised relay alone can neither impersonate
 an endpoint nor read runner frames. The relay forwards bounded traffic,
 not owner or job authority.
 
-The uplink never answers or generates host frames. Idle carrier probes
+The uplink never answers or generates host frames. On a channel opened for
+readings it sends only its machine's readings (chapter 01 §8.4), after the
+same authentication and consent as a bind. A process is listed by its
+program's name, never its arguments, which can hold secrets. Only a command
+that a line of the asking home runs adds the start of that command, redacted
+as in section 5; another home's looks like any other process. Every
+principal of a home sees all of that. The minute report, which the relay can
+read, carries no process. Idle carrier probes
 use hibernation auto-response and confer no application or owner
 liveness. The runner protocol separates active-link liveness from explicit
 owner renewal (chapter 01 §8.4). Link loss discards link queues and

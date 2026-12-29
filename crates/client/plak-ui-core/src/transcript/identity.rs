@@ -3,7 +3,8 @@
 //! The host streams a reply under a temporary key and stores it under another
 //! one, and protocol 14 does not link the two. Between them the reply can be
 //! in neither place: an attach or a resync leaves it out until its next text,
-//! and a reply that called tools is stored only with their results.
+//! and a reply that called tools is stored only with their results, which can
+//! be after the next reply started.
 
 use std::collections::BTreeMap;
 
@@ -69,13 +70,23 @@ impl Live {
             .and_then(|key| stored.binary_search_by_key(&key, |row| row.key).ok())
             .is_some_and(|at| self.is(stored[at]))
     }
+
+    /// Whether a tool ran since it streamed. Only a complete reply calls tools,
+    /// so no later one is this one sent anew.
+    fn called(&self, stored: &[&Row]) -> bool {
+        let since = stored.partition_point(|row| Some(row.key) <= self.after);
+        stored[since..]
+            .iter()
+            .any(|row| row.row.as_tool().is_some())
+    }
 }
 
 /// The identities of one transcript's rows.
 #[derive(Debug, Default)]
 pub(super) struct Identities {
-    /// The host streams one reply at a time.
-    live: Option<Live>,
+    /// The replies not known to be stored, in order. The host streams one at a
+    /// time, so only the last can still stream.
+    live: Vec<Live>,
     /// The stored rows that were live here. Any other row is named by its key,
     /// so a page loaded again needs no memory of it.
     inherited: BTreeMap<RowKey, RowId>,
@@ -85,36 +96,36 @@ pub(super) struct Identities {
 
 impl Identities {
     pub(super) fn id(&self, key: RowKey) -> RowId {
-        let live = self.live.as_ref().filter(|live| live.key == key);
+        let live = self.live.iter().find(|live| live.key == key);
         live.map(|live| live.id)
             .or_else(|| self.inherited.get(&key).copied())
             .unwrap_or(RowId { key, reuse: 0 })
     }
 
-    /// The reply to list that the view does not have.
-    pub(super) fn held(&self) -> Option<&Live> {
-        self.live.as_ref().filter(|live| live.missing)
+    /// The replies to list that the view does not have, in order.
+    pub(super) fn held(&self) -> impl Iterator<Item = &Live> {
+        self.live.iter().filter(|live| live.missing)
     }
 
     /// The reply under `key` when the view does not have it from its start.
     pub(super) fn shown(&self, key: RowKey) -> Option<&TranscriptRow> {
         self.live
-            .as_ref()
-            .filter(|live| live.key == key && (live.missing || !live.whole))
+            .iter()
+            .find(|live| live.key == key && (live.missing || !live.whole))
             .map(|live| &live.row)
     }
 
     /// Answers whether the reply shows the new text.
     pub(super) fn grow(&mut self, key: RowKey, text: &str) -> bool {
         self.live
-            .as_mut()
-            .filter(|live| live.key == key)
+            .iter_mut()
+            .find(|live| live.key == key)
             .is_some_and(|live| live.grow(text))
     }
 
     /// Takes every row the view holds, in order, and the turn that runs.
-    /// Answers with the new key and the text of a reply that is stored now.
-    pub(super) fn update(&mut self, rows: &[&Row], turn: Option<&str>) -> Option<(RowKey, String)> {
+    /// Answers with the new key and the text of each reply that is stored now.
+    pub(super) fn update(&mut self, rows: &[&Row], turn: Option<&str>) -> BTreeMap<RowKey, String> {
         let (stored, live) = rows.split_at(rows.partition_point(|row| !row.live()));
         let live = live
             .iter()
@@ -122,42 +133,45 @@ impl Identities {
         // An older page adds rows before the first one held. A reply is stored
         // ahead of its tool rows, so it is not always the last row.
         let first = self.stored.first();
-        let mut fresh = stored.iter().filter(|row| {
+        let fresh = stored.iter().filter(|row| {
             reply(&row.row).is_some()
                 && first.is_none_or(|first| row.key > *first)
                 && self.stored.binary_search(&row.key).is_err()
         });
-        let mut settled = None;
-        self.live = self.live.take().and_then(|mut held| {
+        let mut fresh: Vec<&Row> = fresh.copied().collect();
+        let mut settled = BTreeMap::new();
+        self.live.retain_mut(|held| {
             if let Some((.., text)) = live.filter(|(key, ..)| *key == held.key) {
                 held.missing = false;
                 held.whole = false;
                 held.grow(text);
-                return Some(held);
+                return true;
             }
             if held.is_stored(stored) {
-                return None;
+                return false;
             }
             held.missing = true;
-            let mut fresh = fresh.clone().peekable();
-            // A new reply that is not this one may be this one with its text
-            // changed, so holding this one could show it twice.
-            let waits = fresh.peek().is_none()
-                && live.is_none()
-                && turn.is_some()
-                && held.turn.as_deref() == turn;
-            let Some(row) = fresh.find(|row| held.is(row)) else {
-                return waits.then_some(held);
+            let Some(at) = fresh.iter().position(|row| held.is(row)) else {
+                // A new reply that is not this one may be this one with its
+                // text changed, so holding this one could show it twice.
+                return fresh.is_empty()
+                    && (live.is_none() || held.called(stored))
+                    && turn.is_some()
+                    && held.turn.as_deref() == turn;
             };
-            self.inherited.insert(row.key, held.id);
-            settled = body_mut(&mut held.row).map(|text| (row.key, std::mem::take(text)));
-            None
+            let key = fresh.remove(at).key;
+            self.inherited.insert(key, held.id);
+            if let Some(text) = body_mut(&mut held.row) {
+                settled.insert(key, std::mem::take(text));
+            }
+            false
         });
-        if let Some((key, row, _)) = live {
-            let id = self.unused(key);
-            let live = self.live.get_or_insert_with(|| Live {
+        if let Some((key, row, _)) = live
+            && self.live.iter().all(|live| live.key != key)
+        {
+            self.live.push(Live {
                 key,
-                id,
+                id: self.unused(key),
                 row: row.clone(),
                 after: None,
                 whole: true,
@@ -165,13 +179,12 @@ impl Identities {
                 missing: false,
                 stored: None,
             });
+        }
+        if let Some(live) = self.live.iter_mut().find(|live| !live.missing) {
             // On the first page every stored row is new, so none tells.
             if first.is_some() && !live.is_stored(stored) {
-                let settled = settled.as_ref().map(|(key, _)| *key);
                 // It is the newest reply, so of two it is the later one.
-                live.stored = fresh
-                    .rfind(|row| Some(row.key) != settled && live.is(row))
-                    .map(|row| row.key);
+                live.stored = fresh.iter().rfind(|row| live.is(row)).map(|row| row.key);
             }
             live.after = stored.last().map(|row| row.key);
             live.turn = turn.map(str::to_owned);

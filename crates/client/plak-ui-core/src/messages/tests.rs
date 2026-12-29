@@ -1,0 +1,407 @@
+//! One client over a scripted host: what becomes of the messages it sends.
+
+use plakd_wire_types::SessionObservation;
+use plakd_wire_types::v14::{self, HostFrameV14, ObservationV14, PageItem};
+use plakd_wire_types::views::transcript::NoticeScope;
+use serde_json::json;
+
+use super::*;
+use crate::open::tests::{
+    App, accepted, attached, connected, draft, event, item, key, lost, page, reply, user,
+};
+use crate::tests::{directory, row};
+use crate::{Action, Change};
+
+const REASON: &str = "the connection ended before the host answered";
+
+fn send(text: &str, steer: bool) -> Action {
+    let (text, images) = (text.into(), Vec::new());
+    Action::Send {
+        text,
+        images,
+        steer,
+    }
+}
+
+/// The host names the message of the prompt row at `anchor`.
+fn named(attachment: u64, anchor: u64, client_id: ClientDraftId) -> Action {
+    let row = key(anchor);
+    let named = ObservationV14::TranscriptAdmission { row, client_id };
+    event(attachment, v14::Observation::Draft(named))
+}
+
+fn queued(attachment: u64, ids: &[ClientDraftId]) -> Action {
+    let items = ids.iter().map(|id| {
+        json!({"id": id.to_string(), "revision": 1, "rejected": false, "text": "x", "images": []})
+    });
+    let items = items.map(|item| serde_json::from_value(item).unwrap());
+    let queue = ObservationV14::QueueSnapshot {
+        items: items.collect(),
+        drain: plakd_wire_types::observation::QueueDrainState::LiveAutoDrain,
+    };
+    event(attachment, v14::Observation::Draft(queue))
+}
+
+fn dropped(anchor: u64, why: &str) -> PageItem {
+    let text = format!("prompt was not admitted: {why}");
+    item(anchor, TranscriptRow::warning(NoticeScope::Queue, text))
+}
+
+impl App {
+    /// `a` is live with `items` and its root is idle.
+    fn idle(items: &[PageItem]) -> Self {
+        let mut app = Self::live(0, items);
+        app.turn(1, "before", false);
+        app
+    }
+
+    /// Connects again; the host then shows `items` and an idle root.
+    fn again(&mut self, attachment: u64, items: &[PageItem]) {
+        self.act(connected());
+        let attach = self.asked();
+        self.answer(attach, Ok(attached(attachment)));
+        self.act(page(attachment, attachment, 0, items));
+        self.turn(attachment, "before", false);
+    }
+
+    /// The request that carries a message: its intent, its UUID and itself.
+    fn sent(&mut self) -> (String, ClientDraftId, Ticket) {
+        let op = self.op().clone();
+        assert_eq!(op["op"], "intent", "{op}");
+        let mode = op["intent"]["kind"].as_str().unwrap().to_owned();
+        let id = op["client_id"].as_str().unwrap().parse().unwrap();
+        (mode, id, self.asked())
+    }
+
+    /// The messages of `a` as their text and how far they came.
+    fn outbox(&self) -> Vec<(&str, &str)> {
+        let messages = self.client.messages("a");
+        let shown = messages.map(|message| {
+            let state = match &message.state {
+                SendState::Sending => "sending",
+                SendState::Unsure { reason } | SendState::Refused { reason } => reason,
+            };
+            (&*message.text, state)
+        });
+        shown.collect()
+    }
+
+    fn refuse(&mut self, ticket: Ticket, reason: &str) {
+        self.answer(ticket, Err(NoAnswer::Refused(reason.into())));
+    }
+}
+
+#[test]
+fn a_message_goes_the_way_that_fits_the_root() {
+    let mut app = App::live(0, &[user(1, "hi")]);
+    app.act(send("early", false));
+    // The host did not say yet whether the root works.
+    app.quiet();
+    app.turn(1, "t", true);
+    let (mode, _, ticket) = app.sent();
+    assert_eq!(mode, "follow_up");
+    // The next one goes after the answer, so the order stays.
+    app.act(send("now", true));
+    app.quiet();
+    app.answer(ticket, Ok(accepted()));
+    let (mode, _, ticket) = app.sent();
+    assert_eq!(mode, "steer");
+    app.answer(ticket, Ok(accepted()));
+
+    let mut app = App::idle(&[]);
+    app.act(send("first", true));
+    let (mode, _, ticket) = app.sent();
+    assert_eq!(mode, "prompt");
+    app.act(send("second", true));
+    app.answer(ticket, Ok(accepted()));
+    // The first one's turn is about to start.
+    assert_eq!(app.sent().0, "follow_up");
+}
+
+#[test]
+fn a_message_shows_as_sending_until_its_row_and_never_twice() {
+    let mut app = App::idle(&[]);
+    let told = app.act(send("hi", false));
+    assert_eq!(told, [Change::Messages]);
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+    let (_, id, ticket) = app.sent();
+    // Its row can come before its answer.
+    for before in [true, false] {
+        let mut app = App::idle(&[]);
+        app.act(send("hi", false));
+        let (_, id, ticket) = app.sent();
+        if !before {
+            app.answer(ticket, Ok(accepted()));
+        }
+        app.act(page(1, 2, 0, &[user(1, "hi")]));
+        assert_eq!(app.texts(), ["hi"]);
+        assert_eq!(app.outbox(), []);
+        if before {
+            app.answer(ticket, Ok(accepted()));
+        }
+        app.act(named(1, 1, id));
+        assert_eq!(app.outbox(), []);
+    }
+    app.answer(ticket, Ok(accepted()));
+    // Another device's row with the same text is not this message.
+    app.act(page(1, 2, 0, &[user(1, "hi")]));
+    app.act(named(1, 1, ClientDraftId::new()));
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+    app.act(page(1, 3, 0, &[user(1, "hi"), user(2, "hi")]));
+    app.act(named(1, 2, id));
+    assert_eq!(app.outbox(), []);
+}
+
+#[test]
+fn a_queued_message_leaves_when_the_queue_shows_it() {
+    let mut app = App::idle(&[]);
+    app.turn(1, "t", true);
+    app.act(send("next", false));
+    let (_, id, ticket) = app.sent();
+    app.act(queued(1, &[ClientDraftId::new()]));
+    app.answer(ticket, Ok(accepted()));
+    assert_eq!(app.outbox(), [("next", "sending")]);
+    app.act(queued(1, &[id]));
+    assert_eq!(app.outbox(), []);
+}
+
+#[test]
+fn a_message_without_an_answer_is_unsure_until_the_host_proves_it() {
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, id, ticket) = app.sent();
+    app.act(lost());
+    assert_eq!(app.outbox(), [("hi", REASON)]);
+    // The same text proves nothing, and nothing goes by itself.
+    app.again(2, &[user(1, "hi")]);
+    assert_eq!(app.outbox(), [("hi", REASON)]);
+    app.quiet();
+    app.act(named(2, 1, id));
+    assert_eq!(app.outbox(), []);
+    app.answer(ticket, Err(NoAnswer::Unknown("closed".into())));
+    assert_eq!(app.outbox(), []);
+
+    // A slow host answers nothing on a connection that lives.
+    app.turn(2, "t", true);
+    app.act(send("next", false));
+    let (_, id, ticket) = app.sent();
+    app.answer(ticket, Err(NoAnswer::Unknown("timed out".into())));
+    assert_eq!(app.outbox(), [("next", "timed out")]);
+    app.quiet();
+    app.act(queued(2, &[id]));
+    assert_eq!(app.outbox(), []);
+}
+
+#[test]
+fn sending_again_keeps_the_uuid_and_the_host_may_know_it() {
+    let mut app = App::idle(&[]);
+    app.turn(1, "t", true);
+    app.act(send("left", true));
+    let (mode, id, _) = app.sent();
+    assert_eq!(mode, "steer");
+    app.act(lost());
+    let steer = item(1, TranscriptRow::steer("left"));
+    app.again(2, &[steer]);
+    assert_eq!(app.outbox(), [("left", REASON)]);
+
+    app.act(Action::SendAgain(id));
+    assert_eq!(app.outbox(), [("left", "sending")]);
+    let (mode, again, ticket) = app.sent();
+    assert_eq!((mode.as_str(), again), ("prompt", id));
+    // It has the steer, so it does not take the prompt.
+    app.answer(ticket, Err(NoAnswer::Known("bound".into())));
+    assert_eq!(app.outbox(), []);
+    app.quiet();
+}
+
+#[test]
+fn a_refusal_of_a_message_sent_again_says_nothing_of_the_first_time() {
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, id, _) = app.sent();
+    app.act(lost());
+    app.again(2, &[]);
+    app.act(Action::SendAgain(id));
+    let (_, _, ticket) = app.sent();
+    app.refuse(ticket, "archived");
+    let state = &app.client.messages("a").next().unwrap().state;
+    let reason = "archived".into();
+    assert_eq!(*state, SendState::Unsure { reason });
+}
+
+#[test]
+fn a_refused_message_keeps_its_text_and_images_until_it_is_discarded() {
+    let mut app = App::idle(&[]);
+    let image = DraftImage {
+        name: "a.png".into(),
+        media_type: "image/png".into(),
+        bytes: vec![1, 2, 3],
+        source_dimensions: None,
+    };
+    app.act(Action::Send {
+        text: "look".into(),
+        images: vec![image.clone()],
+        steer: false,
+    });
+    let (_, id, ticket) = app.sent();
+    app.act(Action::Discard(id));
+    assert_eq!(app.outbox(), [("look", "sending")], "it is on its way");
+    app.refuse(ticket, "archived");
+    let message = app.client.messages("a").next().unwrap();
+    let reason = "archived".into();
+    assert_eq!(message.state, SendState::Refused { reason });
+    assert_eq!(message.images, [image]);
+    app.act(page(1, 2, 0, &[user(1, "look\n[image: a.png]")]));
+    assert_eq!(app.outbox(), [("look", "archived")]);
+    app.act(Action::Discard(id));
+    assert_eq!(app.outbox(), []);
+}
+
+#[test]
+fn a_refused_image_is_the_reason_whether_it_is_named_before_the_answer_or_after() {
+    for before in [true, false] {
+        let mut app = App::idle(&[]);
+        app.act(send("look", false));
+        let (_, id, ticket) = app.sent();
+        let named = draft(HostFrameV14::BlobRefused {
+            id: format!("{id}.0"),
+            reason: BlobRefusal::TooLarge,
+        });
+        if before {
+            app.act(named.clone());
+            assert_eq!(app.outbox(), [("look", "sending")]);
+        }
+        app.refuse(ticket, "malformed");
+        if !before {
+            app.act(named);
+        }
+        assert_eq!(app.outbox(), [("look", "an image is too large")]);
+    }
+}
+
+#[test]
+fn a_message_the_host_drops_after_taking_it_comes_back() {
+    // Another device's prompt with the same text runs instead. The host had
+    // not decided on this one yet when it answered.
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, _, ticket) = app.sent();
+    app.answer(ticket, Err(NoAnswer::Known("draft_pending".into())));
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+    let why = "another turn is running or queued; send it as a follow-up";
+    app.act(page(1, 2, 0, &[user(1, "hi"), dropped(2, why)]));
+    app.act(named(1, 1, ClientDraftId::new()));
+    let reason = format!("prompt was not admitted: {why}");
+    assert_eq!(app.outbox(), [("hi", &*reason)]);
+
+    // The user stopped it before it started.
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, _, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    let reset = SessionObservation::PromptCorrelationReset;
+    app.act(event(1, v14::Observation::unchanged(reset).unwrap()));
+    assert_eq!(app.outbox(), [("hi", "it was stopped before it started")]);
+}
+
+#[test]
+fn a_prompt_that_runs_is_not_refused_by_the_notice_for_another() {
+    let why = "another turn is running or queued; send it as a follow-up";
+    let taken = |text: &str| {
+        let mut app = App::idle(&[]);
+        app.act(send(text, false));
+        let (_, id, ticket) = app.sent();
+        app.answer(ticket, Ok(accepted()));
+        (app, id)
+    };
+    // The notice for another device's prompt comes before this one's row.
+    let (mut app, id) = taken("hi");
+    app.act(page(1, 2, 0, &[dropped(1, why)]));
+    app.turn(1, "t", true);
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+    app.act(page(1, 3, 0, &[dropped(1, why), user(2, "hi")]));
+    assert_eq!(app.outbox(), []);
+    app.act(named(1, 2, id));
+    assert_eq!(app.outbox(), []);
+
+    // Another prompt's row proves that the notice is for this one.
+    let reason = format!("prompt was not admitted: {why}");
+    let (mut app, _) = taken("hi");
+    app.act(page(1, 2, 0, &[dropped(1, why), user(2, "theirs")]));
+    assert_eq!(app.outbox(), [("hi", &*reason)]);
+    let message = app.client.messages("a").next().unwrap();
+    assert!(matches!(message.state, SendState::Refused { .. }));
+
+    // Without a proof it does not stay sending, but is not refused either.
+    let (mut app, _) = taken("hi");
+    app.waits.clear();
+    app.turn(1, "t", true);
+    app.act(page(1, 2, 0, &[dropped(1, why)]));
+    let (wait, _) = app.waits.pop().unwrap();
+    app.act(Action::Waited(wait));
+    let message = app.client.messages("a").next().unwrap();
+    assert_eq!(message.state, SendState::Unsure { reason });
+}
+
+#[test]
+fn a_message_whose_outcome_the_host_does_not_know_is_not_refused() {
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, _, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    app.act(page(1, 2, 0, &[dropped(1, "its outcome is unknown")]));
+    let message = app.client.messages("a").next().unwrap();
+    assert!(matches!(message.state, SendState::Unsure { .. }));
+}
+
+#[test]
+fn a_taken_message_that_never_shows_does_not_stay_sending() {
+    let mut app = App::idle(&[]);
+    app.act(send("hi", false));
+    let (_, id, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    let (wait, time) = app.waits.pop().unwrap();
+    assert_eq!(time, SHOWN_WITHIN);
+    app.act(Action::Waited(wait));
+    let reason = "the host has it, but the session does not show it";
+    assert_eq!(app.outbox(), [("hi", reason)]);
+    app.act(page(1, 2, 0, &[user(1, "hi")]));
+    app.act(named(1, 1, id));
+    assert_eq!(app.outbox(), []);
+
+    // A steer waits for its turn as long as that takes.
+    app.turn(1, "t", true);
+    app.act(send("left", true));
+    let (_, _, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    app.quiet();
+}
+
+#[test]
+fn each_session_keeps_its_messages_while_another_is_open() {
+    let mut app = App::idle(&[]);
+    app.act(directory(
+        true,
+        vec![row("a", json!({})), row("b", json!({}))],
+    ));
+    app.act(send("sent", false));
+    let (_, _, ticket) = app.sent();
+    app.act(send("waits", false));
+    app.act(Action::Open("b".into()));
+    let attach = app.asked();
+    app.refuse(ticket, "no");
+    assert_eq!(app.outbox(), [("sent", "no"), ("waits", "sending")]);
+    assert_eq!(app.client.messages("b").count(), 0);
+
+    app.answer(attach, Ok(attached(2)));
+    app.act(page(2, 1, 0, &[user(1, "sent"), reply(2, "yes")]));
+    app.turn(2, "t", false);
+    app.quiet();
+    app.act(Action::Open("a".into()));
+    let attach = app.asked();
+    app.answer(attach, Ok(attached(3)));
+    app.act(page(3, 1, 0, &[]));
+    app.turn(3, "t", false);
+    assert_eq!(app.sent().0, "prompt");
+    assert_eq!(app.outbox(), [("sent", "no"), ("waits", "sending")]);
+}

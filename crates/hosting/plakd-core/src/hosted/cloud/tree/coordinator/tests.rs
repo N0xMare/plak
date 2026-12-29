@@ -108,6 +108,7 @@ fn create_with(
         },
         seed,
         imported_rows: Vec::new(),
+        clone: None,
     };
     assert_eq!(
         send(
@@ -3883,6 +3884,7 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             history_digest: "ab".repeat(32),
         }),
         imported_rows: source.imported_rows.clone(),
+        clone: None,
     };
     send(
         &fork,

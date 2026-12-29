@@ -9,7 +9,8 @@ const READ = "edge-read-v1:";
 const CREDIT = "edge-credit-v1";
 const OPEN = "edge-open-v2:";
 // A runner's primary leg reports its machine's load only after this relay
-// asks with a `plak-runner-load` header on the upgrade.
+// asks with a `plak-runner-load` header on the upgrade. `2` asks for the
+// machine's readings with it; an older runner reads any value as the load.
 const LOAD = "edge-load-v1:";
 const CHANNEL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 // Hosted host channels per machine: `MAX_CHANNELS` when it is a positive
@@ -104,9 +105,10 @@ function channelCap(env, runnerTag) {
 
 // A primary leg's load report: running jobs, the one-minute load average and
 // memory in use and in total in bytes, each null when the machine reports
-// none. Anything else is not a load report.
+// none. Anything else is not a load report. The readings a newer runner adds
+// pass through for Home to decode.
 function machineLoad(message) {
-    if (typeof message !== "string" || !message.startsWith(LOAD) || message.length > 512) return undefined;
+    if (typeof message !== "string" || !message.startsWith(LOAD) || message.length > 4096) return undefined;
     let load;
     try {
         load = JSON.parse(message.slice(LOAD.length));
@@ -114,10 +116,10 @@ function machineLoad(message) {
         return undefined;
     }
     const count = value => value === null || (Number.isSafeInteger(value) && value >= 0);
-    const { jobs, load1, mem_used, mem_total } = load ?? {};
+    const { jobs, load1, mem_used, mem_total, readings } = load ?? {};
     if (!count(jobs) || !count(mem_used) || !count(mem_total)
         || !(load1 === null || (Number.isFinite(load1) && load1 >= 0))) return undefined;
-    return { jobs, load1, mem_used, mem_total, sampled_at: Date.now() };
+    return { jobs, load1, mem_used, mem_total, sampled_at: Date.now(), readings };
 }
 
 function hostedAdmission(request, env) {
@@ -202,7 +204,7 @@ export class RunnerLink {
                 }
             }
             await this.lowerAlarm(Math.min(expires, peerTag?.expires ?? expires));
-            const headers = role === "runner" ? { "plak-runner-load": "1" } : {};
+            const headers = role === "runner" ? { "plak-runner-load": "2" } : {};
             return new Response(null, { status: 101, webSocket: client, headers });
         });
     }

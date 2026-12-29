@@ -153,15 +153,15 @@ impl Transcript {
             Entry::Row { .. } => None,
         });
         let mut list = List::new(names, turn.is_some());
-        let mut held = self.identities.held();
+        let mut held = self.identities.held().peekable();
         for row in &rows {
-            if let Some(live) = held.take_if(|live| live.after.is_none_or(|key| key < row.key)) {
+            while let Some(live) = held.next_if(|live| live.after.is_none_or(|key| key < row.key)) {
                 list.push(live.key, &live.row, live.id, false);
             }
             let changed = changed(row.key) && self.identities.shown(row.key).is_none();
             list.push(row.key, &row.row, self.identities.id(row.key), changed);
         }
-        if let Some(live) = held {
+        for live in held {
             list.push(live.key, &live.row, live.id, false);
         }
         let (entries, changed) = list.finish();

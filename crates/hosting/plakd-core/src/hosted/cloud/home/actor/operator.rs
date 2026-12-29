@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use futures_util::future::{Either, join, select};
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::machines::Machines;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -16,7 +17,9 @@ pub fn body_limit(kind: &str) -> usize {
         "putSettings" => 1_000_000,
         "pair" | "testRunnerPin" => 4096,
         "importSession" => 32 * 1024 * 1024,
-        "runnerDirectories" => 16 * 1024,
+        "runnerDirectories" | "runnerFolder" => 16 * 1024,
+        // Every folder path at its longest.
+        "putProject" => 512 * 1024,
         "sessionRead" => 64 * 1024,
         _ => 0,
     }
@@ -95,6 +98,12 @@ impl HomeResponse {
             plain: true,
         }
     }
+}
+
+/// The canonical decimal revision an operation's `If-Match` named.
+fn expected_revision(operation: &Value) -> Option<u64> {
+    let raw = operation["expectedRevision"].as_str().unwrap_or_default();
+    raw.parse::<u64>().ok().filter(|n| n.to_string() == raw)
 }
 
 fn same_principals(stored: &[String], proposed: &[String]) -> bool {
@@ -180,7 +189,27 @@ impl<P: HomePlatform> HomeActor<P> {
                     },
                 )
             }
+            "machines" => HomeResponse::encoded(
+                200,
+                &Machines {
+                    checked_at: u64::try_from(self.now()).unwrap_or_default(),
+                    machines: self.machine_rows(true).await?,
+                },
+            ),
+            "machine" => match self.machine(field("runner")).await? {
+                Some(machine) => HomeResponse::encoded(200, &machine),
+                None => Ok(HomeResponse::empty(404)),
+            },
             "runnerDirectories" => self.runner_directories(field("runner"), body).await,
+            "runnerClones" => self.runner_clones(field("runner")).await,
+            "runnerFolder" => self.runner_folder(field("runner"), body).await,
+            "runnerRepositories" => self.runner_repositories(field("runner")).await,
+            "listProjects" => self.list_projects(),
+            "putProject" => {
+                self.put_project(field("project"), expected_revision(operation), body)
+                    .await
+            }
+            "deleteProject" => self.delete_project(field("project"), expected_revision(operation)),
             "sessionRead" => Ok(self
                 .session_read(field("session"), field("route"), body)
                 .await),
@@ -212,8 +241,7 @@ impl<P: HomePlatform> HomeActor<P> {
         operation: &Value,
         body: Option<&str>,
     ) -> Result<HomeResponse> {
-        let raw = operation["expectedRevision"].as_str().unwrap_or_default();
-        let Some(expected) = raw.parse::<u64>().ok().filter(|n| n.to_string() == raw) else {
+        let Some(expected) = expected_revision(operation) else {
             return Ok(HomeResponse::empty(428));
         };
         let Some(text) = body else {

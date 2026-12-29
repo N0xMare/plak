@@ -21,13 +21,15 @@ use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 use zeroize::Zeroizing;
 
 use super::policy::{CHUNK, CREDIT, IDLE, READ, READY, RECEIPT, WINDOW};
+use super::readings::Load;
 use super::{Relay, Role, failed};
 
 const PROBE: &str = "edge-probe-v1";
 const OPEN: &str = "edge-open-v2:";
 /// A primary leg's machine load, sent only to a relay that asks for it with
 /// a `plak-runner-load` header on the upgrade: an older relay closes a leg
-/// on text it does not know.
+/// on text it does not know. `2` asks for the machine's readings too; any
+/// other value takes only the brief load.
 const LOAD: &str = "edge-load-v1:";
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(45);
@@ -141,16 +143,15 @@ pub(super) async fn open_leg(
     no_replace: bool,
     channel: Option<&str>,
     channels: Option<ChannelRequests>,
-    load: Option<watch::Receiver<Option<String>>>,
+    load: Option<watch::Receiver<Option<Load>>>,
 ) -> io::Result<(DuplexStream, impl Future<Output = io::Result<()>> + use<>)> {
     // A primary leg declares its uplink's channel cap, the capacity of its
     // request queue, so the relay refuses hosted legs past it at once.
     let cap = channels.as_ref().map(mpsc::Sender::max_capacity);
-    let (mut socket, wants_load) =
-        timeout(IO_WAIT, dial(url, role, token, no_replace, channel, cap))
-            .await
-            .map_err(|_| failed())??;
-    let mut load = load.filter(|_| wants_load);
+    let (mut socket, wanted) = timeout(IO_WAIT, dial(url, role, token, no_replace, channel, cap))
+        .await
+        .map_err(|_| failed())??;
+    let mut load = load.zip(wanted);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut probe = tokio::time::interval(KEEPALIVE);
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -191,9 +192,16 @@ pub(super) async fn open_leg(
     Ok((local, bridge(socket, wire, probe, channels)))
 }
 
-/// The next load sample, or never without a sampler.
-async fn next_sample(load: &mut Option<watch::Receiver<Option<String>>>) -> String {
-    let Some(receiver) = load else {
+/// What the relay asks a primary leg to report.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Load,
+    Readings,
+}
+
+/// The next load sample, or never without a sampler or a relay that asks.
+async fn next_sample(load: &mut Option<(watch::Receiver<Option<Load>>, Wanted)>) -> String {
+    let Some((receiver, wanted)) = load else {
         return std::future::pending().await;
     };
     loop {
@@ -201,7 +209,10 @@ async fn next_sample(load: &mut Option<watch::Receiver<Option<String>>>) -> Stri
             return std::future::pending().await;
         }
         if let Some(sample) = receiver.borrow_and_update().clone() {
-            return sample;
+            return match wanted {
+                Wanted::Load => sample.brief,
+                Wanted::Readings => sample.full,
+            };
         }
     }
 }
@@ -277,7 +288,7 @@ async fn dial(
     no_replace: bool,
     channel: Option<&str>,
     cap: Option<usize>,
-) -> io::Result<(Socket, bool)> {
+) -> io::Result<(Socket, Option<Wanted>)> {
     let host = relay
         .url
         .host_str()
@@ -345,7 +356,14 @@ async fn dial(
         tokio_tungstenite::client_async_with_config(request, stream, Some(config))
             .await
             .map_err(upgrade_error)?;
-    Ok((socket, response.headers().contains_key("plak-runner-load")))
+    let wanted = response.headers().get("plak-runner-load").map(|value| {
+        if value == "2" {
+            Wanted::Readings
+        } else {
+            Wanted::Load
+        }
+    });
+    Ok((socket, wanted))
 }
 
 enum RelayEvent {

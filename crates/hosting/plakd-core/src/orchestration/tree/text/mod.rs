@@ -26,6 +26,9 @@ pub const PLAK_TOPOLOGY_LIST_DESCRIPTION_TEMPLATE: &str = "List the agents you c
 /// `wait_agents` tool description.
 pub const PLAK_TOPOLOGY_WAIT_DESCRIPTION: &str = "Wait until a watched child settles (finished, failed or interrupted) or sends a question, reply or urgent mail. Omit agent_ids to watch every child that has not reported; no_pending_children means all have. Returns agents[] with each child's status and attempt, whose output_json is its result once it finished: the object it submitted, or its final message as a JSON string; a failed attempt's failure names why (such as overloaded, rate_limited, provider_unreachable or context_limit) and a blocked one's blocked names the exhausted quota, and nothing reruns it until you re-task it with message_agent. mail[] carries full unread bodies, acknowledged once. timeout_ms defaults to 300000, max 3600000.";
 
+/// `list_machines` tool description.
+pub const PLAK_MACHINES_DESCRIPTION: &str = "List this home's paired machines with what each is doing and has free: CPU, memory, GPUs. Check it before you start heavy work or pick a spawn_agent machine. state is free, bursts, busy or strained, with its reason; it describes the last hour, so work about to start is not in it. GPU memory can be full on a free machine. null means the machine did not report that.";
+
 /// `stop_agent` tool description.
 pub const PLAK_TOPOLOGY_STOP_DESCRIPTION: &str = "Stop a child. mode=interrupt (default) cancels its current turn only; it stays listable and a later message_agent starts a new turn. mode=close ends it and its descendants permanently; with discard_workspace=true a forked child's copy and its unadopted work are dropped too.";
 
@@ -106,6 +109,7 @@ mod tests {
             PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE,
             PLAK_TOPOLOGY_MESSAGE_DESCRIPTION,
             PLAK_TOPOLOGY_LIST_DESCRIPTION_TEMPLATE,
+            PLAK_MACHINES_DESCRIPTION,
             PLAK_TOPOLOGY_WAIT_DESCRIPTION,
             PLAK_TOPOLOGY_STOP_DESCRIPTION,
             PLAK_TOPOLOGY_APPLY_DESCRIPTION,

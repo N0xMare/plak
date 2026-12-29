@@ -38,6 +38,11 @@
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 //! 9. A usage limit in the watched session list until the next prompt, and a
 //!    resync and an attach during a held reply.
+//! 10. Projects over a local bare remote and a scripted `gh`: the machine's
+//!     clones and folder state, a session cloned at its start, and a clone
+//!     that fails.
+//! 11. A machine's live readings, its processes' sessions, and the
+//!     `list_machines` tool in a root, a child and a cell.
 
 #![allow(
     clippy::expect_used,
@@ -94,6 +99,10 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/machines.rs"]
+mod machines;
+#[path = "e2e_conformance/projects.rs"]
+mod projects;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -399,6 +408,7 @@ fn subagents_settings_json(principals: &[&str], may_adopt: bool) -> String {
 struct HttpReply {
     status: u16,
     headers: Vec<(String, String)>,
+    body: Bytes,
 }
 
 impl HttpReply {
@@ -440,11 +450,12 @@ async fn raw_http_request(
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let _bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
     task.abort();
     HttpReply {
         status,
         headers: resp_headers,
+        body,
     }
 }
 
@@ -788,6 +799,15 @@ fn script_step(body: &Value) -> ScriptStep {
         .into_iter()
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
+
+    let task = ["survey the machines", prompt.as_str()]
+        .into_iter()
+        .find(|task| all_user_text.contains(task))
+        .unwrap_or_default();
+    let last = turn_calls.last().and_then(|call| call["name"].as_str());
+    if let Some(step) = machines::script(task, &turn_calls, last.and_then(output_of)) {
+        return step;
+    }
 
     // Child subagent turn (delegated with structured Result schema).
     if all_user_text.contains("Result schema:") {
@@ -1588,6 +1608,7 @@ impl Drop for E2eStack {
 enum WorkspaceInit {
     Git,
     ColocatedJj,
+    Projects,
 }
 
 struct E2eStack {
@@ -1618,6 +1639,10 @@ impl E2eStack {
                 let ws = root.join("workspace");
                 init_git_workspace(&ws);
                 (ws.clone(), ws, None)
+            }
+            WorkspaceInit::Projects => {
+                let code = root.join("code");
+                (code.clone(), projects::init(&code), None)
             }
             WorkspaceInit::ColocatedJj => {
                 let parent_root = root.join("workspaces");
