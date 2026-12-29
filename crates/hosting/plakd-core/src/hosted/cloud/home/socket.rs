@@ -322,6 +322,9 @@ pub struct Connection {
     pub rate: f64,
     /// When `rate` was last charged.
     pub rate_at: i64,
+    /// The optional functions both sides named, as `welcome` answered them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caps: Vec<String>,
     /// Saved fields Home does not read, kept as they were.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -536,8 +539,9 @@ where
 
     fn hello(&self, socket: &H::Socket, connection: &mut Connection, line: &str) -> Result<()> {
         match frames::hello(&self.home, line, &self.binary)? {
-            Ok(welcome) => {
+            Ok((welcome, caps)) => {
                 if self.send(socket, connection, &[welcome])? {
+                    connection.caps = caps;
                     connection.generation = Some(self.home.generation().to_string());
                     connection.hello_by = None;
                 }

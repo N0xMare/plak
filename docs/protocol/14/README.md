@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`6f28c7e29007e72154b1fde64a89e5b826b5e7f516ff4c93cc766c98c656c671`.
+`8427e7604a23043f43577e358e8d0d01337dbd68743054d78b4f89c35f83130b`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -55,6 +55,29 @@ resets it; retained catch-up patches are still numbered from one.
 - Profile role `template`: use the exact name; `label` remains display text.
   Template body `resolved_tools`: render the tool names and their origins
   without treating the declared `tools` list as the runtime menu.
+- `hello.caps` and `welcome.caps`: optional functions by name. A client
+  names those it decodes, and the host answers with the ones it serves too.
+  Each side ignores a name it doesn't know, and an older host answers an
+  empty list. With `agent_updates` the host sends `agent_transcript_stream`
+  and `agent_activity` on this connection; without it, it sends neither.
+- `observation: agent_transcript_stream`: live text of the sub-agent whose
+  transcript is open, in the fields of `transcript_stream` plus `agent`.
+  Offset zero starts a live row at `row`; later text appends to it. The
+  patch that saves or drops the text deletes the key. A snapshot of that
+  agent drops the live row, and text still streaming starts again at offset
+  zero.
+- `observation: agent_activity`: replaces `live_progress` for the agents it
+  names, null once a turn ended. `tree_snapshot` carries `live_progress` for
+  every client. Ignore an agent the tree does not hold yet.
+- Intent `mail_topology_node`: messages any agent of the attached root. A
+  sub-agent takes it into its running turn or starts a new turn with it, and
+  `urgent` has no effect. `client_id` is required and names the message:
+  after a lost answer, send the same request again with the same `client_id`
+  and it is accepted once, with `duplicate` true.
+- In a sub-agent's transcript only a `user` or `steer` row of the user's own
+  message carries `sent_at_ms`; the assignment and other agents' messages do
+  not.
+- Process `command` keeps the command's line breaks.
 
 ## Reading the stream
 
@@ -114,9 +137,10 @@ the end from how many bytes arrived. An attachment status report is sent
 every 10 seconds while its values are changing and on request.
 `seq_gaps` counts sender-visible sequence discontinuities, not losses
 detected only by the client. Queue bytes and length are current gauges;
-the other four fields are cumulative for the attachment. Unkeyed text
-previews, including child and agent previews, are not sent or numbered;
-their transcript still advances through patches and baselines.
+the other four fields are cumulative for the attachment. A
+sub-agent's text streams only on a connection whose `welcome` answered
+`agent_updates`;
+on any other its transcript advances through patches and baselines.
 `since` is host Unix seconds in UTC; `seconds_remaining` is an advisory
 monotonic duration. Show `interrupted_by_upgrade` quietly. Preserve missing
 money and unknown cost separately from measured zero. Do not retry a draft

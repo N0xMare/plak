@@ -223,14 +223,18 @@ impl Request {
     }
 }
 
-/// Admits the first protocol frame: the `welcome` frame, or the `refused`
-/// frame to send before closing.
+/// The optional functions this host serves, by the names `hello` and
+/// `welcome` give them.
+const CAPS: &[&str] = &[v14::AGENT_UPDATES];
+
+/// Admits the first protocol frame: the `welcome` frame and the optional
+/// functions both sides named, or the `refused` frame to send before closing.
 pub(super) fn hello(
     home: &Home,
     line: &str,
     binary: &str,
-) -> Result<Result<String, String>, WireError> {
-    let welcome = wire::Welcome {
+) -> Result<Result<(String, Vec<String>), String>, WireError> {
+    let mut welcome = wire::Welcome {
         extension: None,
         proto: v14::WIRE_VERSION,
         binary_id: binary.to_owned(),
@@ -241,13 +245,23 @@ pub(super) fn hello(
     };
     let admitted = match wire::decode_line::<v14::ClientFrame>(line) {
         Ok(v14::ClientFrame::Shared(frame)) => match frame.into_inner() {
-            wire::ClientFrame::Hello(hello) => wire::admit_hello(&hello, welcome),
+            wire::ClientFrame::Hello(hello) => {
+                welcome.caps = CAPS
+                    .iter()
+                    .filter(|cap| hello.caps.iter().any(|named| named == *cap))
+                    .map(ToString::to_string)
+                    .collect();
+                wire::admit_hello(&hello, welcome)
+            }
             _ => Err(expected_hello()),
         },
         _ => Err(expected_hello()),
     };
     Ok(match admitted {
-        Ok(welcome) => Ok(text(&Frame::Welcome(welcome))?),
+        Ok(welcome) => {
+            let caps = welcome.caps.clone();
+            Ok((text(&Frame::Welcome(welcome))?, caps))
+        }
         Err(reason) => Err(text(&Frame::Refused(reason))?),
     })
 }

@@ -213,6 +213,7 @@ where
             ids: Vec::new(),
             rate: RATE_BURST,
             rate_at: now,
+            caps: Vec::new(),
             rest: Map::new(),
         };
         self.save(&socket, &connection)?;
