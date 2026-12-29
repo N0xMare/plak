@@ -988,6 +988,15 @@
             "account": {
               "type": "string"
             },
+            "continue_at": {
+              "description": "When the host resubmits the failed turn, while the user has asked\nit to. Sent only to a client whose `Hello.caps` names\n`root_account`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "reason": {
               "const": "usage_limit",
               "type": "string"
