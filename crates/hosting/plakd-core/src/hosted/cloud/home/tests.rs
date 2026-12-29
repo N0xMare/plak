@@ -746,8 +746,8 @@ fn an_allowlisted_browser_is_not_the_admin_owner() {
     assert!(identity("owner").is_owner("owner", 2_999));
 }
 
-/// Home stays at revision 6 with no migration arm: a revision-5 store,
-/// before the KV-to-SQLite cut, is refused without a write.
+/// A revision-5 store, before the KV-to-SQLite cut, is refused without a
+/// write.
 #[test]
 fn a_home_below_revision_six_is_refused_unchanged() {
     let db = database();
@@ -798,6 +798,24 @@ fn a_home_below_revision_six_is_refused_unchanged() {
          this build reads"
     );
     assert_eq!(catalog(), before);
+}
+
+/// The build before the one that writes revision 7 serves a store that one
+/// wrote, so a Cloudflare deploy of it can be rolled back.
+#[test]
+fn a_home_at_revision_seven_opens_in_place() {
+    let db = database();
+    Home::open(&db, "prod-home-id", 0).unwrap();
+    db.transaction(|tx| {
+        for (_, ddl) in projects::V7_SCHEMA {
+            tx.run(ddl, &[])?;
+        }
+        tx.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(7)])
+            .map_err(Error::from)
+    })
+    .unwrap();
+    let home = Home::open(&db, "ignored-id", 10).unwrap();
+    assert_eq!((home.id(), home.schema_revision()), ("prod-home-id", 7));
 }
 
 #[test]

@@ -6,6 +6,7 @@ mod export;
 mod history;
 mod lifecycle;
 mod mcp;
+mod projects;
 mod sessions;
 mod settings;
 /// The hosted Home's protocol 14 connections.
@@ -42,9 +43,10 @@ const KEY: &str = "home";
 /// history with its full-text index and `sessions_query` views, control replay
 /// settlement times, wire upgrade tickets and uploads, MCP tool listings,
 /// runner roots, staged session imports, and redelivery failure counts.
-/// A store at an earlier revision is refused.
+/// A store at an earlier revision is refused. Revision 7 adds the projects.
+const OLDEST_REVISION: u64 = 6;
 const WRITE_REVISION: u64 = 6;
-const READABLE_REVISION: u64 = 6;
+const READABLE_REVISION: u64 = 7;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -129,11 +131,11 @@ impl Home {
     pub fn open(database: &impl Database, candidate_id: &str, now: i64) -> Result<Self> {
         database.transaction(|tx| {
             let admission = admit_in(tx, KEY, WRITE_REVISION, READABLE_REVISION, |tx, step| {
-                super::sql::refuse_older(step, WRITE_REVISION)?;
+                super::sql::refuse_older(step, OLDEST_REVISION)?;
                 Object::schema(tx, step)?;
                 match step {
                     SchemaStep::Create(WRITE_REVISION) => {
-                        for (_, ddl) in tables() {
+                        for (_, ddl) in tables(WRITE_REVISION) {
                             tx.run(ddl, &[])?;
                         }
                         for ddl in lifecycle::V2_INDEXES
@@ -152,7 +154,7 @@ impl Home {
                             &[Text(candidate_id)],
                         )?;
                     }
-                    SchemaStep::Validate(WRITE_REVISION) => validate_schema(tx)?,
+                    SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
                     _ => return Err(Error::Protocol("unsupported home store revision")),
                 }
                 Ok(())
@@ -202,7 +204,8 @@ impl Home {
     }
 }
 
-fn tables() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+/// The tables of a store at `revision`.
+fn tables(revision: u64) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     SCHEMA
         .iter()
         .chain(lifecycle::V2_SCHEMA)
@@ -212,10 +215,11 @@ fn tables() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         .chain(settings::V6_SCHEMA)
         .chain(export::V6_SCHEMA)
         .chain(std::iter::once(&redelivery::HOME_SCHEMA))
+        .chain(projects::V7_SCHEMA.iter().filter(move |_| revision >= 7))
 }
 
-fn validate_schema(tx: &impl Sql) -> Result<()> {
-    let expected: Vec<_> = tables().collect();
+fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
+    let expected: Vec<_> = tables(revision).collect();
     if !super::sql::has_schema(tx, expected.iter().copied().chain(history::V3_VIEWS))? {
         return Err(Error::Protocol("unexpected home schema"));
     }
