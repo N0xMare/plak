@@ -255,6 +255,81 @@ async fn a_bound_paired_host_lists_directories_and_keeps_no_authority() {
     fixture.untouched();
 }
 
+/// Project reads are advertised, answered on a bound connection inside the
+/// roots, and leave no authority behind.
+#[tokio::test]
+async fn a_bound_paired_host_reads_projects_and_keeps_no_authority() {
+    let fixture = Fixture::new();
+    let root = fixture
+        .root
+        .path()
+        .join("workspace")
+        .canonicalize()
+        .unwrap();
+    let root = root.to_str().unwrap();
+    assert!(
+        fixture
+            .service
+            .hello()
+            .capabilities
+            .iter()
+            .any(|capability| capability == crate::protocol::capabilities::WORKSPACE_PROJECTS)
+    );
+    let mut peer = Peer::connect(
+        &fixture,
+        HostFrame::Bind(Bind {
+            host_id: "paired".into(),
+            host_instance: "projects".into(),
+            version: fixture.service.hello().version.clone(),
+            inspect: false,
+        }),
+    )
+    .await;
+    let outside = fixture.root.path().join("home");
+    for (payload, expected) in [
+        (
+            json!({"op": "clones"}),
+            json!({"Ok": {"clones": [], "truncated": false}}),
+        ),
+        (
+            json!({"op": "folder", "path": root}),
+            json!({"Ok": {"path": root, "remotes": []}}),
+        ),
+        (
+            json!({"op": "folder", "path": outside}),
+            json!({"Err": {"kind": "outside_roots"}}),
+        ),
+        (
+            json!({"op": "clone_target", "repository": "git@github.com:N0xMare/plak.git"}),
+            json!({"Ok": {"path": format!("{root}/plak"), "exists": false}}),
+        ),
+    ] {
+        let mut request = fixture.request(RunnerVerb::WorkspaceProjects);
+        request.operation.payload = payload;
+        request.digest = request.operation.digest().unwrap();
+        peer.send(HostFrame::Request(request)).await;
+        let RunnerFrame::Result { payload, .. } = peer.next().await else {
+            panic!("the read was not answered");
+        };
+        assert_eq!(payload, expected);
+    }
+    // An address `git` could misread never decodes, so nothing runs.
+    let mut request = fixture.request(RunnerVerb::WorkspaceProjects);
+    request.operation.payload =
+        json!({"op": "clone_target", "repository": "--upload-pack=touch x"});
+    request.digest = request.operation.digest().unwrap();
+    peer.send(HostFrame::Request(request)).await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::Refused {
+            refusal: Refusal::Unsupported { .. },
+            ..
+        }
+    ));
+    peer.close().await;
+    fixture.untouched();
+}
+
 #[tokio::test]
 async fn qualification_requires_pairing_and_the_protocol_version() {
     let fixture = Fixture::new();

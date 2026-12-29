@@ -276,9 +276,10 @@ impl RunnerService {
             job_bound: limits.job_bound,
         };
         if workspace_catalog.is_some() {
-            hello
-                .capabilities
-                .push(capabilities::WORKSPACE_DIRECTORIES.into());
+            hello.capabilities.extend([
+                capabilities::WORKSPACE_DIRECTORIES.to_owned(),
+                capabilities::WORKSPACE_PROJECTS.to_owned(),
+            ]);
         }
         Ok(Self {
             inner: Arc::new(Inner {

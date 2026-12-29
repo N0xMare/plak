@@ -96,6 +96,9 @@ pub enum RunnerVerb {
     WorkspaceDiscover,
     /// Bounded directory listing inside the runner's roots.
     WorkspaceDirectories,
+    /// One bounded project read: clones, a folder's state, where a clone
+    /// would go, or the repositories of the machine's `gh` login.
+    WorkspaceProjects,
     /// Fresh canonical workspace admission on the runner.
     WorkspaceValidate,
     /// Fixed operator status or single-entry diff read.
@@ -165,11 +168,12 @@ pub enum RunnerVerbFamily {
 
 impl RunnerVerb {
     /// Every verb.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::ForegroundStop,
         Self::WorkspaceOptions,
         Self::WorkspaceDiscover,
         Self::WorkspaceDirectories,
+        Self::WorkspaceProjects,
         Self::WorkspaceValidate,
         Self::WorkspaceChanges,
         Self::ReadWorkspace,
@@ -200,6 +204,7 @@ impl RunnerVerb {
             Self::WorkspaceOptions => "workspace.options",
             Self::WorkspaceDiscover => "workspace.discover",
             Self::WorkspaceDirectories => "workspace.directories",
+            Self::WorkspaceProjects => "workspace.projects",
             Self::WorkspaceValidate => "workspace.validate",
             Self::WorkspaceChanges => "workspace.changes",
             Self::ForegroundStop => "process.foreground_stop",
@@ -238,6 +243,7 @@ impl RunnerVerb {
             Self::WorkspaceOptions
             | Self::WorkspaceDiscover
             | Self::WorkspaceDirectories
+            | Self::WorkspaceProjects
             | Self::WorkspaceValidate => RunnerVerbFamily::Workspace,
             Self::ReadWorkspace
             | Self::WorkspaceChanges
@@ -268,6 +274,7 @@ impl RunnerVerb {
             Self::WorkspaceOptions
                 | Self::WorkspaceDiscover
                 | Self::WorkspaceDirectories
+                | Self::WorkspaceProjects
                 | Self::WorkspaceValidate
                 | Self::WorkspaceChanges
                 | Self::ReadWorkspace
