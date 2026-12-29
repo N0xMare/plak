@@ -229,7 +229,12 @@ fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
     let ticket = app.asked();
     app.answer(ticket, Ok(accepted()));
     let told = app.act(Action::Open("b".into()));
-    assert_eq!(told, [Change::Open, failed(&edit(1), LEFT)[0].clone()]);
+    // That session is not on the list, so the archived ones are read.
+    let left = |control: &Control| {
+        let failed = failed(control, LEFT)[0].clone();
+        [Change::Open, failed, Change::ArchivedList]
+    };
+    assert_eq!(told, left(&edit(1)));
 
     // Nor does a read go on.
     let mut app = App::live(0, &[]);
@@ -239,7 +244,8 @@ fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
     app.act(Action::Control(read.clone()));
     let ticket = app.asked();
     let told = app.act(Action::Open("b".into()));
-    assert_eq!(told, [Change::Open, failed(&read, LEFT)[0].clone()]);
+    assert_eq!(told, left(&read));
+    app.asked();
     app.answer(
         ticket,
         Ok(Answer::V14(AnswerV14::QueueItem {
@@ -285,6 +291,8 @@ fn a_session_is_renamed_and_archived_without_being_open() {
             session: session(),
             archived,
         };
-        assert_eq!(app.answer(ticket, Ok(Answer::Wire(updated))), []);
+        let told = app.answer(ticket, Ok(Answer::Wire(updated)));
+        let left = Change::Archived { session: session() };
+        assert_eq!(told, if archived { vec![left] } else { Vec::new() });
     }
 }

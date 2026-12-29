@@ -441,6 +441,7 @@ impl Open {
                 root: None,
                 early: Vec::new(),
             });
+            self.sized = sized;
         }
     }
 

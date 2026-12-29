@@ -1,10 +1,10 @@
-//! What a UI reads over the host's JSON routes.
+//! What a UI reads of the host when it needs it.
 
-use plak_client::{Body, Call};
+use plak_client::Call;
 
 use crate::{NoAnswer, Out, Ticket};
 
-/// What a route told last. It stays while a new read runs or after one failed.
+/// What the host told last. It stays while a new read runs or after one failed.
 #[derive(Clone, Debug)]
 pub struct Fetched<T> {
     value: Option<T>,
@@ -55,7 +55,14 @@ impl<T> Fetched<T> {
 
     /// Reads it with `call`, in place of a read that still runs.
     pub(crate) fn read(&mut self, call: Call, out: &mut Out) -> Ticket {
-        *self.asked.insert(out.call(call))
+        let ticket = out.call(call);
+        self.asked(ticket);
+        ticket
+    }
+
+    /// `ticket` reads it, in place of a read that still runs.
+    pub(crate) fn asked(&mut self, ticket: Ticket) {
+        self.asked = Some(ticket);
     }
 
     /// Takes what a save answered, which is newer than a read that still runs.
@@ -67,18 +74,18 @@ impl<T> Fetched<T> {
     }
 
     /// Takes the answer when `ticket` is for the last read, and tells whether
-    /// it was. `parse` reads what the route tells.
-    pub(crate) fn answered(
+    /// it was. `parse` reads what the host tells.
+    pub(crate) fn answered<A>(
         &mut self,
         ticket: Ticket,
-        answer: &Result<Body, NoAnswer>,
-        parse: impl FnOnce(&Body) -> Option<T>,
+        answer: &Result<A, NoAnswer>,
+        parse: impl FnOnce(&A) -> Option<T>,
     ) -> bool {
         if self.asked.take_if(|asked| *asked == ticket).is_none() {
             return false;
         }
         let read = answer.as_ref().map_err(ToString::to_string);
-        match read.and_then(|body| parse(body).ok_or_else(|| UNREADABLE.into())) {
+        match read.and_then(|answer| parse(answer).ok_or_else(|| UNREADABLE.into())) {
             Ok(value) => {
                 self.value = Some(value);
                 self.error = None;

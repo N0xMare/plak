@@ -363,16 +363,15 @@ impl App {
 #[test]
 fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     let mut app = App::default();
-    let steps = [
-        Action::Open("a".into()),
-        connected(),
-        directory(true, vec![row("b", json!({}))]),
-    ];
-    for step in steps {
+    for step in [Action::Open("a".into()), connected()] {
         app.act(step);
         app.quiet();
         assert_eq!(*app.open().load(), Load::Loading);
     }
+    app.act(directory(true, vec![row("b", json!({}))]));
+    assert_eq!(app.op()["op"], "list_sessions", "it can be archived");
+    app.asked();
+    assert_eq!(*app.open().load(), Load::Loading);
     app.act(directory(false, vec![row("a", json!({}))]));
     let node = json!({"tree_id": "a", "agent_id": "a"});
     assert_eq!(*app.op(), json!({"op": "attach", "node": node}));

@@ -467,8 +467,10 @@ fn a_started_session_opens_and_gets_its_first_message() {
     let changes = answer_with(&mut client, ticket, Ok(created("new")));
     assert!(changes.contains(&Change::Started) && changes.contains(&Change::Open));
     // The views beside the chat are of it too.
-    let read = |change: &Change| matches!(change, Change::Call { call, .. }
-        if call.path.starts_with("/api/sessions/new/"));
+    let read = |change: &Change| {
+        matches!(change, Change::Call { call, .. }
+        if call.path.starts_with("/api/sessions/new/"))
+    };
     assert!(changes.iter().any(read), "{changes:?}");
     let open = client.open().unwrap();
     assert_eq!((open.session(), open.load()), ("new", &Load::Loading));

@@ -127,7 +127,7 @@ impl RootAccount {
 
     /// Whether a message must wait in the queue. As a prompt it would run at
     /// once, on the account that is used up.
-    pub(crate) fn holds(&self) -> bool {
+    pub fn holds(&self) -> bool {
         let asks = self.asked.as_ref().map(|asked| &asked.step);
         matches!(asks, Some(AccountStep::Wait))
             || matches!(

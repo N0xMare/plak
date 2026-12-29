@@ -36,7 +36,7 @@ pub struct Session {
 impl Session {
     /// `waits` is until when the open session waits, for a row that does not
     /// say it.
-    fn new(row: SessionRow, waits: Option<u64>) -> Self {
+    pub(crate) fn new(row: SessionRow, waits: Option<u64>) -> Self {
         let told = row.attention.iter().find_map(|reason| match reason {
             AttentionReason::UsageLimit { continue_at, .. } => *continue_at,
             _ => None,

@@ -18,6 +18,7 @@ use plakd_wire_types::workspace_view::{WorkspaceReadError, WorkspaceRefusal};
 
 mod accounts;
 mod agents;
+mod archive;
 mod controls;
 mod fetched;
 mod folder;
@@ -34,6 +35,7 @@ mod sessions;
 pub mod settings;
 mod transcript;
 
+use archive::Archive;
 use controls::Controls;
 use messages::Outbox;
 use notices::Notices;
@@ -55,7 +57,9 @@ pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_
 pub use link::{Link, LinkEvent};
 pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
-pub use new_session::{Folders, FoundFolder, NewSession, Pick, Place, Plan, Requirement, Start, Suits};
+pub use new_session::{
+    Folders, FoundFolder, NewSession, Pick, Place, Plan, Requirement, Start, Suits,
+};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
 pub use processes::ProcessList;
@@ -136,6 +140,12 @@ pub enum Action {
     WatchProcesses(bool),
     /// Ask the host to do this.
     Control(Control),
+    /// Take a session off the list, unless something runs in it: then
+    /// [`Change::StillRuns`] tells, and [`Control::Archive`] does it anyway.
+    Archive(String),
+    /// Read [`Client::archived`]. It is then read again when sessions left the
+    /// list, and on each new connection.
+    LoadArchived,
     /// Decide about the account of the open session. [`Open::account`] shows how
     /// it goes.
     Account(AccountStep),
@@ -237,6 +247,13 @@ pub enum Change {
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
     Failed { control: Control, reason: String },
+    /// This session is still on the list: its work would go on out of sight.
+    /// The user decides.
+    StillRuns { session: String },
+    /// The host took this session off the list, as this client asked.
+    Archived { session: String },
+    /// [`Client::archived`].
+    ArchivedList,
     /// Send these blobs in order and then this request, and pass its answer to
     /// [`Action::Answered`].
     Request {
@@ -452,6 +469,7 @@ pub struct Client {
     agents: Agents,
     processes: Processes,
     controls: Controls,
+    archive: Archive,
     accounts: Accounts,
     notices: Notices,
     monitor: Monitor,
@@ -479,17 +497,24 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
         if let Some(open) = &mut self.open {
-            let ran = before.as_ref().is_some_and(|(.., running)| *running);
+            let ran = before[0].as_ref().is_some_and(|(.., running)| *running);
             if open.changed_files() || (ran && !open.running()) {
                 self.folder.refresh();
             }
             if self.link == Link::Connected && self.extensions.is_none() {
-                let row = |session: &str| self.sessions.get(session);
+                let row = |id: &str| self.sessions.get(id).or_else(|| self.archive.get(id));
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
                     self.extended,
                     &mut self.out,
                 );
+                // One that is not on the list is most likely archived.
+                if self.sessions.groups().is_some()
+                    && row(open.session()).is_none()
+                    && !self.archive.wanted()
+                {
+                    self.archive.load(&mut self.out);
+                }
             }
             open.pause(&mut self.out);
             self.agents.follow(open, &mut self.out);
@@ -668,6 +693,12 @@ impl Client {
                     return;
                 };
                 let changed = self.sessions.receive(snapshot, rows, now);
+                let listed = |session: &str| self.sessions.get(session).is_some();
+                self.archive.returned(listed, out);
+                // The host sends all of the list when a session left it.
+                if snapshot && self.archive.wanted() {
+                    self.archive.load(out);
+                }
                 self.notices.listed(&self.sessions, out);
                 changed.then_some(Change::Sessions)
             }
@@ -695,6 +726,9 @@ impl Client {
                 (!std::mem::replace(&mut self.skipped, true)).then_some(Change::Skipped)
             }
             Action::Answered { ticket, id, answer } => {
+                if self.archive.answered(ticket, &answer, out) {
+                    return;
+                }
                 let mut outboxes = self.outboxes.values_mut();
                 if self.extensions.take_if(|asked| *asked == ticket).is_some() {
                     self.extended = answer.is_ok();
@@ -719,6 +753,10 @@ impl Client {
                     .collect();
                 for (address, outbox) in &mut self.outboxes {
                     outbox.waited(ticket, live.contains(address));
+                }
+                if let Some(session) = self.archive.waited(ticket) {
+                    self.leave(session, false, now);
+                    return;
                 }
                 self.monitor.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
@@ -817,6 +855,18 @@ impl Client {
                 }
                 None
             }
+            Action::Archive(session) => {
+                if self.sessions.get(&session).is_some_and(Session::runs) {
+                    Some(Change::StillRuns { session })
+                } else {
+                    self.archive.look(session, out);
+                    None
+                }
+            }
+            Action::LoadArchived => {
+                self.archive.load(out);
+                None
+            }
             Action::Account(step) => {
                 if let Some(open) = &mut self.open {
                     open.settle_account(step, out);
@@ -824,6 +874,10 @@ impl Client {
                 None
             }
             Action::Called { ticket, answer } => {
+                if let Some((session, runs)) = self.archive.told(ticket, &answer) {
+                    self.leave(session, runs, now);
+                    return;
+                }
                 if self.folder.answered(ticket, &answer, out) {
                     return;
                 }
@@ -920,6 +974,17 @@ impl Client {
         out.changes.extend(change);
     }
 
+    /// Archives `session` now that its machine told whether a process `runs`,
+    /// or did not. A turn can have started meanwhile.
+    fn leave(&mut self, session: String, runs: bool, now: u64) {
+        if runs || self.sessions.get(&session).is_some_and(Session::runs) {
+            self.out.changes.push(Change::StillRuns { session });
+        } else {
+            let archived = true;
+            self.act(Action::Control(Control::Archive { session, archived }), now);
+        }
+    }
+
     pub const fn link(&self) -> &Link {
         &self.link
     }
@@ -955,6 +1020,18 @@ impl Client {
     /// host did not say yet what became of it.
     pub fn stopping(&self, id: &str) -> bool {
         self.processes.stopping(id)
+    }
+
+    /// The sessions off the list, newest first, once [`Action::LoadArchived`]
+    /// or an open session that is not on the list asked for them.
+    pub const fn archived(&self) -> &Fetched<Vec<Arc<Session>>> {
+        self.archive.list()
+    }
+
+    /// The session with this ID, on the list or archived.
+    pub fn session(&self, session: &str) -> Option<&Session> {
+        let listed = self.sessions.get(session);
+        listed.or_else(|| self.archive.get(session))
     }
 
     /// The accounts, as of the last [`Action::LoadAccounts`] and
