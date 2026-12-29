@@ -76,6 +76,28 @@ export class Line extends WorkerLine {
         lineNames.add(ctx.id.name);
     }
 
+    #holdsNext = false;
+    #held;
+
+    /** Holds the answer of the next queue read until `sendQueueRead`. */
+    holdQueueRead() {
+        this.#holdsNext = true;
+        this.#held = { made: Promise.withResolvers(), sent: Promise.withResolvers() };
+    }
+
+    async queueReadMade() { await this.#held.made.promise; }
+
+    sendQueueRead() { this.#held.sent.resolve(); }
+
+    async queue() {
+        const held = this.#holdsNext ? this.#held : undefined;
+        this.#holdsNext = false;
+        const read = await super.queue();
+        held?.made.resolve();
+        await held?.sent.promise;
+        return read;
+    }
+
     stored() { return stored(this.ctx); }
 
     /** Leaves an epoch-41 table in this line's store; true once it holds one. */
@@ -1155,6 +1177,56 @@ export const e2e = {
         const paused = (await client.read(frame => frame.observation?.kind === "queue_snapshot"
             && frame.observation.body.drain === "restored_paused", "interrupt pauses the drain")).observation.body;
         check(texts(paused.items) === "second edited", "the paused queue keeps its item", paused);
+
+        // The queue changes while a device's attach reads it, and the reads
+        // of 64 other sessions follow. The device gets the change alone.
+        const ours = new Set(lineNames);
+        const others = await Promise.all(Array.from({ length: 8 }, async () => {
+            const reader = wireClient(await openSocket(home));
+            reader.hello();
+            await reader.read(frame => frame.frame === "welcome", "another reader's welcome");
+            const nodes = [];
+            for (let id = 1; id <= 8; id++) {
+                reader.req(id, { op: "new_session", request_id: crypto.randomUUID(),
+                    runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+                const { ok } = (await reader.read(frame => frame.id === id, "another session")).outcome;
+                check(ok?.answer === "created", "another session created", ok);
+                nodes.push(ok.node);
+            }
+            return { reader, nodes };
+        }));
+        const isQueue = frame => frame.observation?.kind === "queue_snapshot";
+        const edit = async (id, revision, text) => {
+            intent(id, { kind: "edit_queued", body: { id: second.id, revision, text } });
+            check((await answer(id, "paused edit"))?.ok, "paused edit answered");
+            check(await verdict(second.id, "paused edit verdict") === "queue_edit_applied", "paused edit applied");
+            return (await queueOf("the edit shown", items => texts(items) === text)).items[0].revision;
+        };
+        const revision = await edit(91, paused.items[0].revision, "earlier");
+        const device = wireClient(await openSocket(home));
+        device.hello();
+        await device.read(frame => frame.frame === "welcome", "the slow device's welcome");
+        await rootLine.holdQueueRead();
+        device.req(1, { op: "attach", node });
+        await rootLine.queueReadMade();
+        await edit(92, revision, "second edited");
+        await Promise.all(others.map(async ({ reader, nodes }) => {
+            for (const [at, node] of nodes.entries()) {
+                reader.req(20 + at, { op: "attach", node });
+                const { ok } = (await reader.read(frame => frame.id === 20 + at, "another attach")).outcome;
+                await reader.read(frame => isQueue(frame) && frame.attachment === ok.attachment, "another queue");
+            }
+            reader.socket.close(1000);
+        }));
+        await rootLine.sendQueueRead();
+        await device.read(isQueue, "the slow device's queue");
+        await sleep(200);
+        const shown = device.all.filter(isQueue).map(frame => texts(frame.observation.body.items));
+        check(shown.every(text => text === "second edited"), "a slow attach shows the newest queue", shown);
+        device.socket.close(1000);
+        for (const name of lineNames) if (!ours.has(name)) lineNames.delete(name);
+        console.log("e2e: a slow attach kept a newer queue");
+
         intent(90, { kind: "resume_queue_drain" });
         check((await answer(90, "resume"))?.ok?.answer === "accepted", "resume accepted");
         await client.read(hasText("echo second edited"), "edited follow-up drained", 60_000);

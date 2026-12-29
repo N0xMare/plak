@@ -11,7 +11,7 @@ use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::intake::Change;
 use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets};
@@ -57,7 +57,7 @@ pub struct Noted {
 const LIVE_STREAM_LIMIT: usize = 64;
 /// The most bytes of one line's live batch or accumulated segment.
 const LIVE_BATCH_BYTES: usize = 64 * 1024;
-/// Root lines whose latest queue view Home keeps.
+/// Root lines whose latest queue view Home keeps, besides those it reads.
 const QUEUE_LIMIT: usize = 64;
 /// Lines whose turn's activity Home keeps.
 const ACTIVITY_LIMIT: usize = 256;
@@ -128,6 +128,8 @@ pub(super) struct Live {
     waits: Recent<(String, String), Wait>,
     /// Each root line's newest queue view, by line.
     queues: Recent<String, Queue>,
+    /// The lines whose queue is being read, each while its read lives.
+    reading: Vec<Weak<str>>,
     /// What each line's turn does, by tree and line.
     activity: Recent<(String, String), Doing>,
     /// Activity changes so far.
@@ -663,8 +665,11 @@ where
 
     fn remember_queue(&self, tree: &str, line: &str, mark: Mark, key: String) -> bool {
         let mut kept = self.wire.live.borrow_mut();
+        let Live {
+            queues, reading, ..
+        } = &mut *kept;
         let line = line.to_owned();
-        if !mark.later_than(kept.queues.get(&line).map(|held| &held.mark)) {
+        if !mark.later_than(queues.get(&line).map(|held| &held.mark)) {
             return false;
         }
         let queue = Queue {
@@ -672,7 +677,19 @@ where
             mark,
             key,
         };
-        kept.queues.insert(line, queue, QUEUE_LIMIT);
+        // A read under way is compared with the queue held when it answers,
+        // so that one stays until then.
+        queues.remove(&line);
+        let read = |line: &str| {
+            let mut reading = reading.iter().filter_map(Weak::upgrade);
+            reading.any(|read| *read == *line)
+        };
+        while queues.0.len() >= QUEUE_LIMIT
+            && let Some(oldest) = queues.0.iter().position(|(held, _)| !read(held))
+        {
+            queues.0.remove(oldest);
+        }
+        queues.0.push((line, queue));
         true
     }
 
@@ -1102,6 +1119,12 @@ where
             return Ok(true);
         }
         if read {
+            let reading: Rc<str> = line.as_str().into();
+            {
+                let mut kept = self.sockets.wire.live.borrow_mut();
+                kept.reading.retain(|read| read.strong_count() > 0);
+                kept.reading.push(Rc::downgrade(&reading));
+            }
             let Some(view) = self.sockets.host.queue(&line).await? else {
                 return Ok(false);
             };
