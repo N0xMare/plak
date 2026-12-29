@@ -571,23 +571,6 @@ where
         Ok(worked)
     }
 
-    /// Whether another open socket shows `agent` of `tree`. A peer whose
-    /// state cannot be read shows nothing.
-    fn viewing(&self, conn: &str, tree: &str, agent: &str) -> Result<bool> {
-        Ok(self.host.sockets()?.iter().any(|peer| {
-            if !matches!(self.host.buffered(peer), Ok(Some(_))) {
-                return false;
-            }
-            let Ok(Some(peer)) = self.connection(peer) else {
-                return false;
-            };
-            peer.conn != conn
-                && peer.node.is_some_and(|node| {
-                    node.tree_id == tree && node.agent.is_some_and(|open| open.id == agent)
-                })
-        }))
-    }
-
     /// What `line` of `tree` streamed past revision `after`.
     fn observed(&self, tree: &str, line: Option<&str>, after: u64) -> Observed {
         let kept = self.wire.live.borrow();
@@ -1264,8 +1247,8 @@ where
         Ok(())
     }
 
-    /// Opens the child transcript `agent` on the attached root, unless
-    /// another socket shows it.
+    /// Opens the child transcript `agent` on the attached root. Every
+    /// connection may have it open, each at its own place in it.
     pub(super) async fn open_agent(
         &mut self,
         attachment: AttachmentId,
@@ -1274,38 +1257,18 @@ where
         let Some(mut node) = self.root(attachment)? else {
             return Ok(());
         };
-        // The claim below is saved before the Tree knows the agent, so its
-        // id is bounded as call detail bounds one.
+        // The id is bounded as call detail bounds one.
         if agent.encode_utf16().count() > MAX_CALL_ID {
             self.malformed_input()?;
             return Ok(());
         }
-        if self
-            .sockets
-            .viewing(&self.connection.conn, &node.tree_id, &agent)?
-        {
-            self.refuse(RequestRefusal::RefusedForRole {
-                row: "transcript".into(),
-            })?;
-            return Ok(());
-        }
-        // Claim the view before reading it, so a peer opening the same
-        // agent meanwhile is refused.
-        let prior = node.agent.replace(OpenAgent {
-            id: agent.clone(),
-            mark: None,
-        });
-        self.connection.node = Some(node.clone());
-        self.sockets.save(self.socket, self.connection)?;
-        let view = self.agent_view(&node, &agent, None).await;
-        let Ok(Some(view)) = view else {
-            node.agent = prior;
-            self.connection.node = Some(node);
-            match view {
-                Ok(_) => self.refuse(RequestRefusal::UnknownNode)?,
-                Err(_) => self.refused().map(|()| true)?,
-            };
-            return Ok(());
+        let view = match self.agent_view(&node, &agent, None).await {
+            Ok(Some(view)) => view,
+            Ok(None) => {
+                self.refuse(RequestRefusal::UnknownNode)?;
+                return Ok(());
+            }
+            Err(_) => return self.refused(),
         };
         if !self.ok(wire::Answer::Accepted { duplicate: false })? {
             return Ok(());

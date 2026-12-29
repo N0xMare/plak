@@ -4638,6 +4638,62 @@ async fn a_queue_larger_than_an_attachment_is_saved_as_its_digest() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn two_connections_show_the_same_child_each_from_its_own_place() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let phone = peer(&sockets, "phone", json!({}));
+    let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": "c1"}});
+    let view = |seq: u64, mark: &str, frame: &str| {
+        Some(json!({"seq": seq, "mark": mark, "frames": [json!({"frame": frame}).to_string()]}))
+    };
+    for (socket, mark) in [(0, "m1"), (phone, "m2")] {
+        host.answer("wire_agent", view(6, mark, "snapshot"));
+        sockets
+            .route(&socket, &intent(1, &open, &[]), false, false)
+            .await
+            .unwrap();
+    }
+    assert_eq!(tags(&sent(&sockets)), [["response"], ["snapshot"]]);
+    assert_eq!(
+        tags(&peer_sent(&sockets, phone)),
+        [["response"], ["snapshot"]]
+    );
+    host.object_reads.take();
+
+    // A commit is read for each from where that connection stands.
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    let marks = || -> Vec<Value> {
+        let reads = host.object_reads.take();
+        let agents = reads.iter().filter(|(name, _)| name == "wire_agent");
+        agents.map(|(_, read)| read[2]["mark"].clone()).collect()
+    };
+    let root = || Some(json!({"seq": 6, "line": "l1", "turn": null, "frames": []}));
+    host.answer("wire_attach", root());
+    host.answer("wire_agent", view(7, "m3", "event"));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(marks(), ["m1"]);
+    host.answer("wire_agent", view(7, "m4", "event"));
+    sockets.refreshed(&phone, committed()).await.unwrap();
+    assert_eq!(marks(), ["m2"]);
+    let shown = |sent: Vec<Vec<Value>>| sent.concat().iter().any(|frame| frame["frame"] == "event");
+    assert!(shown(sent(&sockets)) && shown(peer_sent(&sockets, phone)));
+
+    // One closing its view leaves the other's open.
+    let close = json!({"kind": "close_agent_transcript"});
+    sockets
+        .route(&0, &intent(2, &close, &[]), false, false)
+        .await
+        .unwrap();
+    sockets.refreshed(&phone, committed()).await.unwrap();
+    assert_eq!(marks(), ["m4"]);
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert_eq!(marks(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
     let sockets = attached(None);
     let open = |id, agent: &str| {
