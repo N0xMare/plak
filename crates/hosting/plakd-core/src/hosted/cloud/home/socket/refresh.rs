@@ -17,7 +17,7 @@ use super::intake::Change;
 use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets};
 use super::{MAX_CALL_ID, OpenAgent};
 use crate::hosted::cloud::home::wire::{
-    self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveText,
+    self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveReply, LiveText,
 };
 
 use crate::hosted::cloud::line::{QueueEdit, QueueView};
@@ -628,6 +628,10 @@ where
             && let Some(mut node) = self.connection.node.take()
         {
             let refreshed = self.refresh_node(&mut node, &noted, woke, retry).await;
+            let refreshed = match refreshed {
+                Ok(unread) => self.publish_agent_text(&mut node).await.map(|()| unread),
+                failed => failed,
+            };
             self.connection.node = Some(node);
             unread = refreshed?;
         }
@@ -704,7 +708,10 @@ where
         let observed = self
             .sockets
             .observed(&format!("tree:{}", node.tree_id), node.line(), after);
-        if matches!(observed, Observed::Unchanged) {
+        // Another line's change says nothing about a line that streamed
+        // nothing and whose client was shown nothing.
+        let silent = matches!(observed, Observed::Snapshot { revision: None, .. });
+        if matches!(observed, Observed::Unchanged) || silent && node.live == 0 {
             return Ok(unread);
         }
         if let Some(prefix) = observed.prefix() {
@@ -946,8 +953,14 @@ where
         let Some(open) = node.agent.clone() else {
             return Ok(());
         };
-        let mark = if reset { None } else { open.mark.clone() };
-        let Some(view) = self.agent_view(node, &open.id, mark).await? else {
+        let (prefix, live) = self.agent_reply(node, &open);
+        let mut read = self.agent_read(node);
+        if !reset {
+            read.mark.clone_from(&open.mark);
+        }
+        read.shown.clone_from(&open.shown);
+        read.live = prefix.as_ref().map(|(reply, _)| reply.clone());
+        let Some(view) = self.agent_view(node, &open.id, &read).await? else {
             node.agent = None;
             return Ok(());
         };
@@ -955,26 +968,118 @@ where
             return Ok(());
         }
         node.seq = view.seq;
+        // Another line numbers its live text on its own.
+        let live = if view.line == open.line { live } else { 0 };
         node.agent = Some(OpenAgent {
             id: open.id,
             mark: Some(view.mark),
+            line: view.line,
+            live,
+            shown: open.shown.filter(|_| !view.dropped),
+            sent: if view.dropped { 0 } else { open.sent },
         });
+        match prefix {
+            Some((reply, prefix)) if view.live => self.agent_text(node, reply, &prefix.text),
+            _ => Ok(()),
+        }
+    }
+
+    /// Sends the open child's live text past what the client was sent. Only
+    /// a reply it does not show yet reads the Tree, which says whether it is
+    /// still live.
+    async fn publish_agent_text(&mut self, node: &mut Attached) -> Result<()> {
+        let Some(open) = &node.agent else {
+            return Ok(());
+        };
+        let (prefix, live) = self.agent_reply(node, open);
+        if live <= open.live {
+            return Ok(());
+        }
+        let Some((reply, prefix)) = prefix else {
+            return Ok(());
+        };
+        if open.shown.as_ref() != Some(&reply) {
+            return self.publish_agent(node, false).await;
+        }
+        self.agent_text(node, reply, &prefix.text)?;
+        if let Some(open) = &mut node.agent {
+            open.live = live;
+        }
         Ok(())
+    }
+
+    /// The reply the `open` child's line streams, when this client may be
+    /// shown it, with the live revision it was read at. A settled reply is
+    /// saved or about to be, so no live row starts for it.
+    fn agent_reply(
+        &self,
+        node: &Attached,
+        open: &OpenAgent,
+    ) -> (Option<(LiveReply, Rc<Prefix>)>, u64) {
+        if !self.connection.agent_updates() {
+            return (None, 0);
+        }
+        let observed =
+            self.sockets
+                .observed(&format!("tree:{}", node.tree_id), open.line.as_deref(), 0);
+        let reply = observed.prefix().and_then(|prefix| {
+            let reply = LiveReply {
+                start: prefix.start,
+                turn: prefix.turn.clone(),
+                after: prefix.after?,
+            };
+            (!prefix.settled || open.shown.as_ref() == Some(&reply))
+                .then(|| (reply, prefix.clone()))
+        });
+        (reply, observed.revision())
+    }
+
+    /// Sends what the client misses of `reply`'s `text`, which only grows.
+    fn agent_text(&mut self, node: &mut Attached, reply: LiveReply, text: &str) -> Result<()> {
+        let Some(open) = &mut node.agent else {
+            return Ok(());
+        };
+        let offset = if open.shown.as_ref() == Some(&reply) {
+            open.sent
+        } else {
+            0
+        };
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| text.get(offset..))
+            .ok_or(Error::Protocol("a live offset splits a character"))?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let seq = node.seq + 1;
+        let frame = frames::agent_text(node.attachment, seq, &open.id, &reply, offset, rest)?;
+        if self.send(&[frame])? {
+            node.seq = seq;
+            open.shown = Some(reply);
+            open.sent = text.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// A read of the open child's transcript as a baseline.
+    fn agent_read(&self, node: &Attached) -> AgentRead {
+        AgentRead {
+            attachment: node.attachment,
+            generation: self.connection.generation.clone().unwrap_or_default(),
+            seq: node.seq,
+            mark: None,
+            shown: None,
+            live: None,
+        }
     }
 
     async fn agent_view(
         &self,
         node: &Attached,
         agent: &str,
-        mark: Option<String>,
+        read: &AgentRead,
     ) -> Result<Option<AgentView>> {
-        let read = AgentRead {
-            attachment: node.attachment,
-            generation: self.connection.generation.clone().unwrap_or_default(),
-            seq: node.seq,
-            mark,
-        };
-        let read = serde_json::to_string(&read)?;
+        let read = serde_json::to_string(read)?;
         let view = self
             .sockets
             .host
@@ -1225,7 +1330,10 @@ where
                 return Ok(());
             }
             if self.ok(wire::Answer::Accepted { duplicate: false })? {
-                let published = self.publish_agent(&mut node, true).await;
+                let mut published = self.publish_agent(&mut node, true).await;
+                if published.is_ok() {
+                    published = self.publish_agent_text(&mut node).await;
+                }
                 self.connection.node = Some(node);
                 published?;
             }
@@ -1262,7 +1370,8 @@ where
             self.malformed_input()?;
             return Ok(());
         }
-        let view = match self.agent_view(&node, &agent, None).await {
+        let read = self.agent_read(&node);
+        let view = match self.agent_view(&node, &agent, &read).await {
             Ok(Some(view)) => view,
             Ok(None) => {
                 self.refuse(RequestRefusal::UnknownNode)?;
@@ -1278,8 +1387,14 @@ where
             node.agent = Some(OpenAgent {
                 id: agent,
                 mark: Some(view.mark),
+                line: view.line,
+                live: 0,
+                shown: None,
+                sent: 0,
             });
+            let streamed = self.publish_agent_text(&mut node).await;
             self.connection.node = Some(node);
+            streamed?;
         }
         Ok(())
     }

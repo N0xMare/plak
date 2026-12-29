@@ -80,14 +80,29 @@ pub struct LiveText {
     pub(in crate::hosted::cloud::home) text: String,
 }
 
-// Native provisional rows also use the upper half of the key space, away
-// from committed feed sequence numbers.
 impl LiveText {
     fn key(&self) -> Result<RowKey, WireError> {
-        let digest = crate::hosted::sessions::digest_parts(&[&self.turn, &self.start.to_string()]);
-        let ordinal = u32::from_str_radix(&digest[..8], 16).map_err(|_| invalid())?;
-        Ok(RowKey::new(1 << 63, Lane::Runtime, ordinal))
+        live_key(&self.turn, self.start)
     }
+}
+
+/// One model response a sub-agent's line streams, without its text.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LiveReply {
+    /// The live revision that started it.
+    pub(in crate::hosted::cloud::home) start: u64,
+    pub(in crate::hosted::cloud::home) turn: String,
+    /// The feed position it started from: an assistant row saved past it is
+    /// its text.
+    pub(in crate::hosted::cloud::home) after: u64,
+}
+
+// Native provisional rows also use the upper half of the key space, away
+// from committed feed sequence numbers.
+fn live_key(turn: &str, start: u64) -> Result<RowKey, WireError> {
+    let digest = crate::hosted::sessions::digest_parts(&[turn, &start.to_string()]);
+    let ordinal = u32::from_str_radix(&digest[..8], 16).map_err(|_| invalid())?;
+    Ok(RowKey::new(1 << 63, Lane::Runtime, ordinal))
 }
 
 /// One read scoped to the active attachment.
@@ -423,6 +438,10 @@ pub(in crate::hosted::cloud) struct AgentCursor<'a> {
     /// Its views' nested revision, which moves when its Code Mode cells
     /// change rows under an unmoved cursor.
     pub nested: u64,
+    /// The agent's line object, once it has one.
+    pub line: Option<&'a str>,
+    /// The turn it runs, if any.
+    pub turn: Option<&'a str>,
 }
 
 /// What an open agent transcript last delivered, kept on the socket: the
@@ -443,6 +462,9 @@ struct AgentMark {
     sealed: String,
     keys: String,
     tail: String,
+    /// The anchor of the last assistant row; zero without one.
+    #[serde(default)]
+    reply: u64,
 }
 
 /// One refresh of an open agent transcript on the root attachment.
@@ -454,6 +476,12 @@ pub struct AgentRead {
     /// The mark the last view returned, as it returned it; `None` asks for
     /// a baseline: a fresh open or a resync.
     pub(in crate::hosted::cloud::home) mark: Option<String>,
+    /// The reply the client shows as a live row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::hosted::cloud::home) shown: Option<LiveReply>,
+    /// The reply the agent's line streams now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::hosted::cloud::home) live: Option<LiveReply>,
 }
 
 impl AgentRead {
@@ -464,18 +492,39 @@ impl AgentRead {
             .and_then(|mark| serde_json::from_str(mark).ok())
     }
 
+    /// Whether `live` may be shown, and whether the live row of `shown` is
+    /// over, with `reply` the last assistant row saved: a reply's text is
+    /// live while its turn runs and no saved row holds it, and only the
+    /// newest reply has a live row.
+    fn replies(&self, at: AgentCursor<'_>, reply: u64) -> (bool, bool) {
+        let open = |live: &LiveReply| at.turn == Some(live.turn.as_str()) && reply <= live.after;
+        let next = |shown: &LiveReply| self.live.as_ref().is_some_and(|live| live != shown);
+        (
+            self.live.as_ref().is_some_and(open),
+            self.shown
+                .as_ref()
+                .is_some_and(|shown| !open(shown) || next(shown)),
+        )
+    }
+
     /// The empty view of an agent whose session stands where the held mark
-    /// read it. It needs no transcript row, so the Tree asks before it
-    /// loads any.
+    /// read it, unless a live row must go. It needs no transcript row, so
+    /// the Tree asks before it loads any.
     pub(in crate::hosted::cloud) fn unmoved(&self, at: AgentCursor<'_>) -> Option<AgentView> {
         let held = self.held()?;
-        (held.session == at.session && held.cursor == at.cursor && held.nested == at.nested).then(
-            || AgentView {
+        let (live, over) = self.replies(at, held.reply);
+        (held.session == at.session
+            && held.cursor == at.cursor
+            && held.nested == at.nested
+            && !over)
+            .then(|| AgentView {
                 seq: self.seq,
                 mark: self.mark.clone().unwrap_or_default(),
                 frames: Vec::new(),
-            },
-        )
+                line: at.line.map(str::to_owned),
+                live,
+                dropped: false,
+            })
     }
 }
 
@@ -486,12 +535,22 @@ pub struct AgentView {
     /// Opaque to the socket, so row keys above 2^53 survive JavaScript.
     pub(in crate::hosted::cloud::home) mark: String,
     pub(in crate::hosted::cloud::home) frames: Vec<String>,
+    /// The agent's line object, whose live text Home holds.
+    #[serde(default)]
+    pub(in crate::hosted::cloud::home) line: Option<String>,
+    /// Whether the read's `live` reply may be shown as a live row.
+    #[serde(default)]
+    pub(in crate::hosted::cloud::home) live: bool,
+    /// Whether these frames remove the live row the client showed.
+    #[serde(default)]
+    pub(in crate::hosted::cloud::home) dropped: bool,
 }
 
 impl Viewport<'_> {
     /// An agent-scoped baseline, or the patch from the revision the client
     /// holds when only the view's tail changed. Nothing when this agent's
-    /// session did not move, or moved without touching its rows. The root
+    /// session did not move, or moved without touching its rows. The change
+    /// that saves or ends a live row's text deletes that row. The root
     /// attachment's own state is not touched: no answer, lifecycle or busy
     /// frame is sent for the agent.
     pub fn render_agent(
@@ -510,6 +569,13 @@ impl Viewport<'_> {
             .get(page.items.len().saturating_sub(AGENT_TAIL_ROWS))
             .map(|item| item.key);
         let end = self.rows.keys().next_back().copied();
+        let reply = self
+            .rows
+            .iter()
+            .rev()
+            .find(|(_, row)| matches!(row, TranscriptRow::Assistant { .. }))
+            .map_or(0, |(key, _)| key.anchor);
+        let (live, over) = read.replies(at, reply);
         let held = read.held().filter(|held| held.session == at.session);
         // One pass reads both the split the client holds and the new one.
         let [now, then] = split_digests(&self.rows, [start, held.as_ref().and_then(|h| h.start)])?;
@@ -523,12 +589,14 @@ impl Viewport<'_> {
             sealed: now.sealed,
             keys: key_digest(&self.rows, start, end)?,
             tail: now.tail,
+            reply,
         };
         if let Some(held) = held
             && then.sealed == held.sealed
             && key_digest(&self.rows, held.start, held.end)? == held.keys
         {
-            if then.tail == held.tail {
+            let unchanged = then.tail == held.tail;
+            if unchanged && !over {
                 // The session moved without touching this transcript. The
                 // client keeps its revision; the mark follows the cursor, so
                 // the next refresh is answered without reading a row.
@@ -540,6 +608,9 @@ impl Viewport<'_> {
                         ..held
                     })?,
                     frames: Vec::new(),
+                    line: at.line.map(str::to_owned),
+                    live,
+                    dropped: false,
                 });
             }
             let patch = TranscriptPatch {
@@ -547,12 +618,18 @@ impl Viewport<'_> {
                 from_revision: held.revision,
                 to_revision: self.revision,
                 upserts: tail(&self.rows, held.start)
+                    .filter(|_| !unchanged)
                     .map(|(&key, row)| TranscriptItem {
                         key,
                         row: row.clone(),
                     })
                     .collect(),
-                deletes: Vec::new(),
+                deletes: read
+                    .shown
+                    .iter()
+                    .filter(|_| over)
+                    .map(|shown| live_key(&shown.turn, shown.start))
+                    .collect::<Result<_, _>>()?,
             };
             if patch.validate().is_ok() {
                 let seq = read.seq + 1;
@@ -566,6 +643,9 @@ impl Viewport<'_> {
                         seq,
                         mark: text(&fresh)?,
                         frames: vec![frame],
+                        line: at.line.map(str::to_owned),
+                        live,
+                        dropped: over,
                     });
                 }
             }
@@ -591,6 +671,9 @@ impl Viewport<'_> {
             seq: read.seq,
             mark: text(&fresh)?,
             frames: vec![snapshot],
+            line: at.line.map(str::to_owned),
+            live,
+            dropped: read.shown.is_some(),
         })
     }
 }
@@ -828,6 +911,32 @@ pub fn live_text(
                 offset,
                 end,
                 text: delta.text,
+            },
+        )),
+    )
+}
+
+/// Frame a contiguous chunk of the open `agent`'s reply at the live row's
+/// delivered offset.
+pub fn agent_text(
+    attachment: AttachmentId,
+    seq: u64,
+    agent: &str,
+    reply: &LiveReply,
+    offset: u64,
+    text: &str,
+) -> Result<String, WireError> {
+    event_frame(
+        attachment,
+        seq,
+        ObservationClass::Event(Delivery::Droppable),
+        v14::Observation::Draft(v14::ObservationV14::AgentTranscriptStream(
+            v14::AgentTranscriptStream {
+                agent: agent.to_owned(),
+                row: live_key(&reply.turn, reply.start)?,
+                offset,
+                end: offset.checked_add(text.len() as u64).ok_or_else(invalid)?,
+                text: text.to_owned(),
             },
         )),
     )
@@ -1261,6 +1370,8 @@ mod tests {
             session: SESSION,
             cursor,
             nested: 0,
+            line: Some("line:child"),
+            turn: Some("turn"),
         }
     }
 
@@ -1398,8 +1509,7 @@ mod tests {
         assert!(read(4, Some(&open.mark)).unmoved(at(21)).is_none());
         let other = AgentCursor {
             session: "tree:c1:rebound",
-            cursor: 20,
-            nested: 0,
+            ..at(20)
         };
         assert!(read(4, Some(&open.mark)).unmoved(other).is_none());
         // Rows a cell changed under the same cursor are read in full too.

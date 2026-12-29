@@ -1115,6 +1115,14 @@ any other change, or an oversized patch, as a new baseline. A resync sends
 a baseline. Child updates do not change the root transcript, usage or
 control.
 
+An attachment whose client named `agent_updates` also gets the text the open
+agent is streaming, as the root's streams (chapter 02 section 4.8). The text
+is a live row of its own, appended from the bytes that attachment was sent.
+The tree says whether a reply is still live: its turn runs and no saved row
+holds it. The patch that saves the reply, or follows a turn that ended
+without saving it, deletes the live row, so the text shows once. A baseline
+drops it, and a reply still streaming then starts again whole.
+
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the
 receiving runner writes the bundle's chunks, checks its SHA-256 digest and

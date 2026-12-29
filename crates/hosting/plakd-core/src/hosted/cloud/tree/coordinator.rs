@@ -922,12 +922,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map(|id| rows::view_state(tx, id))
                 .transpose()?
                 .flatten();
+            let line = record.line_id.as_ref().map(line_object);
             let at = AgentCursor {
                 session: session.as_deref().unwrap_or_default(),
                 cursor: position.as_ref().map_or(0, |(cursor, _)| cursor.get()),
                 nested: position
                     .as_ref()
                     .map_or(0, |(_, state)| state.nested_revision),
+                line: line.as_deref(),
+                turn: tree.hosted_active_turn(agent),
             };
             // An agent that did not move is answered from its cursor alone.
             if let Some(unmoved) = read.unmoved(at) {
@@ -941,7 +944,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Viewport {
                 scope: TranscriptScope::Agent(agent.to_owned()),
                 revision: tree.revision,
-                line: record.line_id.as_ref().map(line_object),
+                line: line.clone(),
                 node_key: &format!("{}:{agent}", tree.tree_id),
                 active: None,
                 latest: None,

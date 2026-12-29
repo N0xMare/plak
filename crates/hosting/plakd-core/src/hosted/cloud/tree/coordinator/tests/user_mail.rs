@@ -541,3 +541,37 @@ fn a_refused_message_saves_nothing() {
         .unwrap();
     assert_eq!((saved, told(&tree, ID)), (0, Vec::new()));
 }
+
+/// An open child's view names its line, whose text Home streams, and tells
+/// whether a reply is still live: only while the child runs its turn.
+#[test]
+fn an_open_childs_reply_is_live_while_its_turn_runs() {
+    use crate::hosted::cloud::home::wire::AgentRead;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    let read = |turn: TurnId, shown: bool| {
+        let reply = json!({"start": 7, "turn": turn.to_string(), "after": 1});
+        let read = json!({"attachment": 1, "generation": "1", "seq": 4, "mark": null,
+            "live": reply, "shown": shown.then_some(&reply)});
+        let read: AgentRead = serde_json::from_value(read).unwrap();
+        let view = tree.wire_agent("c1", &read).unwrap().unwrap();
+        serde_json::to_value(view).unwrap()
+    };
+    let view = read(turn(1), false);
+    assert_eq!(
+        (&view["line"], &view["live"]),
+        (&json!(child), &json!(true))
+    );
+    assert_eq!(read(turn(9), false)["live"], false);
+
+    let cancelled = FeedTurnOutcome::Cancelled {
+        cause: plakous::sessions::feed::FeedCancelCause::Requested,
+    };
+    ends(&tree, &child, 2, &start_of(&tree), 1, cancelled);
+    let view = read(turn(1), true);
+    assert_eq!(
+        (&view["live"], &view["dropped"]),
+        (&json!(false), &json!(true))
+    );
+}

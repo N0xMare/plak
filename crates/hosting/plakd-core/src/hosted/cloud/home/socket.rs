@@ -13,7 +13,7 @@ pub use refresh::{Changed, Noted};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::v14::{AGENT_UPDATES, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -341,6 +341,11 @@ impl Connection {
     fn extended(&self) -> bool {
         self.rest.get("extensions") == Some(&Value::Bool(true))
     }
+
+    /// Whether the client reads sub-agents' live text and activity.
+    fn agent_updates(&self) -> bool {
+        self.caps.iter().any(|cap| cap == AGENT_UPDATES)
+    }
 }
 
 /// The node a connection is attached to.
@@ -409,6 +414,18 @@ pub struct OpenAgent {
     pub id: String,
     /// What the last view of it returned, opaque here; none before one.
     pub mark: Option<String>,
+    /// The child's line object, once a view named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// That line's live revision the client was brought up to.
+    #[serde(default)]
+    pub live: u64,
+    /// The reply the client shows as a live row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<frames::LiveReply>,
+    /// The bytes of that reply the client was sent.
+    #[serde(default)]
+    pub sent: u64,
 }
 
 impl Attached {

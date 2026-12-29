@@ -996,9 +996,9 @@ attachment loss accounting.
   unavailable revision or a live gap gets a fresh snapshot. Home frames live
   text against a bounded, evictable segment; recovery never invents missing
   text. A root attachment may open one child's transcript: Home sends that
-  child's snapshot and then patches scoped to the agent on the same
-  attachment, re-baselining when a patch cannot apply, and leaves the root's
-  own view unchanged. Older history and exact row slices are separate reads.
+  child's snapshot and then patches and live text scoped to the agent on the
+  same attachment (chapter 03 section 16), re-baselining when a patch cannot
+  apply, and leaves the root's own view unchanged. Older history and exact row slices are separate reads.
   `attachment_status` reports delivery counters.
 - **Quit, release and stop.** `quit` detaches the attachment and never ends
   the session. `release_session` only unloads the connection's interest; it

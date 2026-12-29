@@ -9,7 +9,7 @@ use rusqlite::Connection as Sqlite;
 use serde_json::{Value, json};
 
 use super::super::wire;
-use super::super::wire::{AttachmentRead, GatewayAccount, Viewport};
+use super::super::wire::{AgentCursor, AgentRead, AttachmentRead, GatewayAccount, Viewport};
 use super::super::{
     CloseNode, DirectoryProjection, Home, IngressIdentity, MessageNode, NewSession, PairingChange,
     PairingProof, RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession,
@@ -36,6 +36,14 @@ struct Peer {
     buffered: Option<u64>,
     sent: Vec<Vec<String>>,
     closed: Option<(u16, String)>,
+}
+
+/// A child as its Tree committed it, on the line `l2`.
+struct Child {
+    revision: u64,
+    cursor: u64,
+    turn: Option<&'static str>,
+    rows: BTreeMap<RowKey, TranscriptRow>,
 }
 
 /// Sockets whose attachments cross as JSON text, as on the platform. The
@@ -78,6 +86,8 @@ struct Host {
     object_answers: RefCell<BTreeMap<String, Vec<Option<Value>>>>,
     /// The Tree's revision and rows, when it renders its views itself.
     tree: RefCell<Option<(u64, BTreeMap<RowKey, TranscriptRow>)>>,
+    /// The child `c1`, when the Tree renders its transcript itself.
+    child: RefCell<Option<Child>>,
     /// The operations that fail: platform calls by name, Tree requests by
     /// kind.
     fails: RefCell<Vec<&'static str>>,
@@ -273,7 +283,36 @@ impl HomeHost for Host {
         read: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>> {
         let read: Value = serde_json::from_str(read).unwrap();
-        Box::pin(async move { self.object_read("wire_agent", json!([tree, agent, read])) })
+        Box::pin(async move {
+            let child = self.child.borrow();
+            let Some(child) = child.as_ref() else {
+                return self.object_read("wire_agent", json!([tree, agent, read]));
+            };
+            let request: AgentRead = serde_json::from_value(read.clone())?;
+            let call = ("wire_agent".to_owned(), json!([tree, agent, read]));
+            self.object_reads.borrow_mut().push(call);
+            let view = Viewport {
+                scope: TranscriptScope::Agent(agent.to_owned()),
+                revision: child.revision,
+                line: Some("l2".to_owned()),
+                node_key: "tree:c1",
+                active: None,
+                latest: None,
+                rows: child.rows.clone(),
+                binding: None,
+                usage: None,
+            };
+            let at = AgentCursor {
+                session: "s2",
+                cursor: child.cursor,
+                nested: 0,
+                line: Some("l2"),
+                turn: child.turn,
+            };
+            Ok(Some(serde_json::to_string(
+                &view.render_agent(&request, at).unwrap(),
+            )?))
+        })
     }
 
     fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
@@ -570,6 +609,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         object_reads: RefCell::new(Vec::new()),
         object_answers: RefCell::new(BTreeMap::new()),
         tree: RefCell::new(None),
+        child: RefCell::new(None),
         fails: RefCell::new(Vec::new()),
         armed: RefCell::new(Vec::new()),
         read_ms: Cell::new(0),
@@ -3041,8 +3081,8 @@ async fn a_child_transcript_opens_on_the_root_and_resyncs_from_a_baseline() {
     assert_eq!(frames[1][0], child);
     let node = &saved(&sockets)["node"];
     assert_eq!(
-        (&node["seq"], &node["agent"]),
-        (&json!(6), &json!({"id": "c1", "mark": "m1"}))
+        (&node["seq"], &node["agent"]["id"], &node["agent"]["mark"]),
+        (&json!(6), &json!("c1"), &json!("m1"))
     );
     let (_, read) = host.object_reads.take().remove(0);
     assert_eq!(
@@ -4763,4 +4803,172 @@ async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
         .await
         .unwrap();
     assert_eq!(sockets.host().reads(), ["wire_agent"]);
+}
+
+/// The child transcript a client shows, by applying each frame as it came.
+#[derive(Default)]
+struct Screen(BTreeMap<RowKey, String>);
+
+impl Screen {
+    /// Applies the batches one socket was sent; answers how many live text
+    /// chunks they held.
+    fn apply(&mut self, sent: Vec<Vec<Value>>) -> usize {
+        let mut chunks = 0;
+        let key = |key: &Value| serde_json::from_value::<RowKey>(key.clone()).unwrap();
+        let row = |item: &Value| {
+            let text = item["row"]["text"].as_str().unwrap().to_owned();
+            (key(&item["key"]), text)
+        };
+        for frame in sent.concat() {
+            if frame["frame"] == "snapshot" && frame["scope"] == json!({"agent": "c1"}) {
+                self.0 = frame["items"].as_array().unwrap().iter().map(row).collect();
+            }
+            let body = &frame["observation"]["body"];
+            match frame["observation"]["kind"].as_str() {
+                Some("transcript_patch") => {
+                    for gone in body["deletes"].as_array().unwrap() {
+                        assert!(
+                            self.0.remove(&key(gone)).is_some(),
+                            "deletes an unknown row"
+                        );
+                    }
+                    self.0
+                        .extend(body["upserts"].as_array().unwrap().iter().map(row));
+                }
+                Some("agent_transcript_stream") => {
+                    chunks += 1;
+                    assert_eq!(body["agent"], "c1");
+                    let row = key(&body["row"]);
+                    if body["offset"] == 0 {
+                        assert!(!self.0.contains_key(&row), "starts a row it shows");
+                        self.0.insert(row, String::new());
+                    }
+                    let text = self.0.get_mut(&row).expect("extends an unknown row");
+                    assert_eq!(body["offset"], text.len());
+                    text.push_str(body["text"].as_str().unwrap());
+                    assert_eq!(body["end"], text.len());
+                }
+                _ => {}
+            }
+        }
+        chunks
+    }
+
+    fn rows(&self) -> Vec<&str> {
+        self.0.values().map(String::as_str).collect()
+    }
+}
+
+/// Sends live text of the child's line, whose reply started past `after`.
+fn child_text(sockets: &HomeSockets<Host>, revision: u64, after: u64, text: &str, settled: bool) {
+    let chunk = json!([{"kind": "text", "turn": TURN, "segment": after, "after": after,
+        "text": text, "settled": settled}]);
+    let kind = sockets
+        .keep_deltas(&format!("tree:{TREE}"), "l2", revision, &chunk.to_string())
+        .unwrap();
+    assert_eq!(kind, "applied");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_open_childs_text_streams_to_each_viewer_and_is_shown_once() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let updates = json!({"caps": ["agent_updates"]});
+    let phone = peer(&sockets, "phone", updates.clone());
+    let old = peer(&sockets, "old", json!({}));
+    let desk = peer(&sockets, "desk", updates);
+    let row = |anchor| RowKey::new(anchor, Lane::Runtime, 0);
+    let child = |revision, cursor, turn, replies: &[(u64, &str)]| {
+        let mut rows = BTreeMap::from([(row(1), TranscriptRow::user("look"))]);
+        for (anchor, text) in replies {
+            rows.insert(row(*anchor), TranscriptRow::assistant((*text).to_owned()));
+        }
+        *host.child.borrow_mut() = Some(Child {
+            revision,
+            cursor,
+            turn,
+            rows,
+        });
+    };
+    child(5, 1, Some(TURN), &[]);
+    host.answer(
+        "wire_attach",
+        Some(json!({"seq": 5, "line": "l1", "turn": null, "frames": []})),
+    );
+    let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": "c1"}});
+    let resync = json!({"kind": "resync_transcript", "body": {"scope": {"agent": "c1"}}});
+    let ask = async |socket: usize, id: u64, what: &Value| {
+        let what = intent(id, what, &[]);
+        sockets.route(&socket, &what, false, false).await.unwrap();
+    };
+    let live = || Noted {
+        live: true,
+        ..Noted::default()
+    };
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    let mut screens: BTreeMap<usize, Screen> = BTreeMap::new();
+    let mut show = |socket: usize| {
+        let screen = screens.entry(socket).or_default();
+        let chunks = screen.apply(peer_sent(&sockets, socket));
+        let rows: Vec<String> = screen.rows().into_iter().map(str::to_owned).collect();
+        (chunks, rows.join("|"))
+    };
+    let shows = |chunks: usize, rows: &str| (chunks, rows.to_owned());
+
+    // The desk sees the text as it streams; the phone opens in the middle
+    // and has all of it at once.
+    ask(desk, 1, &open).await;
+    ask(old, 1, &open).await;
+    child_text(&sockets, 1, 1, "Caf", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Caf"));
+    ask(phone, 1, &open).await;
+    assert_eq!(show(phone), shows(1, "look|Caf"));
+    host.object_reads.take();
+    child_text(&sockets, 2, 1, "é ☕", false);
+    for viewer in [desk, phone, old] {
+        sockets.refreshed(&viewer, live()).await.unwrap();
+    }
+    assert_eq!(show(desk), shows(1, "look|Café ☕"));
+    assert_eq!(show(phone), shows(1, "look|Café ☕"));
+    // A client that did not name the capability is sent no live text.
+    assert_eq!(show(old), shows(0, "look"));
+    // Text for a row the client shows reads no Tree.
+    assert_eq!(host.object_reads.take(), []);
+
+    // The commit replaces the live row, whether or not the client saw the
+    // end of the reply before it; what still arrives of it adds nothing.
+    child_text(&sockets, 3, 1, "!", true);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Café ☕!"));
+    child(6, 2, Some(TURN), &[(2, "Café ☕!")]);
+    for viewer in [desk, phone, old] {
+        sockets.refreshed(&viewer, committed()).await.unwrap();
+        assert_eq!(show(viewer), shows(0, "look|Café ☕!"));
+        sockets.refreshed(&viewer, live()).await.unwrap();
+        assert_eq!(show(viewer), shows(0, "look|Café ☕!"));
+    }
+
+    // The next reply is its own row, whole again after a resync, and a
+    // commit it does not belong to leaves it.
+    child_text(&sockets, 4, 3, "Next", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(1, "look|Café ☕!|Next"));
+    ask(desk, 2, &resync).await;
+    assert_eq!(show(desk), shows(1, "look|Café ☕!|Next"));
+    child(7, 3, Some(TURN), &[(2, "Café ☕! ")]);
+    sockets.refreshed(&desk, committed()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! |Next"));
+
+    // A turn that ends without saving it takes the text away, though the
+    // child's transcript did not move.
+    child(8, 3, None, &[(2, "Café ☕! ")]);
+    sockets.refreshed(&desk, committed()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! "));
+    child_text(&sockets, 5, 3, " late", false);
+    sockets.refreshed(&desk, live()).await.unwrap();
+    assert_eq!(show(desk), shows(0, "look|Café ☕! "));
 }
