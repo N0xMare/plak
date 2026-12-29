@@ -164,23 +164,30 @@ fn the_overage_claim_is_a_fable_limit_only_on_the_fable_family() {
     }
 }
 
+/// The reset header is about the window the claim names, whichever it is.
 #[test]
 fn a_rejected_window_carries_its_reset_on_the_error() {
-    let mut headers = HeaderMap::new();
-    for (name, value) in [
-        REJECTED,
-        WEEKLY,
-        ("anthropic-ratelimit-unified-reset", "253402300799"),
+    for (model, claim) in [
+        ("claude-opus-5-5", "seven_day"),
+        ("claude-fable-5-2", "seven_day_overage_included"),
     ] {
-        headers.append(
-            HeaderName::from_static(name),
-            HeaderValue::from_static(value),
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            REJECTED,
+            (CLAIM, claim),
+            ("anthropic-ratelimit-unified-reset", "253402300799"),
+        ] {
+            headers.append(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        let body = envelope("rate limited", "rate_limit_error");
+        let error = classify_error(model, 429, &Headers::from_host(headers), &body);
+        assert_eq!(
+            error.and_then(|error| error.quota_resets_at()),
+            Some(253_402_300_799),
+            "{model}"
         );
     }
-    let body = envelope("rate limited", "rate_limit_error");
-    let error = classify_error("claude-opus-5-5", 429, &Headers::from_host(headers), &body);
-    assert_eq!(
-        error.and_then(|error| error.quota_resets_at()),
-        Some(253_402_300_799)
-    );
 }

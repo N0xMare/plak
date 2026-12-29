@@ -298,7 +298,10 @@ fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> O
     let (notice, reset) = if claude_enrollment(model).is_some_and(|row| row.family == FABLE_FAMILY)
         && single(&pairs, CLAIM) == Some(b"seven_day_overage_included")
     {
-        ("You've reached your Fable limit.".to_owned(), None)
+        (
+            "You've reached your Fable limit.".to_owned(),
+            window_reset(&pairs),
+        )
     } else {
         subscription_limit_notice(&pairs)?
     };
@@ -311,8 +314,6 @@ fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> O
 const CLAIM: &str = "anthropic-ratelimit-unified-representative-claim";
 /// The enrolled family whose included weekly window the overage claim names.
 const FABLE_FAMILY: &str = "claude-5-fable";
-/// Keeps provider-controlled timestamps inside the HTTP-date formatter's range.
-const MAX_RESET_SECONDS: u64 = 253_402_300_799;
 
 type HeaderPairs<'a> = [(
     &'a crate::transport::HeaderName,
@@ -360,15 +361,7 @@ fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<(String, Optio
     {
         return None;
     }
-    #[cfg(target_arch = "wasm32")]
-    let now = plakous_model::local_runtime::wall_now().map(Timestamp::seconds);
-    #[cfg(not(target_arch = "wasm32"))]
-    let now = Some(plakous_model::SystemClock.now().seconds());
-    let reset = single(headers, "anthropic-ratelimit-unified-reset")
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| *seconds <= MAX_RESET_SECONDS && now.is_some_and(|now| *seconds > now));
+    let reset = window_reset(headers);
     let resets_at = reset.and_then(|seconds| {
         std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
     });
@@ -380,6 +373,16 @@ fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<(String, Optio
         ),
     );
     Some((notice, reset))
+}
+
+/// When the window the claim names resets, in Unix seconds, if the headers
+/// name a coming time.
+fn window_reset(headers: &HeaderPairs<'_>) -> Option<u64> {
+    single(headers, "anthropic-ratelimit-unified-reset")
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| crate::dispatch::errors::coming_reset(*seconds))
 }
 
 fn unknown_beta(status: u16, body: &[u8]) -> bool {
