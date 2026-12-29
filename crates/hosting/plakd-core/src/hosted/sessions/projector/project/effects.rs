@@ -41,13 +41,21 @@ impl TranscriptProjector<'_> {
                 )
             }
             FeedOperationKind::ProcessSession { .. } => self.process(operation_id, state),
-            FeedOperationKind::ProviderAttempt { .. } if state == FeedOperationState::Completed => {
-                let anchor = self.seq();
+            FeedOperationKind::ProviderAttempt { .. } => {
+                let anchor = match state {
+                    FeedOperationState::Completed => Some(self.seq()),
+                    // A round saved in one commit appends its response before
+                    // it completes, and a refused one appends none; the next
+                    // round must not take its anchor.
+                    FeedOperationState::Dispatched | FeedOperationState::Finalized => None,
+                    _ => return Ok(()),
+                };
                 if let Some(id) = turn_id
                     && let Some(turn) = self.views.state.open_turns.get_mut(&id)
+                    && turn.round_anchor != anchor
                 {
                     self.writes.open_turns.insert(id);
-                    turn.round_anchor = Some(anchor);
+                    turn.round_anchor = anchor;
                 }
                 Ok(())
             }

@@ -151,8 +151,9 @@ pub struct OpenTurn {
     /// Whether the host woke it.
     pub host_wake: bool,
     /// The record that committed the current model round's provider
-    /// decision, until the round's response is appended: the round's prose
-    /// is keyed there, ahead of its tool rows, as it streamed live.
+    /// decision, until its response is appended, its attempt is folded or
+    /// the next round starts: the round's prose is keyed there, ahead of its
+    /// tool rows, as it streamed live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_anchor: Option<u64>,
     /// An operator cancel naming the turn was accepted: its `Cancelled`

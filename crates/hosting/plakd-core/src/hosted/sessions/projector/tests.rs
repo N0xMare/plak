@@ -1773,6 +1773,84 @@ fn a_tool_round_keys_its_prose_at_its_provider_decision() {
     assert_eq!(stored, views.rows);
 }
 
+/// Each reply of a turn steered twice is saved after the steer it answers,
+/// also when the model first refuses the turn for its size and the session is
+/// compacted. Live text names a position between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_to_each_steer_of_a_turn_follows_it() -> TestResult {
+    use plakous_offline_crash_harness::gate::GateHandle;
+    use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+
+    for refused in [false, true] {
+        let gates = [GateHandle::new(), GateHandle::new()];
+        let (mut steps, mut expected) = (Vec::new(), Vec::new());
+        if refused {
+            steps.extend([
+                // Long enough for its summary to be smaller.
+                serde_json::json!({"output": {"text": format!("one\n{}", "word ".repeat(8000))}}),
+                serde_json::json!({"output": {"text": "two"}}),
+                serde_json::json!({"fault": {"at": "pre_stream", "kind": "context_overflow"}}),
+                serde_json::json!({"output": {"text": "Summary of earlier work"}, "usage": {}}),
+            ]);
+            expected.extend(["first", "one", "second", "two", "begin", "compact"]);
+        } else {
+            expected.push("begin");
+        }
+        expected.extend(["reply 0", "steer 1", "reply 1", "steer 2", "reply 2"]);
+        steps.extend([
+            serde_json::json!({"gate": gates[0].script(), "output": {"text": "reply 0"}}),
+            serde_json::json!({"gate": gates[1].script(), "output": {"text": "reply 1"}}),
+            serde_json::json!({"output": {"text": "reply 2"}}),
+        ]);
+        let Pilot {
+            directory: _directory,
+            sessions,
+            session,
+            ..
+        } = pilot(
+            "projector-steers",
+            serde_json::json!({
+                "version": SCRIPT_VERSION,
+                "scheduled_compaction": refused,
+                "content_sensitive_projection": true,
+                "steps": steps
+            }),
+        )
+        .await?;
+        if refused {
+            for prompt in ["first", "second"] {
+                session.agent().prompt(prompt).await?.result().await?;
+            }
+        }
+        let turn = session.agent().prompt("begin").await?;
+        for (gate, steer) in gates.iter().zip(["steer 1", "steer 2"]) {
+            tokio::time::timeout(std::time::Duration::from_secs(20), gate.entered()).await?;
+            turn.control().steer(steer).await?;
+            gate.release();
+        }
+        turn.result().await?;
+        let records = pilot_records(&sessions, session.locator().session_id()).await?;
+        let intents = ProductIntents::default();
+        let all = run(&sessions, SessionViews::empty(), &intents, &records).await?;
+        let (anchors, shown): (Vec<_>, Vec<_>) = all
+            .views
+            .rows
+            .iter()
+            .filter_map(|(key, row)| match row {
+                TranscriptRow::User { text, .. }
+                | TranscriptRow::Assistant { text }
+                | TranscriptRow::Steer { text, .. } => Some((key.anchor, text.lines().next()?)),
+                TranscriptRow::Tool(tool) => Some((key.anchor, tool.name.as_str())),
+                _ => None,
+            })
+            .unzip();
+        assert_eq!(shown, expected);
+        assert!(anchors.is_sorted_by(|a, b| a < b), "{anchors:?} {shown:?}");
+        session.release().await?;
+    }
+    Ok(())
+}
+
 /// An operator cancel of a turn with work in flight may be settled by an
 /// abandonment closure; the turn an accepted cancel named still shows the
 /// interrupted marker the live face showed, not a recovery line.
