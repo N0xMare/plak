@@ -246,7 +246,7 @@ fn only_the_first_turn_on_the_new_account_tells_of_the_move() {
     assert_eq!(text(&line), "two at last");
 
     // The user's own words come back without it, and nothing else is cut.
-    assert_eq!(without_account_notice(first), "one");
+    assert_eq!(without_account_notice(&first), "one");
     let quoted = format!("one{notice} and more");
-    assert_eq!(without_account_notice(quoted.clone()), quoted);
+    assert_eq!(without_account_notice(&quoted), quoted);
 }
