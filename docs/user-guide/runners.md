@@ -293,10 +293,22 @@ project deletes no files.
 
 `POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
 branch, its number of uncommitted files and how far it is behind its remote
-as last fetched. Plak never fetches, pulls, resets or stashes. A folder whose
-`.git` leads outside the runner's roots, by a link, an `include` or shared
-objects, or whose git configuration names an excludes or attributes file by a
-relative path, is answered without these.
+as last fetched. Plak never fetches, pulls, resets or stashes.
+
+A project's folder must be an ordinary clone. The runner refuses one whose
+git data leads elsewhere, and says why:
+
+| Reason | What to look for |
+| --- | --- |
+| `linked_git` | A link inside `.git` other than a hook, a `.git` kept in another folder, as a submodule has, or objects shared with another clone. |
+| `redirected_git` | `.git/config` includes another file, or sets `core.worktree`, `core.excludesFile` or `core.attributesFile`. Your global git configuration may set them. |
+| `unchecked_git` | The git data is too large to check, or the runner cannot read it. |
+| `no_checkout` | The repository is bare, or belongs to a user git does not trust. |
+
+Git worktrees and jj workspaces of an ordinary clone are fine. A session can
+still start in a refused folder when you name the folder itself. A repository
+inside the folder, such as a submodule, is not counted among its uncommitted
+files.
 
 `GET /api/runners/<name>/repositories` lists the GitHub repositories of the
 machine's own `gh` login. The login stays on the machine.

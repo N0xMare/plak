@@ -2,12 +2,14 @@
 //! its remotes, branch, uncommitted files and distance from the remote as
 //! last fetched (spec 01 §8.4).
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use plakd_wire_types::projects::{CloneRemote, MAX_REMOTES, RemoteDistance, Repository};
 
-use super::git::{git_query, reject_observed_git_filters, status_z};
+use super::git::{GIT_QUERY_TIMEOUT, capture_output, git_command, reject_observed_git_filters};
 use super::jj;
 
 /// What the reads of one folder found. Each part is absent when its VCS
@@ -82,6 +84,7 @@ fn plain_address(address: &str) -> String {
 }
 
 /// The state of the checkout at `root`, whose git directory is `common`.
+/// [`super::contained`] admitted both.
 pub fn observe(root: &Path, common: &Path) -> Observed {
     if root.join(".jj").is_dir() {
         observe_jj(root, common)
@@ -91,31 +94,48 @@ pub fn observe(root: &Path, common: &Path) -> Observed {
 }
 
 fn observe_git(root: &Path, common: &Path) -> Observed {
-    // git may resolve a pointer to its directory in another way than Plak.
-    let own = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    if query(root, &own).as_deref().map(Path::new) != Some(common) {
-        return Observed::default();
-    }
-    let uncommitted = reject_observed_git_filters(root)
-        .ok()
-        .and_then(|()| status_z(root))
-        .and_then(|status| {
-            let files = status
-                .split(|byte| *byte == 0)
-                .filter(|part| !part.is_empty());
-            u64::try_from(files.count()).ok()
-        });
     let upstream = query(root, &["rev-parse", "--symbolic-full-name", "@{upstream}"])
         .filter(|name| name.starts_with("refs/remotes/"));
     let remote = upstream.or_else(|| default_branch(common));
     Observed {
         branch: query(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
-        uncommitted,
+        uncommitted: uncommitted(root),
         remote: remote.and_then(|remote| {
             let own = query(root, &["rev-parse", "--absolute-git-dir"])?;
             distance(root, &[common, Path::new(&own)], &remote, &["HEAD".into()])
         }),
     }
+}
+
+/// How many files have uncommitted changes. A checkout inside this one is a
+/// folder of its own: neither it nor its files count, whatever git makes of
+/// where its `.git` leads.
+fn uncommitted(root: &Path) -> Option<u64> {
+    reject_observed_git_filters(root).ok()?;
+    let args = [
+        "status",
+        "--porcelain",
+        "--no-renames",
+        "-z",
+        "-uall",
+        "--ignore-submodules=all",
+    ];
+    let inner = |entry: &[u8]| {
+        entry.strip_prefix(b"?? ").is_some_and(|path| {
+            // git ends a repository's folder with a slash, and only that.
+            path.ends_with(b"/")
+                || Path::new(OsStr::from_bytes(path))
+                    .ancestors()
+                    .skip(1)
+                    .filter(|folder| !folder.as_os_str().is_empty())
+                    .any(|folder| root.join(folder).join(".git").symlink_metadata().is_ok())
+        })
+    };
+    let status = read(root, &args)?;
+    let files = status
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty() && !inner(entry));
+    u64::try_from(files.count()).ok()
 }
 
 /// A JJ workspace has no branch checked out, so the nearest bookmark at or
@@ -194,8 +214,19 @@ fn distance(cwd: &Path, dirs: &[&Path], remote: &str, heads: &[String]) -> Optio
 
 /// The trimmed output of a git read that succeeded and printed something.
 fn query(cwd: &Path, args: &[&str]) -> Option<String> {
-    let output = git_query(cwd, args).ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
+    let text = String::from_utf8(read(cwd, args)?).ok()?;
     let text = text.trim_end();
-    (output.status.success() && !text.is_empty()).then(|| text.to_owned())
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The output of a git read that succeeded. git fetches nothing for it, not
+/// even what a partial clone lacks.
+fn read(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = git_command(cwd);
+    command
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    let output = capture_output(command, GIT_QUERY_TIMEOUT, None, usize::MAX).ok()?;
+    output.status.success().then_some(output.stdout)
 }

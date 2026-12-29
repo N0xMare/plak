@@ -31,8 +31,9 @@ struct Checkout {
     /// The main folder; the folder itself unless `kind` links it to another.
     main: PathBuf,
     kind: Option<CheckoutKind>,
-    /// The git directory all its worktrees share.
+    /// The git directory all its worktrees share, and its own.
     common: PathBuf,
+    own: PathBuf,
 }
 
 impl WorkspaceCatalog {
@@ -126,7 +127,7 @@ impl WorkspaceCatalog {
             truncated |= checkouts.len() > MAX_CHECKOUTS;
             clones.push(FoundClone {
                 path: text,
-                remotes: self.remotes(&checkout),
+                remotes: Self::remotes(&checkout),
                 checkouts: checkouts
                     .into_iter()
                     .filter_map(|(path, kind)| {
@@ -205,6 +206,7 @@ impl WorkspaceCatalog {
                     .ends_with(".jj/repo")
                     .then(|| repo.parent()?.parent().map(Path::to_path_buf))??,
                 kind: linked.then_some(CheckoutKind::Workspace),
+                own: common.clone(),
                 common,
             });
         }
@@ -213,6 +215,7 @@ impl WorkspaceCatalog {
             return Some(Checkout {
                 main: path.to_path_buf(),
                 kind: None,
+                own: git.clone(),
                 common: git,
             });
         }
@@ -223,7 +226,8 @@ impl WorkspaceCatalog {
             return Some(Checkout {
                 main: path.to_path_buf(),
                 kind: None,
-                common: own,
+                common: own.clone(),
+                own,
             });
         };
         let common = self.metadata_path(&own.join(common.trim_end()))?;
@@ -235,6 +239,7 @@ impl WorkspaceCatalog {
             main,
             kind: Some(CheckoutKind::Worktree),
             common,
+            own,
         })
     }
 
@@ -252,23 +257,42 @@ impl WorkspaceCatalog {
             .and_then(|top| Some((top, self.checkout(top)?)))
     }
 
-    fn remotes(&self, checkout: &Checkout) -> Vec<CloneRemote> {
-        self.metadata_path(&checkout.common.join("config"))
-            .filter(|config| config.is_file())
-            .map_or_else(Vec::new, |config| folder::remotes(&config))
+    fn remotes(checkout: &Checkout) -> Vec<CloneRemote> {
+        let config = checkout.common.join("config");
+        if config.symlink_metadata().is_ok_and(|kind| kind.is_file()) {
+            folder::remotes(&config)
+        } else {
+            Vec::new()
+        }
     }
 
-    /// Whether `git` and `jj` read `checkout` without leaving the roots.
-    fn contained(&self, top: &Path, checkout: &Checkout) -> bool {
-        let admits = |path: &Path| self.metadata_candidate(path).is_some();
-        contained::git_directory(&checkout.common, &admits)
-            && [top, &checkout.main].iter().all(|folder| {
-                let jj = folder.join(".jj");
-                !jj.is_dir() || contained::links(&jj, &admits)
-            })
+    /// Refuses `checkout`, found at `top`, unless its git directory lies where
+    /// `git` or `jj` puts it and neither tool is led elsewhere from there.
+    fn ordinary(top: &Path, checkout: &Checkout) -> Result<(), WorkspaceRefusal> {
+        let Checkout {
+            main, common, own, ..
+        } = checkout;
+        let git = main.join(".git");
+        if top.join(".jj").is_dir() {
+            let jj = main.join(".jj");
+            if *common != git && *common != jj.join("repo/store/git") {
+                return Err(WorkspaceRefusal::LinkedGit);
+            }
+            for folder in [&jj, &top.join(".jj")] {
+                contained::links(folder, &common.join("hooks"))?;
+            }
+            return contained::git_directory(common, own);
+        }
+        let worktrees = common.join("worktrees");
+        if *common != git || own != common && own.parent() != Some(&worktrees) {
+            return Err(WorkspaceRefusal::LinkedGit);
+        }
+        contained::git_directory(common, own)?;
+        contained::checkout(top, common)
     }
 
-    /// The folder `path`, with what git makes of its files if `observe`.
+    /// The folder `path`, with what git makes of its files if `observe`. A
+    /// checkout whose git data leads elsewhere is refused.
     fn folder(&self, path: &str, observe: bool) -> Result<FolderState, WorkspaceRefusal> {
         let path = self.validate(path, false)?;
         let Some((top, checkout)) = self.holding(&path) else {
@@ -281,14 +305,15 @@ impl WorkspaceCatalog {
                 remote: None,
             });
         };
-        let observed = if observe && self.contained(top, &checkout) {
+        Self::ordinary(top, &checkout)?;
+        let observed = if observe {
             folder::observe(top, &checkout.common)
         } else {
             folder::Observed::default()
         };
         Ok(FolderState {
             main: Some(utf8(&checkout.main)?),
-            remotes: self.remotes(&checkout),
+            remotes: Self::remotes(&checkout),
             branch: observed.branch,
             uncommitted: observed.uncommitted,
             remote: observed.remote,

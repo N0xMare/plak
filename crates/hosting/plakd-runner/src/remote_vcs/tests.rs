@@ -276,9 +276,12 @@ fn a_clone_stays_inside_the_roots_at_both_ends() {
     }
     clone(&root.join("plak.git"), root.join("plak")).unwrap();
     assert!(root.join("plak/SEED.txt").is_file());
-    // A checkout is a source too, and a link that stays inside is no matter.
-    link(&root.join("plak/SEED.txt"), "plak/.git/note");
+    // A checkout is a source too, unless it has a link, wherever that leads.
     std::fs::create_dir(root.join("again")).unwrap();
     clone(&root.join("plak"), root.join("again/plak")).unwrap();
     assert!(root.join("again/plak/SEED.txt").is_file());
+    link(&root.join("plak/SEED.txt"), "plak/.git/note");
+    std::fs::create_dir(root.join("third")).unwrap();
+    clone(&root.join("plak"), root.join("third/plak")).unwrap_err();
+    assert!(!root.join("third/plak").exists());
 }

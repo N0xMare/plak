@@ -473,26 +473,61 @@ async fn e2e_a_projects_folder_is_its_repositorys_main_folder_whenever_it_is_use
     let (status, stored) = api(&stack, "PUT", &path, Some(0), Some(&tools)).await;
     assert_eq!(status, 200, "{stored}");
 
+    // One whose git works on a sibling is refused to a project, says why, and
+    // is no part of the project it lies in.
+    git(&stack.workspace, &["clone", "-q", &remote, "led"]);
+    let led = stack.workspace.join("led");
+    git(&led, &["config", "core.worktree", fake.to_str().unwrap()]);
+    let mut moved = draft(&led);
+    moved["name"] = json!("Moved");
+    let (status, refused) = api(&stack, "PUT", &path, Some(1), Some(&moved)).await;
+    assert_eq!((status, &refused["error"]), (422, &json!("folder_refused")));
+    let why = refused["message"].as_str().unwrap();
+    assert!(why.contains("another working folder"), "{why}");
+    let asked = json!({"path": led});
+    let (_, state) = api(
+        &stack,
+        "POST",
+        "/api/runners/devbox/folder",
+        None,
+        Some(&asked),
+    )
+    .await;
+    assert_eq!(
+        state,
+        json!({"kind": "refused", "answer": "redirected_git"})
+    );
+
     // A second clone inside the project's folder is a repository of its own.
     git(&stack.workspace, &["clone", "-q", &remote, "second"]);
     let mut conn = Connection::open(&stack.client_host, "e2e-client")
         .await
         .unwrap();
     let runner = conn.runner("devbox").await.unwrap();
-    let (session, _) = conn
-        .create(NewSession {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            runner,
-            workspace: stack.workspace.join("second").display().to_string(),
-            profile: None,
-            template: Some("coder".to_owned()),
-            model: None,
-            accounts: Vec::new(),
-        })
-        .await
-        .unwrap();
-    let rows = listed(&stack, &["projects"]).await;
-    assert_eq!(rows[&session].get("project"), None);
+    for inner in ["second", "led"] {
+        let (session, _) = conn
+            .create(NewSession {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                runner: runner.clone(),
+                workspace: stack.workspace.join(inner).display().to_string(),
+                profile: None,
+                template: Some("coder".to_owned()),
+                model: None,
+                accounts: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let rows = listed(&stack, &["projects"]).await;
+        assert_eq!(rows[&session].get("project"), None, "{inner}");
+    }
+
+    // A saved folder that git works elsewhere for starts nothing.
+    let worktree = ["config", "core.worktree", fake.to_str().unwrap()];
+    git(&stack.workspace, &worktree);
+    let refused = format!("{:?}", ask(&mut conn, TOOLS).await);
+    assert!(refused.contains("another working folder"), "{refused}");
+    let own = format!("--git-dir={}/.git", stack.workspace.display());
+    git(&code, &[&own, "config", "--unset", "core.worktree"]);
 
     // Another repository lies in the project's folder now.
     fs::rename(&stack.workspace, code.join("moved")).unwrap();
@@ -503,7 +538,7 @@ async fn e2e_a_projects_folder_is_its_repositorys_main_folder_whenever_it_is_use
         refused.contains("a clone of another repository"),
         "{refused}"
     );
-    assert_eq!(listed(&stack, &[]).await.len(), 1);
+    assert_eq!(listed(&stack, &[]).await.len(), 2);
     assert_eq!(
         git(&stack.workspace, &["remote", "get-url", "origin"]),
         plak
@@ -519,6 +554,6 @@ async fn e2e_a_projects_folder_is_its_repositorys_main_folder_whenever_it_is_use
     stack.runner.take().unwrap().stop();
     let refused = format!("{:?}", ask(&mut conn, TOOLS).await);
     assert!(refused.contains("did not answer"), "{refused}");
-    assert_eq!(listed(&stack, &[]).await.len(), 2);
+    assert_eq!(listed(&stack, &[]).await.len(), 3);
     stack.shutdown().await;
 }

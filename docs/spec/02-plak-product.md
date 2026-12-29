@@ -997,7 +997,8 @@ attachment loss accounting.
   the project whose folder on the session's machine is the main folder of its
   checkout. Home asks the runner for that main folder when it creates the
   session, so a worktree or workspace beside the clone belongs too, and a
-  second clone inside the project's folder does not. Only when the runner
+  second clone inside the project's folder does not, nor does a folder the
+  runner refuses. Only when the runner
   named none is it the project whose folder most closely holds the session's.
   The session stores no project: a watch gets its rows again when a project
   changes.

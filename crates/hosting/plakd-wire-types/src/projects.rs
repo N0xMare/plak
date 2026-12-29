@@ -319,7 +319,7 @@ pub enum ProjectRefusalKind {
     MachineUnavailable,
     /// The machine's runner is too old to be asked about projects.
     MachineUnsupported,
-    /// The machine does not serve the folder.
+    /// The machine does not serve the folder, or its git data leads elsewhere.
     FolderRefused,
     /// The folder is no clone, or a worktree or workspace of another folder.
     NotMainFolder,
@@ -475,7 +475,8 @@ pub struct FolderState {
     /// The branch checked out; absent when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// How many files have uncommitted changes, untracked ones included.
+    /// How many files have uncommitted changes, untracked ones included and
+    /// those of a repository inside the folder left out.
     /// Absent when git cannot say without running the repository's filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<u64>,
@@ -537,7 +538,9 @@ pub enum MachineRead<T> {
     /// The machine answered.
     Answered(T),
     /// The machine does not serve the folder. The reason is its workspace
-    /// refusal, such as `outside_roots` or `not_found`.
+    /// refusal, such as `outside_roots` or `not_found`, or for a checkout
+    /// whose git data leads elsewhere `linked_git`, `redirected_git`,
+    /// `unchecked_git` or `no_checkout`.
     Refused(String),
     /// The machine's runner is too old for this read; update it.
     Unsupported,

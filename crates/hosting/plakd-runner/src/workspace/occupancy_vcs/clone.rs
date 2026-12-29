@@ -141,19 +141,20 @@ pub fn occupied(path: &Path) -> bool {
     })
 }
 
-/// Whether `path` is a clone Plak made there and still one of `repository`.
-/// No link is followed.
+/// Whether `path` is a clone Plak made there and still one of `repository`,
+/// with its files checked out. No link is followed.
 pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
+    let own = |path: &Path| path.symlink_metadata().is_ok_and(|kind| kind.is_dir());
+    let Some(path) = own(path).then(|| path.canonicalize().ok()).flatten() else {
+        return false;
+    };
     let git = path.join(".git");
-    let config = git.join("config");
-    [path, &git]
-        .iter()
-        .all(|path| path.symlink_metadata().is_ok_and(|kind| kind.is_dir()))
-        && [&config, &git.join(MARKER)]
-            .iter()
-            .all(|path| path.symlink_metadata().is_ok_and(|kind| kind.is_file()))
+    own(&git)
+        && git.join(MARKER).is_file()
         && contained::is_git_directory(&git)
-        && folder::remotes(&config)
+        && contained::git_directory(&git, &git).is_ok()
+        && contained::checkout(&path, &git).is_ok()
+        && folder::remotes(&git.join("config"))
             .iter()
             .any(|remote| remote.repository.key() == repository.key())
 }
@@ -219,6 +220,8 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
         // The words `why` looks for.
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // A source on this machine that lacks objects fetches none.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ASKPASS", "")
         .env("GIT_SSH_COMMAND", ssh_command(cwd))
         .env("GH_PROMPT_DISABLED", "1")

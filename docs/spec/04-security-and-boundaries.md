@@ -189,15 +189,19 @@ A `file://` address holds no `%`, which git would decode after the check.
 git's error text repeats its configuration, which may hold a password, so it
 never leaves the machine: a failed clone answers one of a few fixed reasons.
 
-A repository's own files can send git elsewhere, so a `file://` source is
-cloned, and a folder's branch, edits and distance are read, only while all of
-its git directory stays inside the runner's roots: every link, the include,
-excludes, attributes and worktree paths of its configuration, and no
-`commondir` or alternate object store. A relative excludes or attributes path
-fails the check, because git starts it from the folder it runs in. A `file://` source is also the git
-directory itself or a folder with one, never a `.git` file. A folder that
-fails the check is answered without its state. Its remotes come from its
-configuration file alone, read without includes and only inside the roots.
+A repository's own files can send git elsewhere. Plak does not work out where:
+it refuses a checkout, or a `file://` source, that has a link in its git
+directory outside `hooks`, a `commondir` or alternate object store, or
+configuration that names another file, a `core.worktree` or a store of
+branches with an address. The git directory is the `.git` of the main folder,
+or the record of a worktree there; for a jj workspace it may be the one in
+jj's own store, and nothing below `.jj` is a link. This is checked before git
+runs in the folder. Then git itself must find a checkout there, whose top
+folder and git directory are the expected ones, so a bare repository is
+refused; jj needs no such checkout. A folder must pass before it is described,
+saved as a project's folder, reused as a finished clone or used to start a
+project's session, and a refusal names its kind. Git reads of a folder fetch
+no missing object, and a checkout inside it does not count as its change.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes

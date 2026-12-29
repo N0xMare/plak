@@ -243,6 +243,22 @@ fn a_clone_whose_remote_changed_is_not_the_repositorys_any_more() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
 }
 
+#[test]
+fn a_clone_that_has_no_checkout_any_more_is_not_reused() {
+    let (root, repository) = root();
+    let path = root.path().join("plak");
+    clone_repository(&repository, &path).unwrap();
+    let config = path.join(".git/config");
+    let own = std::fs::read_to_string(&config).unwrap();
+    for added in ["bare = true", "worktree = ../../other"] {
+        std::fs::write(&config, format!("{own}[core]\n\t{added}\n")).unwrap();
+        let error = clone_repository(&repository, &path).unwrap_err();
+        assert!(error.detail.contains("already there"), "{added}: {error}");
+    }
+    std::fs::write(&config, own).unwrap();
+    clone_repository(&repository, &path).unwrap();
+}
+
 /// git repeats a setting it cannot read, whatever it holds.
 #[test]
 fn a_failed_clone_never_repeats_what_git_said() {

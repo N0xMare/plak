@@ -103,11 +103,11 @@ impl RunnerExtension for VcsExtension {
             tokio::task::spawn_blocking(move || {
                 if let VcsCall::Clone { repository, .. } = &call
                     && let Some(source) = repository.local_path()
-                    && !vcs::contained::source(source, &*admits)
+                    && vcs::contained::source(source).is_err()
                 {
                     return answer::<()>(Err(VcsError::mint_failed(format!(
-                        "{} could not be cloned: it does not appear to be a git repository \
-                         that lies whole in the folders this runner serves",
+                        "{} could not be cloned: it does not appear to be a git repository, \
+                         or its git data is linked or points elsewhere",
                         repository.as_str()
                     ))));
                 }

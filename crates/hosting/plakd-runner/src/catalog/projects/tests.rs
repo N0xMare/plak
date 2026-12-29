@@ -422,109 +422,247 @@ fn a_folder_outside_the_roots_or_a_checkout_is_told_apart() {
     assert_eq!(machine.catalog().clones().clones, []);
 }
 
-/// A repository's own files can name files outside the roots. Neither what
-/// those hold nor what git makes of them is answered.
+/// Replaces `path` with a link to where its content is now.
+fn link_away(path: &Path, to: &Path) {
+    std::fs::rename(path, to).unwrap();
+    std::os::unix::fs::symlink(to, path).unwrap();
+}
+
+/// A repository's own files can lead git anywhere. One that has a link or a
+/// redirect is refused, wherever that goes, and says which.
 #[test]
-fn a_repository_that_points_out_of_the_roots_answers_nothing_from_there() {
+fn a_repository_that_leads_git_elsewhere_is_refused() {
+    use WorkspaceRefusal::{LinkedGit, NoCheckout, RedirectedGit};
+    let machine = Machine::new();
+    let inside = machine.root.join("inside");
+    let sibling = text(&machine.clone_to("sibling"));
+    let refused = |what: &str, why: WorkspaceRefusal, change: &dyn Fn(&Path)| {
+        let main = machine.clone_to("plak");
+        std::fs::create_dir(&inside).unwrap();
+        assert!(machine.catalog().folder(&text(&main), true).is_ok());
+        change(&main);
+        for observe in [false, true] {
+            let state = machine.catalog().folder(&text(&main), observe);
+            assert_eq!(state, Err(why.clone()), "{what}");
+        }
+        std::fs::remove_dir_all(&main).unwrap();
+        std::fs::remove_dir_all(&inside).unwrap();
+    };
+    for (key, value) in [
+        ("core.worktree", sibling.as_str()),
+        ("core.worktree", "../../sibling"),
+        ("include.path", "../shared"),
+        ("includeIf.gitdir:/.path", "/etc/gitconfig"),
+        ("core.excludesFile", "ignore"),
+        ("core.attributesFile", "/etc/attributes"),
+        ("extensions.refStorage", "files:///elsewhere"),
+    ] {
+        refused(key, RedirectedGit, &|main| {
+            // Written as text: git refuses to run with some of them.
+            let (section, name) = key.rsplit_once('.').unwrap();
+            let section = section
+                .split_once('.')
+                .map_or(section.to_owned(), |(section, of)| {
+                    format!("{section} \"{of}\"")
+                });
+            let config = main.join(".git/config");
+            let own = std::fs::read_to_string(&config).unwrap();
+            let added = format!("{own}[{section}]\n\t{name} = {value}\n");
+            std::fs::write(&config, added).unwrap();
+        });
+    }
+    refused("a worktree's own configuration", RedirectedGit, &|main| {
+        git(main, &["config", "extensions.worktreeConfig", "true"]);
+        git(
+            main,
+            &["config", "--worktree", "core.worktree", "../../sibling"],
+        );
+    });
+    for name in [
+        "config",
+        "index",
+        "info",
+        "info/exclude",
+        "refs/remotes/origin",
+    ] {
+        refused(name, LinkedGit, &|main| {
+            link_away(&main.join(".git").join(name), &inside.join("moved"));
+        });
+    }
+    refused("a linked git directory", LinkedGit, &|main| {
+        link_away(&main.join(".git"), &inside.join("moved"));
+    });
+    refused("a git directory kept apart", LinkedGit, &|main| {
+        let apart = inside.join("apart");
+        std::fs::rename(main.join(".git"), &apart).unwrap();
+        std::fs::write(main.join(".git"), format!("gitdir: {}\n", apart.display())).unwrap();
+    });
+    refused("shared objects", LinkedGit, &|main| {
+        let objects = format!("{sibling}/.git/objects\n");
+        std::fs::write(main.join(".git/objects/info/alternates"), objects).unwrap();
+    });
+    refused("a commondir", LinkedGit, &|main| {
+        std::fs::write(main.join(".git/commondir"), ".\n").unwrap();
+    });
+    refused("a bare repository", NoCheckout, &|main| {
+        git(main, &["config", "core.bare", "true"]);
+    });
+}
+
+#[test]
+fn a_worktree_that_leads_git_elsewhere_is_refused() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    let topic = machine.root.join("topic");
+    git(&main, &["worktree", "add", "-q", "../topic"]);
+    git(&main, &["config", "extensions.worktreeConfig", "true"]);
+    let refusal = || main_folder(&machine, &topic).unwrap_err();
+    let record = main.join(".git/worktrees/topic");
+    let config = record.join("config.worktree");
+    std::fs::write(&config, "[core]\n\tworktree = ../../../../plak\n").unwrap();
+    assert_eq!(refusal(), WorkspaceRefusal::RedirectedGit);
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(main_folder(&machine, &topic), Ok(Some(text(&main))));
+
+    // A record git did not put there may hold links nobody looked for.
+    let apart = machine.root.join("record");
+    std::fs::rename(&record, &apart).unwrap();
+    std::fs::write(apart.join("commondir"), text(&main.join(".git"))).unwrap();
+    std::fs::write(topic.join(".git"), format!("gitdir: {}\n", apart.display())).unwrap();
+    assert_eq!(refusal(), WorkspaceRefusal::LinkedGit);
+}
+
+/// The configuration a link leads to is not read for remotes either.
+#[test]
+fn a_found_clone_with_a_linked_configuration_names_no_remote() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    link_away(&main.join(".git/config"), &machine.root.join("moved"));
+    let clones = machine.catalog().clones().clones;
+    assert_eq!((clones.len(), &clones[0].remotes), (1, &Vec::new()));
+}
+
+/// What git, its users and other tools make of a clone every day.
+#[test]
+fn an_everyday_checkout_is_not_refused() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    std::os::unix::fs::symlink("../../SEED.txt", main.join(".git/hooks/pre-commit")).unwrap();
+    let shallow = machine.root.join("shallow");
+    let source = format!("file://{}", machine.remote.display());
+    git(
+        &machine.root,
+        &["clone", "-q", "--depth", "1", &source, "shallow"],
+    );
+    git(&main, &["submodule", "add", "-q", &source, "part"]);
+    git(&main, &["worktree", "add", "-q", "../topic"]);
+    let topic = machine.root.join("topic");
+    git(&main, &["sparse-checkout", "set", "docs"]);
+    git(&topic, &["sparse-checkout", "set", "docs"]);
+    // A worktree of a relative address, as jj writes them.
+    std::fs::write(topic.join(".git"), "gitdir: ../plak/.git/worktrees/topic\n").unwrap();
+    for (folder, belongs) in [(&main, &main), (&shallow, &shallow), (&topic, &main)] {
+        let state = machine.catalog().folder(&text(folder), true).unwrap();
+        assert_eq!(state.main, Some(text(belongs)));
+        assert!(state.uncommitted.is_some(), "{}", folder.display());
+    }
+    // A submodule's git data is in the repository that has it.
+    assert_eq!(
+        main_folder(&machine, &main.join("part")),
+        Err(WorkspaceRefusal::LinkedGit)
+    );
+    if jj_available() {
+        for (name, option) in [("shown", "--colocate"), ("hidden", "--no-colocate")] {
+            jj_in(
+                &machine.root,
+                &["git", "clone", option, &text(&machine.remote), name],
+            );
+            let clone = machine.root.join(name);
+            let side = machine.root.join(format!("{name}-side"));
+            jj_in(&clone, &["workspace", "add", &text(&side)]);
+            for folder in [&clone, &side] {
+                let state = machine.catalog().folder(&text(folder), true).unwrap();
+                assert_eq!(state.main, Some(text(&clone)));
+                assert_eq!(state.uncommitted, Some(0), "{}", folder.display());
+            }
+            let config = if name == "shown" {
+                clone.join(".git/config")
+            } else {
+                clone.join(".jj/repo/store/git/config")
+            };
+            link_away(&config, &machine.root.join(format!("{name}-config")));
+            for folder in [&clone, &side] {
+                assert_eq!(
+                    main_folder(&machine, folder),
+                    Err(WorkspaceRefusal::LinkedGit)
+                );
+            }
+        }
+        // jj over the clone of another folder.
+        let source = text(&main);
+        jj_in(
+            &machine.root,
+            &["git", "init", "--git-repo", &source, "over"],
+        );
+        assert_eq!(
+            main_folder(&machine, &machine.root.join("over")),
+            Err(WorkspaceRefusal::LinkedGit)
+        );
+    }
+}
+
+/// A partial clone fetches what it lacks from a remote its configuration
+/// names. Reading a folder does not.
+#[test]
+fn reading_a_folder_fetches_no_missing_commit() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    machine.advance(1);
+    let later = git(&machine.remote, &["rev-parse", "main"]);
+    for allowed in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+        git(&machine.remote, &["config", allowed, "true"]);
+    }
+    git(&main, &["config", "remote.origin.promisor", "true"]);
+    std::fs::write(main.join(".git/refs/remotes/origin/main"), later).unwrap();
+    let before = contents(&main);
+    let state = machine.catalog().folder(&text(&main), true).unwrap();
+    assert_eq!((state.remote, state.uncommitted), (None, Some(0)));
+    assert_eq!(contents(&main), before);
+}
+
+/// A checkout inside another is a folder of its own, so what git makes of
+/// where it leads does not change the count.
+#[test]
+fn a_checkout_inside_another_does_not_count() {
     let machine = Machine::new();
     let main = machine.clone_to("plak");
     let outside = machine.home.path().canonicalize().unwrap().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    let origin = "https://github.com/N0xMare/plak";
-    git(&main, &["remote", "set-url", "origin", origin]);
-    let folder = || machine.catalog().folder(&text(&main), true).unwrap();
-    let known = folder();
-    assert_eq!(
-        (known.uncommitted, known.branch.as_deref()),
-        (Some(0), Some("main"))
+    git(
+        machine.home.path(),
+        &["clone", "--quiet", &text(&machine.remote), "outside"],
     );
-    assert!(known.remote.is_some());
-
-    let config = main.join(".git/config");
-    let own = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(outside.join("ignore"), "guess\n").unwrap();
-    let secret = outside.join("config");
-    std::fs::write(
-        &secret,
-        format!("{own}[remote \"secret\"]\n\turl = https://example.com/secret/r\n"),
-    )
-    .unwrap();
-    let blank = |what: &str, state: FolderState| {
-        assert_eq!(
-            (state.branch, state.uncommitted, state.remote),
-            (None, None, None),
-            "{what}"
-        );
-        assert_eq!(state.main, Some(text(&main)), "{what}");
+    let head = git(&main, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{head},linked");
+    git(&main, &["update-index", "--add", "--cacheinfo", &link]);
+    git(&main, &["commit", "--quiet", "-m", "linked"]);
+    let pointer = format!("gitdir: {}\n", outside.join(".git").display());
+    for name in ["linked", "untracked", "untracked/deep"] {
+        std::fs::create_dir(main.join(name)).unwrap();
+        std::fs::write(main.join(name).join(".git"), &pointer).unwrap();
+        std::fs::write(main.join(name).join("file"), "").unwrap();
+    }
+    machine.clone_to("plak/own");
+    std::fs::create_dir(main.join("new")).unwrap();
+    std::fs::write(main.join("new/file"), "").unwrap();
+    let count = || {
+        let state = machine.catalog().folder(&text(&main), true).unwrap();
+        state.uncommitted
     };
-    std::fs::write(main.join("guess"), "").unwrap();
-    let named = [remote("origin", origin)];
-    for added in [
-        format!("[include]\n\tpath = {}\n", secret.display()),
-        "[include]\n\tpath = ../../../outside/config\n".to_owned(),
-        format!("[includeIf \"gitdir:/\"]\n\tpath = {}\n", secret.display()),
-        format!(
-            "[core]\n\texcludesFile = {}\n",
-            outside.join("ignore").display()
-        ),
-        format!("[core]\n\tattributesFile = {}\n", secret.display()),
-        // git starts these two at the top folder, not at the configuration.
-        "[core]\n\texcludesFile = ../../outside/ignore\n".to_owned(),
-        "[core]\n\tattributesFile = ../../outside/ignore\n".to_owned(),
-        format!("[core]\n\tworktree = {}\n", outside.display()),
-    ] {
-        std::fs::write(&config, format!("{own}{added}")).unwrap();
-        let state = folder();
-        assert_eq!(state.remotes, named, "{added}");
-        blank(&added, state);
-    }
-    std::fs::write(&config, &own).unwrap();
-    for name in ["info/exclude", "commondir", "refs/remotes/secret"] {
-        let path = main.join(".git").join(name);
-        let kept = std::fs::read(&path);
-        let _ = std::fs::remove_file(&path);
-        std::os::unix::fs::symlink(&secret, &path).unwrap();
-        blank(name, folder());
-        std::fs::remove_file(&path).unwrap();
-        if let Ok(kept) = kept {
-            std::fs::write(&path, kept).unwrap();
-        }
-    }
-    std::fs::write(main.join(".git/commondir"), text(&machine.remote)).unwrap();
-    blank("a commondir file", folder());
-    std::fs::remove_file(main.join(".git/commondir")).unwrap();
-
-    // Read as text this pointer names the clone beside it. git enters the
-    // link first, and turns back into another one outside.
-    let odd = machine.root.join("odd");
-    std::fs::create_dir_all(outside.join("hop")).unwrap();
-    machine.clone_to("odd/plak");
-    let remote_path = text(&machine.remote);
-    git(&outside, &["clone", "--quiet", &remote_path, "plak"]);
-    std::os::unix::fs::symlink(outside.join("hop"), odd.join("hop")).unwrap();
-    std::fs::write(odd.join(".git"), "gitdir: hop/../plak/.git\n").unwrap();
-    let state = machine.catalog().folder(&text(&odd), true).unwrap();
-    assert_eq!(
-        (state.branch, state.uncommitted, state.remote),
-        (None, None, None)
-    );
-
-    // What stays inside is followed.
-    let shared = main.join("shared");
-    let excludes = format!("[core]\n\texcludesFile = {}\n", shared.display());
-    std::fs::write(&shared, excludes).unwrap();
-    std::fs::write(&config, format!("{own}[include]\n\tpath = ../shared\n")).unwrap();
-    std::os::unix::fs::symlink(main.join("shared"), main.join(".git/hooks/pre-push")).unwrap();
-    assert_eq!(folder().uncommitted, Some(2));
-
-    std::fs::remove_file(&config).unwrap();
-    std::os::unix::fs::symlink(&secret, &config).unwrap();
-    let state = folder();
-    assert_eq!(state.remotes, []);
-    blank("a linked config", state);
-    let clones = machine.catalog().clones().clones;
-    let listed = clones.iter().find(|clone| clone.path == text(&main));
-    assert_eq!(listed.unwrap().remotes, []);
+    assert_eq!(count(), Some(1));
+    commit(&outside, "more");
+    assert_eq!(count(), Some(1), "a commit outside");
+    std::fs::remove_dir_all(&outside).unwrap();
+    assert_eq!(count(), Some(1), "nothing outside");
 }
 
 #[test]

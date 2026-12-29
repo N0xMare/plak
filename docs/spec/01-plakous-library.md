@@ -3136,8 +3136,10 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   uncommitted files and distance from the remote of one folder; the main
   folder a checkout belongs to, with its remotes; where a new clone would go;
   and the GitHub repositories of the machine's `gh` login. A folder is a
-  checkout only if its git directory has a `HEAD`, objects and refs. It is
-  read as it stands:
+  checkout only if its git directory has a `HEAD`, objects and refs. One whose
+  git data is linked or leads elsewhere is refused as `linked_git`,
+  `redirected_git`, `unchecked_git` or `no_checkout` (chapter 04 section 2.6).
+  A folder is read as it stands:
   the runner never fetches, pulls, resets or stashes, so the distance is from
   the remote as last fetched. Reading a jj workspace lets `jj` record the
   working copy in its operation log, as any `jj` command does. A path is read
