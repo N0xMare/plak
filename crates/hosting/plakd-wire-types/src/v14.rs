@@ -117,6 +117,17 @@ pub enum OpV14 {
         attachment: AttachmentId,
         turn_id: String,
     },
+    /// Move the root from account `from` to `to` of the same kind. Refused
+    /// when the root no longer runs on `from`.
+    MoveRootAccount {
+        attachment: AttachmentId,
+        from: String,
+        to: String,
+        /// The turn a usage limit stopped, to resubmit once on `to`. Refused
+        /// when it is no longer the [`RootLimit`]'s; absent resubmits nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -300,8 +311,8 @@ pub enum RequestRefusalV14 {
         runner: RunnerLabel,
         reason: Box<PlacementReason>,
     },
-    /// The answer to a refused `ChooseAccount`, `ContinueAtReset` or
-    /// `CancelContinue`. Nothing changed.
+    /// The answer to a refused `ContinueAtReset`, `CancelContinue` or
+    /// `MoveRootAccount`. Nothing changed.
     AccountChoiceRefused {
         reason: Box<crate::AccountChoiceRefusal>,
     },

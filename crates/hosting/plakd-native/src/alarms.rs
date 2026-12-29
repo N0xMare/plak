@@ -33,6 +33,10 @@ pub enum ActorTarget {
 /// immediately (for example, because the target actor mailbox is full).
 pub const DEFAULT_ALARM_RETRY_MS: i64 = 1_000;
 
+/// How long the wheel sleeps before it looks at the wall clock again: a timer
+/// stands still while the machine sleeps, and deadlines do not.
+const LONGEST_SLEEP: Duration = Duration::from_secs(30);
+
 /// Shared alarm wheel tracking the earliest pending deadline per actor.
 pub struct AlarmWheel {
     deadlines: Mutex<BTreeMap<ActorTarget, i64>>,
@@ -212,7 +216,8 @@ impl AlarmWheel {
             match next {
                 Some(deadline) => {
                     let wait_ms = deadline.saturating_sub(now_unix_ms()).max(0);
-                    let wait = Duration::from_millis(u64::try_from(wait_ms).unwrap_or(u64::MAX));
+                    let wait = Duration::from_millis(u64::try_from(wait_ms).unwrap_or(u64::MAX))
+                        .min(LONGEST_SLEEP);
                     tokio::select! {
                         () = tokio::time::sleep(wait) => {}
                         () = self.notify.notified() => {}
@@ -404,6 +409,23 @@ mod tests {
         assert!(wheel.is_empty());
         let _ = shutdown_tx.send(true);
         driver.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_alarm_that_came_due_while_the_machine_slept_fires_soon_after() {
+        let wheel = Arc::new(AlarmWheel::new());
+        let (_shutdown, shutdown) = watch::channel(false);
+        let (fired_tx, mut fired) = mpsc::unbounded_channel();
+        let target = ActorTarget::Tree("t".to_owned());
+        let hours = now_unix_ms() + 5 * 3_600_000;
+        wheel.set_alarm(target.clone(), Some(hours));
+        tokio::spawn(Arc::clone(&wheel).run(move |target| fired_tx.send(target).is_ok(), shutdown));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Timers stand still while a machine sleeps, so only the wall clock
+        // passed the deadline. Nothing tells the wheel.
+        wheel.deadlines.lock().unwrap().insert(target.clone(), 0);
+        let fired = tokio::time::timeout(Duration::from_secs(60), fired.recv()).await;
+        assert_eq!(fired, Ok(Some(target)));
     }
 
     #[test]

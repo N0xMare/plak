@@ -4,6 +4,9 @@
 
 use std::sync::atomic::AtomicU64;
 
+use plakous::construction::AgentBuilderSessionExt as _;
+use plakous::sessions::feed::FeedChange;
+use plakous::sessions::{CreateSessionOutcome, SessionOperationId};
 use plakous::tools::ToolRegistration;
 use plakous_offline_crash_harness::gate::GateHandle;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -14,6 +17,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::hosted::cloud::line::jobs::Watched;
 use crate::hosted::cloud::line::tests::{OPERATION, TREE, create, expect, line_id, submit};
+use crate::hosted::cloud::tree::TreeRequest;
 use crate::hosted::cloud::{Expectations, Stream};
 use crate::hosted::product::line_object;
 
@@ -200,6 +204,49 @@ fn a_reopen_consumes_the_calls_a_settled_turn_left_untaken() {
             lost.consumed && lost.acked && lost.answer.is_some(),
             "{lost:?}"
         );
+    });
+}
+
+/// The tree waits for a new line's first record, which nothing else would
+/// make a line without a turn publish.
+#[test]
+fn a_line_reset_before_its_first_record_was_published_publishes_it() {
+    local(async {
+        let line = SessionLine::new(json!([]));
+        let actor = line.activate(line.current());
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        let operation = SessionOperationId::new(OPERATION).unwrap();
+        let CreateSessionOutcome::Created { session, .. } = line
+            .script
+            .builder(Vec::new())
+            .create_session(&actor.sessions(), operation)
+            .await
+            .unwrap()
+        else {
+            panic!("the session was not created")
+        };
+        actor
+            .transaction(|protocol| line::record_created(protocol))
+            .unwrap();
+        session.release().await.unwrap();
+        drop(actor);
+
+        let actor = line.activate(line.current());
+        assert!(drive_at(&actor).is_some(), "nothing wakes the line");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(!state.unsettled(), "{state:?}: {:?}", actor.host().reports);
+        let sent = actor
+            .transaction(|protocol| protocol.pending(TREE, 8))
+            .unwrap();
+        let Ok(TreeRequest::Facts(facts)) = serde_json::from_value(sent[0].body.clone()) else {
+            panic!("not a record: {sent:?}")
+        };
+        assert!(matches!(
+            facts.records[0].header().change,
+            FeedChange::Created { .. }
+        ));
     });
 }
 

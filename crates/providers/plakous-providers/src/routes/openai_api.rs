@@ -135,7 +135,7 @@ pub(super) fn usage_error(status: u16, body: &[u8], codex: bool) -> Option<Model
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let reset = value["error"]["resets_at"]
         .as_u64()
-        .filter(|t| *t < 253_402_300_800);
+        .filter(|seconds| crate::dispatch::errors::coming_reset(*seconds));
     let mut message = "usage limit reached".to_owned();
     if let Some(at) = reset {
         message.push_str("; resets at ");

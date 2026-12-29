@@ -365,14 +365,15 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
     ) -> LocalFuture<'a, Result<SessionStop>> {
         Box::pin(async move {
             // A process belongs to the line that started it, which a move
-            // leaves. The line refuses too; here the user learns which one.
-            if matches!(request, RootAccountRequest::Choose { .. })
+            // leaves. The line refuses too, but only after the answer. The
+            // command stays out of it, because it can hold secrets.
+            if matches!(request, RootAccountRequest::Move { .. })
                 && self.allowed(identity)?
-                && let Some(command) = self.root_process(tree).await
+                && self.root_process(tree).await == Some(true)
             {
                 return Ok(SessionStop::AccountRefused {
                     reason: plakd_wire_types::AccountChoiceRefusal::Failed {
-                        reason: format!("stop the session's background process first: {command}"),
+                        reason: "stop the session's background processes first".to_owned(),
                     },
                 });
             }

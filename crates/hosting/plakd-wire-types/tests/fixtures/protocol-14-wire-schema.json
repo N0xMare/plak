@@ -5673,6 +5673,41 @@
             "turn_id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move the root from account `from` to `to` of the same kind. Refused\nwhen the root no longer runs on `from`.",
+          "properties": {
+            "attachment": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from": {
+              "type": "string"
+            },
+            "op": {
+              "const": "move_root_account",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "turn_id": {
+              "description": "The turn a usage limit stopped, to resubmit once on `to`. Refused\nwhen it is no longer the [`RootLimit`]'s; absent resubmits nothing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "attachment",
+            "from",
+            "to"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7067,7 +7102,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The answer to a refused `ChooseAccount`, `ContinueAtReset` or\n`CancelContinue`. Nothing changed.",
+          "description": "The answer to a refused `ContinueAtReset`, `CancelContinue` or\n`MoveRootAccount`. Nothing changed.",
           "properties": {
             "reason": {
               "$ref": "#/$defs/AccountChoiceRefusal"
@@ -7265,7 +7300,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent once a later turn starts or the root has moved."
+          "description": "Absent once the root has moved or a later turn starts. A turn the host\nstarts itself leaves it while the root waits to continue."
         },
         "moving_to": {
           "description": "The account an accepted move is still taking the root to.",
@@ -7317,7 +7352,7 @@
           "type": "integer"
         },
         "turn_id": {
-          "description": "The failed root turn; `ContinueAtReset` and `CancelContinue` name it.",
+          "description": "The failed root turn, which the three requests name. While the root\nwaits to continue, the turn it waits to resubmit.",
           "type": "string"
         }
       },

@@ -9,5 +9,5 @@
 {"frame":"request","id":15,"op":{"op":"watch_sessions","include_archived":false}}
 {"frame":"request","id":16,"op":{"op":"continue_at_reset","attachment":7,"turn_id":"t2"}}
 {"frame":"request","id":17,"op":{"op":"cancel_continue","attachment":7,"turn_id":"t2"}}
-{"frame":"request","id":18,"op":{"op":"intent","attachment":7,"intent":{"kind":"extension","body":{"choose_account":{"kind":"claude","account":"claude/work","continue_failed":true}}},"blobs":[]}}
+{"frame":"request","id":18,"op":{"op":"move_root_account","attachment":7,"from":"claude","to":"claude/work","turn_id":"t2"}}
 {"frame":"request","id":91,"op":{"op":"intent","attachment":7,"intent":{"kind":"mail_topology_node","body":{"agent_id":"c1","message":"Use the other parser.","urgent":false}},"client_id":"6fa1c0de-0000-4000-8000-000000000091","blobs":[]}}

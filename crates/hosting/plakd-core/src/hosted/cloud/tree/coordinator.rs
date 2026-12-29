@@ -239,14 +239,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if frame.stream.src == "home" {
             let close = matches!(request, TreeRequest::CloseNode { .. });
             return match request {
-                TreeRequest::Submit { submission } => {
-                    if submission.kind == SubmissionKind::RootStart
-                        && submission.target_turn_id.is_none()
-                    {
-                        self.prompted(tx, tree)?;
-                    }
-                    self.submit(tx, tree, &submission, now)
-                }
+                TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
                 TreeRequest::InterruptRoot { turn } => {
                     self.interrupt_root(tx, tree, turn, &frame.msg_id, now)
                 }
@@ -492,6 +485,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
 
         rows::submit(tx, &id, submission)?;
+        self.prompted(tx, tree, submission)?;
         if !known
             && tree
                 .node(&node)

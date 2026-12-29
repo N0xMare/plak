@@ -521,4 +521,26 @@ mod image_row_tests {
             }]
         );
     }
+
+    /// The notice ends the text, and the pictures follow it.
+    #[test]
+    fn the_notice_of_a_move_is_no_part_of_a_message_with_images() {
+        let notice = crate::orchestration::tree::account_notice("claude", "claude/next");
+        for (words, shown) in [
+            ("look", "look\n[image: png 1x1 1 KB]"),
+            ("", "[image: png 1x1 1 KB]"),
+        ] {
+            let item = ReadItem {
+                actor: ReadActor::User,
+                harness_authored: false,
+                parts: vec![
+                    ReadPart::Text(format!("{words}{notice}")),
+                    ReadPart::Image("[image: png 1x1 1 KB]".to_owned()),
+                ],
+            };
+            let mut rows = Vec::new();
+            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
+            assert_eq!(rows, [TranscriptRow::user(shown)]);
+        }
+    }
 }

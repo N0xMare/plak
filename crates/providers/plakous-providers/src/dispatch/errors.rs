@@ -131,6 +131,18 @@ pub fn unsent(
         .unwrap_or(error)
 }
 
+/// The last second the HTTP-date formatter takes.
+const MAX_RESET_SECONDS: u64 = 253_402_300_799;
+
+/// Whether a provider's reset time is still ahead, and can be shown.
+pub(crate) fn coming_reset(seconds: u64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    let now = plakous_model::local_runtime::wall_now().map(plakous_model::Timestamp::seconds);
+    #[cfg(not(target_arch = "wasm32"))]
+    let now = Some(plakous_model::Clock::now(&plakous_model::SystemClock).seconds());
+    seconds <= MAX_RESET_SECONDS && now.is_some_and(|now| seconds > now)
+}
+
 /// Typed labels that name exhausted entitlement rather than a rate limit.
 const USAGE_LIMIT_LABELS: &[&str] = &[
     "insufficient_quota",

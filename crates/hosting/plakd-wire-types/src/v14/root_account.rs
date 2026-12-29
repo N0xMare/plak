@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// The capability a client names in `Hello.caps` to receive
 /// [`RootAccountView`], and a host in `Welcome.caps` when it serves it with
-/// `ContinueAtReset`, `CancelContinue` and `ChooseAccount`.
+/// `ContinueAtReset`, `CancelContinue` and `MoveRootAccount`.
 pub const ROOT_ACCOUNT_CAP: &str = "root_account";
 
 /// The account a session's root runs on, and the usage limit that stopped its
@@ -18,7 +18,8 @@ pub struct RootAccountView {
     /// The account an accepted move is still taking the root to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
-    /// Absent once a later turn starts or the root has moved.
+    /// Absent once the root has moved or a later turn starts. A turn the host
+    /// starts itself leaves it while the root waits to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RootLimit>,
 }
@@ -28,7 +29,8 @@ pub struct RootAccountView {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RootLimit {
-    /// The failed root turn; `ContinueAtReset` and `CancelContinue` name it.
+    /// The failed root turn, which the three requests name. While the root
+    /// waits to continue, the turn it waits to resubmit.
     pub turn_id: String,
     /// When the account reached its limit.
     pub since: u64,

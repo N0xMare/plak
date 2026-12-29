@@ -61,7 +61,15 @@ pub(in super::super) fn first_message(tx: &impl Sql, id: &str) -> Result<Option<
     )?;
     for row in carried {
         if let TranscriptRow::User { text, .. } = decode(&cells::text(tx, &row, 0)?)? {
-            return Ok(Some(text));
+            // Its images follow the text, one chip a line.
+            let mut text = text.as_str();
+            while let Some((rest, chip)) = text.rsplit_once('\n').or(Some(("", text)))
+                && chip.starts_with("[image: ")
+                && chip.ends_with(']')
+            {
+                text = rest;
+            }
+            return Ok(Some(text.to_owned()));
         }
     }
     tx.optional(

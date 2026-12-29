@@ -65,9 +65,11 @@ resets it; retained catch-up patches are still numbered from one.
 - `op: continue_at_reset` and `op: cancel_continue`: schedule or withdraw one
   resubmission of the failed turn `root_account.limit.turn_id`. Offer it only
   with a `resets_at`; `continue_at` shows that it is scheduled.
-- `intent: choose_account` with an account of the root's kind: move the root to
-  it, and with `continue_failed` resubmit the failed turn there. `moving_to`
-  shows an accepted move until the root runs on the new account.
+- `op: move_root_account`: move the root from the account the user saw, `from`,
+  to another of its kind, `to`. With `turn_id`, the `limit.turn_id` the user
+  saw, the host resubmits that turn there once; without it, it resubmits
+  nothing. It refuses the request when either is out of date. `moving_to` shows
+  an accepted move until the root runs on the new account.
 - `refusal: account_choice_refused`: why one of those three changed nothing.
 - Directory row `attention` `usage_limit.continue_at`: the session waits for
   this time and needs nothing from the user. The host sends it only to a client

@@ -9,10 +9,10 @@ use plakous::sessions::feed::FeedChange;
 use plakous::sessions::{AgentSessions, SessionOperationId};
 
 use super::{
-    ControlReply, Database, Deserialize, LastRootOutcome, LocalTimerKind, NodeLineId, NoticeScope,
-    ProductAgentTree, Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow,
-    TreeCoordinator, TreeStoreError, Value, continue_command, encode, kind_of, read, refuse, rows,
-    topology_error, write,
+    ControlReply, Database, Deserialize, LocalTimerKind, NodeLineId, NoticeScope, ProductAgentTree,
+    Refusal, Result, RootAccount, Serialize, SubmissionKind, TranscriptRow, TreeCoordinator,
+    TreeStoreError, Value, continue_command, encode, kind_of, limit, read, refuse, rows,
+    starts_now, topology_error, write,
 };
 use crate::hosted::cloud::tree::{
     CreatedLine, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts, MovedSession,
@@ -34,7 +34,7 @@ pub(super) struct Moving {
     /// The account it takes the root to.
     pub(super) account: String,
     /// The failed turn to resubmit there.
-    turn: Option<String>,
+    pub(super) turn: Option<String>,
     /// The line that takes the session over.
     line: NodeLineId,
     /// That line was sent something, so a failure must close it.
@@ -73,13 +73,14 @@ pub(in super::super) fn keep_for_move(tree: &mut ProductAgentTree, id: &str) -> 
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    /// Starts the move to `to`, which resubmits the limited `turn` there.
     pub(super) fn start_move(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         mut account: RootAccount,
         to: String,
-        continue_failed: bool,
+        turn: Option<String>,
         now: i64,
     ) -> Result<Value> {
         let failed = |reason: String| refuse(Refusal::Failed { reason });
@@ -106,7 +107,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         ) {
             return failed("the session stopped; recover it first".to_owned());
         }
-        let (Some(line), Some(_)) = (root.line_id.clone(), &root.session_locator) else {
+        let session = rows::root_session_id(tx, tree)?;
+        let records = rows::view_state(tx, &session)?.map_or(0, |(cursor, _)| cursor.get());
+        // Its line holds only once it published its first record.
+        let Some(line) = root
+            .line_id
+            .clone()
+            .filter(|_| root.session_locator.is_some() && records > 0)
+        else {
             return failed("the session is still starting".to_owned());
         };
         if tree.hosted_active_turn(&tree.root_agent_id).is_some()
@@ -114,20 +122,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         {
             return refuse(Refusal::RootBusy);
         }
-        let turn = if continue_failed {
-            let last = Self::root_state(tx, tree)?
-                .last_root_turn
-                .filter(|last| last.outcome == Some(LastRootOutcome::Failed));
-            let Some(last) = last else {
-                return refuse(Refusal::NoFailedTurn);
-            };
-            if tree.command(&continue_command(&last.turn_id)).is_some() {
+        if let Some(turn) = &turn {
+            if tree.command(&continue_command(turn)).is_some() {
                 return refuse(Refusal::AlreadyContinued);
             }
-            Some(last.turn_id)
-        } else {
-            None
-        };
+            // The user may have seen an earlier limit than the root's.
+            if limit(&account, &Self::root_state(tx, tree)?)
+                .is_none_or(|limit| limit.turn_id != *turn)
+            {
+                return refuse(Refusal::NoFailedTurn);
+            }
+        }
         let move_no = account.moves + 1;
         let moving = Moving {
             account: to,
@@ -310,13 +315,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.end_wait(tx, &mut account)?;
         self.end_move(tx)?;
         write(tree, &account)?;
-        let mut prompted = false;
-        for command in &moving.waiting {
-            prompted |= rows::submission(tx, &session, command)?.is_some_and(|submission| {
-                submission.kind == SubmissionKind::RootStart && submission.target_turn_id.is_none()
-            });
-        }
-        if let Some(turn) = moving.turn.filter(|_| !prompted) {
+        if let Some(turn) = moving.turn
+            && Self::first_prompt(tx, tree, &moving.waiting)?.is_none()
+        {
             self.resubmit(tx, tree, &turn, now)?;
         }
         self.send_waiting(tx, tree, &moving.waiting, now)
@@ -388,6 +389,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         )
     }
 
+    /// Where the first prompt that is to run at once is in `waiting`.
+    fn first_prompt(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        waiting: &[String],
+    ) -> Result<Option<usize>> {
+        let session = rows::root_session_id(tx, tree)?;
+        for (index, command) in waiting.iter().enumerate() {
+            if rows::submission(tx, &session, command)?.is_some_and(|sent| starts_now(&sent)) {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sends the root's line what was submitted during the move. A line
+    /// refuses a prompt while a turn runs, so the first prompt goes ahead of
+    /// every follow-up and a later one queues behind it.
     fn send_waiting(
         &self,
         tx: &D::Tx<'_>,
@@ -395,9 +414,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         waiting: &[String],
         now: i64,
     ) -> Result<()> {
-        for command in waiting {
+        let first = Self::first_prompt(tx, tree, waiting)?.map(|index| &waiting[index]);
+        let rest = waiting.iter().filter(|command| Some(*command) != first);
+        for command in first.into_iter().chain(rest) {
             if tree.command(command).is_some_and(AgentCommand::unresolved) {
-                let effect = rows::command_effect(tx, tree, command)?;
+                let mut effect = rows::command_effect(tx, tree, command)?;
+                if let Some(root) = effect.root.as_mut().filter(|_| Some(command) != first)
+                    && root.kind == SubmissionKind::RootStart
+                {
+                    root.target_turn_id
+                        .get_or_insert_with(|| "queue".to_owned());
+                }
                 rows::enqueue_effect(tx, &self.object, &effect, now)?;
             }
         }

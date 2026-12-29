@@ -25,12 +25,21 @@ impl ReadItem {
         .then(String::new);
         let mut calls = std::collections::BTreeMap::new();
         for (block, part) in self.parts.iter().enumerate() {
-            if let (Some(prompt), ReadPart::Text(value)) = (&mut prompt, part) {
+            let value = match part {
+                // The notice of a move ends the text it was sent with, ahead
+                // of the images, and is no part of a prompt that is sent again.
+                ReadPart::Text(value) if self.actor == ReadActor::User => {
+                    Some(without_account_notice(value))
+                }
+                ReadPart::Text(value) | ReadPart::Image(value) => Some(value.as_str()),
+                _ => None,
+            };
+            if let (Some(prompt), ReadPart::Text(_), Some(value)) = (&mut prompt, part, value) {
                 prompt.push_str(value);
             } else {
                 prompt = None;
             }
-            if let ReadPart::Text(value) | ReadPart::Image(value) = part {
+            if let Some(value) = value {
                 if !text.is_empty() {
                     text.push('\n');
                 }
@@ -68,9 +77,7 @@ impl ReadItem {
             }
         }
         self.prose(text, sent_at_ms, |row| emit(sink, row));
-        // The account notice belongs to the turn that carried it, not to a
-        // prompt that is sent again.
-        prompt.map(without_account_notice)
+        prompt
     }
 
     fn prose(&self, text: String, sent_at_ms: Option<u64>, mut emit: impl FnMut(TranscriptRow)) {
@@ -87,7 +94,6 @@ impl ReadItem {
         match self.actor {
             ReadActor::User => {
                 // Neither child mail nor a host notice is the operator's words.
-                let text = without_account_notice(text);
                 let (text, loss) = match crate::orchestration::tree::split_loss_notice(&text) {
                     Some((before, loss)) => (before.to_owned(), Some(loss)),
                     None => (text, None),

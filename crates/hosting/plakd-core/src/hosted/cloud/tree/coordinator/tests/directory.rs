@@ -662,6 +662,26 @@ fn a_prompt_ends_the_wait_and_a_follow_up_joins_it() {
     assert_eq!(session.started(200_000).len(), 0);
 }
 
+#[test]
+fn a_prompt_that_starts_nothing_keeps_the_wait() {
+    let mut session = limited();
+    session.fact(3_000, accepted("second", turn(2)));
+    session.fact(4_000, ended("second", turn(2), quota()));
+    let first = root_submission("sent-before", "hello");
+    send(&session.tree, "home", 2, first.clone(), 4_000);
+    session.send(4_001, reset(2, 100));
+    assert_eq!(session.continue_at_reset(3, 2), "accepted");
+    // Home repeats a request whose answer it lost.
+    assert_eq!(session.waits_until(), 100);
+    let again = send(&session.tree, "home", 4, first, 5_000);
+    assert_eq!(again.settlement, Settlement::Applied(json!("sent-before")));
+    assert_eq!(session.waits_until(), 100);
+    // One the session refuses starts nothing either.
+    let other = root_submission("sent-before", "something else");
+    send(&session.tree, "home", 5, other, 5_000);
+    assert_eq!(session.waits_until(), 100);
+}
+
 /// A background job that ends starts a turn of its own on the limited root.
 #[test]
 fn a_turn_the_host_starts_keeps_the_wait_and_its_success_ends_it_early() {

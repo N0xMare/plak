@@ -53,6 +53,8 @@ struct RootAccount {
 struct Wait {
     /// The failed turn it resubmits.
     turn: String,
+    /// When that turn's limit was reached, in Unix seconds.
+    since: u64,
     /// The Unix second it is due.
     at: u64,
     /// The resubmission is staged; the root has not started it yet.
@@ -94,8 +96,19 @@ fn continue_command(turn: &str) -> String {
 }
 
 /// The limit that stopped the root's last turn, without the accounts the
-/// root could move to, which the tree does not know.
+/// root could move to, which the tree does not know. A wait keeps the limit
+/// of its own turn, whatever becomes of a turn the host starts meanwhile.
 fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
+    let reset = account.reset.as_ref();
+    if let Some(wait) = &account.wait {
+        return Some(RootLimit {
+            turn_id: wait.turn.clone(),
+            since: wait.since,
+            resets_at: reset.map(|(_, at)| *at),
+            alternatives: Vec::new(),
+            continue_at: Some(wait.at),
+        });
+    }
     let last = state
         .last_root_turn
         .as_ref()
@@ -104,13 +117,11 @@ fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
     Some(RootLimit {
         turn_id: last.turn_id.clone(),
         since: since / 1000,
-        resets_at: account
-            .reset
-            .as_ref()
+        resets_at: reset
             .filter(|(turn, _)| *turn == last.turn_id)
             .map(|(_, at)| *at),
         alternatives: Vec::new(),
-        continue_at: account.wait.as_ref().map(|wait| wait.at),
+        continue_at: None,
     })
 }
 
@@ -132,6 +143,11 @@ pub(super) fn view(
         moving_to: account.moving.as_ref().map(|moving| moving.account.clone()),
         limit: limit(&account, state),
     }))
+}
+
+/// Whether `submission` is a prompt that is to run at once, not a follow-up.
+fn starts_now(submission: &Submission) -> bool {
+    submission.kind == SubmissionKind::RootStart && submission.target_turn_id.is_none()
 }
 
 /// How a root submission treats the line's paused queue: the resubmission of
@@ -201,10 +217,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let limit = limit(&account, &Self::root_state(tx, tree)?);
         let limited = |turn: &String| limit.as_ref().is_some_and(|limit| limit.turn_id == *turn);
         match request {
-            RootAccountRequest::Choose {
-                account: to,
-                continue_failed,
-            } => return self.start_move(tx, tree, account, to, continue_failed, now),
+            RootAccountRequest::Move { from, to, turn } => {
+                let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+                if from != root.account {
+                    return refuse(Refusal::Failed {
+                        reason: format!("the session runs on {} now", root.account),
+                    });
+                }
+                return self.start_move(tx, tree, account, to, turn, now);
+            }
             RootAccountRequest::ContinueAtReset { turn } => {
                 if account.moving.is_some()
                     || tree.hosted_active_turn(&tree.root_agent_id).is_some()
@@ -222,30 +243,44 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 };
                 let wait = Wait {
                     turn,
+                    since: limit.since,
                     at,
                     sent: false,
                 };
                 self.arm_wait(tx, &wait)?;
                 account.wait = Some(wait);
             }
-            RootAccountRequest::CancelContinue { turn } => match &account.wait {
-                Some(wait) if wait.sent => return refuse(Refusal::AlreadyContinued),
-                Some(_) if turn.as_ref().is_none_or(limited) => {
-                    self.end_wait(tx, &mut account)?;
+            RootAccountRequest::CancelContinue { turn } => {
+                if account.wait.as_ref().is_some_and(|wait| wait.sent) {
+                    return refuse(Refusal::AlreadyContinued);
                 }
-                // Already withdrawn, or never asked for: nothing waits.
-                None if turn.as_ref().is_none_or(limited) => {
-                    return encode(ControlReply::Accepted);
+                let moved = account.moving.as_mut().and_then(|moving| {
+                    moving
+                        .turn
+                        .take_if(|held| turn.as_ref().is_none_or(|turn| turn == held))
+                });
+                // With nothing to withdraw it is withdrawn already, or was
+                // never asked for.
+                if moved.is_none() && !turn.as_ref().is_none_or(limited) {
+                    return refuse(Refusal::NoFailedTurn);
                 }
-                _ => return refuse(Refusal::NoFailedTurn),
-            },
+                self.end_wait(tx, &mut account)?;
+            }
         }
         write(tree, &account)?;
         encode(ControlReply::Accepted)
     }
 
-    /// A prompt the user sent instead of waiting ends the wait.
-    pub(super) fn prompted(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree) -> Result<()> {
+    /// A new prompt the user sent instead of waiting ends the wait.
+    pub(super) fn prompted(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        submission: &Submission,
+    ) -> Result<()> {
+        if !starts_now(submission) || submission.command_id.starts_with(CONTINUE) {
+            return Ok(());
+        }
         let mut account = read(tree)?;
         if account.wait.as_ref().is_some_and(|wait| !wait.sent) {
             self.end_wait(tx, &mut account)?;
@@ -307,20 +342,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     fn continue_root(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree, now: i64) -> Result<()> {
         let mut account = read(tree)?;
         // A move decides first where the root goes on.
-        let Some(turn) = account
+        let Some(wait) = account
             .wait
-            .as_ref()
+            .clone()
             .filter(|wait| !wait.sent && account.moving.is_none())
-            .map(|wait| wait.turn.clone())
         else {
             return Ok(());
         };
         self.end_wait(tx, &mut account)?;
-        if self.resubmit(tx, tree, &turn, now)? {
+        if self.resubmit(tx, tree, &wait.turn, now)? {
             account.wait = Some(Wait {
-                turn,
                 at: now.max(0).unsigned_abs() / 1000,
                 sent: true,
+                ..wait
             });
         }
         write(tree, &account)

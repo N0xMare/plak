@@ -18,11 +18,8 @@ pub fn account_notice(from: &str, to: &str) -> String {
 /// `text` without a trailing [`account_notice`]. Only a block that is exactly
 /// what that writes, through to the end, counts.
 #[must_use]
-pub fn without_account_notice(mut text: String) -> String {
-    if let Some(start) = notice_start(&text) {
-        text.truncate(start);
-    }
-    text
+pub fn without_account_notice(text: &str) -> &str {
+    notice_start(text).map_or(text, |start| &text[..start])
 }
 
 fn notice_start(text: &str) -> Option<usize> {

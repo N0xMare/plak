@@ -973,6 +973,25 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &RootAccountRequest,
         now: i64,
     ) -> Result<SessionStop> {
+        let sent_before = self
+            .object
+            .sql()
+            .optional(
+                "SELECT request_id FROM home_stop_session WHERE request_id=?1",
+                &[Text(id)],
+                |_| Ok(()),
+            )?
+            .is_some();
+        if !sent_before
+            && !matches!(request, RootAccountRequest::CancelContinue { .. })
+            && self.session_override(tree)?.is_some_and(|ov| ov.archived)
+        {
+            return Ok(SessionStop::AccountRefused {
+                reason: plakd_wire_types::AccountChoiceRefusal::Failed {
+                    reason: "the session is archived".to_owned(),
+                },
+            });
+        }
         self.control(
             identity,
             id,

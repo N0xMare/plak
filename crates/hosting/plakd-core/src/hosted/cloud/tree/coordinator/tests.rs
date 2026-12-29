@@ -3923,7 +3923,13 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             rows::notice(
                 tx,
                 ID,
-                &OperatorNotice::imported(0, TranscriptRow::user("hello fork")),
+                &OperatorNotice::imported(
+                    0,
+                    TranscriptRow::user(
+                        "hello fork
+[image: png 1x1 1 KB]",
+                    ),
+                ),
             )?;
             rows::notice(
                 tx,
@@ -3992,7 +3998,11 @@ fn fork_carries_projected_transcript_into_wire_attach() {
     let snapshot: Value = serde_json::from_str(view["frames"][0].as_str().unwrap()).unwrap();
     let items = snapshot["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["row"]["text"], "hello fork");
+    assert_eq!(
+        items[0]["row"]["text"],
+        "hello fork
+[image: png 1x1 1 KB]"
+    );
     assert_eq!(items[1]["row"]["text"], "DIAG_FORK_OK");
 
     // Neither a held cursor nor a point read may decode the unrelated row.
@@ -4022,7 +4032,7 @@ fn fork_carries_projected_transcript_into_wire_attach() {
         answer["frames"][0]
             .as_str()
             .unwrap()
-            .contains("\"text\":\"fork\"")
+            .contains("\"text\":\"fork\\n[image: ")
     );
 
     // Its first message is the one it carried, not the next one it is sent.

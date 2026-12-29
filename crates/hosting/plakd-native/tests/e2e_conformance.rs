@@ -1408,6 +1408,10 @@ fn stream_relay_response(
         (frames.into_iter().enumerate(), state, may_hold),
         |(mut iter, state, may_hold)| async move {
             let (idx, chunk) = iter.next()?;
+            // A model thinks first, so clients know the turn before its text.
+            if may_hold && idx == 0 && state.hold.armed.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
             // Hold after frame 4 (status + created + output_item + content_part + first text delta)
             // so the client has already observed live streaming deltas mid-turn!
             if may_hold && idx == 5 {

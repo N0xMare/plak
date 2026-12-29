@@ -968,6 +968,12 @@ impl<H: LineHost> LineActor<H> {
                 self.drop_session().await;
                 Ok(Step::Idle)
             }
+            // The session was created, and a stop or a failure came before
+            // its first record was published.
+            Phase::Open if state.created && state.feed_seq == 0 => {
+                self.publish_feed().await?;
+                Ok(Step::Progress)
+            }
             // A compaction is admitted only while no turn is unsettled, so a
             // turn that arrived since waits for it.
             Phase::Open if state.created && state.compaction.is_some() => {
