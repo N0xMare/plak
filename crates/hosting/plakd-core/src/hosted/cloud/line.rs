@@ -23,7 +23,7 @@ pub mod sources;
 pub mod tools;
 pub mod topology;
 
-use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
+use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedSeq, FeedTurnOutcome};
 use std::collections::BTreeMap;
 
 use plakd_wire_types::topology::AttemptId;
@@ -40,15 +40,16 @@ use super::sql::{
     Row, SchemaStep, Sql, sql_i64,
 };
 use super::tree::{
-    CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED,
-    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, MAX_LINE_NOTICES, NestedCallFact, TopologyCall,
-    TopologyReply, TopologyTool, TreeRequest,
+    CreatedLine, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts,
+    MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS,
+    MAX_LINE_NOTICES, MovedSession, NestedCallFact, TopologyCall, TopologyReply, TopologyTool,
+    TreeRequest,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
     Result, RevisionCodec, Settlement, Timer,
 };
-use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
+use crate::hosted::product::{CommandEffect, EffectOutcome, QueueStep, line_object};
 use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
@@ -189,6 +190,11 @@ fn create_identity(control: &LineControl) -> Option<impl PartialEq + '_> {
 pub enum Phase {
     /// Accepting turns.
     Open,
+    /// Settling for this account move of the session, before the line tells
+    /// the tree that it stands still.
+    Holding(u64),
+    /// Standing still for that move, until it is released or retired.
+    Held(u64),
     /// Settling the running turn before release.
     Closing,
     /// Released.
@@ -201,17 +207,29 @@ pub enum Phase {
 }
 
 impl Phase {
-    const fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
+            Self::Holding(move_no) => return format!("holding:{move_no}"),
+            Self::Held(move_no) => return format!("held:{move_no}"),
             Self::Open => "open",
             Self::Closing => "closing",
             Self::Closed => "closed",
             Self::SeedRefused => "seed_refused",
             Self::Refused => "refused",
         }
+        .to_owned()
     }
 
     fn parse(name: &str) -> Result<Self> {
+        if let Some((held, move_no)) = name.split_once(':')
+            && let Ok(move_no) = move_no.parse()
+        {
+            match held {
+                "holding" => return Ok(Self::Holding(move_no)),
+                "held" => return Ok(Self::Held(move_no)),
+                _ => {}
+            }
+        }
         match name {
             "open" => Ok(Self::Open),
             "closing" => Ok(Self::Closing),
@@ -314,9 +332,20 @@ impl LineState {
                     || self.turn.as_ref().is_some_and(|turn| !turn.held)
                     || self.compaction.is_some()
             }
-            Phase::Closing => true,
-            Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
+            Phase::Closing | Phase::Holding(_) => true,
+            Phase::Held(_) | Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
         }
+    }
+
+    /// What the line's own feed sequences are added to where the tree and
+    /// Home read them: a line that took over a session goes on from there.
+    #[must_use]
+    pub fn feed_base(&self) -> u64 {
+        self.moved().map_or(0, |moved| moved.feed_base)
+    }
+
+    fn moved(&self) -> Option<&MovedSession> {
+        self.seed.as_ref()?.moved.as_ref()
     }
 }
 
@@ -892,7 +921,10 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
     // behind the turn still settling, as does a host wake the tree staged
     // once the root went idle, unless the operator paused the drain; any
     // other start needs an idle line.
+    let step = effect.root.as_ref().and_then(|root| root.queue);
+    let running = state.turn.as_ref().is_some_and(|turn| !turn.held);
     let queued_behind = match &effect.root {
+        Some(root) if root.queue == Some(QueueStep::Resume) => running,
         Some(root) => match root.kind {
             SubmissionKind::RootStart => root.target_turn_id.is_some(),
             SubmissionKind::HostWake => !state.paused && state.turn.is_some(),
@@ -903,7 +935,7 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
             AgentCommandKind::Corrective | AgentCommandKind::Followup
         ),
     };
-    if !queued_behind && state.turn.as_ref().is_some_and(|turn| !turn.held) {
+    if !queued_behind && running {
         return Ok(false);
     }
     tx.run(
@@ -920,6 +952,8 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
              UPDATE line_turn SET ord=held.next FROM held WHERE line_turn.command=held.command",
             &[Text(id)],
         )?;
+    } else if step == Some(QueueStep::Hold) {
+        pause_drain_now(tx)?;
     } else if state.paused {
         // Start a live batch when no earlier follow-up is still held.
         tx.run(
@@ -928,6 +962,9 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
                 AND command<>?1 AND command<>coalesce(line_drain.admit,''))",
             &[Text(id)],
         )?;
+    }
+    if step == Some(QueueStep::Resume) {
+        tx.run("DELETE FROM line_drain", &[])?;
     }
     let instruction = match &effect.root {
         Some(root) => root.kind == SubmissionKind::HostWake,
@@ -955,10 +992,13 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
 /// tree drives their turns.
 fn pause_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, state: &LineState) -> Result<()> {
     if !state.binding.spawned_child {
-        protocol
-            .sql()
-            .run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
+        pause_drain_now(protocol.sql())?;
     }
+    Ok(())
+}
+
+fn pause_drain_now(tx: &impl Sql) -> Result<()> {
+    tx.run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
     Ok(())
 }
 
@@ -1031,7 +1071,32 @@ fn control_line<S: Sql>(
                 seed: seed.clone(),
             }));
         }
-        (_, None) => return Ok(REJECTED),
+        // The session's previous line hands its input over before this line
+        // is created.
+        (LineControl::Adopt { input }, None) => adopt(tx, input)?,
+        (_, None) | (LineControl::Adopt { .. }, Some(_)) => return Ok(REJECTED),
+        (LineControl::Hold { move_no }, Some(state)) => {
+            let next = Phase::Holding(*move_no);
+            if state.phase == next {
+                return Ok(ACCEPTED);
+            }
+            // Whatever would still move the head or start a turn refuses it.
+            if state.phase != Phase::Open
+                || !state.created
+                || state.compaction.is_some()
+                || state.turn.as_ref().is_some_and(|turn| !turn.held)
+            {
+                return Ok(REJECTED);
+            }
+            set_phase(protocol, next)?;
+            arm_drive(protocol, now)?;
+        }
+        (LineControl::Release { move_no }, Some(state)) => {
+            if [Phase::Holding(*move_no), Phase::Held(*move_no)].contains(&state.phase) {
+                set_phase(protocol, Phase::Open)?;
+                arm_drive(protocol, now)?;
+            }
+        }
         (LineControl::Interrupt { turn }, Some(state)) => {
             let active = state
                 .turn
@@ -1054,16 +1119,16 @@ fn control_line<S: Sql>(
                 return Ok(REJECTED);
             }
         }
-        (LineControl::Close, Some(state)) => {
-            if state.phase == Phase::Open && state.paused {
+        (LineControl::Close | LineControl::Retire, Some(state)) => {
+            let retired = matches!(control, LineControl::Retire);
+            if !retired && state.phase == Phase::Open && state.paused {
                 edit_queue(protocol, &QueueEdit::DiscardHeld, now)?;
             }
             // Nothing to release when no session was created.
             let next = match (state.phase, state.created) {
-                (Phase::Open, true) => Some(Phase::Closing),
-                (Phase::Open, false) | (Phase::SeedRefused | Phase::Refused, _) => {
-                    Some(Phase::Closed)
-                }
+                (Phase::Open | Phase::Holding(_) | Phase::Held(_), true) => Some(Phase::Closing),
+                (Phase::Open | Phase::Holding(_) | Phase::Held(_), false)
+                | (Phase::SeedRefused | Phase::Refused, _) => Some(Phase::Closed),
                 (Phase::Closing | Phase::Closed, _) => None,
             };
             if let Some(next) = next {
@@ -1077,8 +1142,10 @@ fn control_line<S: Sql>(
                         Ok(())
                     },
                 )?;
-                for command in discarded {
-                    protocol.set_timer(LocalTimerKind::ImageRelease, &command, now)?;
+                // The line that took the session over still needs the images
+                // of what waits.
+                for command in discarded.iter().filter(|_| !retired) {
+                    protocol.set_timer(LocalTimerKind::ImageRelease, command, now)?;
                 }
                 tx.run(
                     "UPDATE line_turn SET settled=1 WHERE settled=0 AND turn IS NULL",
@@ -1152,6 +1219,163 @@ fn control_line<S: Sql>(
         }
     }
     Ok(ACCEPTED)
+}
+
+/// Queues input the session's previous line held, behind what it already
+/// handed over. The queue stays paused, as it was there.
+fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
+    let (command, revision, text, instruction) = match input {
+        HeldInput::Steer { command, text } => {
+            tx.run(QUEUE_STEER, &[Text(command), Text(text)])?;
+            return Ok(());
+        }
+        HeldInput::Turn {
+            command,
+            revision,
+            text,
+            instruction,
+        } => (command, revision, text, instruction),
+    };
+    let sha = plakous::model::sha256_hex(&[text.as_bytes()]);
+    if tx.run(
+        "INSERT OR IGNORE INTO line_command VALUES(?1,?2)",
+        &[Text(command), Text(&sha)],
+    )? == 0
+    {
+        return Ok(());
+    }
+    tx.run(
+        "INSERT INTO line_turn
+         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
+        &[Text(command), Text(text)],
+    )?;
+    if *revision > 1 {
+        let revision = i64::try_from(*revision).map_err(|_| Error::CounterExhausted)?;
+        tx.run(
+            "INSERT INTO line_queue VALUES(?1,?2)",
+            &[Text(command), I64(revision)],
+        )?;
+    }
+    if *instruction {
+        tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(command)])?;
+    }
+    pause_drain_now(tx)
+}
+
+/// Answers the hold of account move `move_no`, once. A held line hands over
+/// every queued follow-up and recovered answer first, and keeps its own
+/// copies, so a failed move loses none. A turn admitted while the line
+/// settled refuses the hold. Any other phase answers nothing: the hold ended.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn answer_hold<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    move_no: u64,
+    outcome: HoldOutcome,
+    now: i64,
+) -> Result<()> {
+    let state = require_state(protocol)?;
+    if state.phase != Phase::Holding(move_no) {
+        return Ok(());
+    }
+    let outcome = if state.turn.as_ref().is_some_and(|turn| !turn.held) {
+        HoldOutcome::Refused {
+            reason: "the session started a turn".to_owned(),
+        }
+    } else {
+        outcome
+    };
+    let retry = now + FIRST_RETRY_MS;
+    if matches!(outcome, HoldOutcome::Held { .. }) {
+        for (index, input) in held_input(protocol.sql())?.into_iter().enumerate() {
+            enqueue(
+                protocol,
+                &state.tree,
+                &format!("line-held:{move_no}:{index}"),
+                TreeRequest::HeldInput { move_no, input },
+                retry,
+            )?;
+        }
+        set_phase(protocol, Phase::Held(move_no))?;
+        protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    } else {
+        set_phase(protocol, Phase::Open)?;
+        arm_drive(protocol, now)?;
+    }
+    enqueue(
+        protocol,
+        &state.tree,
+        &format!("line-held:{move_no}"),
+        TreeRequest::LineHeld { move_no, outcome },
+        retry,
+    )
+}
+
+/// Every follow-up and recovered runner answer no turn took yet, in order.
+fn held_input(tx: &impl Sql) -> Result<Vec<HeldInput>> {
+    let mut held = Vec::new();
+    tx.visit(
+        concat!(
+            "SELECT t.command,t.text,",
+            sql_i64!("coalesce(q.revision,1)"),
+            ",",
+            sql_i64!("(SELECT count(*) FROM line_instruction i WHERE i.command=t.command)"),
+            " FROM line_turn t LEFT JOIN line_queue q ON q.command=t.command
+             WHERE t.settled=0 ORDER BY t.ord ASC"
+        ),
+        &[],
+        |row| {
+            held.push(HeldInput::Turn {
+                command: row.text(0)?.to_owned(),
+                text: row.text(1)?.to_owned(),
+                revision: u64::try_from(row.i64(2)?).map_err(|_| super::sql::Error::Shape)?,
+                instruction: row.i64(3)? != 0,
+            });
+            Ok(())
+        },
+    )?;
+    tx.visit(
+        "SELECT command,text FROM line_steer WHERE applied=0 ORDER BY ord ASC",
+        &[],
+        |row| {
+            held.push(HeldInput::Steer {
+                command: row.text(0)?.to_owned(),
+                text: row.text(1)?.to_owned(),
+            });
+            Ok(())
+        },
+    )?;
+    Ok(held)
+}
+
+/// What `command`'s turn starts with: its text and, on the first turn of a
+/// line that took over a session, the notice of the move. A restart asks
+/// again for the same command, so the answer is the same after the start.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn turn_text<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    turn: &ActiveTurn,
+) -> Result<String> {
+    let Some(moved) = state.moved() else {
+        return Ok(turn.text.clone());
+    };
+    let later = protocol
+        .sql()
+        .optional(
+            "SELECT command FROM line_turn WHERE turn IS NOT NULL AND command<>?1 LIMIT 1",
+            &[Text(&turn.command)],
+            |_| Ok(()),
+        )?
+        .is_some();
+    Ok(if later {
+        turn.text.clone()
+    } else {
+        format!("{}{}", turn.text, moved.notice)
+    })
 }
 
 /// Portable line history carried from a source line to a seeded fork or
@@ -1329,7 +1553,7 @@ fn enqueue<S: Sql>(
 fn set_phase<S: Sql>(protocol: &ObjectTransaction<'_, S>, phase: Phase) -> Result<()> {
     protocol.sql().run(
         "UPDATE line_state SET phase=?1 WHERE singleton=1",
-        &[Text(phase.name())],
+        &[Text(&phase.name())],
     )?;
     Ok(())
 }
@@ -1950,7 +2174,7 @@ pub fn publish_feed<S: Sql>(
         if ended.is_some() {
             batch.timing = ended;
         }
-        batch.records.push(record.clone());
+        batch.records.push(rebased(record, state.feed_base()));
         batch.reads.extend(record_reads);
         seq = record_seq;
         queued += 1;
@@ -1984,6 +2208,13 @@ pub fn publish_feed<S: Sql>(
         )?;
     }
     Ok((queued, answered))
+}
+
+/// `record` where the session's feed continues past `base`.
+fn rebased(record: &FeedRecord, base: u64) -> FeedRecord {
+    let mut header = *record.header();
+    header.seq = FeedSeq::new(header.seq.get().saturating_add(base));
+    FeedRecord::from_store(header, record.facts().to_vec())
 }
 
 /// Queues one facts message without records under `msg_id`: at most
@@ -2081,6 +2312,34 @@ fn publish_notices<S: Sql>(
         notices,
     });
     match enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS) {
+        Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Tells the tree once when the usage limit that failed `turn` resets.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn publish_limit_reset<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    turn: &str,
+    resets_at: u64,
+    now: i64,
+) -> Result<()> {
+    let state = require_state(protocol)?;
+    let request = TreeRequest::LimitReset {
+        turn: turn.to_owned(),
+        resets_at,
+    };
+    let msg_id = format!("line-limit-reset:{turn}");
+    match enqueue(
+        protocol,
+        &state.tree,
+        &msg_id,
+        request,
+        now + FIRST_RETRY_MS,
+    ) {
         Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
         Err(error) => Err(error),
     }
@@ -2240,6 +2499,9 @@ pub fn pending_steers<S: Sql>(
     Ok(rows)
 }
 
+const QUEUE_STEER: &str = "INSERT OR IGNORE INTO line_steer
+         SELECT ?1,coalesce(max(ord),0)+1,'',?2,0 FROM line_steer";
+
 /// Queues a recovered runner answer as a steer for whatever turn is active,
 /// or for the next admitted turn if none takes it. `command`, prefixed
 /// `recovered:`, keys it, so it is queued once; it never starts a turn.
@@ -2252,11 +2514,9 @@ pub fn queue_line_steer<S: Sql>(
     text: &str,
     now: i64,
 ) -> Result<()> {
-    protocol.sql().run(
-        "INSERT OR IGNORE INTO line_steer
-         SELECT ?1,coalesce(max(ord),0)+1,'',?2,0 FROM line_steer",
-        &[Text(command), Text(text)],
-    )?;
+    protocol
+        .sql()
+        .run(QUEUE_STEER, &[Text(command), Text(text)])?;
     arm_drive(protocol, now)
 }
 
@@ -2279,7 +2539,12 @@ pub fn admit_host_wake<S: Sql>(
         &[Text(command)],
         |_| Ok(()),
     )?;
-    if known.is_some() || state(protocol)?.is_none_or(|state| state.phase != Phase::Open) {
+    // A job that ends while the line settles for an account move keeps its
+    // wake, which refuses the hold.
+    if known.is_some()
+        || state(protocol)?
+            .is_none_or(|state| !matches!(state.phase, Phase::Open | Phase::Holding(_)))
+    {
         return Ok(false);
     }
     let text_sha = plakous::model::sha256_hex(&[text.as_bytes()]);

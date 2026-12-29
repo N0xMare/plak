@@ -6,10 +6,11 @@ mod directory;
 mod viewport;
 
 use crate::hosted::cloud::line::QueueEdit;
+use crate::hosted::cloud::tree::RootAccountRequest;
 use plakd_wire_types::projects::CAPABILITY;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
-use plakd_wire_types::{SessionIntent, wire};
+use plakd_wire_types::{AccountChoiceRefusal, SessionIntent, SurfaceIntent, wire};
 use serde::Serialize;
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
@@ -19,7 +20,7 @@ use super::{
 };
 
 pub(super) use directory::DirectoryWatch;
-pub use directory::{DirectoryRead, GatewayAccount, RunnerPresence, list, options, watch};
+pub use directory::{DirectoryRead, GatewayAccount, RunnerPresence, kind_of, list, options, watch};
 pub(crate) use viewport::draft_accepted;
 pub(in crate::hosted::cloud) use viewport::{
     AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,
@@ -204,6 +205,11 @@ pub(super) enum Request {
         attachment: AttachmentId,
         target: String,
     },
+    /// Act on the attached root's account.
+    RootAccount {
+        attachment: AttachmentId,
+        request: RootAccountRequest,
+    },
     /// Close every non-root node that has not ended.
     StopAll {
         attachment: AttachmentId,
@@ -227,7 +233,7 @@ impl Request {
 
 /// The optional functions this host serves, by the names `hello` and
 /// `welcome` give them.
-const CAPS: &[&str] = &[v14::AGENT_UPDATES, CAPABILITY];
+const CAPS: &[&str] = &[v14::AGENT_UPDATES, CAPABILITY, v14::ROOT_ACCOUNT_CAP];
 
 /// Admits the first protocol frame: the `welcome` frame and the optional
 /// functions both sides named, or the `refused` frame to send before closing.
@@ -359,9 +365,22 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
             return Ok((Some(id), Request::Status { attachment }));
         }
-        Op::Draft(OpV14::ContinueAtReset { .. } | OpV14::CancelContinue { .. }) => {
-            Request::reply(not_supported(id)?, Vec::new())
-        }
+        Op::Draft(OpV14::ContinueAtReset {
+            attachment,
+            turn_id: turn,
+        }) => Request::RootAccount {
+            attachment,
+            request: RootAccountRequest::ContinueAtReset { turn },
+        },
+        Op::Draft(OpV14::CancelContinue {
+            attachment,
+            turn_id,
+        }) => Request::RootAccount {
+            attachment,
+            request: RootAccountRequest::CancelContinue {
+                turn: Some(turn_id),
+            },
+        },
         Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
     Ok((Some(id), request))
@@ -599,6 +618,29 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
             SessionIntent::CloseAgentTranscript => {
                 return Ok(Request::CloseAgent { attachment });
             }
+            SessionIntent::Extension(SurfaceIntent::ChooseAccount {
+                kind,
+                account,
+                continue_failed,
+            }) => {
+                let kind = serde_json::to_value(kind).ok();
+                let kind = kind.as_ref().and_then(serde_json::Value::as_str);
+                if kind != kind_of(&account).as_deref() {
+                    let reason = AccountChoiceRefusal::AccountChoiceInvalid {
+                        kind: kind.unwrap_or_default().to_owned(),
+                        account,
+                        reason: "it is not an account of that kind".to_owned(),
+                    };
+                    return Ok(Request::reply(account_refused(id, reason)?, Vec::new()));
+                }
+                Request::RootAccount {
+                    attachment,
+                    request: RootAccountRequest::Choose {
+                        account,
+                        continue_failed,
+                    },
+                }
+            }
             _ => return Ok(Request::reply(not_supported(id)?, blobs)),
         },
         _ => return Ok(Request::reply(not_supported(id)?, Vec::new())),
@@ -794,11 +836,49 @@ pub(super) fn control(
             },
         ),
         SessionStop::Rejected { code, message } => tree_refusal(id, code, Some(&message)),
+        SessionStop::AccountRefused { reason } => account_refused(id, reason),
         SessionStop::Settled {
             outcome: ControlReply::OutcomeUnknown,
         } => unknown_outcome(id),
         _ => reply_refused(id),
     }
+}
+
+/// Names the accounts the root could move to in `frame`, which shows a limit
+/// of its account: the ready ones of the same provider.
+pub(super) fn offer_accounts(
+    frame: &str,
+    accounts: &[GatewayAccount],
+) -> Result<String, WireError> {
+    let mut frame: v14::HostFrame = wire::decode_line(frame)?;
+    if let v14::HostFrame::Draft(draft) = &mut frame
+        && let v14::HostFrameV14::Event { observation, .. } = &mut **draft
+        && let v14::Observation::Draft(v14::ObservationV14::RootAccount(view)) = &mut **observation
+        && let Some(limit) = &mut view.limit
+    {
+        limit.alternatives = accounts
+            .iter()
+            .filter(|row| {
+                row.ready
+                    && row.account != view.account
+                    && kind_of(&row.account).as_ref() == Some(&view.kind)
+            })
+            .map(|row| row.account.clone())
+            .collect();
+    }
+    text(&frame)
+}
+
+pub(super) fn account_refused(
+    id: RequestId,
+    reason: AccountChoiceRefusal,
+) -> Result<String, WireError> {
+    draft_refusal(
+        id,
+        v14::RequestRefusalV14::AccountChoiceRefused {
+            reason: Box::new(reason),
+        },
+    )
 }
 
 /// End an attachment whose session a fork replaced; the client attaches the

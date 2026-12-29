@@ -22,6 +22,34 @@ pub(in super::super) fn view_state(
     .transpose()
 }
 
+/// Goes on with the feed of `genesis`, a line that took over the session.
+pub(in super::super) fn follow_line(
+    tx: &impl Sql,
+    id: &str,
+    genesis: SessionLocator,
+) -> Result<()> {
+    let session = Text(id);
+    let locator = genesis.to_string();
+    tx.run(
+        "UPDATE sessions SET locator=?2 WHERE id=?1",
+        &[session, Text(&locator)],
+    )?;
+    let (cursor, mut state) = view_state(tx, id)?.ok_or(Shape)?;
+    state.follow(genesis, cursor.checked_next().ok_or(Shape)?);
+    if cells::write(
+        tx,
+        "session_views",
+        session,
+        1,
+        "UPDATE session_views SET state=?2 WHERE session_id=?1",
+        &[session, Text(&encode(&state)?)],
+    )? != 1
+    {
+        return Err(Shape.into());
+    }
+    Ok(())
+}
+
 pub(in super::super) fn call_preview(
     tx: &impl Sql,
     id: &str,

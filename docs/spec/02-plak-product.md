@@ -384,6 +384,14 @@ truncated (`validate_title` in
 `crates/hosting/plakd-wire-types/src/wire/lifecycle.rs`). An invalid title
 answers `invalid_title` with its closed reason.
 
+A session without an override is listed with a generated title: the start
+of its first message on one line, cut at a word (`listed_title` in
+`crates/hosting/plakd-core/src/hosted/product/mod.rs`). A fork or an import
+takes it from the first message it carries. The title costs no model call,
+later messages do not change it, and clearing the override lists it again. An
+export carries only the override, so `import-all` never turns a generated
+title into one.
+
 Archive sets or clears the archive override. It is reversible, starts and
 stops no work and repeats as a no-op. Directory reads omit archived
 sessions unless the request includes them.
@@ -967,6 +975,8 @@ attachment loss accounting.
   A row's `attention` follows its root. `usage_limit` names the root's
   account and its first quota failure; a prompt or a completed turn ends it,
   and a wake that starts or fails again leaves it as it was.
+  Its `continue_at` says when the host goes on by itself (section 4.4.1) and
+  is sent only to a client whose Hello names `root_account`.
   `context_capacity` and `recovery_required` are the joined pause cause
   (section 2.6) at the time of the pause. A refused root line is also
   `recovery_required`, at the row's `updated_at`, and a row carries at most
@@ -1049,15 +1059,75 @@ child's template the same way. `new_session` may carry at most one
 before the epoch digest is taken, and an inline root `template` and `model`
 instead of a `profile`. The inline model must be the template's model and its
 account must be of the template's kind. A session fork binds its source's
-frozen epoch and refuses another account. The hosted host refuses every
-`ChooseAccount` or profile-apply request as `unsupported`, and it never falls
-back to another account or route.
+frozen epoch, on the account its root runs on now, and refuses another
+account. The hosted host refuses every profile-apply request as `unsupported`.
+Only the user changes a session's account: the host never falls back to
+another account or route.
 
-The hosted creation path keeps its account choices in the frozen epoch;
-the product session record holds none. The last-root-turn
-view records the newest root turn on the followed lineage, which is what a
-continue on another account would read. The protocol 14 vocabulary for
-account choice is defined in `plakd-wire-types`.
+**A limit.** A client whose Hello names `root_account` is shown the root's
+account with a root attachment: the limit that stopped its last turn, the
+failed turn, the ready accounts of the same kind and, if the provider said
+so, when the limit resets. The reset time is a fact of the live error only.
+No runtime record stores it; the line tells the tree once, in a durable
+message, so a line that dies before that never offers a continue.
+
+**Continue at the reset.** `continue_at_reset` names the failed turn and is
+refused while the root runs a turn, without that failed turn, without a known
+reset, or once that turn was resubmitted. The tree records the wait and arms a
+timer for the reset, which every activation of the tree arms again. When it is
+due, the tree submits one command whose identity derives from the failed turn,
+so a turn is resubmitted at most once, whatever asks for it. The command
+carries the failed turn's exact prompt when nothing was committed after that
+prompt; otherwise it tells the root to go on from what its history holds, so no
+tool that ran is asked for again.
+
+`cancel_continue`, archiving the session and a plain prompt end the wait. A
+follow-up sent during the wait is held in the queue and runs after the
+resubmitted turn. A turn the host starts itself keeps the wait: another limit
+moves it to that limit's reset, and a completed turn makes the resubmission
+due at once.
+
+**A move to another account.** `ChooseAccount` moves the root, and only the
+root, to a ready account of its own kind. Model, title, transcript, checkout
+and epoch stay. It needs the root to have no turn and no unrecorded background
+process, and does not wait for sub-agents (chapter 03 sections 1 and 2.1).
+
+An account never changes inside a runtime session, because the old account's
+private reasoning may not be replayed to another (chapter 01 sections 5.4 and
+5.6). A move therefore makes a new root line in the same tree, seeded from the
+old line's exact head with that reasoning stripped:
+
+1. The tree records the move and asks the root's line to hold. The line
+   publishes what it committed, releases its session and stands still. It
+   sends each queued follow-up and recovered runner answer in a message of its
+   own, then the head and history digest to seed from.
+2. The tree passes that input to the new line and creates it with the seed.
+   The input waits there in the paused queue under the same command ids, so
+   its images stay with it.
+3. The new line's first record decides the move. In the transaction that
+   admits it, the tree puts the root on that line and account, ends the limit
+   and the wait, and retires the old line. The new line numbers its records on
+   from the session's last one, so a transcript keeps one order.
+
+With `continue_failed` the tree then submits the failed turn under the same
+command identity as a continue at the reset, so the two together resubmit it
+at most once. A plain prompt sent during the move takes its place. The first
+turn on the new line ends with a notice that names both accounts, so that the
+root can replace a sub-agent that is blocked on the old one. The notice is not
+part of the user's prompt and no client is shown it as one.
+
+Until the new line's first record every step can be undone. A refusal by
+either line, or three minutes without that record, releases the old line,
+closes the new one, and says in a warning row that the session stays where it
+was. What was submitted meanwhile then goes to the old line, and a wait for
+the reset goes on. A move under way refuses deletion, a fork, another move and
+a continue. A line that a move left stays closed until the session is deleted,
+and deletion erases it with the rest.
+
+The frozen epoch holds the account choices of the creation, and the tree's
+root node the account the root runs on. The last-root-turn view records the
+newest root turn, which is what a resubmission reads. The protocol 14
+vocabulary for account choice is defined in `plakd-wire-types`.
 
 ### 4.5 Ingress
 

@@ -25,6 +25,11 @@ const summarize = "Summarize the conversation above so the work can continue fro
 let down = false;
 // How long `/versions` waits before it answers (`/fixture-slow-status`).
 let slowStatusMs = 0;
+// A second account the gateway serves once `/fixture-limit` was called, and
+// when the first account's usage limit resets, in whole Unix seconds.
+const second = "openai/second";
+const secondBinding = "99".repeat(32);
+let limitResetsAt = null;
 let nextId = 0;
 
 function frame(kind, payload) {
@@ -44,11 +49,11 @@ function dataFrame(seq, offset, bytes) {
     return frame(2, payload);
 }
 
-function facts() {
+function facts(named = account) {
     return {
-        account, instance, observed_at_unix_ms: Date.now(),
+        account: named, instance, observed_at_unix_ms: Date.now(),
         credential: { status: "ready", generation: 1, access_expires_at_unix_ms: null, selection_epoch_digest: null },
-        identity: { account_binding: binding, credential_authority: "22".repeat(32), email: null, plan: null },
+        identity: { account_binding: named === second ? secondBinding : binding, credential_authority: "22".repeat(32), email: null, plan: null },
         wire_identity: { key_binding: "33".repeat(32) },
         profile: null, key: { source: "environment", fingerprint: "44".repeat(32), env_var: null },
     };
@@ -217,8 +222,8 @@ const transmissions = new Map();
 
 // A held stream waits after its frame at index `holdAt` (the status line
 // is index 0) until the test releases it.
-function respond(parts, stall, cursor = 0, held = () => false, holdAt = 0) {
-    const frames = [frame(1, json({ status: 200, headers: [
+function respond(parts, stall, cursor = 0, held = () => false, holdAt = 0, status = 200) {
+    const frames = [frame(1, json({ status, headers: [
         ["content-type", btoa("text/event-stream")], ["x-request-id", btoa("req-e2e")],
     ] }))];
     let seq = 0;
@@ -285,6 +290,10 @@ export default {
             slowStatusMs = (await request.json()).delay_ms;
             return Response.json({ delay_ms: slowStatusMs });
         }
+        if (url.pathname === "/fixture-limit") {
+            limitResetsAt = (await request.json()).resets_at;
+            return Response.json({ resets_at: limitResetsAt });
+        }
         if (url.pathname === "/fixture-outage") {
             down = (await request.json()).down === true;
             return Response.json({ down });
@@ -320,6 +329,7 @@ export default {
                 { facts: subscription, last_refresh: { outcome: "completed", observed_at_unix_ms: 1, failure_class: null } },
                 { facts: { ...facts(), account: "Not An Account" }, last_refresh: null },
             ];
+            if (limitResetsAt !== null) rows.push({ facts: facts(second), last_refresh: null });
             if (named.length === 0) return Response.json({ response: "status", rows });
             // The gateway refuses an account it does not custody as the wrong class.
             const row = rows.find(row => row.facts.account === named[0]);
@@ -329,8 +339,8 @@ export default {
         if (url.pathname === "/v3/facts") {
             const { accounts } = await request.json();
             counts.facts++;
-            if (accounts.length !== 1 || accounts[0] !== account) return invalid("facts account");
-            return Response.json({ facts: [facts()] });
+            if (accounts.length !== 1 || ![account, second].includes(accounts[0])) return invalid("facts account");
+            return Response.json({ facts: [facts(accounts[0])] });
         }
         if (url.pathname === "/v3/reserve") {
             const reservation = await request.json();
@@ -357,7 +367,8 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const body = JSON.parse(decoder.decode(bytes.slice(4 + size)));
-        if (envelope.account !== account || envelope.expected.account_binding !== binding
+        const bound = envelope.account === second ? secondBinding : binding;
+        if (![account, second].includes(envelope.account) || envelope.expected.account_binding !== bound
             || envelope.url !== "https://api.openai.com/v1/responses") return invalid("custody envelope");
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
         const summary = body.input.filter(item => item.role === "user").map(textOf).at(-1)?.startsWith(summarize);
@@ -368,8 +379,14 @@ export default {
             return respond(events(body.model, { text: "Summary of earlier work:\nRequests: done." }), false);
         }
         counts.dispatches++;
-        const step = script(body.input);
         const prompt = body.input.filter(item => item.role === "user").map(textOf).at(-1) ?? "";
+        const limited = envelope.account === account && Date.now() < (limitResetsAt ?? 0) * 1000;
+        (counts.relayed ??= []).push({ account: envelope.account, limited, prompt });
+        if (limited) {
+            return respond([JSON.stringify({ error: { type: "usage_limit_reached",
+                message: "The usage limit has been reached", resets_at: limitResetsAt } })], false, 0, undefined, 0, 429);
+        }
+        const step = script(body.input);
         counts.rounds.push({ prompt: prompt.slice(0, 60), tools: (body.tools ?? []).map(tool => tool.name),
             call: step.call?.name ?? step.custom?.name ?? null, output: (() => {
                 const item = body.input.at(-1);

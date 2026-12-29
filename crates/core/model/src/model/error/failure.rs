@@ -2,8 +2,8 @@ use super::{
     AttemptId, ContextAdmissionError, ContextCapacityFailure, Deserialize, Deserializer, Digest,
     MapAccess, ModelDispatchRejection, ModelErrorContext, ModelErrorContextError, ModelErrorKind,
     ModelErrorPhase, ModelErrorTarget, ModelPreparationError, ModelPreparationErrorKind,
-    ModelRetryability, NonZeroU32, PreparedCallError, RedactedModelErrorSource, SafeDiagnostic,
-    Serialize, Serializer, ValidationError, Visitor, fmt,
+    ModelRetryability, NonZeroU32, NonZeroU64, PreparedCallError, RedactedModelErrorSource,
+    SafeDiagnostic, Serialize, Serializer, ValidationError, Visitor, fmt,
 };
 use crate::RuntimeModelAuthorityError;
 
@@ -23,7 +23,21 @@ pub struct ModelError {
     /// Absent on every other kind, and absent when the provider recorded no
     /// wire maximum. Not a new error kind: old records omit the field.
     wire_output_limit: Option<NonZeroU32>,
+    quota_resets_at: LiveReset,
 }
+
+/// When an exhausted quota resets, in Unix seconds. Records do not store it,
+/// so a rebuilt error lacks it and still equals the live one.
+#[derive(Clone, Copy, Debug, Default)]
+struct LiveReset(Option<NonZeroU64>);
+
+impl PartialEq for LiveReset {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LiveReset {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +123,7 @@ impl<'de> Deserialize<'de> for ModelError {
             dispatch_rejection: wire.dispatch_rejection.map(Box::new),
             source: wire.source,
             wire_output_limit: wire.wire_output_limit,
+            quota_resets_at: LiveReset::default(),
         })
     }
 }
@@ -152,6 +167,7 @@ impl ModelError {
             dispatch_rejection: None,
             source: None,
             wire_output_limit: None,
+            quota_resets_at: LiveReset::default(),
         }
     }
 
@@ -250,6 +266,23 @@ impl ModelError {
     #[must_use]
     pub const fn wire_output_limit(&self) -> Option<NonZeroU32> {
         self.wire_output_limit
+    }
+
+    /// Notes when the provider said an exhausted quota resets, in Unix
+    /// seconds. Any other kind ignores the call.
+    #[must_use]
+    pub fn with_quota_resets_at(mut self, seconds: Option<u64>) -> Self {
+        if self.kind == ModelErrorKind::QuotaExceeded {
+            self.quota_resets_at = LiveReset(seconds.and_then(NonZeroU64::new));
+        }
+        self
+    }
+
+    /// When the provider said the exhausted quota resets, in Unix seconds.
+    /// Only the live error has it; stored records do not.
+    #[must_use]
+    pub fn quota_resets_at(&self) -> Option<u64> {
+        self.quota_resets_at.0.map(NonZeroU64::get)
     }
 
     /// Attaches a bounded, sanitized lower-level source.

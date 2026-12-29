@@ -1221,6 +1221,7 @@ fn root_command(
             session_id: "session".into(),
             kind,
             target_turn_id: target.map(str::to_owned),
+            queue: None,
         }),
     })
     .unwrap()

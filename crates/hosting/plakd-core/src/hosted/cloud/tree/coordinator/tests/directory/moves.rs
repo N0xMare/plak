@@ -1,0 +1,461 @@
+//! A move of the root to another account, as Home, both lines and a client
+//! see it.
+
+use super::*;
+use crate::hosted::cloud::tree::{HeldInput, HoldOutcome};
+
+const NEXT: &str = "claude/next";
+
+/// What names the line of the root's `n`th move.
+fn moved(n: u64) -> String {
+    format!("{ID}#{n}")
+}
+
+fn choose(account: &str, continue_failed: bool) -> RootAccountRequest {
+    RootAccountRequest::Choose {
+        account: account.to_owned(),
+        continue_failed,
+    }
+}
+
+fn follow_up(id: &str) -> TreeRequest {
+    let mut request = root_submission(id, id);
+    if let TreeRequest::Submit { submission } = &mut request {
+        submission.target_turn_id = Some("queue".to_owned());
+    }
+    request
+}
+
+/// One message to a line, by what a reader would call it.
+#[derive(Debug, Eq, PartialEq)]
+enum Sent {
+    Command(String),
+    Create(String, Box<HistorySeed>),
+    Control(String),
+}
+
+impl Session {
+    /// The root's `n`th line: the first is 0.
+    fn line_of(n: u64) -> NodeLineId {
+        let node = if n == 0 { ID.to_owned() } else { moved(n) };
+        line_for_node(ID, &node).unwrap()
+    }
+
+    /// Everything due at `ms`, which its line accepts, with that line's
+    /// number.
+    fn messages(&self, ms: i64) -> Vec<(u64, Sent)> {
+        let mut messages = Vec::new();
+        while self.tree.next_alarm().unwrap().is_some_and(|at| at <= ms) {
+            for delivery in self.tree.alarm(ms).unwrap() {
+                let dst = &delivery.envelope.stream.dst;
+                let line = (0..4).find(|n| line_object(&Self::line_of(*n)) == *dst);
+                let body = &delivery.envelope.body;
+                let sent = match decode::<LineControl>(body) {
+                    Ok(LineControl::Create { node, seed, .. }) => {
+                        Sent::Create(node.account, Box::new(seed.unwrap()))
+                    }
+                    Ok(LineControl::Adopt { input }) => {
+                        let (HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. }) =
+                            input;
+                        Sent::Control(format!("adopt {command}"))
+                    }
+                    Ok(_) => Sent::Control(body["op"].as_str().unwrap().to_owned()),
+                    Err(_) => {
+                        let effect = decode::<CommandEffect>(body).unwrap();
+                        Sent::Command(effect.command.command_id)
+                    }
+                };
+                messages.push((line.unwrap(), sent));
+                let receipt = fake_line(self.dir.path(), &delivery, true, false);
+                self.tree.acknowledge(&receipt, ms).unwrap();
+            }
+        }
+        messages
+    }
+
+    /// The root's line answers the hold of move `move_no`.
+    fn held(&mut self, move_no: u64, inputs: &[&str]) {
+        for command in inputs {
+            let input = HeldInput::Turn {
+                command: (*command).to_owned(),
+                revision: 1,
+                text: (*command).to_owned(),
+                instruction: false,
+            };
+            self.send(5_000, TreeRequest::HeldInput { move_no, input });
+        }
+        let node = if move_no == 1 {
+            ID.to_owned()
+        } else {
+            moved(move_no - 1)
+        };
+        let outcome = HoldOutcome::Held {
+            head: head(&line_create_id(ID, &node)).to_string(),
+            history_digest: "2".repeat(64),
+        };
+        self.send(5_000, TreeRequest::LineHeld { move_no, outcome });
+    }
+
+    /// The line of move `n` commits `facts` as the session's next record,
+    /// in its message `sent`.
+    fn on(&mut self, n: u64, sent: i64, facts: Vec<FeedFact>) -> Receipt {
+        self.records += 1;
+        let page = page(&moved(n), self.records, sent == 1, facts);
+        let line = line_object(&Self::line_of(n));
+        send(&self.tree, &line, sent, page, 6_000)
+    }
+
+    fn view(&self) -> Value {
+        let account = self.tree.store.inspect(|tx, tree| {
+            let tree = tree.unwrap();
+            let id = rows::root_session_id(tx, tree)?;
+            let (_, state) = rows::view_state(tx, &id)?.unwrap();
+            account::view(tree, &state)
+        });
+        json!(account.unwrap().unwrap())
+    }
+
+    fn warned(&self, words: &str) -> bool {
+        let frame = self.tree.attach(ID, None).unwrap().unwrap();
+        json!(frame.transcript).to_string().contains(words)
+    }
+}
+
+/// `node`'s page at the session's record `seq`; its line's genesis when
+/// `first`.
+fn page(node: &str, seq: u64, first: bool, committed: Vec<FeedFact>) -> TreeRequest {
+    let TreeRequest::Facts(mut page) = facts(node, seq, committed) else {
+        unreachable!()
+    };
+    if first {
+        let record = feed(node, 1, Vec::new());
+        let mut header = *record.header();
+        header.seq = page.records[0].header().seq;
+        page.records = vec![FeedRecord::from_store(header, Vec::new())];
+    }
+    TreeRequest::Facts(page)
+}
+
+#[test]
+fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent() {
+    let mut session = limited();
+    session.messages(3_000);
+    assert_eq!(session.continue_at_reset(2, 1), "accepted");
+    assert_eq!(session.ask(3, choose(NEXT, true)), "accepted");
+    assert_eq!(session.view()["account"], ACCOUNT);
+    assert_eq!(session.view()["moving_to"], NEXT);
+    assert_eq!(
+        session.messages(3_000),
+        [(0, Sent::Control("hold".to_owned()))]
+    );
+    // What arrives now waits, whatever the old account's reset does.
+    send(&session.tree, "home", 4, follow_up("later"), 4_000);
+    assert_eq!(session.messages(100_000), []);
+
+    session.held(1, &["queued", "queued-too"]);
+    session.tree = reopen(session.dir.path(), 5_001);
+    let created = session.messages(5_001);
+    let [(1, first), (1, second), (1, Sent::Create(account, seed))] = &created[..] else {
+        panic!("not handed over: {created:?}")
+    };
+    assert_eq!(*first, Sent::Control("adopt queued".to_owned()));
+    assert_eq!(*second, Sent::Control("adopt queued-too".to_owned()));
+    assert_eq!(account, NEXT);
+    assert_eq!(seed.source_line, Session::line_of(0));
+    let continued = seed.moved.as_ref().unwrap();
+    assert_eq!(continued.feed_base, 2, "the records the session has");
+    assert!(continued.notice.contains(ACCOUNT) && continued.notice.contains(NEXT));
+    assert_eq!(session.view()["moving_to"], NEXT, "nothing is decided yet");
+
+    let title = session.listed()["title"].clone();
+    session.on(1, 1, Vec::new());
+    assert_eq!(session.view(), json!({"kind": "claude", "account": NEXT}));
+    assert_eq!(session.listed()["attention"], json!([]));
+    assert_eq!(session.listed()["title"], title);
+    let again = format!("continue:{}", turn(1));
+    let mut sent = session.messages(6_000);
+    sent.sort_by_key(|(line, _)| *line);
+    assert_eq!(
+        sent,
+        [
+            (0, Sent::Control("retire".to_owned())),
+            (1, Sent::Command(again.clone())),
+            (1, Sent::Command("later".to_owned())),
+        ]
+    );
+    let old = line_object(&Session::line_of(0));
+    assert_eq!(
+        session.tree.directory().unwrap().unwrap().closed_lines,
+        [old]
+    );
+
+    // The new line's records follow the old one's in one transcript.
+    session.on(1, 2, vec![accepted(&again, turn(2))]);
+    let settled = session.on(1, 3, vec![ended(&again, turn(2), completed())]);
+    assert_eq!(settled.settlement, Settlement::Applied(json!(5)));
+    // The old account's reset, and its line, change nothing any more.
+    session.tree = reopen(session.dir.path(), 200_000);
+    assert_eq!(session.messages(200_000), []);
+    let late = session.send(200_001, reset(1, 300));
+    assert_eq!(late["attention"], json!([]));
+
+    session.on(1, 4, vec![accepted("later", turn(3))]);
+    session.on(1, 5, vec![ended("later", turn(3), quota())]);
+    assert_eq!(session.listed()["attention"][0]["account"], NEXT);
+}
+
+#[test]
+fn a_move_without_a_continue_forks_spawns_and_moves_again_from_the_new_account() {
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    for (name, card) in &mut roster.templates {
+        let own = if name.as_str() == "review" {
+            ACCOUNT
+        } else {
+            "codex/work"
+        };
+        own.clone_into(&mut card.account);
+    }
+    let mut session = Session::with(roster);
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(2_000, ended("first", turn(1), completed()));
+    for (n, account) in [(1, NEXT), (2, "claude/last")] {
+        assert_eq!(
+            session.ask(i64::try_from(n).unwrap() + 1, choose(account, false)),
+            "accepted"
+        );
+        assert_eq!(
+            session.messages(3_000),
+            [(n - 1, Sent::Control("hold".to_owned()))]
+        );
+        if n == 1 {
+            session.held(1, &[]);
+        } else {
+            let outcome = HoldOutcome::Held {
+                head: head(&line_create_id(ID, &moved(1))).to_string(),
+                history_digest: "2".repeat(64),
+            };
+            let held = TreeRequest::LineHeld {
+                move_no: 2,
+                outcome,
+            };
+            let line = line_object(&Session::line_of(1));
+            send(&session.tree, &line, 2, held, 5_000);
+        }
+        let created = session.messages(5_000);
+        let [(line, Sent::Create(to, seed))] = &created[..] else {
+            panic!("not created: {created:?}")
+        };
+        assert_eq!((*line, to.as_str()), (n, account));
+        assert_eq!(seed.moved.as_ref().unwrap().feed_base, n + 1);
+        assert!(!session.tree.close_for_delete(5_001, &[]).unwrap());
+        assert_eq!(session.tree.fork_source().unwrap(), None);
+        session.on(n, 1, Vec::new());
+        assert_eq!(
+            session.messages(6_000),
+            [(n - 1, Sent::Control("retire".to_owned()))]
+        );
+    }
+    assert_eq!(session.view()["account"], "claude/last");
+
+    let fork = session.tree.fork_source().unwrap().unwrap();
+    assert_eq!(fork.source_line, Session::line_of(2));
+    assert_eq!(fork.profile.epoch.root_account, "claude/last");
+    assert!(fork.profile.epoch.digest_matches());
+
+    // A sub-agent of the root's provider follows it; another's does not.
+    let line = line_object(&Session::line_of(2));
+    for (seq, template, account) in [(2, "review", "claude/last"), (3, "explore", "codex/work")] {
+        let TopologyTool::SpawnAgent(mut request) = spawn() else {
+            unreachable!()
+        };
+        request.template = crate::orchestration::protocol::TemplateName::parse(template).unwrap();
+        let call = TreeRequest::Topology(TopologyCall {
+            call: template.to_owned(),
+            attempt: None,
+            tool: TopologyTool::SpawnAgent(request),
+            nested: false,
+        });
+        send(&session.tree, &line, seq, call, 7_000);
+        let due = session.tree.alarm(7_000).unwrap();
+        let node = due
+            .iter()
+            .find_map(|delivery| match decode(&delivery.envelope.body) {
+                Ok(LineControl::Create { node, .. }) => Some(node),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(node.account, account);
+        drain(&session.tree, session.dir.path(), 7_000);
+    }
+
+    // Deletion erases every line the session ever had.
+    let mut session = Session::new();
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(2_000, ended("first", turn(1), completed()));
+    session.ask(2, choose(NEXT, false));
+    session.messages(3_000);
+    session.held(1, &[]);
+    session.messages(5_000);
+    session.on(1, 1, Vec::new());
+    session.messages(6_000);
+    assert!(session.tree.close_for_delete(8_000, &[]).unwrap());
+    session.messages(8_000);
+    let lines = session.tree.lines_after_close(8_000).unwrap();
+    for n in 0..=1 {
+        let line = line_object(&Session::line_of(n));
+        assert!(lines.as_ref().is_some_and(|lines| lines.contains(&line)));
+    }
+}
+
+/// Every way a move ends early leaves the session as it was.
+#[test]
+fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
+    for fails in ["hold refused", "line refused", "seed refused", "deadline"] {
+        let mut session = limited();
+        session.messages(3_000);
+        session.continue_at_reset(2, 1);
+        session.ask(3, choose(NEXT, true));
+        session.messages(3_000);
+        send(&session.tree, "home", 4, follow_up("later"), 4_000);
+        let reason = "no such model there".to_owned();
+        let started = fails != "hold refused";
+        if started {
+            session.held(1, &["queued"]);
+            session.messages(5_000);
+        }
+        let line = Session::line_of(1);
+        let refused = match fails {
+            "hold refused" => {
+                let outcome = HoldOutcome::Refused { reason };
+                let held = TreeRequest::LineHeld {
+                    move_no: 1,
+                    outcome,
+                };
+                session.send(5_000, held);
+                None
+            }
+            "line refused" => Some(TreeRequest::LineRefused { line, reason }),
+            "seed refused" => Some(TreeRequest::SeedRefused { line, reason }),
+            _ => {
+                session.tree = reopen(session.dir.path(), 5_000);
+                assert_eq!(session.messages(99_000), []);
+                None
+            }
+        };
+        if let Some(refused) = refused {
+            let line = line_object(&Session::line_of(1));
+            send(&session.tree, &line, 1, refused, 5_500);
+        }
+        // The deadline passes after the reset the user also waits for.
+        let now = if fails == "deadline" { 183_000 } else { 5_500 };
+        let mut sent = session.messages(now);
+        sent.sort_by_key(|(line, _)| *line);
+        let mut expected = vec![
+            (0, Sent::Control("release".to_owned())),
+            (0, Sent::Command("later".to_owned())),
+        ];
+        let again = (0, Sent::Command(format!("continue:{}", turn(1))));
+        if fails == "deadline" {
+            expected.push(again);
+        } else {
+            assert_eq!(session.waits_until(), 100, "{fails}");
+        }
+        if started {
+            expected.push((1, Sent::Control("retire".to_owned())));
+        }
+        assert_eq!(sent, expected, "{fails}");
+        assert_eq!(session.view()["account"], ACCOUNT);
+        assert_eq!(session.view()["moving_to"], json!(null));
+        let root = session
+            .tree
+            .attach(ID, None)
+            .unwrap()
+            .unwrap()
+            .roster
+            .remove(0);
+        assert_ne!(json!(root.status), "recovery_required", "{fails}");
+        assert!(session.warned("stays on claude/root"), "{fails}");
+
+        // A line that comes too late takes nothing over.
+        if fails == "deadline" {
+            session.on(1, 1, Vec::new());
+            assert_eq!(session.view()["account"], ACCOUNT);
+            assert_eq!(session.messages(now), []);
+        }
+        let choice = session.ask(5, choose("claude/other", false));
+        if fails == "deadline" {
+            assert_eq!(choice, account_refused("root_busy"));
+        } else {
+            assert_eq!(choice, "accepted", "the user may try again");
+        }
+    }
+}
+
+#[test]
+fn a_prompt_sent_during_the_move_replaces_the_failed_turn() {
+    let mut session = limited();
+    session.messages(3_000);
+    session.ask(2, choose(NEXT, true));
+    session.messages(3_000);
+    let prompt = root_submission("now", "do this instead");
+    send(&session.tree, "home", 3, prompt, 4_000);
+    session.held(1, &[]);
+    session.messages(5_000);
+    session.on(1, 1, Vec::new());
+    let sent = session.messages(6_000);
+    assert!(sent.contains(&(1, Sent::Command("now".to_owned()))));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+}
+
+#[test]
+fn a_move_that_cannot_start_says_why_and_changes_nothing() {
+    let invalid = |account: &str, reason: &str| {
+        json!({"account_refused": {"refusal": "account_choice_invalid", "kind": "claude",
+            "account": account, "reason": reason}})
+    };
+    let mut session = Session::new();
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(2_000, ended("first", turn(1), completed()));
+    session.messages(2_000);
+    assert_eq!(
+        session.ask(2, choose(NEXT, true)),
+        account_refused("no_failed_turn")
+    );
+    assert_eq!(
+        session.ask(3, choose(ACCOUNT, false)),
+        invalid(ACCOUNT, "the session already runs on it")
+    );
+    assert_eq!(
+        session.ask(4, choose("codex/work", false)),
+        invalid(
+            "codex/work",
+            "it is not an account of the session's provider"
+        )
+    );
+    assert_eq!(session.messages(3_000), []);
+
+    let first = root_submission("second", "hello");
+    send(&session.tree, "home", 5, first, 3_000);
+    session.messages(3_000);
+    session.fact(3_000, accepted("second", turn(2)));
+    assert_eq!(
+        session.ask(6, choose(NEXT, false)),
+        account_refused("root_busy")
+    );
+
+    let mut session = limited();
+    session.continue_at_reset(2, 1);
+    session.messages(100_000);
+    let again = format!("continue:{}", turn(1));
+    assert_eq!(
+        session.ask(3, choose(NEXT, true)),
+        account_refused("root_busy"),
+        "the continued turn is on its way"
+    );
+    session.fact(101_000, accepted(&again, turn(2)));
+    session.fact(102_000, ended(&again, turn(2), quota()));
+    assert_eq!(session.ask(4, choose(NEXT, true)), "accepted");
+    let refused = session.ask(5, choose("claude/other", false));
+    let reason = &refused["account_refused"]["reason"];
+    assert_eq!(*reason, "the session is moving to claude/next");
+}

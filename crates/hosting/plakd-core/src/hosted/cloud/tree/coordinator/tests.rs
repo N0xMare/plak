@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use crate::hosted::cloud::sql::{Bind, NativeDatabase, Sql};
 use crate::hosted::cloud::tree::{
-    CreateTree, CreatedLine, HistorySeed, LineFacts, MAX_LINE_FACT_RECORDS, TopologyCall,
-    TopologyTool, TreeProfile,
+    CreateTree, CreatedLine, HistorySeed, LineFacts, MAX_LINE_FACT_RECORDS, RootAccountRequest,
+    TopologyCall, TopologyTool, TreeProfile,
 };
-use crate::hosted::product::CommandEffect;
+use crate::hosted::product::{CommandEffect, QueueStep};
 use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{
     ReadRequest, ReadValue, Submission, SubmissionKind, reads::TerminalRead,
@@ -826,6 +826,7 @@ fn seed_fixture() -> HistorySeed {
         source_line: NodeLineId::parse("00000000-0000-4000-8000-000000000100").unwrap(),
         source_head: head("source").to_string(),
         history_digest: "1".repeat(64),
+        moved: None,
     }
 }
 
@@ -3957,6 +3958,7 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             source_line: line_for_node("other-tree", "other-tree").unwrap(),
             source_head: source.source_head.clone(),
             history_digest: "ab".repeat(32),
+            moved: None,
         }),
         imported_rows: source.imported_rows.clone(),
         clone: None,
@@ -4022,6 +4024,11 @@ fn fork_carries_projected_transcript_into_wire_attach() {
             .unwrap()
             .contains("\"text\":\"fork\"")
     );
+
+    // Its first message is the one it carried, not the next one it is sent.
+    send(&fork, "home", 2, root_submission("next", "go on"), 4);
+    let listed = fork.directory().unwrap().unwrap().projection.body.unwrap();
+    assert_eq!(listed["title"], "hello fork");
 }
 
 #[test]

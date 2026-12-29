@@ -380,7 +380,7 @@ impl ProductAgentTree {
             schema_digest,
             template: Some(request.template.clone()),
             tuple_id: card.tuple_id.clone(),
-            account: card.account.clone(),
+            account: self.spawn_account(&card.account),
             effort: card.effort.clone(),
             status: NodeStatus::Pending,
             workspace_id: parent.workspace_id.clone(),
@@ -519,6 +519,38 @@ impl ProductAgentTree {
                 self.bump();
             }
         }
+    }
+
+    /// Puts the root on `line`, which runs it on `account` from `head` on.
+    pub(crate) fn hosted_move_root(
+        &mut self,
+        line: NodeLineId,
+        head: SessionLocator,
+        account: String,
+    ) {
+        if let Some(root) = self.nodes.get_mut(&self.root_agent_id) {
+            root.line_id = Some(line);
+            root.session_locator = Some(head.to_string());
+            root.account = account;
+            self.bump();
+        }
+    }
+
+    /// The account a child of `card` runs on: the root's own for a card of
+    /// its provider, whichever account the root moved to since genesis.
+    fn spawn_account(&self, card: &str) -> String {
+        let vertical = |account: &str| {
+            account
+                .parse::<plakd_accounts::AccountRef>()
+                .ok()
+                .map(|account| account.vertical())
+        };
+        self.nodes
+            .get(&self.root_agent_id)
+            .map(|root| root.account.as_str())
+            .filter(|root| vertical(root).is_some() && vertical(root) == vertical(card))
+            .unwrap_or(card)
+            .to_owned()
     }
 
     /// Invalidate attachments when notices or Code Mode cells change outside a record.

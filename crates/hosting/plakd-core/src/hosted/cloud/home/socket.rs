@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::projects;
-use plakd_wire_types::v14::{AGENT_UPDATES, BlobRefusal};
+use plakd_wire_types::v14::{self, AGENT_UPDATES, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,14 +22,15 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, MessageNode, NewSession, RowFields, SessionCreation, SessionStop,
-    StagedImageInput, StopSession, SubmitMode, SubmitSession,
+    CloseNode, DirectoryProjection, IngressIdentity, MessageNode, NewSession, RowFields,
+    SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
-use crate::hosted::cloud::tree::ControlReply;
+use crate::hosted::cloud::tree::{ControlReply, RootAccountRequest};
 use crate::hosted::cloud::{Error, Result};
+use plakd_wire_types::AccountChoiceRefusal;
 
 /// The most bytes one send, or a socket's buffer, may hold.
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
@@ -218,6 +219,16 @@ pub trait HomeBinding {
         request: &'a MessageNode,
     ) -> LocalFuture<'a, Result<Submitted>>;
 
+    /// Reserves and delivers a request about the account `tree`'s root runs
+    /// on, under `id`.
+    fn root_account<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        id: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>>;
+
     /// Asks each line of `tree`, or of its node `agent`, to stop its
     /// processes, or the one `process`; answers the wire reply kind.
     fn stop_processes<'a>(
@@ -354,6 +365,27 @@ impl Connection {
     /// Whether the client reads sub-agents' live text and activity.
     fn agent_updates(&self) -> bool {
         self.caps.iter().any(|cap| cap == AGENT_UPDATES)
+    }
+
+    /// The client named [`v14::ROOT_ACCOUNT_CAP`] in its hello.
+    fn takes_root_account(&self) -> bool {
+        self.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP)
+    }
+
+    /// Rows refuse fields they do not know, so only a client that asked is
+    /// told when a session goes on by itself.
+    fn shown(&self, mut rows: Vec<DirectoryProjection>) -> Vec<DirectoryProjection> {
+        if !self.takes_root_account() {
+            for reason in rows
+                .iter_mut()
+                .filter_map(|row| row.body.as_mut()?.get_mut("attention")?.as_array_mut())
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                reason.remove("continue_at");
+            }
+        }
+        rows
     }
 }
 
@@ -709,7 +741,7 @@ where
                 })?;
                 self.answer(frames::list(
                     self.request_id()?,
-                    rows,
+                    self.connection.shown(rows),
                     &frames::DirectoryRead {
                         runner: None,
                         workspace: None,
@@ -829,6 +861,22 @@ where
                     self.node_request(NodeRequest::Close, node, target).await?;
                 }
             }
+            Request::RootAccount {
+                attachment,
+                request,
+            } => {
+                if let Some(node) = self.root(attachment)? {
+                    if let RootAccountRequest::Choose { account, .. } = &request
+                        && let Some(reason) = self.unready(account).await?
+                    {
+                        self.answer(frames::account_refused(self.request_id()?, reason)?)?;
+                        return Ok(());
+                    }
+                    let result = self.root_account(&node.tree_id, &request).await?;
+                    let frame = frames::control(self.request_id()?, result, false, None, false)?;
+                    self.answer(frame)?;
+                }
+            }
             Request::StopAll { attachment } => {
                 if let Some(node) = self.root(attachment)? {
                     let target = node.agent_id.clone();
@@ -931,6 +979,7 @@ where
                 let directory = self
                     .sockets
                     .run(|home| home.directory_rows(None, self.connection.row_fields()))?;
+                let directory = self.connection.shown(directory);
                 let frame = frames::list(self.request_id()?, directory, &read)?;
                 self.send(&[frame])?;
             }
@@ -1004,6 +1053,12 @@ where
                         archived,
                     } => {
                         let reply = self.ok(wire::Answer::ArchiveUpdated { session, archived });
+                        // An archived session runs nothing, so it does not
+                        // go on by itself either.
+                        if archived {
+                            let cancel = RootAccountRequest::CancelContinue { turn: None };
+                            let _ = self.root_account(&tree_id, &cancel).await;
+                        }
                         self.sockets.publish_lifecycle(&tree_id).await?;
                         reply?;
                     }
@@ -1532,6 +1587,32 @@ where
         }
     }
 
+    /// Why no session can move to `account` now, by the gateway's own list.
+    async fn unready(&self, account: &str) -> Result<Option<AccountChoiceRefusal>> {
+        let Some(accounts) = self.sockets.option_accounts().await? else {
+            return Ok(Some(AccountChoiceRefusal::Failed {
+                reason: "the credential gateway did not list its accounts".to_owned(),
+            }));
+        };
+        let reason = match accounts.iter().find(|row| row.account == account) {
+            Some(row) if row.ready => return Ok(None),
+            Some(_) => "it is not ready",
+            None => "the credential gateway does not have it",
+        };
+        Ok(Some(AccountChoiceRefusal::AccountChoiceInvalid {
+            kind: frames::kind_of(account).unwrap_or_default(),
+            account: account.to_owned(),
+            reason: reason.to_owned(),
+        }))
+    }
+
+    async fn root_account(&self, tree: &str, request: &RootAccountRequest) -> Result<SessionStop> {
+        let id = self.operation_id()?;
+        self.sockets
+            .root_account(&self.identity(), &id, tree, request)
+            .await
+    }
+
     /// A request id is scoped to its connection; this UUID names the
     /// request durably, so a retry on the same connection names the same
     /// operation. Client-supplied creation and draft ids are wider already.
@@ -1684,7 +1765,7 @@ where
             }
         })?;
         match frames::watch(
-            directory,
+            self.connection.shown(directory),
             &DirectoryWatch {
                 attachment: watch.attachment,
                 seq: watch.seq + 1,

@@ -84,6 +84,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:co
 # A start the busy root line refuses reaches the client as a refusal row.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:busyprompt"
+# A limited session goes on once at the reset, then on another account.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:accounts"
 # A root line whose configure is refused fails its prompt visibly and deletes.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:refused"

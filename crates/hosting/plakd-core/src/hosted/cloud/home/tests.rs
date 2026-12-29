@@ -1832,6 +1832,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
                     source_line: source.source_line.clone(),
                     source_head: "h1".into(),
                     history_digest: "ab".repeat(32),
+                    moved: None,
                 })
             )
         );
@@ -2211,6 +2212,7 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
                     source_line: line.clone(),
                     source_head: "fixture-head".into(),
                     history_digest: "cd".repeat(32),
+                    moved: None,
                 })
             )
         );

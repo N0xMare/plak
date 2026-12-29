@@ -1913,3 +1913,73 @@ export const busyprompt = {
         console.log("e2e: a start refused by a busy root line reached the client: " + row.text);
     },
 };
+
+// A session whose account reached its limit goes on once at the reset, and
+// the next time on another account the user chose.
+export const accounts = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        check((await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body)).status === 204, "settings pushed");
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const limit = async seconds => {
+            const resets_at = Math.floor(Date.now() / 1000) + seconds;
+            await env.GATEWAY.fetch("http://gateway.invalid/fixture-limit", {
+                method: "POST", headers: { "plak-gateway-key": "offline-e2e-gateway" },
+                body: JSON.stringify({ resets_at }) });
+            return resets_at;
+        };
+        const client = wireClient(await openSocket(home));
+        client.hello(["root_account"]);
+        const welcome = await client.read(frame => frame.frame === "welcome", "welcome");
+        check(welcome.caps.includes("root_account"), "the host serves the root's account", welcome);
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        client.req(2, { op: "attach", node: created.node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        let id = 2;
+        const ask = async (op, what) => {
+            const at = ++id;
+            client.req(at, op);
+            const { outcome } = await client.read(frame => frame.id === at, what);
+            check(outcome.ok?.answer === "accepted", what + " accepted", outcome);
+        };
+        const send = (kind, text) => ask({ op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind, body: { text, images: [] } } }, text);
+        const account = async (wanted, what) => (await client.read(frame =>
+            frame.observation?.kind === "root_account" && wanted(frame.observation.body), what)).observation.body;
+        const relayed = async () => (await counts(env)).relayed;
+
+        let resets_at = await limit(4);
+        await send("prompt", "first question");
+        const limited = await account(body => body.limit?.resets_at === resets_at, "the limit and its reset");
+        check(JSON.stringify(limited.limit.alternatives) === '["openai/second"]', "the other account", limited);
+        await ask({ op: "continue_at_reset", attachment, turn_id: limited.limit.turn_id }, "continue at the reset");
+        await client.read(hasText("echo first question"), "the answer after the reset");
+        check(Date.now() >= resets_at * 1000, "it waited for the reset");
+        check((await relayed()).filter(sent => sent.prompt === "first question" && !sent.limited).length === 1,
+            "the turn went on once", await relayed());
+
+        resets_at = await limit(600);
+        await send("prompt", "second question");
+        await account(body => body.limit?.resets_at === resets_at, "the second limit");
+        await ask({ op: "intent", attachment, blobs: [], intent: { kind: "extension", body: { choose_account: {
+            kind: "openai", account: "openai/second", continue_failed: true } } } }, "the move");
+        const moved = await account(body => body.account === "openai/second", "the new account");
+        check(moved.limit === undefined && moved.moving_to === undefined, "the limit stayed behind", moved);
+        const snapshot = await client.read(hasText("echo second question"), "the answer on the new account");
+        const users = rowsOf(snapshot).filter(item => item.row.kind === "user").map(item => item.row.text);
+        check(users.at(-1) === "second question", "the notice is not the user's words", users);
+        await send("prompt", "history please");
+        await client.read(hasText("history: first question"), "the transcript came along");
+        const [again, next, ...more] = (await relayed()).filter(sent => sent.account === "openai/second");
+        check(again.prompt.startsWith("second question\n\n[harness]\n<account_notice ") && more.length === 0
+            && next.prompt === "history please", "one resubmission, and one notice", await relayed());
+        check((await counts(env)).invalid === 0, "the gateway declined nothing");
+        client.socket.close(1000);
+        console.log("e2e: a limited session went on at the reset, then on another account");
+    },
+};

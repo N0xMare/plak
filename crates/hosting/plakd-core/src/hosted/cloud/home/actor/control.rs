@@ -5,13 +5,13 @@ use serde_json::json;
 
 use super::super::socket::{ForkRequest, HomeBinding, NodeRequest, ProcessStop, Submitted};
 use super::super::{
-    CloseNode, DocumentRefusal, ForkSession, MessageNode, NewSession, RowFields, SessionCreation,
+    CloseNode, DocumentRefusal, ForkSession, MessageNode, NewSession, SessionCreation,
     SessionExport, SessionStop, StagedImageInput, StopSession, SubmitSession, stage_key, wire,
 };
 use super::{
     HomeActor, HomePlatform, HomeResponse, IngressIdentity, LocalFuture, RETRY_MS, Result,
 };
-use crate::hosted::cloud::tree::ForkSource;
+use crate::hosted::cloud::tree::{ForkSource, RootAccountRequest};
 
 trait Reservation: Sized {
     const REFUSAL: Self;
@@ -105,11 +105,8 @@ impl<P: HomePlatform> HomeActor<P> {
             return Ok(refuse(404, "unknown_session", "no such session"));
         };
         let title = self
-            .run(|tx| tx.directory_rows(Some(&tree), RowFields::default()))?
-            .into_iter()
-            .next()
-            .and_then(|row| row.body)
-            .and_then(|row| row["title"].as_str().map(str::to_owned));
+            .run(|tx| tx.session_override(&tree))?
+            .and_then(|given| given.title);
         let Some(source) = self.host().fork_source(&tree).await? else {
             return Ok(refuse(
                 409,
@@ -356,6 +353,37 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
                 )
                 .await;
             Ok(Submitted { duplicate, receipt })
+        })
+    }
+
+    fn root_account<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        id: &'a str,
+        tree: &'a str,
+        request: &'a RootAccountRequest,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move {
+            // A process belongs to the line that started it, which a move
+            // leaves. The line refuses too; here the user learns which one.
+            if matches!(request, RootAccountRequest::Choose { .. })
+                && self.allowed(identity)?
+                && let Some(command) = self.root_process(tree).await
+            {
+                return Ok(SessionStop::AccountRefused {
+                    reason: plakd_wire_types::AccountChoiceRefusal::Failed {
+                        reason: format!("stop the session's background process first: {command}"),
+                    },
+                });
+            }
+            Ok(self
+                .send_tree_request(
+                    tree,
+                    || self.allowed(identity).unwrap_or(false),
+                    || self.run(|tx| tx.root_account(identity, id, tree, request, self.now())),
+                )
+                .await
+                .0)
         })
     }
 
