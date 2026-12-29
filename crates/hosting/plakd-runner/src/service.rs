@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::frame::FrameError;
 use crate::protocol::{
-    Bind, Hello, HostFrame, LineOwner, LineStatus, Refusal, Request, RequestClass, RunnerFrame,
-    StreamFrame, VersionTriple, WireError, capabilities,
+    Bind, HeldProcess, Hello, HostFrame, LineOwner, LineStatus, Refusal, Request, RequestClass,
+    RunnerFrame, StreamFrame, VersionTriple, WireError, capabilities,
 };
 use plakous::model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
 use plakous::tools::runner::{
@@ -550,6 +550,12 @@ impl RunnerService {
                         let _ = sender.send(RunnerFrame::Lines { request_id, lines });
                     });
                 }
+                (ReadOnly::Inspection(None), HostFrame::Processes { request_id }) => {
+                    let _ = sender.send(RunnerFrame::Processes {
+                        request_id,
+                        processes: self.processes(),
+                    });
+                }
                 (ReadOnly::Qualification, HostFrame::Request(request)) => {
                     let id = request.request_id.clone();
                     if !qualification::request_allowed(&request) {
@@ -665,6 +671,28 @@ impl RunnerService {
             });
         }
         lines
+    }
+
+    /// The commands every host's lines run now.
+    fn processes(&self) -> Vec<HeldProcess> {
+        let mut held: Vec<HeldProcess> = lock(&self.inner.lines)
+            .iter()
+            .flat_map(|((host, line), (sessions, _))| {
+                plakous::tools::live_processes(sessions)
+                    .into_iter()
+                    .map(|process| HeldProcess {
+                        host_id: host.clone(),
+                        line: line.clone(),
+                        pid: process.pid,
+                        command: process.command,
+                        job: process.promoted,
+                    })
+            })
+            .collect();
+        held.sort_by(|left, right| {
+            (&left.host_id, &left.line, left.pid).cmp(&(&right.host_id, &right.line, right.pid))
+        });
+        held
     }
 
     /// Whether a line still runs a job. A daemon whose socket is gone
@@ -837,6 +865,14 @@ impl RunnerService {
                     let lines = service.lines(Some(&host)).await;
                     let _ = sender.send(RunnerFrame::Lines { request_id, lines });
                 });
+            }
+            HostFrame::Processes { request_id } => {
+                let _ = sender.send(refused(
+                    Some(request_id),
+                    Refusal::Unsupported {
+                        what: "processes on a host connection".into(),
+                    },
+                ));
             }
             HostFrame::JobTerminals {
                 request_id,

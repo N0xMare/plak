@@ -19,9 +19,10 @@ mod message;
 mod owner;
 
 pub use message::{
-    Bind, BoundedId, Hello, HostFrame, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineStatus, Operation,
-    Refusal, Request, RequestClass, RunnerFrame, StopReason, StoppedForeground, StreamEvent,
-    StreamFrame, TerminalJob, TransferOwner, UnpromotedProcess, WireError, capabilities, verbs,
+    Bind, BoundedId, HeldProcess, Hello, HostFrame, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineStatus,
+    Operation, Refusal, Request, RequestClass, RunnerFrame, StopReason, StoppedForeground,
+    StreamEvent, StreamFrame, TerminalJob, TransferOwner, UnpromotedProcess, WireError,
+    capabilities, verbs,
 };
 pub use owner::LineOwner;
 

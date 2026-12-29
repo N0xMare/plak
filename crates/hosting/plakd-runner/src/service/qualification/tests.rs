@@ -509,6 +509,10 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
             },
             after: 0,
         },
+        // Commands of every host: only this machine itself may ask.
+        HostFrame::Processes {
+            request_id: "processes".into(),
+        },
     ] {
         let mut peer = Peer::connect(
             &fixture,
