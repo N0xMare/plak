@@ -792,6 +792,7 @@ async fn e2e_ui_core_stops_a_turn_and_its_background_processes_apart() {
     app.stops = true;
     app.control(Control::Stop);
     app.until("stop", |app| !app.running()).await;
+    app.stops = false;
     hold.release_now();
     while app.step().await {}
     assert_eq!(processes().await, 1);
@@ -928,12 +929,18 @@ async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost()
     app.send_and_drop("steer", true, true).await;
     fs::write(stack.workspace.join("dropped"), "").unwrap();
     app.connect().await;
-    app.until("reply", |app| app.replied("echo steer")).await;
+    app.until("reply", |app| app.replied("echo steer") && !app.running())
+        .await;
     let message = app.unsure();
     app.act(Action::SendAgain(message));
-    app.until("proof", |app| app.messages().next().is_none())
+    // The host only says that it knows it, so the user has to let it go.
+    let reason = "the host has it, but does not say what became of it".to_owned();
+    let bound = SendState::Unsure { reason };
+    app.until("answer", |app| app.messages().eq([("steer", &bound)]))
         .await;
     while app.step().await {}
+    app.act(Action::Discard(message));
+    assert_eq!(app.messages().count(), 0);
 
     let said = [
         "arrived",

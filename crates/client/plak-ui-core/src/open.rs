@@ -104,6 +104,10 @@ pub struct Open {
     taken: Vec<ClientDraftId>,
     /// Whether the host withdrew the prompt that had not started.
     withdrawn: bool,
+    /// Whether rows, the queue or the messages named changed since
+    /// [`Open::told`], and what the host had said of the root by then.
+    news: bool,
+    heard: (Option<bool>, Option<String>),
     asked: Asked,
     older_error: Option<String>,
 }
@@ -121,6 +125,8 @@ impl Open {
             names: BTreeMap::new(),
             taken: Vec::new(),
             withdrawn: false,
+            news: true,
+            heard: (None, None),
             asked: Asked::default(),
             older_error: None,
         }
@@ -186,10 +192,23 @@ impl Open {
         Some(view.attachment)
     }
 
+    /// Whether [`Open::told`] says something else than the last time. Most
+    /// frames only carry more of a reply.
+    pub(crate) fn news(&self) -> bool {
+        let root = self
+            .view
+            .as_ref()
+            .map(|view| (view.busy, view.running_turn()));
+        self.news || root.is_some_and(|root| root != (self.heard.0, self.heard.1.as_deref()))
+    }
+
     /// While the session is live: what tells which messages it has.
     pub(crate) fn told(&mut self) -> Option<Told<'_>> {
+        let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
+        self.news = false;
+        self.heard = (view.busy, view.running_turn().map(str::to_owned));
         Some(Told {
-            view: self.view.as_ref().filter(|_| self.load == Load::Live)?,
+            view,
             names: &self.names,
             taken: std::mem::take(&mut self.taken),
             withdrawn: std::mem::take(&mut self.withdrawn),
@@ -212,12 +231,12 @@ impl Open {
             return;
         };
         let mut items = items.clone();
-        let read = self.queue.iter().flat_map(|queue| &queue.items);
-        for whole in read.filter(|item| !item.truncated) {
-            let same = |item: &&mut v14::QueueItem| {
-                item.truncated && item.id == whole.id && item.revision == whole.revision
-            };
-            if let Some(item) = items.iter_mut().find(same) {
+        for item in items.iter_mut().filter(|item| item.truncated) {
+            let mut read = self.queue.iter().flat_map(|queue| &queue.items);
+            let whole = read.find(|whole| {
+                !whole.truncated && item.id == whole.id && item.revision == whole.revision
+            });
+            if let Some(whole) = whole {
                 item.clone_from(whole);
             }
         }
@@ -250,10 +269,11 @@ impl Open {
                 v14::Observation::Shared(observed) => match &observed.as_inner().0 {
                     SessionObservation::DraftAccepted(_) => self.taken.extend(client_id),
                     SessionObservation::PromptCorrelationReset => self.withdrawn = true,
-                    _ => {}
+                    _ => return,
                 },
-                v14::Observation::Draft(_) => {}
+                v14::Observation::Draft(_) => return,
             }
+            self.news = true;
         }
     }
 
@@ -369,8 +389,10 @@ impl Open {
     }
 
     fn applied(&mut self, change: view::Change, out: &mut Out) {
-        if change == view::Change::State {
+        if change == view::Change::Queue {
             self.take_queue(out);
+            self.news = true;
+            return;
         }
         let Some(view) = &self.view else {
             return;
@@ -379,7 +401,7 @@ impl Open {
         let mut changed = None;
         let mut more = false;
         match change {
-            view::Change::State => {}
+            view::Change::State | view::Change::Queue => {}
             view::Change::Text(key) => {
                 let text = view.row(key).and_then(|row| row.row.text());
                 let splice = text.and_then(|text| self.transcript.grow(key, text));
@@ -395,6 +417,7 @@ impl Open {
                 more = before.is_empty() && written.is_empty();
                 changed = Some(written.into_iter().filter(differs).collect::<Vec<_>>());
                 self.load = Load::Live;
+                self.news = true;
             }
         }
         // Until its first page, what the host says of the turn fits rows that

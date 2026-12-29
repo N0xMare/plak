@@ -544,6 +544,11 @@ pub enum Answer {
     },
 }
 
+/// The detail of [`RequestRefusal::Malformed`] for a request whose id the host
+/// already holds for a request that differs. It does not say what became of
+/// that one.
+pub const REQUEST_ID_BOUND: &str = "request id is already bound to different input";
+
 /// Why a request was refused. Nothing it asked for happened.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -364,15 +364,14 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
         let told = error.to_string();
         assert_eq!(NoAnswer::from(error), NoAnswer::Unknown(told));
     }
-    for error in [
-        refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()})),
-        // The host has the message, sent another way.
-        refusal(json!({"refusal": "malformed",
-            "detail": "request id is already bound to different input"})),
-    ] {
-        let told = error.to_string();
-        assert_eq!(NoAnswer::from(error), NoAnswer::Known(told));
-    }
+    let pending =
+        || refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()}));
+    assert!(matches!(NoAnswer::from(pending()), NoAnswer::Known(_)));
+    // The host has the message, sent another way.
+    let bound = plakd_wire_types::wire::REQUEST_ID_BOUND;
+    let bound = refusal(json!({"refusal": "malformed", "detail": bound}));
+    let told = bound.to_string();
+    assert_eq!(NoAnswer::from(bound), NoAnswer::Bound(told));
 }
 
 #[test]

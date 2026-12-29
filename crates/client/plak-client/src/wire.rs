@@ -64,6 +64,17 @@ impl Refusal {
         )
     }
 
+    /// Whether the host holds the request's ID for one that differs. That one
+    /// may have been done or refused.
+    pub fn bound(&self) -> bool {
+        matches!(
+            &self.0,
+            v14::RequestRefusal::Shared(shared)
+                if matches!(shared.as_inner(), wire::RequestRefusal::Malformed { detail }
+                    if detail == wire::REQUEST_ID_BOUND)
+        )
+    }
+
     fn fields(&self) -> serde_json::Map<String, Value> {
         match serde_json::to_value(&self.0) {
             Ok(Value::Object(fields)) => fields,

@@ -1025,13 +1025,15 @@ where
             let read = self.sockets.preview(view.view)?;
             // A view the line sent after this read is the later one.
             let tree = format!("tree:{}", node.tree_id);
+            // Another view can have come, and gone out, during the read.
+            let before = held(self.sockets);
             let kept = view.mark.is_some_and(|mark| {
                 self.sockets
                     .remember_queue(&tree, &line, mark, read.clone())
             });
             // The line's own push of this view can come later. It is stale
             // then and tells no one, so this read tells the other sockets.
-            if kept && key.as_ref() != Some(&read) {
+            if kept && before.as_ref() != Some(&read) {
                 self.sockets.notice(&node.tree_id, Change::Queue)?;
             }
             key = Some(if kept {
