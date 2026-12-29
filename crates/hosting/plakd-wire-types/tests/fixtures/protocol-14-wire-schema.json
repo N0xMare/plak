@@ -9003,6 +9003,13 @@
     "SessionRow": {
       "additionalProperties": false,
       "properties": {
+        "account": {
+          "description": "Full reference of the account the root runs on. Sent only to a client\nwhose `Hello.caps` names `root_account`; absent as well when the\nsession last changed on a host that did not record it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "activity": {
           "$ref": "#/$defs/SessionActivity"
         },

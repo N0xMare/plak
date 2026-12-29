@@ -3939,7 +3939,7 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
                     "session": "s1", "node": {"tree_id": TREE, "agent_id": TREE},
                     "title": null, "workspace": "/work", "profile": null, "status": "completed",
                     "runner": {"name": "r", "runner_id": "m", "workspace_root": "/work",
-                        "workspace_cwd": "/work"},
+                        "workspace_cwd": "/work"}, "account": "codex",
                     "attention": [reason], "created_at": 1_000, "updated_at": 2_000,
                 })),
             };
@@ -3949,6 +3949,7 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
         let mut waiting = limit.clone();
         waiting["continue_at"] = json!(9);
         let shown = if asked { &waiting } else { &limit };
+        let account = asked.then(|| json!("codex"));
         publish(1, &waiting);
 
         sockets.route(&0, &hello, true, false).await.unwrap();
@@ -3963,6 +3964,7 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
                 .unwrap();
             let rows = reply(&sockets)["outcome"]["ok"]["rows"].take();
             assert_eq!(rows[0]["attention"], json!([shown]), "{op}");
+            assert_eq!(rows[0].get("account"), account.as_ref(), "{op}");
         }
         let watch = json!({"op": "watch_sessions", "include_archived": true});
         sockets
@@ -3971,6 +3973,7 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
             .unwrap();
         let frames = sent(&sockets);
         assert_eq!(frames[1][0]["rows"][0]["attention"], json!([shown]));
+        assert_eq!(frames[1][0]["rows"][0].get("account"), account.as_ref());
         // The wait ends, and starts again.
         for (revision, reason, shown) in [(2, &limit, &limit), (3, &waiting, shown)] {
             publish(revision, reason);
@@ -3979,7 +3982,9 @@ async fn only_a_client_that_asked_sees_the_roots_account_and_its_wait() {
                 ..Noted::default()
             };
             sockets.refreshed(&0, noted).await.unwrap();
-            assert_eq!(reply(&sockets)["rows"][0]["attention"], json!([shown]));
+            let row = reply(&sockets)["rows"][0].take();
+            assert_eq!(row["attention"], json!([shown]));
+            assert_eq!(row.get("account"), account.as_ref());
         }
 
         *sockets.host().tree.borrow_mut() = Some((3, BTreeMap::new()));

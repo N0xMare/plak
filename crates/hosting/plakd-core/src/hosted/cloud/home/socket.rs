@@ -373,16 +373,19 @@ impl Connection {
     }
 
     /// Rows refuse fields they do not know, so only a client that asked is
-    /// told when a session goes on by itself.
+    /// told a session's account and when it goes on by itself.
     fn shown(&self, mut rows: Vec<DirectoryProjection>) -> Vec<DirectoryProjection> {
-        if !self.takes_root_account() {
-            for reason in rows
-                .iter_mut()
-                .filter_map(|row| row.body.as_mut()?.get_mut("attention")?.as_array_mut())
-                .flatten()
-                .filter_map(Value::as_object_mut)
-            {
-                reason.remove("continue_at");
+        if self.takes_root_account() {
+            return rows;
+        }
+        let rows_of = rows.iter_mut().filter_map(|row| row.body.as_mut());
+        for row in rows_of.filter_map(Value::as_object_mut) {
+            row.remove("account");
+            let reasons = row.get_mut("attention").and_then(Value::as_array_mut);
+            for reason in reasons.into_iter().flatten() {
+                if let Some(reason) = reason.as_object_mut() {
+                    reason.remove("continue_at");
+                }
             }
         }
         rows

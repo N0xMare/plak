@@ -405,6 +405,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "workspace": session.workspace_root,
                     "runner": session.runner,
                     "profile": context.profile_name,
+                    "account": root.account,
                     "status": root.status,
                     // A child's turn keeps the session busy too, so its
                     // runner cannot be unpaired under it, nor can any other

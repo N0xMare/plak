@@ -166,10 +166,12 @@ fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent
     assert_eq!(continued.feed_base, 2, "the records the session has");
     assert!(continued.notice.contains(ACCOUNT) && continued.notice.contains(NEXT));
     assert_eq!(session.view()["moving_to"], NEXT, "nothing is decided yet");
+    assert_eq!(session.listed()["account"], ACCOUNT);
 
     let title = session.listed()["title"].clone();
     session.on(1, 1, Vec::new());
     assert_eq!(session.view(), json!({"kind": "claude", "account": NEXT}));
+    assert_eq!(session.listed()["account"], NEXT);
     assert_eq!(session.listed()["attention"], json!([]));
     assert_eq!(session.listed()["title"], title);
     let again = format!("continue:{}", turn(1));

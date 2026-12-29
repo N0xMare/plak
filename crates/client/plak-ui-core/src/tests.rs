@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use plakd_wire_types::v14::SessionRow;
 use serde_json::{Value, json};
 
@@ -247,6 +249,53 @@ fn only_a_quiet_session_becomes_inactive_and_only_after_a_day() {
         [
             (project("plak"), vec!["needs", "busy"]),
             (GroupKey::Inactive, vec!["stopped", "idle"]),
+        ]
+    );
+}
+
+#[test]
+fn sessions_are_known_by_the_account_they_run_on() {
+    let on = |id, account: Value, status: &str, quiet: u64| {
+        let changes = json!({"account": account, "activity": status, "updated_at": NOW - quiet});
+        row(id, changes)
+    };
+    let mut client = Client::default();
+    let rows = vec![
+        on("quiet", json!("claude/one"), "idle", 90),
+        on("recent", json!("claude/one"), "idle", 10),
+        on("works", json!("claude/one"), "busy", 500),
+        on("other", json!("claude"), "idle", 5),
+        // From a host, or since a time, that does not tell it.
+        row("untold", json!({})),
+    ];
+    client.apply(directory(true, rows), NOW);
+    let all = |client: &Client| -> Vec<(Option<String>, Vec<String>)> {
+        let all = client.sessions().by_account().into_iter();
+        let ids = |on: Vec<Arc<Session>>| on.iter().map(|at| at.row.session.clone()).collect();
+        all.map(|(account, on)| (account, ids(on))).collect()
+    };
+    let told = |account: &str, on: &[&str]| {
+        let on = on.iter().map(ToString::to_string).collect();
+        (Some(account.to_owned()), on)
+    };
+    let untold = (None, vec!["untold".to_owned()]);
+    assert_eq!(
+        all(&client),
+        [
+            untold.clone(),
+            told("claude", &["other"]),
+            told("claude/one", &["works", "recent", "quiet"]),
+        ]
+    );
+    // One of them moves.
+    let moved = on("recent", json!("claude"), "idle", 1);
+    client.apply(directory(false, vec![moved]), NOW);
+    assert_eq!(
+        all(&client),
+        [
+            untold,
+            told("claude", &["recent", "other"]),
+            told("claude/one", &["works", "quiet"]),
         ]
     );
 }

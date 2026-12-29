@@ -265,6 +265,15 @@ impl Wire {
             .unwrap_or_else(|| panic!("not attached: {outcome}"))
     }
 
+    /// The account that the only session is listed with.
+    async fn listed_on(&mut self) -> Value {
+        let op = json!({"op": "list_sessions", "include_archived": false});
+        let outcome = self.ask(op).await;
+        let row = &outcome["ok"]["rows"][0];
+        assert!(row["session"].is_string(), "{outcome}");
+        row.get("account").cloned().unwrap_or_default()
+    }
+
     async fn watch(&mut self) {
         let op = json!({"op": "watch_sessions", "include_archived": false});
         let outcome = self.ask(op).await;
@@ -462,6 +471,7 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
 
     // The root meets the limit while its sub-agent runs a command.
     let mut wire = Wire::open(&stack).await;
+    assert_eq!(wire.listed_on().await, GATEWAY_ACCOUNT);
     let attachment = wire.attach(&node.tree_id).await;
     let resets_at = gateway.accounts.limit(GATEWAY_ACCOUNT, 6);
     conn.submit(&view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
@@ -495,6 +505,9 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
         .account("the new account", |body| body["account"] == SECOND)
         .await;
     assert_eq!(moved, json!({"kind": "openai", "account": SECOND}));
+    assert_eq!(Wire::open(&stack).await.listed_on().await, SECOND);
+    let mut old = Wire::open_with(&stack, json!([])).await;
+    assert!(old.listed_on().await.is_null());
     let users = replied(&stack, &node, "echo then this").await;
     let pictured = "then this\n[image: png 1x1 1 KB]";
     assert_eq!(users, [first, "sum it up", "sum it up", pictured]);
@@ -557,6 +570,7 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
     drop(wire);
     drop(conn);
     restart(&mut stack).await;
+    assert_eq!(Wire::open(&stack).await.listed_on().await, SECOND);
     let mut conn = Connection::open(&stack.client_host, "e2e-moved")
         .await
         .unwrap();
