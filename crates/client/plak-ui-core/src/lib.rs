@@ -20,10 +20,12 @@ mod machines;
 mod messages;
 mod open;
 mod sessions;
+pub mod settings;
 mod transcript;
 
 use controls::Controls;
 use messages::Outbox;
+use settings::{Settings, SettingsAction};
 
 pub use controls::Control;
 pub use fetched::Fetched;
@@ -103,6 +105,10 @@ pub enum Action {
     },
     /// Read [`Client::machines`] again.
     LoadMachines,
+    /// Read, edit or save [`Client::settings`].
+    Settings(SettingsAction),
+    /// Call quiet sessions inactive after this many seconds, or never.
+    InactiveAfter(Option<u64>),
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -142,6 +148,8 @@ pub enum Change {
     Call { ticket: Ticket, call: Call },
     /// [`Client::machines`].
     Machines,
+    /// [`Client::settings`].
+    Settings,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -271,6 +279,7 @@ pub struct Client {
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
     machines: Fetched<Vec<Machine>>,
+    settings: Settings,
     out: Out,
 }
 
@@ -453,7 +462,20 @@ impl Client {
             }
             Action::Called { ticket, answer } => {
                 let machines = &mut self.machines;
-                (machines.answered(ticket, &answer, machines::parse)).then_some(Change::Machines)
+                if machines.answered(ticket, &answer, machines::parse) {
+                    Some(Change::Machines)
+                } else {
+                    let settings = self.settings.answered(ticket, &answer, out);
+                    settings.then_some(Change::Settings)
+                }
+            }
+            Action::Settings(action) => {
+                self.settings.act(action, out);
+                Some(Change::Settings)
+            }
+            Action::InactiveAfter(time) => {
+                let changed = self.sessions.set_inactive_after(time, now);
+                changed.then_some(Change::Sessions)
             }
             Action::LoadMachines => {
                 self.machines.read(machines::call(), out);
@@ -486,6 +508,12 @@ impl Client {
     /// The machines, as of the last [`Action::LoadMachines`].
     pub fn machines(&self) -> &Fetched<Vec<Machine>> {
         &self.machines
+    }
+
+    /// The host's settings, as of the last [`SettingsAction::Load`], and the
+    /// edits of them.
+    pub const fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.

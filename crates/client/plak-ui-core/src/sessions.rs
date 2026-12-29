@@ -7,7 +7,8 @@ use std::sync::Arc;
 use plakd_wire_types::v14::{AttentionReason, SessionPreview, SessionRow};
 use plakd_wire_types::wire::SessionActivity;
 
-/// Seconds without activity after which a quiet session is inactive.
+/// Seconds without activity after which a quiet session is inactive, unless
+/// the user chose another time.
 pub const INACTIVE_AFTER: u64 = 24 * 60 * 60;
 
 /// What a session is doing, most urgent first.
@@ -72,9 +73,10 @@ impl Session {
             .unwrap_or(path)
     }
 
-    /// Whether it did nothing for [`INACTIVE_AFTER`] and waits for nobody.
-    fn inactive(&self, now: u64) -> bool {
-        self.status >= Status::Stopped && now.saturating_sub(self.row.updated_at) >= INACTIVE_AFTER
+    /// Whether it did nothing for `after` and waits for nobody.
+    fn inactive(&self, now: u64, after: Option<u64>) -> bool {
+        let quiet = now.saturating_sub(self.row.updated_at);
+        self.status >= Status::Stopped && after.is_some_and(|after| quiet >= after)
     }
 
     /// Its place in a group. A working session's last activity moves with each
@@ -157,7 +159,7 @@ pub enum GroupKey {
     /// Their [`Session::project`], on any machine.
     Project(String),
     Status(Status),
-    /// Quiet for [`INACTIVE_AFTER`]; always last.
+    /// Quiet for [`Sessions::inactive_after`]; always last.
     Inactive,
 }
 
@@ -169,14 +171,37 @@ pub struct SessionGroup {
 }
 
 /// The unarchived sessions of a host.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Sessions {
     by: GroupBy,
+    inactive_after: Option<u64>,
     held: BTreeMap<String, Arc<Session>>,
     groups: Option<Vec<SessionGroup>>,
 }
 
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            by: GroupBy::default(),
+            inactive_after: Some(INACTIVE_AFTER),
+            held: BTreeMap::new(),
+            groups: None,
+        }
+    }
+}
+
 impl Sessions {
+    /// Seconds after which a quiet session is inactive; `None` for never.
+    pub const fn inactive_after(&self) -> Option<u64> {
+        self.inactive_after
+    }
+
+    pub(crate) fn set_inactive_after(&mut self, time: Option<u64>, now: u64) -> bool {
+        let changed = self.inactive_after != time;
+        self.inactive_after = time;
+        self.tick(now) || changed
+    }
+
     /// The list in order, without empty groups; `None` until the host sent it.
     pub fn groups(&self) -> Option<&[SessionGroup]> {
         self.groups.as_deref()
@@ -221,7 +246,7 @@ impl Sessions {
     fn arrange(&mut self, now: u64) -> bool {
         let mut groups: BTreeMap<GroupKey, Vec<Arc<Session>>> = BTreeMap::new();
         for session in self.held.values() {
-            let key = if session.inactive(now) {
+            let key = if session.inactive(now, self.inactive_after) {
                 GroupKey::Inactive
             } else {
                 match self.by {

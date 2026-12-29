@@ -402,6 +402,31 @@ fn opening_another_session_replaces_the_open_one() {
 }
 
 #[test]
+fn the_user_chooses_when_a_session_becomes_inactive() {
+    let mut client = Client::default();
+    let quiet = json!({"updated_at": NOW - 2 * INACTIVE_AFTER});
+    client.apply(directory(true, vec![row("a", quiet)]), NOW);
+    for (after, key, changes) in [
+        (Some(INACTIVE_AFTER), GroupKey::Inactive, vec![]),
+        (None, project("plak"), vec![Change::Sessions]),
+        (
+            Some(2 * INACTIVE_AFTER),
+            GroupKey::Inactive,
+            vec![Change::Sessions],
+        ),
+        (
+            Some(2 * INACTIVE_AFTER + 1),
+            project("plak"),
+            vec![Change::Sessions],
+        ),
+    ] {
+        assert_eq!(client.apply(Action::InactiveAfter(after), NOW), changes);
+        assert_eq!(listed(&client), [(key, vec!["a"])], "{after:?}");
+        assert_eq!(client.sessions().inactive_after(), after);
+    }
+}
+
+#[test]
 fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
     let read = |client: &mut Client| {
         let changes = client.apply(Action::LoadMachines, NOW);
