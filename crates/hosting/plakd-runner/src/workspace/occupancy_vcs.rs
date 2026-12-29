@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 pub(crate) mod clone;
+pub(crate) mod contained;
 pub(crate) mod folder;
 mod git;
 mod jj;

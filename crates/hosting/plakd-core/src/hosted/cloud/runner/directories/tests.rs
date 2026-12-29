@@ -4,11 +4,13 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use plakous::runner::protocol::frame::{self, FrameReader};
-use plakous::runner::protocol::{Hello, VersionTriple};
+use plakous::runner::protocol::{
+    Hello, HostFrame, Refusal, Request, RequestClass, RunnerFrame, VersionTriple,
+};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use super::super::{RunnerChannel, hex};
+use super::super::{RunnerChannel, digest, hex};
 use super::*;
 use crate::hosted::cloud::line::actor::{HostError, LocalFuture};
 

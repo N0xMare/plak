@@ -1529,6 +1529,12 @@ fn git_steps_drop_inherited_git_environment() {
         .env("GIT_CONFIG_PARAMETERS", "'core.hookspath'='/tmp'")
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_EXTERNAL_DIFF", "/tmp/differ")
+        // These print the Authorization header a clone sends.
+        .env("GIT_CURL_VERBOSE", "1")
+        .env("GIT_TRACE_CURL", "1")
+        .env("GIT_TRACE_CURL_NO_DATA", "1")
+        .env("GIT_TRACE_REDACT", "0")
+        .env("GIT_REDACT_COOKIES", "none")
         .env("PLAK_KEEP", "kept");
     strip_git_environment(&mut command);
     let output = command.output().unwrap();

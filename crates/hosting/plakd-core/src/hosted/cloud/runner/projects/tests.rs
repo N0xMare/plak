@@ -1,4 +1,5 @@
 use plakd_wire_types::projects::{CloneTarget, GithubListing};
+use plakous::runner::protocol::{Refusal, RequestClass, RunnerFrame};
 use serde_json::{Value, json};
 
 use super::super::directories::tests::{FakeRunner, Host, expected, result};
