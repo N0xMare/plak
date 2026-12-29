@@ -280,6 +280,27 @@ fn working_sessions_do_not_swap_places_with_each_turn() {
 }
 
 #[test]
+fn a_host_offers_what_its_latest_welcome_names() {
+    let mut client = Client::default();
+    let mut offers = |event| {
+        client.apply(Action::Link(event), NOW);
+        (client.offers("one"), client.offers("two"))
+    };
+    assert_eq!(offers(LinkEvent::Connecting), (false, false));
+    let named =
+        |caps: &[&str]| LinkEvent::Connected(caps.iter().map(|&cap| cap.to_owned()).collect());
+    assert_eq!(offers(named(&["one"])), (true, false));
+    assert_eq!(
+        offers(LinkEvent::Lost("cut".into())),
+        (true, false),
+        "a page does not lose its parts while the app reconnects"
+    );
+    assert_eq!(offers(LinkEvent::Connecting), (true, false));
+    assert_eq!(offers(named(&["two"])), (false, true));
+    assert_eq!(offers(named(&[])), (false, false));
+}
+
+#[test]
 fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
     let mut client = Client::default();
     let mut link = |event, now| {
@@ -292,8 +313,9 @@ fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
         since,
         reason: reason.into(),
     };
+    let connected = || LinkEvent::Connected(Vec::new());
     assert_eq!(link(LinkEvent::Connecting, 1), (false, Link::Connecting));
-    assert_eq!(link(LinkEvent::Connected, 2), (true, Link::Connected));
+    assert_eq!(link(connected(), 2), (true, Link::Connected));
     assert_eq!(
         link(LinkEvent::Lost("cut".into()), 3),
         (true, offline(3, "cut"))
@@ -313,7 +335,7 @@ fn an_offline_link_stays_offline_since_the_loss_until_an_attempt_succeeds() {
         link(LinkEvent::Lost("cut".into()), 9),
         (true, offline(9, "cut"))
     );
-    assert_eq!(link(LinkEvent::Connected, 10), (true, Link::Connected));
+    assert_eq!(link(connected(), 10), (true, Link::Connected));
     let failed = Link::Failed {
         reason: "version".into(),
     };
@@ -359,7 +381,7 @@ fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
     let mut client = Client::default();
     let (first, second) = (read(&mut client), read(&mut client));
     assert_eq!(state(&client), (None, false, true));
-    let mut called =
+    let called =
         |client: &mut Client, ticket, answer| client.apply(Action::Called { ticket, answer }, NOW);
     assert_eq!(called(&mut client, first, told("old")), []);
     assert_eq!(state(&client), (None, false, true));

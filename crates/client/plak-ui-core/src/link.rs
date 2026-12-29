@@ -28,10 +28,11 @@ pub enum Link {
 pub enum LinkEvent {
     /// An attempt started.
     Connecting,
-    /// The host took the client. The caller watches the session list on each
+    /// The host took the client, and its Welcome names these optional
+    /// functions. The caller watches the session list on each
     /// new connection; the open session is asked for in changes. Nothing the
     /// connection before still brings may follow, because numbers start over.
-    Connected,
+    Connected(Vec<String>),
     /// The connection dropped or an attempt did not reach the host.
     Lost(String),
     /// The host refused the credentials.
@@ -46,7 +47,7 @@ impl Link {
         let next = match (event, &*self) {
             (LinkEvent::Connecting, Self::Offline { .. }) => return false,
             (LinkEvent::Connecting, _) => Self::Connecting,
-            (LinkEvent::Connected, _) => Self::Connected,
+            (LinkEvent::Connected(_), _) => Self::Connected,
             (LinkEvent::Lost(reason), held) => Self::Offline {
                 since: match held {
                     Self::Offline { since, .. } => *since,

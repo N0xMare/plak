@@ -138,7 +138,7 @@ fn lost() -> Action {
 }
 
 fn connected() -> Action {
-    Action::Link(LinkEvent::Connected)
+    Action::Link(LinkEvent::Connected(Vec::new()))
 }
 
 type Drawn = (Option<RowId>, String);

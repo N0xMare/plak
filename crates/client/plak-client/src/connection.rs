@@ -163,6 +163,7 @@ pub struct Connection {
     welcome: Welcome,
     host: Host,
     binary_id: String,
+    caps: &'static [&'static str],
     /// Told of every unreadable message read here.
     pub(crate) report: fn(&Skipped),
     /// The attached view's resync the host has not answered.
@@ -177,11 +178,27 @@ pub struct Connection {
 impl Connection {
     /// Opens `/wire`, sends Hello and waits for Welcome.
     pub async fn open(host: &Host, binary_id: &str) -> Result<Self> {
-        Self::over(transport::websocket(host).await?, host, binary_id).await
+        Self::open_with(host, binary_id, &[]).await
     }
 
-    async fn over(socket: WebSocketStream<Stream>, host: &Host, binary_id: &str) -> Result<Self> {
-        let (exchange, hello) = Exchange::open(binary_id)?;
+    /// [`Connection::open`] for a client that supports the optional functions
+    /// `caps`. The host serves those that its [`Connection::welcome`] names.
+    pub async fn open_with(
+        host: &Host,
+        binary_id: &str,
+        caps: &'static [&'static str],
+    ) -> Result<Self> {
+        let socket = transport::websocket(host).await?;
+        Self::over(socket, host, binary_id, caps).await
+    }
+
+    async fn over(
+        socket: WebSocketStream<Stream>,
+        host: &Host,
+        binary_id: &str,
+        caps: &'static [&'static str],
+    ) -> Result<Self> {
+        let (exchange, hello) = Exchange::open(binary_id, caps)?;
         let (sink, stream) = socket.split();
         let mut link = Link {
             sink,
@@ -207,6 +224,7 @@ impl Connection {
             welcome,
             host: host.clone(),
             binary_id: binary_id.to_owned(),
+            caps,
             report: |_| {},
             resync: None,
             resync_at: None,
@@ -225,7 +243,7 @@ impl Connection {
 
     /// A new connection to the same host.
     pub(crate) async fn reopen(&self) -> Result<Self> {
-        let connection = Self::open(&self.host, &self.binary_id).await?;
+        let connection = Self::open_with(&self.host, &self.binary_id, self.caps).await?;
         Ok(connection.on_skipped(self.report))
     }
 
@@ -490,7 +508,7 @@ mod tests {
         .unwrap();
         let mut peer = Peer(WebSocketStream::from_raw_socket(far, Role::Server, None).await);
         let near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
-        let open = Connection::over(near, &host, "me");
+        let open = Connection::over(near, &host, "me", &[]);
         let welcome = async {
             assert_eq!(peer.read().await.unwrap()["frame"], "hello");
             peer.send(welcome).await;

@@ -38,6 +38,11 @@ pub use transcript::{
     Cut, Done, Entry, GroupId, ReadState, RowId, Shown, Splice, StepKind, ToolGroup, Work,
 };
 
+/// The optional functions of a host that [`Client`] supports, for the Hello of
+/// each connection. An older host does not know them: [`Client::offers`] tells
+/// which ones this host has.
+pub const CAPS: &[&str] = &[];
+
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -248,6 +253,8 @@ impl Out {
 #[derive(Debug, Default)]
 pub struct Client {
     link: Link,
+    /// The optional functions of the host, as of the latest connection.
+    caps: Vec<String>,
     sessions: Sessions,
     open: Option<Open>,
     skipped: bool,
@@ -321,10 +328,13 @@ impl Client {
                 }
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
-                self.extensions = (event == LinkEvent::Connected)
-                    .then(|| out.request(v14::Op::Draft(OpV14::EnableExtensions)));
-                if event == LinkEvent::Connected && std::mem::take(&mut self.skipped) {
-                    out.changes.push(Change::Skipped);
+                self.extensions = None;
+                if let LinkEvent::Connected(caps) = &event {
+                    self.caps.clone_from(caps);
+                    self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
+                    if std::mem::take(&mut self.skipped) {
+                        out.changes.push(Change::Skipped);
+                    }
                 }
                 self.link.apply(event, now).then_some(Change::Link)
             }
@@ -450,6 +460,13 @@ impl Client {
 
     pub const fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// Whether the host has this optional function. It is as the latest
+    /// connection said, also while there is none; read it again on
+    /// [`Change::Link`].
+    pub fn offers(&self, cap: &str) -> bool {
+        self.caps.iter().any(|offered| offered == cap)
     }
 
     pub const fn sessions(&self) -> &Sessions {

@@ -185,12 +185,13 @@ pub struct Exchange<W> {
 }
 
 impl<W> Exchange<W> {
-    /// A new exchange and its first message, the Hello.
-    pub fn open(binary_id: &str) -> Result<(Self, String)> {
+    /// A new exchange and its first message, the Hello, which names the
+    /// optional functions the client supports.
+    pub fn open(binary_id: &str, caps: &[&str]) -> Result<(Self, String)> {
         let hello = message(&wire::ClientFrame::Hello(Hello {
             proto: v14::WIRE_VERSION,
             binary_id: binary_id.to_owned(),
-            caps: Vec::new(),
+            caps: caps.iter().map(|&cap| cap.to_owned()).collect(),
         }))?;
         let exchange = Self {
             welcomed: false,
@@ -356,11 +357,11 @@ mod tests {
         "host_generation":1,"state_key":"k","caps":[]}"#;
 
     fn open() -> Exchange<&'static str> {
-        let (mut exchange, hello) = Exchange::open("me").unwrap();
+        let (mut exchange, hello) = Exchange::open("me", &["one"]).unwrap();
         let hello: Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(
-            (&hello["frame"], &hello["proto"]),
-            (&json!("hello"), &json!(14))
+            hello,
+            json!({"frame": "hello", "proto": 14, "binary_id": "me", "caps": ["one"]})
         );
         assert!(matches!(
             exchange.receive(WELCOME),
@@ -383,7 +384,7 @@ mod tests {
             (r#"{"frame":"detached","attachment":1}"#, false),
             (&pong(1), false),
         ] {
-            let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+            let (mut exchange, _) = Exchange::<()>::open("me", &[]).unwrap();
             let error = exchange.receive(first).unwrap_err();
             assert_eq!(matches!(error, Error::Handshake(_)), handshake, "{error:?}");
         }
@@ -517,7 +518,7 @@ mod tests {
                 if skipped.kind.is_none() && !skipped.problem.contains("secret")
         ));
         // Before the welcome it still ends the attempt.
-        let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+        let (mut exchange, _) = Exchange::<()>::open("me", &[]).unwrap();
         assert!(matches!(
             exchange.receive(r#"{"frame":"news"}"#),
             Err(Error::Decode(_))
@@ -552,7 +553,7 @@ mod tests {
             error.ends_with("unexpected answer to attach: transcript_row"),
             "{error}"
         );
-        let (mut exchange, _) = Exchange::<()>::open("me").unwrap();
+        let (mut exchange, _) = Exchange::<()>::open("me", &[]).unwrap();
         let first =
             r#"{"frame":"moved","attachment":1,"node":{"tree_id":"secret","agent_id":"a"}}"#;
         let error = exchange.receive(first).unwrap_err().to_string();

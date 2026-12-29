@@ -85,10 +85,13 @@ impl App {
 
     /// Connects and waits until the transcript follows the host.
     async fn connect(&mut self) {
-        let mut connection = Connection::open(&self.host, "ui-core").await.unwrap();
+        let mut connection = Connection::open_with(&self.host, "ui-core", plak_ui_core::CAPS)
+            .await
+            .unwrap();
         connection.watch(false).await.unwrap();
+        let caps = connection.welcome().caps.clone();
         self.link = Some(connection.split());
-        self.act(Action::Link(LinkEvent::Connected));
+        self.act(Action::Link(LinkEvent::Connected(caps)));
         self.until("the first page", |app| *app.load() == Load::Live)
             .await;
     }
