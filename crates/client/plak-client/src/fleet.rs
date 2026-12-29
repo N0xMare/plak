@@ -100,12 +100,11 @@ fn valid_etag(s: &str) -> bool {
 fn session_file(id: &str) -> String {
     format!("sessions/{id}.json")
 }
-fn envelope(bytes: &[u8]) -> Result<()> {
-    if Envelope::read(bytes).is_ok_and(|e| e.admitted()) {
-        Ok(())
-    } else {
-        Err(Error::Config("unsupported session export envelope".into()))
-    }
+fn envelope(bytes: &[u8]) -> Result<Envelope> {
+    Envelope::read(bytes)
+        .ok()
+        .filter(Envelope::admitted)
+        .ok_or_else(|| Error::Config("unsupported session export envelope".into()))
 }
 fn busy(ids: &[String]) -> Error {
     Error::Config(format!(
@@ -159,11 +158,13 @@ pub async fn export_all(
             }
             result => result.map_err(redacted)?,
         };
-        envelope(&body)?;
+        // The row's title may be one the host made from the first message;
+        // restoring that would turn it into one the user gave.
+        let title = envelope(&body)?.title;
         stage.write(&session_file(&id), &body)?;
         sessions.push(Entry {
             id,
-            title: row.title,
+            title,
             archived: row.archived,
             sha256: digest(&body)?,
         });

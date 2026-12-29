@@ -43,9 +43,14 @@ fn row(session: &str, activity: &str, archived: bool) -> Value {
         "archived":archived,"superseded_by":null,"differences":[],"created_at":1,"updated_at":2,
         "residency":"dormant","activity":activity,"live_work":LiveWork::default(),"environment":"host"})
 }
+/// Every row is listed with a title; the user gave only `z` one.
 fn export(id: &str) -> String {
-    json!({"format":"plak-session-export","kind":"portable_session","version":VERSION,"session":id})
-        .to_string()
+    let mut document = json!({"format":"plak-session-export","kind":"portable_session",
+        "version":VERSION,"session":id});
+    if id == "z" {
+        document["title"] = json!("z");
+    }
+    document.to_string()
 }
 type Socket = WebSocketStream<TcpStream>;
 async fn receive(socket: &mut Socket) -> Value {
@@ -190,6 +195,7 @@ async fn fleet_round_trip() {
         let raw = fs::read_to_string(dir.join("manifest.json")).unwrap();
         assert!(!raw.contains(OWNER));
         let json: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["sessions"][0]["title"], Value::Null);
         assert_eq!(json["sessions"][1]["archived"], true);
         assert_eq!(json["sessions"][1]["title"], "z");
         assert_eq!(json["settings_etag"], "\"7\"");

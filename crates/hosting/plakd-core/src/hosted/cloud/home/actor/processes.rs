@@ -194,6 +194,25 @@ impl<P: HomePlatform> HomeActor<P> {
             .to_owned())
     }
 
+    /// The command of a process the root of `tree` has running, when its
+    /// runner can be asked.
+    pub(super) async fn root_process(&self, tree: &str) -> Option<String> {
+        let rows = self
+            .run(|tx| tx.directory_rows(Some(tree), RowFields::default()))
+            .ok()?;
+        let session = rows.first()?.body.as_ref()?["session"].as_str()?.to_owned();
+        let body = json!({"node": tree}).to_string();
+        let read = self
+            .workspace_read(&session, "processes", Some(&body))
+            .await;
+        let read = read.ok()?;
+        let running = read["processes"]
+            .as_array()?
+            .iter()
+            .find(|process| matches!(process["status"].as_str(), Some("running" | "stopping")))?;
+        Some(running["command"].as_str().unwrap_or_default().to_owned())
+    }
+
     pub(super) async fn session_read(
         &self,
         session: &str,

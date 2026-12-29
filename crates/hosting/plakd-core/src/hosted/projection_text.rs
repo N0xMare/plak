@@ -345,20 +345,29 @@ fn escape_mail(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// One escaped `<child_message>` block; the first block of a batch is
-/// preceded by the fixed untrusted-data sentence. Shared by root admissions
-/// and parked-child wakes.
+/// The element of a batch that tells an agent what the user wrote to its
+/// sub-agent. The host wrote it, so it is not a `<child_message>`.
+const USER_NOTICE_OPEN: &str = "\n\n<user_message_notice>\n";
+const USER_NOTICE_CLOSE: &str = "\n</user_message_notice>";
+
+/// One escaped `<child_message>` block, or the notice of a message from the
+/// user; the first block of a batch is preceded by the fixed untrusted-data
+/// sentence. Shared by root admissions and parked-child wakes.
 pub(crate) fn child_message_block(
     mail: &crate::orchestration::tree::MailRecord,
     first: bool,
 ) -> String {
+    let frame = if first {
+        format!("\n\n{CHILD_MAIL_FRAME}")
+    } else {
+        String::new()
+    };
+    if mail.is_user_notice() {
+        let body = escape_mail(&mail.body);
+        return format!("{frame}{USER_NOTICE_OPEN}{body}{USER_NOTICE_CLOSE}");
+    }
     format!(
-        "{}\n\n<child_message message_id=\"{}\" from=\"{}\" purpose=\"{}\">\n{}\n</child_message>",
-        if first {
-            format!("\n\n{CHILD_MAIL_FRAME}")
-        } else {
-            String::new()
-        },
+        "{frame}\n\n<child_message message_id=\"{}\" from=\"{}\" purpose=\"{}\">\n{}\n</child_message>",
         escape_mail(&mail.message_id),
         escape_mail(&mail.from),
         purpose_name(mail.purpose),
@@ -425,6 +434,8 @@ pub(crate) fn mail_row(text: &str) -> Option<String> {
 /// Splits a root command that carries a child-mail batch back into the
 /// operator's own text and one row per `<child_message>` block, each read like
 /// [`mail_row`]: purpose, sender and the bounded body (the client folds its presentation).
+/// The notice of a message from the user has none: its line was written when
+/// the message was saved.
 ///
 /// The batch is appended after the operator's text as the fixed frame
 /// sentence and escaped blocks (`result_mail::select`), so the boundary is the
@@ -434,7 +445,7 @@ pub(crate) fn mail_row(text: &str) -> Option<String> {
 /// host appended after the batch is not part of it and is left out (the
 /// transcript renders it as its own row). Returns `None` for text that
 /// carries no batch.
-pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<Option<String>>)> {
     let text =
         crate::orchestration::tree::split_loss_notice(text).map_or(text, |(before, _)| before);
     let frame = format!("\n\n{}", CHILD_MAIL_FRAME);
@@ -444,9 +455,14 @@ pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<String>)> {
     })
 }
 
-fn child_mail_rows(mut rest: &str) -> Option<Vec<String>> {
+fn child_mail_rows(mut rest: &str) -> Option<Vec<Option<String>>> {
     let mut rows = Vec::new();
     while !rest.is_empty() {
+        if let Some(notice) = rest.strip_prefix(USER_NOTICE_OPEN) {
+            (_, rest) = notice.split_once(USER_NOTICE_CLOSE)?;
+            rows.push(None);
+            continue;
+        }
         let block = rest.strip_prefix("\n\n<child_message message_id=\"")?;
         let (_, block) = block.split_once("\" from=\"")?;
         let (from, block) = block.split_once("\" purpose=\"")?;
@@ -457,7 +473,7 @@ fn child_mail_rows(mut rest: &str) -> Option<Vec<String>> {
         if let Some(body) = bounded_text(&unescape_mail(body), 2048) {
             let _ = write!(row, " · {body}");
         }
-        rows.push(row);
+        rows.push(Some(row));
         rest = after;
     }
     (!rows.is_empty()).then_some(rows)

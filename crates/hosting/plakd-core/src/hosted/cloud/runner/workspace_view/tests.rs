@@ -880,7 +880,7 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
         line(
             "root-line",
             json!({"instance": "i", "jobs": [
-                job(1, "npm  run\tdev", json!({"status": "running"})),
+                job(1, "for f in a b; do\n\techo  $f\ndone", json!({"status": "running"})),
                 job(2, "make", json!({"status": "exited", "code": 2})),
             ]}),
         ),
@@ -919,7 +919,7 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
     assert_eq!(
         answer,
         json!({"processes": [
-            {"id": "root-line:p1", "command": "npm run dev", "owner": "root", "started_at": 1_700_000_000_u64,
+            {"id": "root-line:p1", "command": "for f in a b; do\n\techo  $f\ndone", "owner": "root", "started_at": 1_700_000_000_u64,
                 "elapsed_ms": 1500, "status": "running", "output": "tail\n"},
             {"id": "root-line:p2", "command": "make", "owner": "root", "started_at": 1_700_000_000_u64,
                 "elapsed_ms": 1500, "status": {"exited": 2}, "output": "tail\n"},

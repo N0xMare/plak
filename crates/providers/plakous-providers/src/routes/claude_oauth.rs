@@ -295,17 +295,17 @@ fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> O
     // models are taken to share; it attests exhausted quota, not a transient
     // rate limit. On another family it establishes nothing and the 429 stays
     // a rate limit.
-    let notice = if claude_enrollment(model).is_some_and(|row| row.family == FABLE_FAMILY)
+    let (notice, reset) = if claude_enrollment(model).is_some_and(|row| row.family == FABLE_FAMILY)
         && single(&pairs, CLAIM) == Some(b"seven_day_overage_included")
     {
-        "You've reached your Fable limit.".to_owned()
+        ("You've reached your Fable limit.".to_owned(), None)
     } else {
         subscription_limit_notice(&pairs)?
     };
-    Some(ModelError::new(
-        plakous_model::ModelErrorKind::QuotaExceeded,
-        notice,
-    ))
+    Some(
+        ModelError::new(plakous_model::ModelErrorKind::QuotaExceeded, notice)
+            .with_quota_resets_at(reset),
+    )
 }
 
 const CLAIM: &str = "anthropic-ratelimit-unified-representative-claim";
@@ -339,8 +339,9 @@ fn single<'a>(headers: &'a HeaderPairs<'a>, name: &'a str) -> Option<&'a [u8]> {
 /// The operator notice for a 429 whose unified headers attest a rejected
 /// subscription window, as the reviewed native client reads them. A
 /// duplicated, unknown or missing attestation, or a request the account's
-/// usage credits still admit, establishes nothing.
-fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<String> {
+/// usage credits still admit, establishes nothing. The second value is when
+/// the window resets, in Unix seconds, if the headers name a coming time.
+fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<(String, Option<u64>)> {
     if single(headers, "anthropic-ratelimit-unified-status")? != b"rejected" {
         return None;
     }
@@ -363,21 +364,22 @@ fn subscription_limit_notice(headers: &HeaderPairs<'_>) -> Option<String> {
     let now = plakous_model::local_runtime::wall_now().map(Timestamp::seconds);
     #[cfg(not(target_arch = "wasm32"))]
     let now = Some(plakous_model::SystemClock.now().seconds());
-    let resets_at = single(headers, "anthropic-ratelimit-unified-reset")
+    let reset = single(headers, "anthropic-ratelimit-unified-reset")
         .and_then(|value| std::str::from_utf8(value).ok())
         .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| *seconds <= MAX_RESET_SECONDS && now.is_some_and(|now| *seconds > now))
-        .and_then(|seconds| {
-            std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
-        });
-    Some(resets_at.map_or_else(
+        .filter(|seconds| *seconds <= MAX_RESET_SECONDS && now.is_some_and(|now| *seconds > now));
+    let resets_at = reset.and_then(|seconds| {
+        std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+    });
+    let notice = resets_at.map_or_else(
         || format!("You've hit your Claude {name}; try again after it resets, or switch to another Claude account."),
         |time| format!(
             "You've hit your Claude {name}; try again after {}, or switch to another Claude account.",
             httpdate::fmt_http_date(time)
         ),
-    ))
+    );
+    Some((notice, reset))
 }
 
 fn unknown_beta(status: u16, body: &[u8]) -> bool {

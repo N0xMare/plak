@@ -255,6 +255,65 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
     }
 }
 
+/// What an agent that runs this call does, as one line: `Running cargo test`,
+/// `Reading src/main.rs`. Redacted and bounded as a row's subject is.
+pub(crate) fn tool_action(
+    name: &str,
+    exposed: Option<&str>,
+    call: Option<&plakous::agent::ToolCallObservation>,
+) -> String {
+    let arguments = call.map(plakous::agent::ToolCallObservation::arguments_preview);
+    let kind = super::activity::tool_activity_kind(name);
+    let (verb, alone) = match Op::classify(name, exposed, kind, None, arguments) {
+        Op::Run => ("Running", "a command"),
+        Op::WaitProcess => ("Waiting for process", ""),
+        Op::ReadProcess => ("Reading process", ""),
+        Op::InputProcess => ("Writing to process", ""),
+        Op::InterruptProcess => ("Interrupting process", ""),
+        Op::StopProcess => ("Stopping process", ""),
+        Op::Read => ("Reading", "a file"),
+        Op::Search => ("Searching", "files"),
+        Op::Edit => ("Editing", "a file"),
+        Op::Write => ("Writing", "a file"),
+        Op::Fetch => ("Fetching", "a page"),
+        Op::WebSearch => ("Searching the web for", "something"),
+        Op::XSearch => ("Searching X for", "something"),
+        Op::GenerateImage => ("Generating", "an image"),
+        Op::List => ("Listing", "files"),
+        Op::Plan => return "Planning".to_owned(),
+        Op::Compose => return "Running code".to_owned(),
+        Op::SpawnAgent => ("Starting", "an agent"),
+        Op::WaitAgent => ("Waiting for", "agents"),
+        Op::MessageAgent => ("Messaging", "an agent"),
+        Op::SubmitResult => return "Submitting its result".to_owned(),
+        Op::Compact => return "Compacting".to_owned(),
+        Op::Mcp
+        | Op::Agent
+        | Op::ListAgents
+        | Op::Adopt
+        | Op::CloseAgent
+        | Op::InterruptAgent
+        | Op::RecoverAgent
+        | Op::DiscardWorkspace
+        | Op::StopAll
+        | Op::Generic => ("Using", exposed.unwrap_or(name)),
+    };
+    // Arguments cut to their preview no longer read as JSON; the runtime took
+    // its subject from the whole call.
+    let subject = arguments
+        .filter(|_| verb != "Using")
+        .and_then(|arguments| serde_json::from_str(arguments).ok())
+        .and_then(|arguments| tool_subject_from_args(name, &arguments))
+        .or_else(|| {
+            call.filter(|_| verb != "Using" && !is_web_or_mcp_row(name))?
+                .subject()
+                .map(str::to_owned)
+        })
+        .filter(|subject| !subject.is_empty());
+    let action = format!("{verb} {}", subject.as_deref().unwrap_or(alone));
+    crate::hosted::sessions::live_tool_subject(action.trim_end())
+}
+
 /// Web search, fetch, image generation and MCP rows carry the host's own
 /// subject: the runtime's generic one would be a raw query, a whole URL or
 /// one argument.

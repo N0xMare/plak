@@ -42,6 +42,7 @@ mod writes;
 
 use super::ViewWrites;
 pub use nested::apply_nested;
+pub use writes::append_notice;
 use writes::{bound_transcript, counted_notices, put_row};
 
 /// The first ordinal of a model round's prose, keyed at the record of the

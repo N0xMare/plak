@@ -178,3 +178,8 @@ reaches the other's history.
 A client attached to a session sees the tree through wire intents: open the
 topology navigator, mail a node, interrupt or close a node, and stop the whole
 tree. See [Integrating](integrating.md).
+
+Any number of clients can have the same child's transcript open, and each can
+write to it. A running child reads the message at its next step; a finished one
+starts a new turn with it. The agent that spawned the child reads a short
+notice of what you wrote, which starts no turn.

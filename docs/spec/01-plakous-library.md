@@ -5296,8 +5296,9 @@ checking exact IDs, immutable genesis request, creation time, owner and
 receipt, without head mutation or configuration rebuild. Only a missing deterministic session returns None.
 Follow the feed from genesis, not the returned address as a current head.
 
-Escape display command controls even in durable rows; notice clipping
-keeps complete escape entities. Portable export refuses UnsettledProcesses
+Escape display command controls even in durable rows, on one line; a job
+view keeps the command's line breaks and tabs and replaces other controls.
+Notice clipping keeps complete escape entities. Portable export refuses UnsettledProcesses
 separately from unfinished turns. Reopen alone cannot settle orphaned
 notices; resume and prompt before export.
 

@@ -43,6 +43,11 @@
 //!     that fails.
 //! 11. A machine's live readings, its processes' sessions, and the
 //!     `list_machines` tool in a root, a child and a cell.
+//! 12. A session whose account reached its limit: what a client is shown, and
+//!     one resubmission at the reset, across a host restart (`accounts.rs`).
+//! 13. A limited session that moves to another account while a sub-agent runs,
+//!     with a queued follow-up and its image, and a restart after it.
+//! 14. A session with a background process, which moves once that is stopped.
 
 #![allow(
     clippy::expect_used,
@@ -99,10 +104,14 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/accounts.rs"]
+mod accounts;
 #[path = "e2e_conformance/machines.rs"]
 mod machines;
 #[path = "e2e_conformance/projects.rs"]
 mod projects;
+#[path = "e2e_conformance/subagents.rs"]
+mod subagents;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -528,6 +537,7 @@ struct TestGatewayState {
     dispatches: AtomicU64,
     invalid: AtomicU64,
     hold: GatewayHold,
+    accounts: accounts::Accounts,
 }
 
 struct TestGateway {
@@ -557,6 +567,7 @@ impl TestGateway {
             dispatches: AtomicU64::new(0),
             invalid: AtomicU64::new(0),
             hold: GatewayHold::new(),
+            accounts: accounts::Accounts::default(),
         });
         let (stop, mut stop_rx) = watch::channel(false);
         let serve_state = Arc::clone(&state);
@@ -611,13 +622,17 @@ fn gw_now_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-fn gw_account_binding() -> String {
-    "11".repeat(32)
+fn gw_account_binding(account: &str) -> String {
+    if account == GATEWAY_ACCOUNT {
+        "11".repeat(32)
+    } else {
+        sha256_hex(account.as_bytes())
+    }
 }
 
-fn gw_facts_json() -> Value {
+fn gw_facts_json(account: &str) -> Value {
     json!({
-        "account": GATEWAY_ACCOUNT,
+        "account": account,
         "instance": GATEWAY_INSTANCE,
         "observed_at_unix_ms": gw_now_ms(),
         "credential": {
@@ -627,7 +642,7 @@ fn gw_facts_json() -> Value {
             "selection_epoch_digest": null
         },
         "identity": {
-            "account_binding": gw_account_binding(),
+            "account_binding": gw_account_binding(account),
             "credential_authority": "22".repeat(32),
             "email": null,
             "plan": null
@@ -800,6 +815,9 @@ fn script_step(body: &Value) -> ScriptStep {
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
 
+    if let Some(step) = subagents::script(&all_user_text, &prompt, turn_calls.len()) {
+        return step;
+    }
     let task = ["survey the machines", prompt.as_str()]
         .into_iter()
         .find(|task| all_user_text.contains(task))
@@ -1116,6 +1134,10 @@ fn script_step(body: &Value) -> ScriptStep {
         return ScriptStep::Text(format!("sleep finished: {bash_out}"));
     }
 
+    if let Some(step) = accounts::script(&prompt, &turn_calls, output_of) {
+        return step;
+    }
+
     if let Some(tag) = prompt.strip_prefix("follow ") {
         return ui_core::script(tag, turn_calls.is_empty());
     }
@@ -1145,6 +1167,13 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
         "type": "response.created",
         "response": { "id": id, "object": "response", "status": "in_progress", "model": model }
     })];
+
+    if let Some(item) = accounts::reasoning(step, &id) {
+        for event in ["response.output_item.added", "response.output_item.done"] {
+            stream.push(json!({"type": event, "output_index": 0, "item": item}));
+        }
+        output.push(item);
+    }
 
     let text_opt = match step {
         ScriptStep::Text(text) => Some(text.as_str()),
@@ -1348,6 +1377,7 @@ fn build_sse_events(resp_num: u64, model: &str, step: &ScriptStep) -> Vec<String
 }
 
 fn stream_relay_response(
+    status: u16,
     parts: Vec<String>,
     cursor: u64,
     state: Arc<TestGatewayState>,
@@ -1355,7 +1385,7 @@ fn stream_relay_response(
 ) -> Response<BoxBody<Bytes, Infallible>> {
     let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
     let head_json = json!({
-        "status": 200,
+        "status": status,
         "headers": [
             ["content-type", b64("text/event-stream")],
             ["x-request-id", b64("req-e2e")],
@@ -1444,12 +1474,18 @@ async fn handle_gateway_req(
                 return gw_empty_resp(StatusCode::BAD_REQUEST);
             };
             let named = call["accounts"].as_array().cloned().unwrap_or_default();
-            let row = json!({ "facts": gw_facts_json(), "last_refresh": null });
-            if named.is_empty() || (named.len() == 1 && named[0].as_str() == Some(GATEWAY_ACCOUNT))
-            {
+            let mut served = state.accounts.served();
+            if let [name] = &named[..] {
+                served.retain(|account| name.as_str() == Some(account));
+            }
+            if named.len() <= 1 && !served.is_empty() {
+                let rows: Vec<Value> = served
+                    .iter()
+                    .map(|account| json!({ "facts": gw_facts_json(account), "last_refresh": null }))
+                    .collect();
                 gw_json_resp(
                     StatusCode::OK,
-                    &json!({ "response": "status", "rows": [row] }),
+                    &json!({ "response": "status", "rows": rows }),
                 )
             } else {
                 gw_json_resp(
@@ -1464,11 +1500,18 @@ async fn handle_gateway_req(
                 return gw_empty_resp(StatusCode::BAD_REQUEST);
             };
             let accounts = call["accounts"].as_array().cloned().unwrap_or_default();
-            if accounts.len() != 1 || accounts[0].as_str() != Some(GATEWAY_ACCOUNT) {
+            let served = state.accounts.served();
+            let account = served
+                .iter()
+                .find(|served| accounts.len() == 1 && accounts[0].as_str() == Some(served));
+            let Some(account) = account else {
                 state.invalid.fetch_add(1, Ordering::Relaxed);
                 return gw_empty_resp(StatusCode::BAD_REQUEST);
-            }
-            gw_json_resp(StatusCode::OK, &json!({ "facts": [gw_facts_json()] }))
+            };
+            gw_json_resp(
+                StatusCode::OK,
+                &json!({ "facts": [gw_facts_json(account)] }),
+            )
         }
         "/v3/reserve" => {
             let Ok(reservation) = serde_json::from_slice::<Value>(&bytes) else {
@@ -1504,7 +1547,7 @@ async fn handle_gateway_req(
             let cursor = attach["cursor"].as_u64().unwrap_or(0);
             let parts = state.transmissions.lock().unwrap().get(tx_id).cloned();
             if let Some(parts) = parts {
-                stream_relay_response(parts, cursor, state, false)
+                stream_relay_response(200, parts, cursor, state, false)
             } else {
                 state.invalid.fetch_add(1, Ordering::Relaxed);
                 gw_empty_resp(StatusCode::BAD_REQUEST)
@@ -1530,9 +1573,14 @@ async fn handle_gateway_req(
                 state.invalid.fetch_add(1, Ordering::Relaxed);
                 return gw_empty_resp(StatusCode::BAD_REQUEST);
             };
-            if envelope["account"].as_str() != Some(GATEWAY_ACCOUNT)
+            let account = envelope["account"].as_str().unwrap_or_default();
+            if !state
+                .accounts
+                .served()
+                .iter()
+                .any(|served| served == account)
                 || envelope["expected"]["account_binding"].as_str()
-                    != Some(gw_account_binding().as_str())
+                    != Some(gw_account_binding(account).as_str())
                 || envelope["url"].as_str() != Some("https://api.openai.com/v1/responses")
                 || body["stream"].as_bool() != Some(true)
                 || body["store"].as_bool() != Some(false)
@@ -1554,6 +1602,9 @@ async fn handle_gateway_req(
                 return gw_empty_resp(StatusCode::BAD_REQUEST);
             }
             state.dispatches.fetch_add(1, Ordering::SeqCst);
+            if let Some(refusal) = state.accounts.relayed(account, &body) {
+                return stream_relay_response(429, vec![refusal], 0, state, false);
+            }
             let resp_num = state.next_resp.fetch_add(1, Ordering::SeqCst) + 1;
             let model = body["model"].as_str().unwrap_or("gpt-5.6-luna");
             let step = script_step(&body);
@@ -1566,7 +1617,7 @@ async fn handle_gateway_req(
                 .lock()
                 .unwrap()
                 .insert(tx_id.to_owned(), parts.clone());
-            stream_relay_response(parts, 0, state, true)
+            stream_relay_response(200, parts, 0, state, true)
         }
         _ => {
             state.invalid.fetch_add(1, Ordering::Relaxed);
@@ -1580,6 +1631,7 @@ async fn handle_gateway_req(
 // ============================================================================
 
 struct RealRunner {
+    machine: Machine,
     serve_task: tokio::task::JoinHandle<()>,
     uplink_task: tokio::task::JoinHandle<()>,
     socket_path: PathBuf,
@@ -1596,6 +1648,20 @@ impl Drop for RealRunner {
 impl RealRunner {
     fn stop(self) {
         drop(self);
+    }
+
+    fn uplink(machine: Machine) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let _ = plakd_runner::edge::uplink(&machine).await;
+        })
+    }
+
+    /// Dials the relay again. A host that ends takes its sockets with it; one
+    /// that only drained in this process keeps the old leg open.
+    async fn redial(&mut self) {
+        self.uplink_task.abort();
+        let _ = (&mut self.uplink_task).await;
+        self.uplink_task = Self::uplink(self.machine.clone());
     }
 }
 
@@ -1804,10 +1870,7 @@ impl E2eStack {
         });
         wait_for_unix_socket(&socket_path, Duration::from_secs(10)).await;
 
-        let uplink_machine = runner_machine.clone();
-        let uplink_task = tokio::spawn(async move {
-            let _ = plakd_runner::edge::uplink(&uplink_machine).await;
-        });
+        let uplink_task = RealRunner::uplink(runner_machine.clone());
 
         let runner_link = Arc::clone(host.runner_link().expect("runner_link configured"));
         wait_until(Duration::from_secs(10), "runner uplink online", || {
@@ -1869,6 +1932,7 @@ impl E2eStack {
             host: Some(host),
             host_cfg,
             runner: Some(RealRunner {
+                machine: runner_machine,
                 serve_task,
                 uplink_task,
                 socket_path,

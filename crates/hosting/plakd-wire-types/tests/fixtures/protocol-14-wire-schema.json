@@ -5284,7 +5284,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "What agents are doing now, for each agent where it changed. Sent only\nwhen both sides named [`AGENT_UPDATES`]; `tree_snapshot` carries it for\nevery agent.",
+          "description": "What agents are doing now, for each agent where it changed. Sent only\nwhen both sides named [`AGENT_UPDATES`]; `topology_navigator_snapshot`\ncarries it for every agent.",
           "properties": {
             "body": {
               "items": {

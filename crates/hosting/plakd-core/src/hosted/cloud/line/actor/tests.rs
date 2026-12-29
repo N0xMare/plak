@@ -511,6 +511,17 @@ async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
     );
 }
 
+/// What the line told Home its turn does: each send's agent and progress.
+fn activity(actor: &LineActor<FakeHost>) -> Vec<(String, serde_json::Value)> {
+    let live = actor.host().live.borrow();
+    let sent = live.iter().filter(|delta| delta["kind"] == "activity");
+    sent.map(|delta| {
+        let agent = delta["agent"].as_str().unwrap().to_owned();
+        (agent, delta["progress"].clone())
+    })
+    .collect()
+}
+
 /// The transcript the tree projects from every facts frame the line
 /// delivered so far, in delivery order.
 fn projected(
@@ -632,6 +643,21 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         assert!(!rows.contains(&answer), "{rows:?}");
         let turn = actor.state().unwrap().unwrap().turn.unwrap();
         assert!(turn.fact.is_none(), "the turn is still running");
+        // After the tool call, the model holds the turn.
+        for _ in 0..500 {
+            let (_, now) = activity(&actor).pop().unwrap();
+            if now["tool_calls"] == 1 && now["activity"] == "Thinking" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (agent, now) = activity(&actor).pop().unwrap();
+        assert_eq!(
+            (agent.as_str(), &now["activity"]),
+            ("c1", &json!("Thinking"))
+        );
+        assert_eq!(now["tool_calls"], 1);
+        assert_eq!(now["turn_id"], turn.turn.unwrap());
         gate.release();
     };
     futures_util::future::join(actor.drive(), mid_turn).await;
@@ -651,10 +677,15 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         "the turn settled"
     );
 
+    // The turn's end clears what it did.
+    let (agent, now) = activity(&actor).pop().unwrap();
+    assert_eq!((agent.as_str(), now), ("c1", serde_json::Value::Null));
+
     // Live text, by segment: each round's text once, each settled.
-    let live = actor.host().live.borrow();
+    let mut live = actor.host().live.borrow().clone();
+    live.retain(|delta| delta["kind"] == "text");
     let mut segments: Vec<(u64, String, bool)> = Vec::new();
-    for delta in live.iter() {
+    for delta in &live {
         let segment = delta["segment"].as_u64().unwrap();
         let text = delta["text"].as_str().unwrap();
         let settled = delta["settled"] == serde_json::json!(true);
@@ -685,7 +716,7 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         anchor(&|row| row.as_tool().is_some()),
         anchor(&|row| *row == answer),
     );
-    for delta in live.iter() {
+    for delta in &live {
         let after = delta["after"].as_u64().unwrap();
         if delta["segment"] == 0 {
             assert!(after < tool, "{delta} {saved:?}");
@@ -857,6 +888,7 @@ async fn a_request_waiting_for_a_slot_is_sent_as_queued_until_it_goes_on() {
             .borrow()
             .iter()
             .map(|delta| delta["kind"].as_str().unwrap().to_owned())
+            .filter(|kind| kind != "activity")
             .collect()
     };
     let waiting = async {
@@ -871,13 +903,17 @@ async fn a_request_waiting_for_a_slot_is_sent_as_queued_until_it_goes_on() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             assert_eq!(kinds(&waiter), ["queued"]);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let (_, now) = activity(&waiter).pop().unwrap();
+            assert_eq!(now["activity"], "Waiting for a model slot");
             gate.release();
         };
         futures_util::future::join(waiter.drive(), watch).await;
     };
     futures_util::future::join(holder.drive(), waiting).await;
 
-    let sent = waiter.host().live.borrow();
+    let mut sent = waiter.host().live.borrow().clone();
+    sent.retain(|delta| delta["kind"] != "activity");
     assert_eq!(sent[0]["slots"], "fixture", "{sent:?}");
     let kinds = kinds(&waiter);
     assert_eq!(kinds[..2], ["queued", "started"], "{sent:?}");

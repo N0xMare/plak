@@ -1,4 +1,21 @@
-use super::{JOB_TAIL_FRAGMENT, job_output_tail, output_tail};
+use super::{
+    JOB_TAIL_FRAGMENT, displayed_job_command, job_output_tail, output_tail, sanitize_job_command,
+};
+
+/// A view shows a script's lines as they were given; a notice and a durable
+/// row keep it on one. Neither carries a terminal escape.
+#[test]
+fn a_displayed_command_keeps_its_line_breaks() {
+    let script = "for f in *; do\r\n\techo $f\ndone\u{1b}[0m";
+    assert_eq!(
+        displayed_job_command(script),
+        "for f in *; do\n\techo $f\ndone\u{fffd}[0m"
+    );
+    assert!(!sanitize_job_command(script).contains(['\n', '\r']));
+    // The cut never splits a character.
+    let long = displayed_job_command(&"é".repeat(1_000));
+    assert_eq!(long, "é".repeat(512));
+}
 
 /// A tail starts where a line does: at the output's start, after a line its
 /// line bound left out, or, when a cut fell inside a line, at the next one.
