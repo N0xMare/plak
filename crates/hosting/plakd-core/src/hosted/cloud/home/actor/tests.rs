@@ -584,7 +584,7 @@ async fn a_process_is_named_once_its_line_has_a_session() {
     let sessions = [MachineSession {
         tree: "t".into(),
         session: "s".into(),
-        busy: true,
+        working: true,
     }];
     let named = async || {
         let detail = Detail {
@@ -615,6 +615,40 @@ async fn a_process_is_named_once_its_line_has_a_session() {
     assert_eq!(named().await, known);
     assert_eq!(named().await, known);
     assert_eq!(host.asked.get(), 2, "a known line is not asked for again");
+}
+
+/// A session works on a machine only while an agent does there. The root's
+/// turn keeps another machine from being unpaired, and does not use it.
+#[tokio::test]
+async fn a_session_counts_only_on_the_machines_it_works_on() {
+    let actor = actor();
+    let machine = pin().machine;
+    let mut working = Vec::new();
+    for (own, busy, runners) in [
+        ("m0", true, Some(json!(["m0"]))),
+        ("m0", true, Some(json!(["m0", machine]))),
+        (&*machine, true, Some(json!(["m1"]))),
+        (&*machine, true, Some(json!([machine]))),
+        (&*machine, false, Some(json!([]))),
+        // Stored before the tree named them.
+        ("m0", true, None),
+        (&*machine, true, None),
+        (&*machine, false, None),
+    ] {
+        let mut body = json!({
+            "session":"s", "runner":{"runner_id":own}, "busy":busy, "updated_at":1,
+            "remote_runners":if own == "m0" { json!([machine]) } else { json!([]) },
+        });
+        if let Some(runners) = runners {
+            body["working_runners"] = runners;
+        }
+        let mut projection = projection("t", Some(body));
+        projection.revision = u64::try_from(working.len()).unwrap() + 1;
+        actor.project_directory(&projection, &[]).unwrap();
+        let rows = actor.machine_rows(false).await.unwrap();
+        working.push(rows[0].working_sessions);
+    }
+    assert_eq!(working, [0, 1, 0, 1, 0, 0, 1, 0]);
 }
 
 #[tokio::test]

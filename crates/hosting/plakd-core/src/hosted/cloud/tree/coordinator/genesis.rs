@@ -416,6 +416,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "attention": attention,
                     "working_children": tree.hosted_working_children(),
                     "remote_runners": tree.hosted_remote_runner_ids(),
+                    // `busy` by machine, for what each one is doing.
+                    "working_runners": tree.hosted_working_runner_ids(),
                     "archived": session.archived,
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,

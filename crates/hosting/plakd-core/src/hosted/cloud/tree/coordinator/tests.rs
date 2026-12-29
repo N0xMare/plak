@@ -1421,6 +1421,32 @@ fn a_named_machine_is_placed_by_the_runner_id_its_pairing_proves() {
     );
 }
 
+/// Home counts a session on the machines where its agents work, not on every
+/// one it may use.
+#[test]
+fn a_session_names_the_machines_its_agents_work_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    tree.pair_machines(Some(paired(&[
+        ("fixture", "fixture-runner"),
+        ("mac", "other-runner"),
+    ])));
+    let working = || tree.directory().unwrap().unwrap().projection.body.unwrap();
+    assert_eq!(working()["working_runners"], json!([]));
+    let mut request = SpawnAgentRequest::test_named("implement", Tier::Mutate, "port", "port");
+    request.machine = Some("mac".to_owned());
+    request.workspace_path = Some("/srv/app".to_owned());
+    let (line, start) = running(&tree, dir, 100, TopologyTool::SpawnAgent(request));
+    assert_eq!(working()["busy"], true);
+    assert_eq!(working()["working_runners"], json!(["other-runner"]));
+    let end = ended(&start.command.command_id, turn(1), completed());
+    send(&tree, &line, 2, facts("c1", 2, vec![end]), 110);
+    assert_eq!(working()["working_runners"], json!([]));
+}
+
 #[test]
 fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
     use crate::orchestration::protocol::{AttemptId, MessagePurpose};

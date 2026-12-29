@@ -1193,8 +1193,11 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   however many views ask; until the first live report, and without a
   request, the readings are the last minute report. Home stores none of
   them. It names the session and agent of each process one of its lines
-  started, and adds its working sessions to the reason of a free or bursting
-  machine. The bodies are `plakd-wire-types/src/machines.rs`.
+  started. A session works on a
+  machine while an agent's turn or the session's clone runs there, which its
+  directory row names; a turn on another machine does not count. Home adds
+  these sessions to the reason of a free or bursting machine. The bodies are
+  `plakd-wire-types/src/machines.rs`.
 - **Runner directories.** `POST /api/runners/<name>/dirs` is the workspace
   picker's read. Home binds the paired runner as an instance of its own,
   sends one `workspace.directories` read (chapter 01 section 8.4) and

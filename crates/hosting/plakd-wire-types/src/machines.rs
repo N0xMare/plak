@@ -44,7 +44,7 @@ pub struct Machine {
     /// Whether [`Machine::readings`] are live, taken every two seconds. If
     /// not, they are the runner's last report of once a minute.
     pub live: bool,
-    /// This host's sessions on the machine that are working now.
+    /// This host's sessions with an agent at work on the machine now.
     pub working_sessions: u32,
     /// The latest readings, or `null` when it is offline, has not reported
     /// yet or its runner is too old to report any.

@@ -69,7 +69,7 @@ impl<P: HomePlatform> HomeActor<P> {
         detailed: bool,
     ) -> Result<Machine> {
         let sessions = self.run(|tx| tx.machine_sessions(&machine))?;
-        let working = sessions.iter().filter(|session| session.busy).count();
+        let working = sessions.iter().filter(|session| session.working).count();
         let mut row = Machine {
             name,
             runner_id: machine,
