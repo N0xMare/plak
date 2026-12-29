@@ -264,7 +264,7 @@ export class Line extends DurableObject {
     }
     queue() {
         const held = this.#queue();
-        return held && { ...held.view, mark: { generation: "1", seq: held.seq } };
+        return held && { ...held.view, mark: { generation: "2", seq: held.seq } };
     }
     closableForDelete() {
         if (this.#entry) return this.#entry.closableForDelete();
@@ -766,7 +766,7 @@ function wireClient(socket) {
         socket,
         frames,
         req(id, op) { socket.send(JSON.stringify({ frame: "request", id, op })); },
-        hello(proto = 14) { socket.send(JSON.stringify({ frame: "hello", proto, binary_id: "fixture", caps: [] })); },
+        hello(proto = 14, caps = []) { socket.send(JSON.stringify({ frame: "hello", proto, binary_id: "fixture", caps })); },
         async read(predicate) {
             const end = Date.now() + 8_000;
             for (;;) {
@@ -1300,11 +1300,11 @@ export const refresh = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
         const opened = [];
-        const connect = async () => {
+        const connect = async caps => {
             const socket = await openSocket(home);
             opened.push(socket);
             const client = wireClient(socket);
-            client.hello();
+            client.hello(14, caps);
             await client.read(frame => frame.frame === "welcome");
             return client;
         };
@@ -1366,7 +1366,7 @@ export const refresh = {
         let waits = 0x3000000;
         const project = async deltas => (await home.projectDeltas({
             proto: 1, stream: { src: lineKey, dst: "home" },
-            revision: ["queued", "started"].includes(deltas[0]?.kind) ? ++waits : ++revision,
+            revision: ["queued", "started", "activity"].includes(deltas[0]?.kind) ? ++waits : ++revision,
             body: { tree: stream.dst, deltas },
         })).kind;
         const text = (body, extra = {}) => project([{ kind: "text", turn: liveTurn, text: body, ...extra }]);
@@ -1439,10 +1439,30 @@ export const refresh = {
         check(moved.observation.body.revision > asked.observation.body.revision && moved.seq > asked.seq,
             "a commit re-sends the moved topology");
 
+        // What an agent does now goes to a client that names `agent_updates`
+        // and has the tree, and to no other.
+        const watcher = await connect(["agent_updates"]);
+        watcher.req(1, { op: "attach", node });
+        const watching = (await watcher.read(frame => frame.id === 1)).outcome.ok.attachment;
+        watcher.req(2, { op: "intent", attachment: watching, blobs: [], intent: { kind: "refresh_topology_tree" } });
+        await watcher.read(frame => frame.observation?.kind === "topology_navigator_snapshot");
+        const progress = { turn_id: liveTurn, activity: "Thinking", credential_wait: null, tool_calls: 0,
+            last_activity_unix_ms: 1, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_input_tokens: 0,
+            cache_write_tokens: 0 };
+        check(await project([{ kind: "activity", agent: node.agent_id, progress }]) === "applied", "an activity applied");
+        const doing = await watcher.read(frame => frame.observation?.kind === "agent_activity");
+        check(JSON.stringify(doing.observation.body).includes('"activity":"Thinking"'), "the activity is sent");
+        client.req(41, { op: "ping" });
+        await client.read(frame => frame.id === 41);
+        check(!client.frames.some(frame => frame.observation?.kind === "agent_activity"),
+            "a client that names nothing gets no activity");
+        watcher.socket.close(1000);
+
         // Queue previews keep their mark and item IDs even when text is cut.
         const queueView = (id, text) => ({ items: [{ id, revision: 1, text }], paused: false });
+        let generation = "1";
         const projectQueue = (seq, queue) => home.projectQueue({ tree: stream.dst, line: lineKey,
-            mark: { generation: "1", seq }, queue }).then(reply => reply.kind);
+            mark: { generation, seq }, queue }).then(reply => reply.kind);
         check(await projectQueue(2, queueView("q1", "later")) === "applied", "a queue view applied");
         const firstQueue = await client.read(frame => frame.observation?.kind === "queue_snapshot");
         check(firstQueue.observation.body.items[0].id === "q1", "the queue view is sent");
@@ -1463,6 +1483,8 @@ export const refresh = {
         check(await projectQueue(10, queueView("q3", "after")) === "applied", "a later view replaces the preview");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q3");
         await home.closeLiveStream(stream.dst, lineKey);
+        // A line that opens again counts in a later generation.
+        generation = "2";
         check(await projectQueue(1, queueView("q4", "reopened")) === "applied", "a closed line's view is forgotten");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q4");
         // A queue larger than the socket's attachment is sent and kept open.

@@ -86,6 +86,44 @@ fn ends(tree: &Tree, child: &str, seq: u8, command: &str, n: u8, outcome: FeedTu
     send(tree, child, seq.into(), request, 210);
 }
 
+/// As [`ends`], with a steer the runtime took and never applied.
+fn ends_unapplied(
+    tree: &Tree,
+    child: &str,
+    seq: u8,
+    command: &str,
+    n: u8,
+    outcome: FeedTurnOutcome,
+) {
+    let mut end = ended(command, turn(n), outcome);
+    if let FeedFact::TurnTerminal {
+        steering_settled_unapplied,
+        ..
+    } = &mut end
+    {
+        *steering_settled_unapplied = true;
+    }
+    send(
+        tree,
+        child,
+        seq.into(),
+        facts("c1", seq.into(), vec![end]),
+        210,
+    );
+}
+
+const STOPPED: FeedTurnOutcome = FeedTurnOutcome::Cancelled {
+    cause: plakous::sessions::feed::FeedCancelCause::Requested,
+};
+
+/// c1's one unresolved command: its kind, id and the last line of its text.
+fn only(tree: &Tree) -> (AgentCommandKind, String, String) {
+    let commands = unresolved(tree, "c1");
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let (kind, id, text) = commands[0].clone();
+    (kind, id, text.lines().last().unwrap().to_owned())
+}
+
 /// A line's runtime took steer `command` for turn `n`.
 fn took(command: &str, n: u8) -> FeedFact {
     FeedFact::CommandAccepted {
@@ -240,26 +278,21 @@ fn a_message_its_turn_took_but_never_applied_is_not_lost() {
         let request = heard("c1", 3, turn(1), true, &steers[0].2);
         send(&tree, &child, 3, request, 206);
         let outcome = if stopped {
-            FeedTurnOutcome::Cancelled {
-                cause: plakous::sessions::feed::FeedCancelCause::Requested,
-            }
+            let stop = TreeRequest::InterruptNode {
+                caller: ID.to_owned(),
+                target: "c1".to_owned(),
+            };
+            send(&tree, "home", 6, stop, 207);
+            STOPPED
         } else {
             FeedTurnOutcome::Refused
         };
-        let mut end = ended(&start_of(&tree), turn(1), outcome);
-        if let FeedFact::TurnTerminal {
-            steering_settled_unapplied,
-            ..
-        } = &mut end
-        {
-            *steering_settled_unapplied = true;
-        }
-        send(&tree, &child, 4, facts("c1", 4, vec![end]), 210);
+        ends_unapplied(&tree, &child, 4, &start_of(&tree), 1, outcome);
         let rows = serde_json::to_string(&transcript(&tree, "c1")).unwrap();
         assert!(!rows.contains("not applied"), "{rows}");
         if stopped {
             assert_eq!(unresolved(&tree, "c1"), []);
-            message(&tree, 6, "c1", "go on");
+            message(&tree, 7, "c1", "go on");
         }
         let started = unresolved(&tree, "c1");
         assert_eq!(started.len(), 1, "{started:?}");
@@ -280,6 +313,203 @@ fn a_message_its_turn_took_but_never_applied_is_not_lost() {
             }
         );
     }
+}
+
+/// Two messages with the same words are two messages: a turn reading the
+/// second does not settle the first's old steer in its place, which would
+/// deliver the second again.
+#[test]
+fn a_message_like_an_earlier_one_is_read_once() {
+    // The feed says that a turn took a message and read it, on one page or
+    // on two.
+    for pages in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tree, child, _) = root_turn_with_child(dir.path());
+        message(&tree, 3, "c1", "continue");
+        let first = only(&tree).1;
+        send(&tree, &child, 2, facts("c1", 2, vec![took(&first, 1)]), 205);
+        let start = start_of(&tree);
+        ends_unapplied(&tree, &child, 3, &start, 1, FeedTurnOutcome::Refused);
+        let second_turn = only(&tree).1;
+        let request = facts("c1", 4, vec![accepted(&second_turn, turn(2))]);
+        send(&tree, &child, 4, request, 215);
+
+        message(&tree, 4, "c1", "continue");
+        let again = unresolved(&tree, "c1").remove(0);
+        let taken = took(&again.1, 2);
+        let mut read = heard("c1", 6, turn(2), true, &again.2);
+        if pages == 1 {
+            let TreeRequest::Facts(page) = &mut read else {
+                unreachable!()
+            };
+            page.records.insert(0, feed("c1", 5, vec![taken]));
+        } else {
+            send(&tree, &child, 5, facts("c1", 5, vec![taken]), 220);
+        }
+        let delivery = 4 + pages;
+        send(&tree, &child, delivery, read, 225);
+        message(&tree, 5, "c1", "one more");
+        let more = only(&tree).1;
+        let request = facts("c1", 7, vec![took(&more, 2)]);
+        send(&tree, &child, delivery + 1, request, 230);
+        let mut end = ended(&second_turn, turn(2), FeedTurnOutcome::Refused);
+        if let FeedFact::TurnTerminal {
+            steering_settled_unapplied,
+            ..
+        } = &mut end
+        {
+            *steering_settled_unapplied = true;
+        }
+        send(&tree, &child, delivery + 2, facts("c1", 8, vec![end]), 235);
+        let (kind, _, words) = only(&tree);
+        assert_eq!(
+            (kind, words.as_str()),
+            (AgentCommandKind::Followup, "one more")
+        );
+    }
+}
+
+/// Each message's row has its own send time, in the order they came, though
+/// two devices sent theirs in the same millisecond.
+#[test]
+fn messages_of_one_millisecond_keep_their_own_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    for (seq, (text, sent_at_ms)) in (3..).zip([("one", 1_000), ("again", 1_000), ("again", 1_001)])
+    {
+        let request = TreeRequest::MessageNode {
+            target: "c1".to_owned(),
+            text: text.to_owned(),
+            sent_at_ms,
+        };
+        send(&tree, "home", seq, request, 200);
+    }
+    for (seq, (_, command, text)) in (1..).zip(unresolved(&tree, "c1")) {
+        let request = facts("c1", 2 * seq, vec![took(&command, 1)]);
+        send(&tree, &child, 2 * seq.cast_signed(), request, 205);
+        let request = heard("c1", 2 * seq + 1, turn(1), true, &text);
+        send(&tree, &child, 2 * seq.cast_signed() + 1, request, 206);
+    }
+    let times: Vec<_> = transcript(&tree, "c1")
+        .into_iter()
+        .filter_map(|row| match row {
+            TranscriptRow::Steer { sent_at_ms, .. } => sent_at_ms,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(times, [1_000, 1_001, 1_002]);
+}
+
+/// A message sent after a stop, while the stopped turn still ends, starts the
+/// next turn. The one from before the stop goes first.
+#[test]
+fn a_message_sent_after_a_stop_starts_the_next_turn() {
+    for taken in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tree, child, _) = root_turn_with_child(dir.path());
+        message(&tree, 3, "c1", "before");
+        let before = only(&tree).1;
+        let mut seq = 2;
+        let mut take = |command: &str| {
+            let request = facts("c1", seq, vec![took(command, 1)]);
+            send(&tree, &child, seq.cast_signed(), request, 205);
+            seq += 1;
+        };
+        take(&before);
+        let stop = TreeRequest::InterruptNode {
+            caller: ID.to_owned(),
+            target: "c1".to_owned(),
+        };
+        send(&tree, "home", 4, stop, 206);
+        message(&tree, 5, "c1", "after");
+        // The line may still hand the new one to the turn that is stopping.
+        if taken {
+            take(&only(&tree).1);
+        }
+        let seq = u8::try_from(seq).unwrap();
+        ends_unapplied(&tree, &child, seq, &start_of(&tree), 1, STOPPED);
+        let (kind, command, words) = only(&tree);
+        assert_eq!(
+            (kind, words.as_str()),
+            (AgentCommandKind::Followup, "before"),
+            "{taken}"
+        );
+        let seq = seq + 1;
+        let request = facts("c1", seq.into(), vec![accepted(&command, turn(2))]);
+        send(&tree, &child, seq.into(), request, 220);
+        assert_eq!(only(&tree).2, "after");
+    }
+}
+
+/// The message that started a stopped sub-agent again keeps the right to
+/// start it: the older one rode that start, and the turn ended without it.
+#[test]
+fn a_message_that_started_an_older_one_is_not_left_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    message(&tree, 3, "c1", "held");
+    let held = only(&tree).1;
+    send(&tree, &child, 2, facts("c1", 2, vec![took(&held, 1)]), 205);
+    let stop = TreeRequest::InterruptNode {
+        caller: ID.to_owned(),
+        target: "c1".to_owned(),
+    };
+    send(&tree, "home", 4, stop, 206);
+    ends_unapplied(&tree, &child, 3, &start_of(&tree), 1, STOPPED);
+    assert_eq!(unresolved(&tree, "c1"), []);
+
+    message(&tree, 5, "c1", "new");
+    let (_, start, words) = only(&tree);
+    assert_eq!(words, "held");
+    let request = facts("c1", 4, vec![accepted(&start, turn(2))]);
+    send(&tree, &child, 4, request, 215);
+    let new = only(&tree).1;
+    send(&tree, &child, 5, facts("c1", 5, vec![took(&new, 2)]), 220);
+    ends_unapplied(&tree, &child, 6, &start, 2, FeedTurnOutcome::Refused);
+    let (kind, _, words) = only(&tree);
+    assert_eq!((kind, words.as_str()), (AgentCommandKind::Followup, "new"));
+}
+
+/// A line that refuses every start is not asked forever: the held message and
+/// the new one start the sub-agent once each, and then only another can.
+#[test]
+fn a_start_the_line_keeps_refusing_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    message(&tree, 3, "c1", "held");
+    let stop = TreeRequest::InterruptNode {
+        caller: ID.to_owned(),
+        target: "c1".to_owned(),
+    };
+    send(&tree, "home", 4, stop, 205);
+    ends(&tree, &child, 2, &start_of(&tree), 1, STOPPED);
+    let mut seq = 3_u64;
+    let mut refuse = || {
+        let (kind, command_id, words) = only(&tree);
+        assert_eq!((kind, words.as_str()), (AgentCommandKind::Followup, "held"));
+        let refused = FeedFact::CommandRejected {
+            command_id: CommandId::new(command_id).unwrap(),
+            kind: FeedCommandKind::Root {
+                origin: TurnOrigin::UserPrompt,
+            },
+            error: plakous::agent::ControlErrorKind::StoragePressure,
+        };
+        send(
+            &tree,
+            &child,
+            seq.cast_signed(),
+            facts("c1", seq, vec![refused]),
+            220,
+        );
+        seq += 1;
+    };
+    message(&tree, 5, "c1", "new");
+    refuse();
+    refuse();
+    assert_eq!(unresolved(&tree, "c1"), []);
+    message(&tree, 6, "c1", "newer");
+    refuse();
+    assert_eq!(unresolved(&tree, "c1"), []);
 }
 
 /// Stopping a sub-agent also stops the message it had not read from
@@ -509,8 +739,8 @@ fn a_full_inbox_drops_the_notice_and_never_the_message() {
     assert_eq!(notices, 0);
 }
 
-/// A closed sub-agent, the root and an unknown id take no message, and
-/// nobody is told of one.
+/// A closed or closing sub-agent, the root and an unknown id take no
+/// message, nor does a session being deleted, and nobody is told of one.
 #[test]
 fn a_refused_message_saves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -525,20 +755,31 @@ fn a_refused_message_saves_nothing() {
     };
     send(&tree, "home", 2, close, 150);
     drain(&tree, dir, 160);
-    let cancelled = FeedTurnOutcome::Cancelled {
-        cause: plakous::sessions::feed::FeedCancelCause::Requested,
-    };
-    ends(&tree, &child, 2, &start_of(&tree), 1, cancelled);
+    // Its turn has yet to end, so it still shows as interrupted.
+    assert_eq!(status(&tree, "c1"), NodeStatus::Interrupted);
+    let settled = message(&tree, 3, "c1", "hello");
+    assert_eq!(refusal(&settled), "recipient_closed", "{settled:?}");
+    ends(&tree, &child, 2, &start_of(&tree), 1, STOPPED);
     assert_eq!(status(&tree, "c1"), NodeStatus::Closed);
     let refused = [
         ("c1", "recipient_closed"),
         (ID, "grant_denied"),
         ("c9", "grant_denied"),
     ];
-    for (seq, (target, code)) in (3..).zip(refused) {
+    for (seq, (target, code)) in (4..).zip(refused) {
         let settled = message(&tree, seq, target, "hello");
         assert_eq!(refusal(&settled), code, "{target}: {settled:?}");
     }
+    let deleted = tempfile::tempdir().unwrap();
+    let (session, _, _) = root_turn_with_child(deleted.path());
+    let begun = session.store.update_with(|_, rows| {
+        rows.begin_teardown(500);
+        Ok(())
+    });
+    begun.unwrap();
+    let settled = message(&session, 3, "c1", "hello");
+    assert_eq!(refusal(&settled), "recipient_closed", "{settled:?}");
+    assert_eq!(told(&session, ID), [] as [String; 0]);
     let saved = tree
         .store
         .update_with(|_, rows| Ok(rows.messages().len()))

@@ -1213,6 +1213,8 @@ export const e2e = {
         check((await peer.read(frame => frame.id === 2, "peer open")).outcome?.ok?.answer === "accepted",
             "a second viewer opens the same agent");
         await peer.read(frame => frame.frame === "snapshot" && isChild(frame), "the peer's own child snapshot");
+        peerIntent(6, { kind: "refresh_topology_tree" });
+        await peer.read(frame => frame.observation?.kind === "topology_navigator_snapshot", "the peer's agent tree");
         peerIntent(3, { kind: "open_agent_transcript", body: { agent_id: "c-missing" } });
         check((await peer.read(frame => frame.id === 3, "missing open")).outcome?.refused?.refusal === "unknown_node",
             "an agent outside the tree is an unknown node");
@@ -1266,6 +1268,32 @@ export const e2e = {
         const told = `message from the user to ${child.agent_id} · hi child`;
         const toldRoot = await client.read(hasText(told), "the parent's transcript names the message");
         check(rowsOf(toldRoot).filter(item => item.row?.text === told).length === 1, "one line for one message");
+        // The child had submitted its result, so the message waits for that turn
+        // to end and starts the next, whose model reads it.
+        await holdChildren(env, null);
+        const patch = await client.read(frame => frame.observation?.kind === "transcript_patch" && isChild(frame),
+            "live child transcript patch");
+        check(patch.attachment === attachment && patch.observation.body.from_revision === childSnapshot.revision.revision
+            && patch.observation.body.to_revision > childSnapshot.revision.revision,
+        "the child patch continues from its snapshot on the root attachment", patch.observation.body);
+        const heard = frame => isChild(frame) && rowsOf(frame).some(item => item.row?.text === "heard hi child");
+        await client.read(heard, "the child's answer to the message", 60_000);
+        await peer.read(heard, "the child's answer on the peer");
+        // Only the client that named `agent_updates` got the new frames. What
+        // an agent does comes in one, or in a tree that was due before it.
+        const got = (reader, kind) => reader.all.some(frame => frame.observation?.kind === kind);
+        check(got(peer, "agent_transcript_stream"), "the child's text streams to the peer");
+        check(!got(client, "agent_transcript_stream") && !got(client, "agent_activity"),
+            "a client that names nothing gets neither");
+        console.log("e2e: the child read the user's message and answered both clients");
+        // Another message starts it again; that turn is held for the stop.
+        const { held } = await counts(env);
+        await holdChildren(env, "final");
+        intent(55, { ...childMail, body: { ...childMail.body, message: "one more" } }, crypto.randomUUID());
+        check((await answer(55, "second child mail"))?.ok?.answer === "accepted", "second child mail accepted");
+        for (const end = Date.now() + 30_000; !((await counts(env)).held > held); await sleep(100)) {
+            check(Date.now() < end, "the child's next turn was held", await counts(env));
+        }
         intent(53, { kind: "interrupt_topology_node", body: { agent_id: child.agent_id } });
         check((await answer(53, "child interrupt"))?.ok?.answer === "accepted", "child interrupt accepted");
         intent(54, { kind: "stop_all_topology" });
@@ -1283,14 +1311,6 @@ export const e2e = {
             && after.nodes[0].status !== "closed", "stop-all closed every child", after);
         console.log("e2e: topology refreshed, child interrupted and stopped: " + stopped.status);
         await holdChildren(env, null);
-        const patch = await client.read(frame => frame.observation?.kind === "transcript_patch" && isChild(frame),
-            "live child transcript patch");
-        check(patch.attachment === attachment && patch.observation.body.from_revision === childSnapshot.revision.revision
-            && patch.observation.body.to_revision > childSnapshot.revision.revision,
-        "the child patch continues from its snapshot on the root attachment", patch.observation.body);
-        await peer.read(frame => frame.observation?.kind === "transcript_patch" && isChild(frame),
-            "the peer's live child transcript patch");
-        console.log("e2e: the open child transcript was patched live on both clients as the child closed");
 
         // Expanding a call reads it from the history of the session that made
         // it, a closed child's included.

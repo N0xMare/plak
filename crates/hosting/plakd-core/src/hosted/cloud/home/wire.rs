@@ -717,6 +717,7 @@ fn submit(
             target_turn_id: None,
             has_images,
             images_digest: None,
+            mail: None,
         },
         blobs,
         images,

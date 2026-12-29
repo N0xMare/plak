@@ -379,11 +379,18 @@ where
     /// Notes `change` to `tree` on each welcomed socket and starts the
     /// drain of each that is idle; one may wake to more than the change.
     pub(super) fn notice(&self, tree: &str, change: Change) -> Result<()> {
+        self.notice_to(None, tree, change)
+    }
+
+    /// As [`Self::notice`], on the socket of connection `conn` alone if one
+    /// is named.
+    pub(super) fn notice_to(&self, conn: Option<&str>, tree: &str, change: Change) -> Result<()> {
         let mut drains = Vec::new();
         for socket in self.host.sockets()? {
             let Some(connection) = self
                 .open_connection(&socket)
                 .filter(|connection| connection.generation.is_some())
+                .filter(|connection| conn.is_none_or(|conn| connection.conn == conn))
             else {
                 continue;
             };
@@ -392,6 +399,11 @@ where
                 .as_ref()
                 .is_some_and(|node| node.tree_id == tree);
             let watching = connection.watch.is_some();
+            // An idle one that shows nothing of the tree has nothing to do.
+            let concerns = attached || watching && change == Change::Committed;
+            if !concerns && !self.running(&connection.conn) {
+                continue;
+            }
             if self.claim(&connection.conn, |work| {
                 work.note(change, tree, attached, watching);
             }) {
@@ -504,6 +516,12 @@ where
         let work = works.entry(conn.to_owned()).or_default();
         change(work);
         !std::mem::replace(&mut work.running, true)
+    }
+
+    /// Whether a drain of connection `conn` runs.
+    fn running(&self, conn: &str) -> bool {
+        let works = self.wire.work.borrow();
+        works.get(conn).is_some_and(|work| work.running)
     }
 
     /// Spawns the claimed `drains`.

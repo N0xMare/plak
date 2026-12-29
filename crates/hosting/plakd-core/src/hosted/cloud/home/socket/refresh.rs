@@ -132,8 +132,9 @@ pub(super) struct Live {
     changes: u64,
     /// Trees whose activity is gathering.
     gathering: HashSet<String>,
-    /// Trees some client is behind on until its next one is due, by id.
-    held_back: HashSet<String>,
+    /// The attachments behind on their agent tree until the next one is due,
+    /// by connection.
+    held_back: HashSet<(String, AttachmentId)>,
 }
 
 /// What the turn of one agent's line does.
@@ -201,8 +202,8 @@ struct Queue {
 }
 
 /// Orders a line's queue views: its generation, then its sequence.
-#[derive(Clone, Deserialize)]
-struct Mark {
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Mark {
     generation: String,
     seq: u64,
 }
@@ -376,23 +377,19 @@ where
         "applied"
     }
 
-    /// Refreshes the sockets on `tree` again in `ms`, when the one that was
-    /// not sent its newest agent tree may be.
-    fn hold_back(&self, tree: &str, ms: u32) {
+    /// Refreshes connection `conn` again in `ms`, when `node`, which was not
+    /// sent its newest agent tree, may be.
+    fn hold_back(&self, conn: &str, node: &Attached, ms: u32) {
+        let behind = (conn.to_owned(), node.attachment);
         if let Some(sockets) = self.this.upgrade()
-            && self
-                .wire
-                .live
-                .borrow_mut()
-                .held_back
-                .insert(tree.to_owned())
+            && self.wire.live.borrow_mut().held_back.insert(behind.clone())
         {
-            let tree = tree.to_owned();
+            let tree = node.tree_id.clone();
             self.host.spawn(Box::pin(async move {
                 sockets.host.sleep(ms).await;
-                sockets.wire.live.borrow_mut().held_back.remove(&tree);
+                sockets.wire.live.borrow_mut().held_back.remove(&behind);
                 // The next commit sends what a failed one did not.
-                let _ = sockets.notice(&tree, Change::Committed);
+                let _ = sockets.notice_to(Some(&behind.0), &tree, Change::Committed);
             }));
         }
     }
@@ -822,7 +819,7 @@ where
         {
             let published = self.publish_queue(&mut node, false, false).await;
             self.connection.node = Some(node);
-            published?;
+            unread |= published?;
         }
         if (woke || noted.activity)
             && let Some(mut node) = self.connection.node.take()
@@ -895,12 +892,11 @@ where
             }
             baseline = view_baseline;
             node.seeded(open, live_bytes);
-            unread = self
-                .publish_queue(node, woke || view_baseline, read)
-                .await?;
+            let force = woke || view_baseline;
+            unread = self.publish_queue(node, force, read).await? && force;
             if !due {
                 let ms = u32::try_from(wait).unwrap_or(u32::MAX);
-                self.sockets.hold_back(&node.tree_id, ms);
+                self.sockets.hold_back(&self.connection.conn, node, ms);
             } else if node.topology_rev.is_some() {
                 self.publish_topology(node, false).await?;
             }
@@ -1061,7 +1057,7 @@ where
     /// new baseline. The Line holds the queue and sends Home each change.
     /// Only `read`, a client's request or Home's alarm, reads it from the
     /// Line: a call into a line on a path its own work started would make
-    /// that line's next calls deeper each time. Answers whether a forced
+    /// that line's next calls deeper each time. Answers whether the client's
     /// view is unknown here and must be read.
     async fn publish_queue(
         &mut self,
@@ -1072,12 +1068,21 @@ where
         let Some(line) = node.line().filter(|_| node.root()).map(str::to_owned) else {
             return Ok(false);
         };
+        // Home keeps the views of some lines only. One older than the client's
+        // came late, after the newer one was dropped.
+        let shown = node.queue_mark.clone();
         let held = |sockets: &HomeSockets<H>| {
             let kept = sockets.wire.live.borrow();
-            kept.queues.get(&line).map(|held| held.key.clone())
+            let held = kept.queues.get(&line);
+            held.filter(|held| {
+                !shown
+                    .as_ref()
+                    .is_some_and(|mark| mark.later_than(Some(&held.mark)))
+            })
+            .map(|held| (Some(held.mark.clone()), held.key.clone()))
         };
-        let mut key = held(self.sockets);
-        if key.is_none() && force && !read {
+        let mut latest = held(self.sockets);
+        if latest.is_none() && !read {
             return Ok(true);
         }
         if read {
@@ -1089,8 +1094,8 @@ where
             // A view the line sent after this read is the later one.
             let tree = format!("tree:{}", node.tree_id);
             // Another view can have come, and gone out, during the read.
-            let before = held(self.sockets);
-            let kept = view.mark.is_some_and(|mark| {
+            let before = held(self.sockets).map(|(_, key)| key);
+            let kept = view.mark.clone().is_some_and(|mark| {
                 self.sockets
                     .remember_queue(&tree, &line, mark, read.clone())
             });
@@ -1099,17 +1104,19 @@ where
             if kept && before.as_ref() != Some(&read) {
                 self.sockets.notice(&node.tree_id, Change::Queue)?;
             }
-            key = Some(if kept {
+            let read = (view.mark, read);
+            latest = Some(if kept {
                 read
             } else {
                 held(self.sockets).unwrap_or(read)
             });
         }
-        let Some(key) = key else {
+        let Some((mark, key)) = latest else {
             return Ok(false);
         };
         let digest = digest_parts(&[&key]);
         if !force && node.queue.as_ref() == Some(&digest) {
+            node.queue_mark = mark.or(shown);
             return Ok(false);
         }
         let seq = node.seq + 1;
@@ -1117,6 +1124,7 @@ where
         if self.send(&[frame])? {
             node.seq = seq;
             node.queue = Some(digest);
+            node.queue_mark = mark.or(shown);
         }
         Ok(false)
     }
@@ -1171,7 +1179,13 @@ where
         if !self.send(&[frame])? {
             return Ok(());
         }
-        node.pace(self.sockets.host.now_ms(), bytes);
+        let now = self.sockets.host.now_ms();
+        if force {
+            // The client asked for this one: asking again adds no wait.
+            node.tree_at = node.tree_at.max(now + pause(bytes));
+        } else {
+            node.pace(now, bytes);
+        }
         node.seq = seq;
         node.topology_rev = Some(revision);
         node.activity = shown;
@@ -1710,6 +1724,7 @@ impl Attached {
             live_offset: 0,
             waiting: None,
             queue: None,
+            queue_mark: None,
             topology_rev: None,
             tree_at: 0,
             activity: 0,
@@ -1720,8 +1735,7 @@ impl Attached {
 
     /// Holds back the next agent tree and usage for the `bytes` sent `now`.
     fn pace(&mut self, now: i64, bytes: usize) {
-        let ms = i64::try_from(bytes / TREE_BYTES_PER_MS).unwrap_or(i64::MAX);
-        self.tree_at = self.tree_at.max(now).saturating_add(ms);
+        self.tree_at = self.tree_at.max(now) + pause(bytes);
     }
 
     /// Records that a sent baseline carried `open`, the segment streaming at
@@ -1751,6 +1765,11 @@ fn read_mark<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<Mark>, D::Error> {
     let mark = Value::deserialize(deserializer)?;
     Ok(Mark::read(&mark.to_string()))
+}
+
+/// How long `bytes` of agent trees or usage hold back the next, in ms.
+fn pause(bytes: usize) -> i64 {
+    i64::try_from(bytes / TREE_BYTES_PER_MS).unwrap_or_default()
 }
 
 /// Makes `tree` fit [`TREE_BYTES`]. Prompts and long descriptions go first,

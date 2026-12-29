@@ -86,9 +86,10 @@ pub(super) const V4_INDEXES: &[&str] = &[
      WHERE settled_at IS NOT NULL",
 ];
 
-/// How long a settled control request (stop, submit, close, interrupt)
-/// keeps its replay fence. A retry of the same request ID within it replays
-/// the receipt; after it the row is pruned, so the registry never fills.
+/// How long a settled control request (stop, close, interrupt) keeps its
+/// replay fence. A retry of the same request ID within it replays the
+/// receipt; after it the row is pruned, so the registry never fills. A
+/// prompt's or message's row is kept with its session.
 pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
 
 /// On `Home::open`, reconcile every existing `home_blob` row — including
@@ -226,6 +227,11 @@ fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
     )?;
     redelivery::clear_failure(tx, RedeliveryTable::Home, tree_key)?;
     reconcile_images(tx)?;
+    tx.run(
+        "DELETE FROM home_stop_session WHERE request LIKE ?1 || ':%' AND result IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM home_blob WHERE command_id=request_id)",
+        &[Text(tree_key)],
+    )?;
     prune_settings(tx)
 }
 
@@ -243,12 +249,22 @@ pub(super) fn prune_settings(tx: &impl Sql) -> Result<()> {
 }
 
 /// Deletes settled control requests older than the replay window. Pending
-/// requests keep their rows until their receipt arrives.
+/// requests keep their rows until their receipt arrives. What a live session
+/// was sent loses its settle time instead, which takes it out of the index
+/// this and the registry's limit read.
 pub(super) fn prune_controls(tx: &impl Sql, now: i64) -> Result<()> {
+    let aged = I64(now.saturating_sub(CONTROL_REPLAY_MS));
+    tx.run(
+        "UPDATE home_stop_session SET settled_at=NULL
+         WHERE settled_at IS NOT NULL AND settled_at<?1 AND request LIKE 'tree:%'
+         AND substr(request,1,instr(substr(request,6),':')+4) NOT IN
+             (SELECT tree FROM home_directory WHERE row IS NULL)",
+        &[aged],
+    )?;
     tx.run(
         "DELETE FROM home_stop_session WHERE settled_at IS NOT NULL AND settled_at<?1
          AND NOT EXISTS (SELECT 1 FROM home_blob WHERE command_id=request_id)",
-        &[I64(now.saturating_sub(CONTROL_REPLAY_MS))],
+        &[aged],
     )?;
     Ok(())
 }

@@ -78,6 +78,8 @@ struct Screen {
     root_turns: usize,
     /// The root's rows, from its newest baseline.
     root: Vec<Value>,
+    /// The kinds of observation this device was sent.
+    kinds: BTreeSet<String>,
 }
 
 /// A row key that sorts as the wire orders it.
@@ -92,8 +94,9 @@ fn key(key: &Value) -> String {
 }
 
 impl Screen {
-    /// Attaches to the root `node` and opens the transcript of c1.
-    async fn open(stack: &E2eStack, node: &wire::NodeAddress) -> Self {
+    /// Attaches to the root `node` as a device that knows `caps` and opens the
+    /// transcript of c1.
+    async fn open(stack: &E2eStack, node: &wire::NodeAddress, caps: &[&str]) -> Self {
         let address = stack.host_cfg.listen;
         let mut request = format!("ws://{address}/wire")
             .into_client_request()
@@ -114,8 +117,9 @@ impl Screen {
             answers: HashMap::new(),
             root_turns: 0,
             root: Vec::new(),
+            kinds: BTreeSet::new(),
         };
-        let caps = json!(["agent_updates"]);
+        let caps = json!(caps);
         screen
             .say(&json!({"frame": "hello", "proto": 14, "binary_id": "device", "caps": caps}))
             .await;
@@ -126,9 +130,13 @@ impl Screen {
             .await;
         let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": "c1"}});
         screen.intent(&open, None).await;
+        let tree = json!({"kind": "refresh_topology_tree"});
+        screen.intent(&tree, None).await;
         screen.root_turns = 0;
         screen
-            .until("the transcript", |screen| !screen.rows.is_empty())
+            .until("the transcript and the tree", |screen| {
+                !screen.rows.is_empty() && screen.kinds.contains("topology_navigator_snapshot")
+            })
             .await;
         screen
     }
@@ -194,6 +202,9 @@ impl Screen {
 
     fn apply(&mut self, frame: &Value) {
         let body = &frame["observation"]["body"];
+        if let Some(kind) = frame["observation"]["kind"].as_str() {
+            self.kinds.insert(kind.to_owned());
+        }
         match (
             frame["frame"].as_str(),
             frame["observation"]["kind"].as_str(),
@@ -262,11 +273,15 @@ impl Screen {
     }
 }
 
+/// The frames a client gets only when it names `agent_updates`.
+const UPDATES: [&str; 2] = ["agent_activity", "agent_transcript_stream"];
+
 /// Two devices watch one sub-agent stream and both write to it. One loses its
 /// connection before it reads the answer and sends the message again. The
 /// sub-agent reads each message once, in the order they arrived; one more
 /// starts it again after it finished. Its parent reads a notice of each and
-/// is not started by any.
+/// is not started by any. A device that names no optional function gets none
+/// of the new frames and still ends with the same transcript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_devices_watch_and_message_a_sub_agent() {
     let settings = subagents_settings_json(&["alice@example.test"], false);
@@ -281,8 +296,10 @@ async fn two_devices_watch_and_message_a_sub_agent() {
     );
 
     // Both devices show the reply as far as it streamed.
-    let mut phone = Screen::open(&stack, &node).await;
-    let mut laptop = Screen::open(&stack, &node).await;
+    let caps = ["agent_updates"];
+    let mut phone = Screen::open(&stack, &node, &caps).await;
+    let mut laptop = Screen::open(&stack, &node, &caps).await;
+    let mut old = Screen::open(&stack, &node, &[]).await;
     laptop
         .until("the sub-agent's first call", |screen| {
             screen.rows.values().any(|row| row["kind"] == "tool")
@@ -298,6 +315,11 @@ async fn two_devices_watch_and_message_a_sub_agent() {
         let (kind, text) = device.shown().pop().unwrap();
         assert_eq!(kind, "live");
         assert!(READING.starts_with(&text) && text != READING, "{text:?}");
+        device
+            .until("what the sub-agent does now", |screen| {
+                UPDATES.iter().all(|kind| screen.kinds.contains(*kind))
+            })
+            .await;
     }
 
     // The phone's connection drops with the answer unread.
@@ -317,7 +339,7 @@ async fn two_devices_watch_and_message_a_sub_agent() {
     drop(phone);
     let id = laptop.write(WORDS[1], &second).await;
     assert_eq!(laptop.answer(id).await["ok"]["duplicate"], false);
-    let mut phone = Screen::open(&stack, &node).await;
+    let mut phone = Screen::open(&stack, &node, &caps).await;
     let id = phone.write(WORDS[0], &first).await;
     assert_eq!(phone.answer(id).await["ok"]["duplicate"], true);
     assert_eq!(laptop.root_turns, 0, "a notice starts no turn");
@@ -350,6 +372,13 @@ async fn two_devices_watch_and_message_a_sub_agent() {
         assert_eq!(device.user_words(), WORDS);
     }
     assert_eq!(phone.shown(), laptop.shown());
+    old.until("the same transcript", |screen| {
+        screen.shown() == laptop.shown()
+    })
+    .await;
+    for kind in UPDATES {
+        assert!(!old.kinds.contains(kind), "{:?}", old.kinds);
+    }
     laptop
         .until("the parent's next turn", |screen| {
             screen.root_says(&told(3))

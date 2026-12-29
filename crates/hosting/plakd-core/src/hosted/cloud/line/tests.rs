@@ -1890,29 +1890,6 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     line.tx(|p| mark_steer_applied(p, "steer-ok"));
     assert_eq!(line.tx(|p| pending_steers(p, "turn-1")).len(), 0);
 
-    // Interrupting turn-1 must NOT mark queued follow-up cmd-2 as interrupted.
-    let interrupted = line.send("m6", Expectations::default(), interrupt("turn-1"));
-    assert_eq!(
-        interrupted,
-        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
-    );
-    assert!(line.tx(|p| state(p)).unwrap().turn.unwrap().interrupt);
-
-    // An undispatched steer admitted just before turn-1 settles is promoted into line_turn.
-    let late_steer = line.send(
-        "m7",
-        Expectations::default(),
-        make_effect(
-            "steer-late",
-            "late pivot",
-            SubmissionKind::SendNowSteer,
-            Some("turn-1"),
-        ),
-    );
-    assert_eq!(
-        late_steer,
-        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
-    );
     // The notice of a message to a sub-agent joins the turn like a steer, but
     // starts none when the turn ends first: the tree keeps it unread.
     let notice = CommandEffect {
@@ -1944,7 +1921,31 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
             .map(|steer| steer.text)
             .collect()
     };
-    assert_eq!(texts("turn-1").last().map(String::as_str), Some("told"));
+    assert_eq!(texts("turn-1"), ["told"]);
+
+    // Interrupting turn-1 must NOT mark queued follow-up cmd-2 as interrupted.
+    let interrupted = line.send("m6", Expectations::default(), interrupt("turn-1"));
+    assert_eq!(
+        interrupted,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    assert!(line.tx(|p| state(p)).unwrap().turn.unwrap().interrupt);
+
+    // An undispatched steer admitted just before turn-1 settles is promoted into line_turn.
+    let late_steer = line.send(
+        "m7",
+        Expectations::default(),
+        make_effect(
+            "steer-late",
+            "late pivot",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        late_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
     publish(&line, 2, terminal_fact("cmd-1"));
     // Once turn-1 has a terminal fact, further steers targeting turn-1 are rejected.
     let post_terminal_steer = line.send(
@@ -1999,6 +2000,43 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     publish(&line, 4, terminal_fact("steer-late"));
     assert!(line.tx(|p| settle_turn(p, "steer-late", Some("turn-3"))));
     assert!(line.tx(|p| state(p)).unwrap().turn.is_none());
+}
+
+/// Mail from the user joins only the turn it was staged for: the tree stages
+/// it again for the next one, which would read it twice. Agents' mail joins
+/// whichever turn runs, and a turn told to stop takes none of the user's.
+#[test]
+fn late_mail_from_the_user_does_not_join_another_turn() {
+    let mut line = open_with_turn("cmd-1");
+    let attempt = || expect("c1-a1", None);
+    let wake = |line: &mut Line, id: &str| {
+        let command =
+            AgentCommand::intent(id, "c1", None, AgentCommandKind::Wake, "told", Vec::new());
+        let effect = CommandEffect {
+            line_id: line_id(),
+            expected_locator: None,
+            expected_attempt: None,
+            command,
+            root: None,
+        };
+        let body = serde_json::to_value(effect).unwrap();
+        line.send(id, attempt(), body)
+    };
+    let waiting = |line: &Line| -> Vec<String> {
+        let steers = line.tx(|p| pending_steers(p, "turn-2"));
+        steers.into_iter().map(|steer| steer.command).collect()
+    };
+    line.tx(|p| record_turn(p, "cmd-1", "turn-2"));
+    let late = wake(&mut line, "user-mail:m1:turn-1");
+    assert_eq!(late, applied(EffectOutcome::Rejected));
+    for id in ["user-mail:m1:turn-2", "mail:m2"] {
+        assert_eq!(wake(&mut line, id), applied(EffectOutcome::Accepted));
+    }
+    assert_eq!(waiting(&line), ["user-mail:m1:turn-2", "mail:m2"]);
+
+    line.send("stop", attempt(), interrupt("turn-2"));
+    let stopping = wake(&mut line, "user-mail:m3:turn-2");
+    assert_eq!(stopping, applied(EffectOutcome::Rejected));
 }
 
 fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {

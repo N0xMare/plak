@@ -1101,6 +1101,23 @@ fn settled_control_fences_age_out_instead_of_filling_the_registry() {
                 .optional("SELECT 1 FROM home_stop_session", &[], |_| Ok(()))?,
             None
         );
+        // What a session was sent stays, and takes none of the room.
+        let next = StopSession {
+            request_id: OTHER_TREE.into(),
+            ..stop
+        };
+        tx.protocol().sql().run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+             INSERT INTO home_stop_session SELECT 'sent-' || i,?2,'{\"kind\":\"refused\"}',0 FROM n",
+            &[
+                super::super::sql::Bind::I64(i64::try_from(sessions::CONTROL_LIMIT).unwrap()),
+                Text(&format!("tree:{TREE}:sent")),
+            ],
+        )?;
+        assert_eq!(
+            tx.stop_session(&browser, &next, settled_at + window + 2)?,
+            SessionStop::Pending
+        );
         Ok(())
     });
 }
@@ -1136,6 +1153,7 @@ fn upgraded_held_blob_without_a_pruned_receipt_survives_sweep_and_reclaims_on_de
                 target_turn_id: None,
                 has_images: true,
                 images_digest: None,
+                mail: None,
             };
             assert_eq!(
                 tx.submit_session_with_images(&identity("browser"), &request, &images, 1)?,
@@ -1165,6 +1183,7 @@ fn upgraded_held_blob_without_a_pruned_receipt_survives_sweep_and_reclaims_on_de
                     target_turn_id: None,
                     has_images: false,
                     images_digest: None,
+                    mail: None,
                 };
                 assert_eq!(
                     tx.submit_session_with_images(&identity("browser"), &extra, &[], 10 + idx)?,
@@ -1284,6 +1303,7 @@ fn check_image_cleanup(legacy: bool) {
                 target_turn_id: None,
                 has_images: true,
                 images_digest: None,
+                mail: None,
             };
             let submit =
                 || tx.submit_session_with_images(&identity("browser"), &request, &images, 1);
@@ -2607,6 +2627,136 @@ fn home_redelivery_failures_persist_and_reset_on_settle_or_delete() {
         );
         assert_eq!(tx.read_import_stage(&key)?, None);
         assert!(tx.redelivery_failure_counts()?.is_empty());
+        Ok(())
+    });
+}
+
+/// The tree applied and accepted Home's next delivery to it.
+fn accept(tx: &HomeTransaction<'_, impl Sql>, answer: Value, now: i64) {
+    let mut frames = tx.protocol().pending(&format!("tree:{TREE}"), 1).unwrap();
+    let frame = frames.remove(0);
+    let receipt = Receipt {
+        proto: frame.proto,
+        admitted_revision: 1,
+        stream: frame.stream,
+        seq: frame.seq,
+        msg_id: frame.msg_id,
+        settlement: Settlement::Applied(answer),
+    };
+    tx.settle_delivery(&receipt, now).unwrap();
+}
+
+const ACCEPTED: SessionStop = SessionStop::Settled {
+    outcome: super::super::tree::ControlReply::Accepted,
+};
+
+/// What the user sent a session is known by its id for as long as the
+/// session exists: after a day, many later messages and its archive too. An
+/// archived session takes nothing new, and a deleted one leaves no record.
+#[test]
+fn a_message_sent_again_much_later_is_still_one_delivery() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let prompt = "00000000-0000-4000-8000-0000000000b1";
+    let mut user = identity("browser");
+    user.exp = i64::from(u32::MAX);
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        let mail = |id: &str, now| {
+            let message = MessageNode {
+                request_id: id.into(),
+                tree_id: TREE.into(),
+                target: "c1".into(),
+                text: "once".into(),
+            };
+            tx.message_node(&user, &message, now)
+        };
+        let submit = |id: &str, now| {
+            let request = SubmitSession {
+                request_id: id.into(),
+                tree_id: TREE.into(),
+                text: "once".into(),
+                mode: SubmitMode::Prompt,
+                target_turn_id: None,
+                has_images: false,
+                images_digest: None,
+                mail: None,
+            };
+            tx.submit_session_with_images(&user, &request, &[], now)
+        };
+        assert_eq!(submit(prompt, 5)?, SessionStop::Reserved);
+        accept(&tx, json!(prompt), 5);
+        for n in 0..=256 {
+            let id = format!("00000000-0000-4000-8000-10000000{n:04x}");
+            assert_eq!(mail(&id, 10 + n)?, SessionStop::Reserved);
+            accept(&tx, json!("accepted"), 10 + n);
+        }
+        let first = "00000000-0000-4000-8000-100000000000";
+        let later = 3 * lifecycle::CONTROL_REPLAY_MS;
+        tx.sweep(later)?;
+        for archived in [false, true] {
+            tx.archive_session(REQUEST, archived, later)?;
+            assert_eq!(mail(first, later)?, ACCEPTED);
+            assert_eq!(submit(prompt, later)?, ACCEPTED);
+        }
+        assert_eq!(mail(STOP, later)?, SessionStop::Refused);
+        assert_eq!(submit(OTHER_TREE, later)?, SessionStop::Refused);
+        let queued = tx.protocol().pending(&format!("tree:{TREE}"), 1)?;
+        assert_eq!(queued, []);
+
+        tx.delete_session(REQUEST, later)?;
+        let known = tx.protocol().sql().optional(
+            "SELECT request_id FROM home_stop_session LIMIT 1",
+            &[],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?;
+        assert_eq!(known, None);
+        assert_eq!(mail(first, later)?, SessionStop::Refused);
+        Ok(())
+    });
+}
+
+/// Mail to the root goes as what the root does asks for. The same mail sent
+/// again after that changed is one delivery; more urgent mail is other mail.
+#[test]
+fn mail_to_the_root_sent_again_is_one_delivery_whatever_the_root_does() {
+    use SubmitMode::{FollowUp, Prompt, Steer};
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        let cases = [
+            (Some(false), Prompt, FollowUp),
+            (Some(false), FollowUp, Prompt),
+            (Some(true), Prompt, Steer),
+            (Some(true), Steer, Prompt),
+        ];
+        for (n, (mail, first, again)) in cases.into_iter().enumerate() {
+            let id = format!("00000000-0000-4000-8000-20000000{n:04x}");
+            let send = |mail, mode| {
+                let request = SubmitSession {
+                    request_id: id.clone(),
+                    tree_id: TREE.into(),
+                    text: "look".into(),
+                    mode,
+                    target_turn_id: (mode != Prompt).then(|| "turn".into()),
+                    has_images: false,
+                    images_digest: None,
+                    mail,
+                };
+                tx.submit_session_with_images(&identity("browser"), &request, &[], 7)
+            };
+            assert_eq!(send(mail, first)?, SessionStop::Reserved);
+            assert_eq!(send(mail, again)?, SessionStop::Pending);
+            accept(&tx, json!(id), 8);
+            assert_eq!(send(mail, again)?, ACCEPTED);
+            // A prompt is not mail: it says itself how it goes.
+            assert_eq!(send(None, again)?, SessionStop::Conflict);
+            let queued = tx.protocol().pending(&format!("tree:{TREE}"), 1)?;
+            assert_eq!(queued, []);
+        }
         Ok(())
     });
 }

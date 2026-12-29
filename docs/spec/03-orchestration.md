@@ -1095,11 +1095,11 @@ node's topology grant. This is not a second control plane.
 
 ### 15.1 Messages from the user to a sub-agent
 
-Any attached root connection can message any nonroot agent that is not
-closed. The tree takes a tree's messages in the order Home reserved them, and
-the client draft id admits each one once (chapter 02 section 4.3). One
-transaction saves the message, the notice of it and the line about it, so
-none exists without the others.
+Any attached root connection can message any nonroot agent that is neither
+closed nor closing, unless its session is being deleted. The tree takes the
+messages in the order Home reserved them, and the client draft id admits each
+one once (chapter 02 section 4.3). One transaction saves the message, the
+notice of it and the line about it, so none exists without the others.
 
 A message steers the turn its recipient is working in. A completed, failed,
 interrupted or recovery-required agent starts its next attempt with it on the
@@ -1107,15 +1107,24 @@ same conversation, under section 5.3 without a refresh and without the
 attempt budget. Otherwise it waits: for a turn that is starting, a result
 that was submitted, a seal or an interrupt to finish. Each message is one
 command and never part of a mail batch, and one that a turn ended without
-taking starts the next. A command that joins a running turn expects the
-attempt and no line head, which that turn's own commits move. A message starts at most one attempt, and stopping
-the agent keeps the messages it has not read from starting any; they reach it
-in order once something else does. An agent that can never run again refuses
+reading starts the next. A command that joins a running turn expects the
+attempt and no line head, which that turn's own commits move. It names its
+turn, and the line refuses it for any other turn and for one told to stop, so
+a late copy is never read twice.
+
+An attempt started for messages carries the oldest unread one, and the rest
+join its turn. The carried message starts no other attempt. The one that
+caused the start still can, unless an earlier start had already carried the
+oldest, so a start that keeps failing is not repeated without a new message.
+Stopping the agent keeps the messages it has not read by then from starting
+any; they reach it in order once something else does. A message sent after
+the stop starts the next attempt. An agent that can never run again refuses
 with the reasons of section 5.3. The user's unread messages have the bounds
 of an inbox but take none of its room.
 
 The recipient reads that the user wrote to it directly. Its transcript shows
-the user's words alone, with their send time, which no other row there has.
+the user's words alone, with their send time. No other row there has one, and
+each message's is later than the one before.
 
 The agent that started the recipient is told, and no other. The notice names
 the recipient and says that the user wrote and that it is for information
@@ -1163,8 +1172,9 @@ a second and sends them as one frame, and never resends the tree for them.
 every agent, so many busy agents could fill a slow connection with them. The
 first change goes out at once. What was sent then holds the next back on that
 connection for a millisecond per 50 bytes, after which it gets the newest
-only: at most 50 kB a second, whatever the agents do. A tree the client asks
-for is sent at once.
+only: at most 50 kB a second, whatever the agents do. Each connection waits
+for what it was sent alone. A tree the client asks for is sent at once, and
+the wait then runs from that one, so asking again does not add to it.
 
 **Cross-runner copy.** The runner serves Git-only copies between runners: it
 pins the parent's live content as a base snapshot, bundles it, and the

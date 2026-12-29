@@ -70,8 +70,8 @@ pub const LINE_STORE_REVISION: u64 = 10;
 pub const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
-/// The command id prefix of mail from the user that joins a running turn; the
-/// message and that turn follow.
+/// The command id prefix of mail from the user that joins a running turn:
+/// `user-mail:<message>:<turn>`.
 pub(crate) const USER_MAIL: &str = "user-mail:";
 /// How often an unsettled line wakes to keep its work alive or retry it.
 pub const DRIVE_INTERVAL_MS: i64 = 20_000;
@@ -854,7 +854,9 @@ fn apply_command<S: Sql>(
     }
     // A root send-now steers its exact turn. A wake is mail for whichever
     // turn the line is running and is refused when it runs none, so the mail
-    // stays unread in the tree.
+    // stays unread in the tree. The user's mail joins only the turn its id
+    // names, unless that was told to stop: the tree stages it again for the
+    // next one, which would read it twice.
     let steers = effect
         .root
         .as_ref()
@@ -870,10 +872,15 @@ fn apply_command<S: Sql>(
         else {
             return Ok(REJECTED);
         };
+        let stopping = state.turn.as_ref().is_some_and(|turn| turn.interrupt);
         if effect
             .root
             .as_ref()
             .is_some_and(|root| target.is_empty() || root.target_turn_id.as_deref() != Some(target))
+            || id
+                .strip_prefix(USER_MAIL)
+                .and_then(|mail| mail.split_once(':'))
+                .is_some_and(|(_, turn)| stopping || turn != target)
         {
             return Ok(REJECTED);
         }

@@ -894,7 +894,9 @@ receipt or, for a pending wait, its later wait result. Operator topology
 requests on the wire travel through Home's durable outbox to the tree;
 close and interrupt of a node are checked against the attached node's
 topology grant. Operator mail reaches the root as a root
-submission: urgent mail steers a running turn, otherwise it queues. Mail to
+submission: urgent mail steers a running turn, otherwise it queues, and
+the same mail sent again is one submission though the root started or
+finished in between. Mail to
 a sub-agent travels as `TreeRequest::MessageNode` (chapter 03 section 15.1).
 Its client draft id fences it like a prompt, so a device that lost the answer
 sends it again.
@@ -951,7 +953,10 @@ attachment loss accounting.
   `unsupported` without effect (section 4.8, "Not hosted"). A submission
   (prompt, follow-up or steer) requires a client draft id, a canonical UUID;
   Home binds it to the exact text and image digest, and a reuse with
-  different input is refused.
+  different input is refused. Home knows the id for as long as the session
+  exists, so the same request gets the first one's answer however late it
+  comes and also once the session is archived. An archived session refuses
+  a new one. Stops, closes and interrupts are known for a day.
 - **The session directory.** Home serves every session of the home by id on
   one connection, which holds at most one node attachment and one directory
   watch. `list_sessions` reads Home's directory index, newest first, with
@@ -1511,6 +1516,10 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  A line sends each change of its queue too, and Home keeps the latest of a
+  bounded number of lines. An attachment records the place of the queue it
+  was shown, so an older one never replaces it, and Home reads the line for
+  a queue it no longer holds.
   What the turn does now goes the same way, in a third sequence and at most
   ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
