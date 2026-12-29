@@ -5,7 +5,9 @@ use plakous::agent::AgentErrorKind;
 use plakous::model::ModelErrorKind;
 
 use super::*;
-use crate::hosted::cloud::home::{Home, wire};
+use crate::hosted::cloud::home::{HistoryToolCall, HistoryToolReply, Home, wire};
+use crate::hosted::sessions::TranscriptRow;
+use crate::hosted::sessions::projector::OperatorNotice;
 
 mod moves;
 
@@ -420,6 +422,7 @@ fn a_refused_root_line_is_activity_whichever_path_refused_it() {
 #[test]
 fn an_unnamed_session_is_listed_with_the_start_of_its_first_message() {
     let long = "word ".repeat(20);
+    let key = &format!("sk-{}", "a1B2".repeat(30));
     for (message, title) in [
         (
             "Fix the login\n\n\tredirect  loop",
@@ -434,6 +437,17 @@ fn an_unnamed_session_is_listed_with_the_start_of_its_first_message() {
         (&long, &format!("{}…", "word ".repeat(16).trim_end())),
         // One word longer than a title has no word to cut at.
         (&"c".repeat(40_000), &format!("{}…", "c".repeat(80))),
+        // Nothing of a credential is left, wherever the title ends and
+        // whichever line gives it away.
+        (&format!("check {key} please"), "check [redacted] please"),
+        (
+            &format!("{} {key} please", "word ".repeat(14).trim_end()),
+            &format!("{} [redacted]…", "word ".repeat(14).trim_end()),
+        ),
+        (
+            &format!("Authorization: Bearer {}\n is refused", "a1B2".repeat(300)),
+            "Authorization: [redacted] is refused",
+        ),
     ] {
         let mut session = Session::new();
         assert_eq!(session.listed()["title"], json!(null));
@@ -455,6 +469,23 @@ fn an_unnamed_session_is_listed_with_the_start_of_its_first_message() {
         assert_eq!(session.listed()["title"], "mine");
         rename(None);
         assert_eq!(session.listed()["title"], title);
+        // What the tool of the agents reads.
+        let call = HistoryToolCall {
+            tool: "sessions_list".into(),
+            arguments: json!({}),
+        };
+        let HistoryToolReply::Ok(list) = session.home.history_tool(&session.db, &call).unwrap()
+        else {
+            panic!("no list");
+        };
+        assert_eq!(list["sessions"][0]["title"], title);
+
+        // A fork or an import carries its first message.
+        let carried = Session::new();
+        let row = OperatorNotice::imported(0, TranscriptRow::user(message));
+        let store = &carried.tree.store;
+        store.read_with(|tx| rows::notice(tx, ID, &row)).unwrap();
+        assert_eq!(carried.listed()["title"], title);
     }
 }
 

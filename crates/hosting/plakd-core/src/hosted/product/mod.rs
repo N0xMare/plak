@@ -31,8 +31,11 @@ pub struct SessionRow {
 const TITLE_CHARS: usize = 80;
 
 /// The title of a session without a user's own: the start of its first
-/// message on one line, cut at a word. `None` for a blank message.
+/// message on one line, cut at a word, with credentials redacted. `None` for
+/// a blank message.
 pub(crate) fn listed_title(message: &str) -> Option<String> {
+    // Whole, since a cut can leave the start of a credential that no rule knows.
+    let message = plakous::tools::preview_redaction::text(message);
     let mut title = String::new();
     let mut room = TITLE_CHARS;
     for word in message
