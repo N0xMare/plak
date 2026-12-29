@@ -7,7 +7,7 @@ use plak_client::{Answer, Event, Skipped, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::observation::QueueDrainState;
 use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, ObservationV14, OpV14};
-use plakd_wire_types::views::transcript::RowKey;
+use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 
 use crate::limit::{AccountStep, RootAccount, Standing};
@@ -85,6 +85,9 @@ struct OlderPage {
     /// nothing would tell it from the page of a later request.
     lost: bool,
 }
+
+/// The host's own first step of a session that begins with a clone.
+const CLONE: &str = "clone_repository";
 
 /// The open session.
 #[derive(Debug)]
@@ -178,6 +181,20 @@ impl Open {
     /// [`Status::Working`]: crate::Status::Working
     pub const fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// Why the repository of its project could not be cloned. The session then
+    /// takes no message: [`Action::PickAgain`] prepares another one like it.
+    ///
+    /// [`Action::PickAgain`]: crate::Action::PickAgain
+    pub fn clone_failed(&self) -> Option<&str> {
+        let view = self.view.as_ref().filter(|view| !view.has_older())?;
+        match &view.rows().next()?.row {
+            TranscriptRow::Tool(tool) if tool.name == CLONE && tool.state == "failed" => {
+                Some(tool.detail.as_deref().unwrap_or_default())
+            }
+            _ => None,
+        }
     }
 
     /// The queue as the host last sent it; `None` until it did.

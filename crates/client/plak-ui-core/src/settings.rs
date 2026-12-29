@@ -14,7 +14,7 @@ use plakd_wire_types::topology::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::fetched::UNREADABLE;
+use crate::fetched::{UNREADABLE, reason};
 use crate::{Fetched, NoAnswer, Out, Ticket};
 
 const ROUTE: &str = "/api/settings";
@@ -995,7 +995,7 @@ impl Settings {
                 None => NotSaved::Unsure(UNREADABLE.into()),
             },
             Err(NoAnswer::Refused(said) | NoAnswer::Missing(said) | NoAnswer::Known(said)) => {
-                NotSaved::Refused(reason(said).into())
+                NotSaved::Refused(reason(said, ROUTE).into())
             }
             Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
             Err(NoAnswer::Bound(said) | NoAnswer::Unknown(said)) => NotSaved::Unsure(said.clone()),
@@ -1047,12 +1047,6 @@ impl Settings {
         self.failed
             .take_if(|failed| matches!(failed, NotSaved::Unsure(_)));
     }
-}
-
-/// The host's own words in what a call says of its refusal.
-fn reason(said: &str) -> &str {
-    said.split_once("/api/settings: ")
-        .map_or(said, |(_, reason)| reason)
 }
 
 /// The field of `draft` that the host names in its reason.

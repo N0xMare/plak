@@ -44,8 +44,8 @@ fn listed(client: &Client) -> Vec<(GroupKey, Vec<&str>)> {
         .collect()
 }
 
-fn project(name: &str) -> GroupKey {
-    GroupKey::Project(name.into())
+fn folder(name: &str) -> GroupKey {
+    GroupKey::Folder(name.into())
 }
 
 #[test]
@@ -179,9 +179,9 @@ fn the_list_groups_by_folder_or_by_status_with_inactive_last() {
     assert_eq!(
         listed(&client),
         [
-            (project("/"), vec!["root"]),
-            (project("clients"), vec!["web"]),
-            (project("plak"), vec!["busy", "idle"]),
+            (folder("/"), vec!["root"]),
+            (folder("clients"), vec!["web"]),
+            (folder("plak"), vec!["busy", "idle"]),
             (GroupKey::Inactive, vec!["old"]),
         ]
     );
@@ -216,6 +216,45 @@ fn the_list_groups_by_folder_or_by_status_with_inactive_last() {
 }
 
 #[test]
+fn sessions_of_one_project_are_one_group_whatever_their_folders_are_named() {
+    let of = |session: &str, workspace: &str, id: &str, name: &str| {
+        let project = json!({"id": id, "name": name});
+        row(session, json!({"workspace": workspace, "project": project}))
+    };
+    let named = |client: &Client| -> Vec<_> {
+        let groups = client.sessions().groups().unwrap().iter();
+        groups
+            .map(|group| group.project().unwrap().to_owned())
+            .collect()
+    };
+    let mut client = Client::default();
+    let rows = vec![
+        of("server", "/work/repo", "2", "api"),
+        of("server-mac", "/Users/me/api-copy", "2", "api"),
+        of("site", "/srv/repo", "1", "web"),
+        row("none", json!({"workspace": "/tmp/repo"})),
+    ];
+    client.apply(directory(true, rows), NOW);
+    let project = |id: &str| GroupKey::Project(id.into());
+    assert_eq!(
+        listed(&client),
+        [
+            (project("2"), vec!["server", "server-mac"]),
+            (folder("repo"), vec!["none"]),
+            (project("1"), vec!["site"]),
+        ]
+    );
+    assert_eq!(named(&client), ["api", "repo", "web"]);
+    // A new name moves the group and leaves it the same one.
+    let mut renamed = of("server", "/work/repo", "2", "zeta");
+    renamed.updated_at += 1;
+    client.apply(directory(false, vec![renamed]), NOW);
+    assert_eq!(named(&client), ["repo", "web", "zeta"]);
+    let both = vec!["server", "server-mac"];
+    assert_eq!(listed(&client)[2], (project("2"), both));
+}
+
+#[test]
 fn only_a_quiet_session_becomes_inactive_and_only_after_a_day() {
     let since = |changes: Value| {
         let mut changes = changes;
@@ -245,7 +284,7 @@ fn only_a_quiet_session_becomes_inactive_and_only_after_a_day() {
     assert_eq!(
         listed(&client),
         [
-            (project("plak"), vec!["needs", "busy"]),
+            (folder("plak"), vec!["needs", "busy"]),
             (GroupKey::Inactive, vec!["stopped", "idle"]),
         ]
     );
@@ -273,7 +312,7 @@ fn a_directory_update_changes_only_its_rows_and_a_snapshot_replaces_all() {
     );
     let archived = row("a", json!({"archived": true}));
     client.apply(directory(false, vec![archived]), NOW);
-    assert_eq!(listed(&client), [(project("plak"), vec!["b"])]);
+    assert_eq!(listed(&client), [(folder("plak"), vec!["b"])]);
     client.apply(directory(true, vec![]), NOW);
     assert_eq!(listed(&client), []);
 }
@@ -289,9 +328,9 @@ fn working_sessions_do_not_swap_places_with_each_turn() {
         directory(true, vec![busy("old", 1, 50), busy("new", 2, 40)]),
         NOW,
     );
-    assert_eq!(listed(&client), [(project("plak"), vec!["new", "old"])]);
+    assert_eq!(listed(&client), [(folder("plak"), vec!["new", "old"])]);
     client.apply(directory(false, vec![busy("old", 1, 60)]), NOW);
-    assert_eq!(listed(&client), [(project("plak"), vec!["new", "old"])]);
+    assert_eq!(listed(&client), [(folder("plak"), vec!["new", "old"])]);
 }
 
 #[test]
@@ -365,18 +404,18 @@ fn only_what_cannot_have_happened_is_told_as_refused() {
         let told = error.to_string();
         assert_eq!(NoAnswer::from(error), NoAnswer::Unknown(told));
     }
-    let pending =
-        || refusal(json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()}));
-    assert!(matches!(NoAnswer::from(pending()), NoAnswer::Known(_)));
-    for refused in [
+    for pending in [
+        json!({"refusal": "draft_pending", "client_id": ClientDraftId::new()}),
         json!({"refusal": "creation_pending"}),
-        json!({"refusal": "session_unavailable",
-            "detail": "outcome unknown; read state before retrying"}),
     ] {
-        let unknown = refusal(refused);
-        let told = unknown.to_string();
-        assert_eq!(NoAnswer::from(unknown), NoAnswer::Unknown(told));
+        let error = refusal(pending);
+        let told = error.to_string();
+        assert_eq!(NoAnswer::from(error), NoAnswer::Known(told));
     }
+    let unknown = refusal(json!({"refusal": "session_unavailable",
+        "detail": "outcome unknown; read state before retrying"}));
+    let told = unknown.to_string();
+    assert_eq!(NoAnswer::from(unknown), NoAnswer::Unknown(told));
     // The host has the message, sent another way.
     let bound = plakd_wire_types::wire::REQUEST_ID_BOUND;
     let bound = refusal(json!({"refusal": "malformed", "detail": bound}));
@@ -446,7 +485,7 @@ fn the_user_chooses_when_a_session_becomes_inactive() {
     client.apply(directory(true, vec![row("a", quiet)]), NOW);
     for (after, key, changes) in [
         (Some(INACTIVE_AFTER), GroupKey::Inactive, vec![]),
-        (None, project("plak"), vec![Change::Sessions]),
+        (None, folder("plak"), vec![Change::Sessions]),
         (
             Some(2 * INACTIVE_AFTER),
             GroupKey::Inactive,
@@ -454,7 +493,7 @@ fn the_user_chooses_when_a_session_becomes_inactive() {
         ),
         (
             Some(2 * INACTIVE_AFTER + 1),
-            project("plak"),
+            folder("plak"),
             vec![Change::Sessions],
         ),
     ] {
@@ -467,25 +506,24 @@ fn the_user_chooses_when_a_session_becomes_inactive() {
 #[test]
 fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
     let read = |client: &mut Client| {
-        let changes = client.apply(Action::LoadMachines, NOW);
-        let [Change::Call { ticket, call }, Change::Machines] = &changes[..] else {
+        let changes = client.apply(Action::Settings(SettingsAction::Load), NOW);
+        let [Change::Call { ticket, call }, Change::Settings] = &changes[..] else {
             panic!("{changes:?}");
         };
-        assert_eq!((call.method, &*call.path), ("GET", "/api/runners/status"));
+        assert_eq!((call.method, &*call.path), ("GET", "/api/settings"));
         *ticket
     };
     let told = |name: &str| {
-        let value = json!({"checked_at": 1, "runners": [{"name": name, "runner_id": "m",
-            "online": null, "channels": 0, "channel_cap": null, "load": null, "roots": null}]});
+        let value = json!({"revision": "1", "document": {"templates": {name: {}}}});
         Ok(Body {
             value,
             revision: None,
         })
     };
     let state = |client: &Client| {
-        let machines = client.machines();
-        let first = machines.value().map(|machines| machines[0].name.clone());
-        (first, machines.error().is_some(), machines.loading())
+        let settings = client.settings();
+        let first = settings.templates().next().map(|(name, _)| name.clone());
+        (first, settings.error().is_some(), settings.loading())
     };
     let mut client = Client::default();
     let (first, second) = (read(&mut client), read(&mut client));
@@ -494,7 +532,7 @@ fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
         |client: &mut Client, ticket, answer| client.apply(Action::Called { ticket, answer }, NOW);
     assert_eq!(called(&mut client, first, told("old")), []);
     assert_eq!(state(&client), (None, false, true));
-    assert_eq!(called(&mut client, second, told("mac")), [Change::Machines]);
+    assert_eq!(called(&mut client, second, told("mac")), [Change::Settings]);
     assert_eq!(state(&client), (Some("mac".into()), false, false));
 
     let third = read(&mut client);
@@ -502,7 +540,7 @@ fn a_read_keeps_what_was_read_before_and_only_the_last_one_counts() {
     assert_eq!(state(&client), (Some("mac".into()), true, false));
     let fourth = read(&mut client);
     let unreadable = Ok(Body {
-        value: json!({"runners": [{}]}),
+        value: json!({"document": {}}),
         revision: None,
     });
     called(&mut client, fourth, unreadable);

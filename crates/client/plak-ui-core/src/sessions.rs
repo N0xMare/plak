@@ -93,9 +93,12 @@ impl Session {
         (self.row.title.as_deref()).or_else(|| preview.map(SessionPreview::as_str))
     }
 
-    /// The name of its project: the last folder in its workspace's path, or the
-    /// path itself when it names none.
+    /// The name of its project. Without one, that is the last folder in its
+    /// workspace's path, or the path itself when it names none.
     pub fn project(&self) -> &str {
+        if let Some(project) = &self.row.project {
+            return &project.name;
+        }
         let path = &self.row.workspace;
         path.trim_end_matches('/')
             .rsplit('/')
@@ -194,11 +197,14 @@ pub enum GroupBy {
     Status,
 }
 
-/// What a group of sessions shares. Groups list in this order.
+/// What a group of sessions shares. Projects and folders list by name, and
+/// other groups in this order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum GroupKey {
-    /// Their [`Session::project`], on any machine.
+    /// Their project, by its ID, on any machine.
     Project(String),
+    /// The name of their folder, on any machine, when they have no project.
+    Folder(String),
     Status(Status),
     /// Quiet for [`Sessions::inactive_after`]; always last.
     Inactive,
@@ -209,6 +215,16 @@ pub enum GroupKey {
 pub struct SessionGroup {
     pub key: GroupKey,
     pub sessions: Vec<Arc<Session>>,
+}
+
+impl SessionGroup {
+    /// The [`Session::project`] of a project or folder.
+    pub fn project(&self) -> Option<&str> {
+        match self.key {
+            GroupKey::Project(_) | GroupKey::Folder(_) => Some(self.sessions.first()?.project()),
+            GroupKey::Status(_) | GroupKey::Inactive => None,
+        }
+    }
 }
 
 /// The unarchived sessions of a host.
@@ -328,21 +344,27 @@ impl Sessions {
                 GroupKey::Inactive
             } else {
                 match self.by {
-                    GroupBy::Project => GroupKey::Project(session.project().into()),
+                    GroupBy::Project => match &session.row.project {
+                        Some(project) => GroupKey::Project(project.id.clone()),
+                        None => GroupKey::Folder(session.project().into()),
+                    },
                     GroupBy::Status => GroupKey::Status(session.status),
                 }
             };
             groups.entry(key).or_default().push(Arc::clone(session));
         }
-        let groups = Some(
-            groups
-                .into_iter()
-                .map(|(key, mut sessions)| {
-                    sessions.sort_by_key(|session| session.order());
-                    SessionGroup { key, sessions }
-                })
-                .collect(),
-        );
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|(key, mut sessions)| {
+                sessions.sort_by_key(|session| session.order());
+                SessionGroup { key, sessions }
+            })
+            .collect();
+        groups.sort_by(|a, b| {
+            let place = |group: &SessionGroup| group.project().is_none();
+            (place(a), a.project()).cmp(&(place(b), b.project()))
+        });
+        let groups = Some(groups);
         let changed = self.groups != groups;
         self.groups = groups;
         changed

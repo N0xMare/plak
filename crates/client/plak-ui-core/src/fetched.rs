@@ -28,6 +28,10 @@ impl<T> Fetched<T> {
         self.value.as_ref()
     }
 
+    pub(crate) fn value_mut(&mut self) -> Option<&mut T> {
+        self.value.as_mut()
+    }
+
     /// Why the last read failed, until one works.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -74,3 +78,10 @@ impl<T> Fetched<T> {
 }
 
 pub(crate) const UNREADABLE: &str = "the host sent what this client cannot read";
+
+/// The host's own words in what a call of `path` says of its refusal.
+pub(crate) fn reason<'a>(said: &'a str, path: &str) -> &'a str {
+    let parts = said.split_once(path);
+    let own = parts.and_then(|(_, own)| own.strip_prefix(": "));
+    own.unwrap_or(said)
+}

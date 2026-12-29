@@ -979,6 +979,27 @@ fn a_cut_row_is_read_only_from_an_attachment_the_host_sends_to() {
 }
 
 #[test]
+fn a_clone_that_failed_says_why() {
+    let clone = |state: &str, name: &str| {
+        let row = json!({"kind": "tool", "call_id": "c", "name": name, "activity_kind": "tool",
+            "state": state, "subject": "https://example.com/plak", "detail": "no access"});
+        item(1, serde_json::from_value(row).unwrap())
+    };
+    let failed = |older, items: &[PageItem]| {
+        let app = App::live(older, items);
+        app.open().clone_failed().map(str::to_owned)
+    };
+    let why = Some("no access".to_owned());
+    let first = clone("failed", "clone_repository");
+    assert_eq!(failed(0, &[first.clone(), reply(2, "no")]), why);
+    assert_eq!(failed(0, &[clone("done", "clone_repository")]), None);
+    assert_eq!(failed(0, &[clone("failed", "bash")]), None);
+    // Only the host's own first step.
+    assert_eq!(failed(0, &[user(0, "yes"), first.clone()]), None);
+    assert_eq!(failed(3, &[first]), None);
+}
+
+#[test]
 fn a_group_says_what_its_steps_did() {
     use StepKind::{
         Command, Edit, List, Other, Plan, Read, Search, StartAgent, WaitForAgents, Web,

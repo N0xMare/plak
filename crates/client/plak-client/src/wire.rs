@@ -54,14 +54,17 @@ impl Refusal {
         )
     }
 
-    /// Whether the host holds the message and has no verdict on it yet, which
-    /// is no refusal.
+    /// Whether the host holds the message or the new session and has no
+    /// verdict on it yet, which is no refusal.
     pub fn pending(&self) -> bool {
-        matches!(
-            &self.0,
-            v14::RequestRefusal::Shared(shared)
-                if matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })
-        )
+        match &self.0 {
+            v14::RequestRefusal::Draft(refusal) => {
+                matches!(refusal, v14::RequestRefusalV14::CreationPending)
+            }
+            v14::RequestRefusal::Shared(shared) => {
+                matches!(shared.as_inner(), wire::RequestRefusal::DraftPending { .. })
+            }
+        }
     }
 
     /// Whether the queued message it names has changed or is gone.
@@ -72,17 +75,14 @@ impl Refusal {
         )
     }
 
-    /// Whether what it asked for may have happened, or still will.
+    /// Whether what it asked for may have happened.
     pub fn unknown(&self) -> bool {
-        match &self.0 {
-            v14::RequestRefusal::Draft(draft) => {
-                matches!(draft, v14::RequestRefusalV14::CreationPending)
-            }
-            v14::RequestRefusal::Shared(shared) => {
-                matches!(shared.as_inner(), wire::RequestRefusal::SessionUnavailable { detail }
+        matches!(
+            &self.0,
+            v14::RequestRefusal::Shared(shared)
+                if matches!(shared.as_inner(), wire::RequestRefusal::SessionUnavailable { detail }
                     if detail == wire::OUTCOME_UNKNOWN)
-            }
-        }
+        )
     }
 
     /// Whether the host holds the request's ID for one that differs. That one

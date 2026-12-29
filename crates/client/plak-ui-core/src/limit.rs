@@ -327,7 +327,7 @@ pub enum Left<'a> {
 
 impl Left<'_> {
     /// Most first, and what is not known before nothing.
-    fn order(&self) -> u8 {
+    pub(crate) fn order(&self) -> u8 {
         match self {
             Self::Percent(left) => 100 - left,
             Self::Unread | Self::Unknown => 101,
@@ -342,7 +342,9 @@ fn used_up(limit: &Limit, now: u64) -> bool {
     limit.left == Some(0) && !matches!(limit.resets, Some(Reset::At(at)) if at <= now)
 }
 
-fn choice<'a>(name: &'a str, account: Option<&'a Account>, reads: bool, now: u64) -> Choice<'a> {
+/// What is left of the account `name`.
+pub(crate) fn choice<'a>(name: &'a str, accounts: &'a Accounts, now: u64) -> Choice<'a> {
+    let account = find(accounts, name);
     let limits = account.and_then(Account::limits);
     let all = || limits.into_iter().flat_map(|limits| &limits.all);
     // The one that lasts longest says when the account is of use again.
@@ -360,7 +362,11 @@ fn choice<'a>(name: &'a str, account: Option<&'a Account>, reads: bool, now: u64
     let left = match (nothing, least.min()) {
         (Some(limit), _) => Left::Nothing(limit),
         (None, Some(left)) => Left::Percent(left),
-        _ if limits.is_none() && account.map_or(reads, Account::loading) => Left::Unread,
+        _ if limits.is_none()
+            && account.map_or_else(|| accounts.gateway().loading(), Account::loading) =>
+        {
+            Left::Unread
+        }
         _ => Left::Unknown,
     };
     let without = all().filter(|limit| used_up(limit, now));
@@ -390,11 +396,8 @@ pub(crate) fn choices<'a>(
             .filter(|name| name.split('/').next() == Some(&told.kind))
             .collect()
     };
-    let reads = accounts.gateway().loading();
     let names = names.into_iter().filter(|name| *name != told.account);
-    let mut all: Vec<_> = names
-        .map(|name| choice(name, find(accounts, name), reads, now))
-        .collect();
+    let mut all: Vec<_> = names.map(|name| choice(name, accounts, now)).collect();
     all.sort_by_key(|choice| choice.left.order());
     all
 }

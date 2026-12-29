@@ -10,6 +10,7 @@ use std::time::Duration;
 use plak_client::view::Row;
 use plak_client::{Answer, Body, Call, Event, Skipped};
 use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::projects::{CAPABILITY, Repository};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{BlobChunk, ClientDraftId};
@@ -21,8 +22,10 @@ mod limit;
 mod link;
 mod machines;
 mod messages;
+mod new_session;
 mod notices;
 mod open;
+mod projects;
 mod sessions;
 pub mod settings;
 mod transcript;
@@ -40,12 +43,12 @@ pub use controls::Control;
 pub use fetched::Fetched;
 pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Standing, step_refusal};
 pub use link::{Link, LinkEvent};
-pub use machines::{
-    Last, Machine, MachineLoad, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight,
-};
+pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
+pub use new_session::{Folder, Folders, NewSession, Pick, Place, Plan, Requirement, Start, Suits};
 pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
+pub use projects::{Found, Projects};
 pub use sessions::{
     GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
 };
@@ -56,7 +59,7 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP, v14::QUEUE_ANSWERS];
+pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP, v14::QUEUE_ANSWERS, CAPABILITY];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -119,7 +122,7 @@ pub enum Action {
         ticket: Ticket,
         answer: Result<Body, NoAnswer>,
     },
-    /// Read [`Client::machines`] again.
+    /// Read [`Client::monitor`] once, also while nothing is watched.
     LoadMachines,
     /// Read [`Client::accounts`] again when they were not read for a minute.
     /// Pass it all the time while they are shown.
@@ -137,6 +140,37 @@ pub enum Action {
     Settings(SettingsAction),
     /// Call quiet sessions inactive after this many seconds, or never.
     InactiveAfter(Option<u64>),
+    /// Read again what [`Client::new_session`] offers, the machines, and the
+    /// accounts as [`Action::LoadAccounts`] does.
+    LoadNewSession,
+    /// Choose something for the new session.
+    Pick(Pick),
+    /// Look up folders on the machine named `runner`, for
+    /// [`NewSession::folders`]: those below the path `text`, or with it in
+    /// their name.
+    FindFolders { runner: String, text: String },
+    /// Look for the repositories of [`Projects::found`], if the host has
+    /// projects.
+    FindRepositories,
+    /// Make a project of this repository, unless it has one, and pick it.
+    /// `place` is a clone of it, to be its main folder there.
+    AddProject {
+        repository: Repository,
+        place: Option<Place>,
+    },
+    /// Make this folder the main one of the planned project, on the planned
+    /// machine.
+    ConfirmFolder(String),
+    /// Start the new session as [`NewSession::plan`] says, open it and send it
+    /// this text. The text is only gone after [`Change::Started`].
+    Start { text: String },
+    /// Send the request of a [`Start::Unsure`] session again.
+    StartAgain,
+    /// Forget a start that is refused or unsure.
+    ForgetStart,
+    /// Pick what this listed session was started with, as after
+    /// [`Open::clone_failed`]. [`NewSession::task`] has its text.
+    PickAgain { session: String },
     /// Time passed: sessions become inactive without a message from the host.
     Tick,
 }
@@ -176,8 +210,6 @@ pub enum Change {
     /// Call this route and pass its answer to [`Action::Called`]. It needs no
     /// connection.
     Call { ticket: Ticket, call: Call },
-    /// [`Client::machines`].
-    Machines,
     /// [`Client::accounts`]: their list, or what Plak used.
     Accounts,
     /// What was read of one of them.
@@ -189,6 +221,11 @@ pub enum Change {
     Monitor,
     /// [`Client::settings`].
     Settings,
+    /// [`Client::new_session`].
+    NewSession,
+    /// The new session exists. It is open, and its first message is in
+    /// [`Client::messages`].
+    Started,
     /// Pass [`Action::Waited`] after this time.
     Wait { ticket: Ticket, time: Duration },
     /// Read this row in full with [`plak_client::view::whole`] and pass the
@@ -339,11 +376,12 @@ pub struct Client {
     extended: bool,
     outboxes: BTreeMap<String, Outbox>,
     controls: Controls,
-    machines: Fetched<Vec<Machine>>,
     accounts: Accounts,
     notices: Notices,
     monitor: Monitor,
     settings: Settings,
+    /// On the heap, so that a future with a client in it stays small.
+    new: Box<NewSession>,
     out: Out,
 }
 
@@ -360,6 +398,7 @@ impl Client {
         self.act(action, now);
         let attachment = self.open.as_ref().and_then(Open::attachment);
         self.controls.leave(attachment, &mut self.out);
+        self.prepare(now);
         if let Some(open) = &mut self.open {
             if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
@@ -405,6 +444,37 @@ impl Client {
         changes
     }
 
+    /// Opens the new session once it exists, and keeps its plan up to date.
+    fn prepare(&mut self, now: u64) {
+        let out = &mut self.out;
+        if let Some((session, text)) = self.new.created() {
+            let outbox = self.outboxes.entry(session.clone()).or_default();
+            outbox.add(text, Vec::new(), false);
+            self.open = Some(Open::new(session));
+            out.changes.extend([Change::Started, Change::Open]);
+        }
+        if self.link == Link::Connected && self.extensions.is_none() {
+            let projects = self.caps.iter().any(|cap| cap == CAPABILITY);
+            self.new.send(projects, out);
+        }
+        let moved = (out.changes.iter()).any(|change| {
+            matches!(
+                change,
+                Change::Sessions | Change::Monitor | Change::Accounts | Change::Allowance
+            )
+        });
+        if (self.new).update(
+            &self.sessions,
+            &self.monitor,
+            &self.accounts,
+            moved,
+            now,
+            out,
+        ) {
+            out.changes.push(Change::NewSession);
+        }
+    }
+
     /// The messages of the open session, made when there is one.
     fn outbox(&mut self) -> Option<&mut Outbox> {
         let session = self.open.as_ref()?.session();
@@ -422,6 +492,7 @@ impl Client {
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
                 self.monitor.detach();
+                self.new.detach();
                 self.extensions = None;
                 let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
@@ -477,6 +548,7 @@ impl Client {
                 if self.extensions.take_if(|asked| *asked == ticket).is_some() {
                     self.extended = answer.is_ok();
                 } else if !outboxes.any(|outbox| outbox.answered(ticket, &answer))
+                    && !self.new.answered(ticket, &answer)
                     && !(self.controls).answered(ticket, &answer, self.open.as_mut(), out)
                     && let Some(open) = &mut self.open
                 {
@@ -492,6 +564,7 @@ impl Client {
                 }
                 self.monitor.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
+                    && !self.new.waited(ticket, out)
                     && let Some(open) = &mut self.open
                 {
                     open.waited(ticket, out);
@@ -566,21 +639,17 @@ impl Client {
                 None
             }
             Action::Called { ticket, answer } => {
-                let machines = &mut self.machines;
-                if machines.answered(ticket, &answer, machines::parse) {
-                    Some(Change::Machines)
-                } else {
-                    let change = self.accounts.answered(ticket, &answer, now, out);
-                    change
-                        .or_else(|| {
-                            let changed = self.monitor.answered(ticket, &answer, now);
-                            changed.then_some(Change::Monitor)
-                        })
-                        .or_else(|| {
-                            let changed = self.settings.answered(ticket, &answer, out);
-                            changed.then_some(Change::Settings)
-                        })
-                }
+                self.new.called(ticket, &answer, out);
+                let change = self.accounts.answered(ticket, &answer, now, out);
+                change
+                    .or_else(|| {
+                        let changed = self.monitor.answered(ticket, &answer, now);
+                        changed.then_some(Change::Monitor)
+                    })
+                    .or_else(|| {
+                        let changed = self.settings.answered(ticket, &answer, out);
+                        changed.then_some(Change::Settings)
+                    })
             }
             Action::Settings(action) => {
                 self.settings.act(action, out);
@@ -591,8 +660,8 @@ impl Client {
                 changed.then_some(Change::Sessions)
             }
             Action::LoadMachines => {
-                self.machines.read(machines::call(), out);
-                Some(Change::Machines)
+                self.monitor.load();
+                None
             }
             Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
             Action::RefreshAccounts(name) => {
@@ -605,6 +674,49 @@ impl Client {
             }
             Action::Watch(watch) => {
                 self.monitor.watch(watch);
+                None
+            }
+            Action::LoadNewSession => {
+                self.new.load();
+                self.monitor.load();
+                self.accounts.load(now, out).then_some(Change::Accounts)
+            }
+            Action::Pick(pick) => {
+                self.new.pick(pick);
+                None
+            }
+            Action::FindFolders { runner, text } => {
+                self.new.find(runner, text, out);
+                None
+            }
+            Action::FindRepositories => {
+                self.new.find_repositories(&self.monitor, out);
+                None
+            }
+            Action::AddProject { repository, place } => {
+                self.new.add_project(repository, place, out);
+                None
+            }
+            Action::ConfirmFolder(path) => {
+                self.new.confirm_folder(path, out);
+                None
+            }
+            Action::Start { text } => {
+                self.new.begin(text, self.link == Link::Connected);
+                None
+            }
+            Action::StartAgain => {
+                self.new.again(self.link == Link::Connected);
+                None
+            }
+            Action::ForgetStart => {
+                self.new.forget();
+                None
+            }
+            Action::PickAgain { session } => {
+                if let Some(session) = self.sessions.get(&session) {
+                    self.new.pick_again(&session.row);
+                }
                 None
             }
             Action::Tick => self.sessions.tick(now).then_some(Change::Sessions),
@@ -631,15 +743,16 @@ impl Client {
         self.open.as_ref()
     }
 
-    /// The machines, as of the last [`Action::LoadMachines`].
-    pub fn machines(&self) -> &Fetched<Vec<Machine>> {
-        &self.machines
-    }
-
     /// The accounts, as of the last [`Action::LoadAccounts`] and
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    /// What is left of the account `name`, as of the last
+    /// [`Action::LoadAccounts`].
+    pub fn left<'a>(&'a self, name: &'a str, now: u64) -> Choice<'a> {
+        limit::choice(name, &self.accounts, now)
     }
 
     /// The accounts that the open session can move to, those with most left
@@ -654,7 +767,8 @@ impl Client {
         limit::reached(self.open.as_ref()?.root_account(), &self.accounts)
     }
 
-    /// The machines' readings, as of the last [`Action::Watch`].
+    /// The machines' readings, as of the last [`Action::Watch`] or
+    /// [`Action::LoadMachines`].
     pub const fn monitor(&self) -> &Monitor {
         &self.monitor
     }
@@ -677,6 +791,11 @@ impl Client {
     /// edits of them.
     pub const fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The session that the user prepares.
+    pub fn new_session(&self) -> &NewSession {
+        &self.new
     }
 
     /// The messages sent to `session` that it does not show yet, oldest first.
