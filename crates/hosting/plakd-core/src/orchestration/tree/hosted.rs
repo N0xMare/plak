@@ -741,15 +741,21 @@ impl ProductAgentTree {
         let Some(node) = self.nodes.get(target) else {
             return false;
         };
-        node.parent_agent_id.as_deref() == Some(caller)
-            && self.hosted_active_turn(target).is_none()
-            && matches!(
-                node.status,
-                NodeStatus::Completed
-                    | NodeStatus::Failed
-                    | NodeStatus::Interrupted
-                    | NodeStatus::RecoveryRequired
-            )
+        node.parent_agent_id.as_deref() == Some(caller) && self.hosted_idle(target)
+    }
+
+    /// Whether `target`'s attempt ended or needs recovery and no turn runs.
+    pub(super) fn hosted_idle(&self, target: &str) -> bool {
+        self.hosted_active_turn(target).is_none()
+            && self.nodes.get(target).is_some_and(|node| {
+                matches!(
+                    node.status,
+                    NodeStatus::Completed
+                        | NodeStatus::Failed
+                        | NodeStatus::Interrupted
+                        | NodeStatus::RecoveryRequired
+                )
+            })
     }
 
     /// Every refusal of [`Self::hosted_send`] for a body of `body_bytes`,
@@ -774,7 +780,8 @@ impl ProductAgentTree {
         }
         let target = self.node(&request.agent_id)?;
         let delivery = if self.hosted_retasks(caller, &target.agent_id) {
-            self.admit_hosted_followup(caller, grant, target, prompt_since)?;
+            let budget_full = self.attempt_budget_full(caller, grant, prompt_since);
+            self.admit_hosted_followup(target, budget_full)?;
             HostedDelivery::Followup
         } else {
             if target.status == NodeStatus::Closed {
@@ -823,13 +830,12 @@ impl ProductAgentTree {
         Ok(delivery)
     }
 
-    /// `hosted_retasks` has already checked parentage, status and active turn.
-    fn admit_hosted_followup(
+    /// Whether idle `target` can open its next attempt. The user's messages
+    /// have no attempt budget.
+    pub(super) fn admit_hosted_followup(
         &self,
-        caller: &str,
-        grant: &TopologyGrant,
         target: &NodeRecord,
-        prompt_since: u64,
+        budget_full: bool,
     ) -> Result<()> {
         // A child whose line stopped cannot run again.
         if target.status == NodeStatus::RecoveryRequired
@@ -870,7 +876,7 @@ impl ProductAgentTree {
                  running or has finished",
             ));
         }
-        if self.attempt_budget_full(caller, grant, prompt_since) {
+        if budget_full {
             return Err(TopologyError::new(
                 Code::SpawnBudget,
                 "followup would exceed the tree's node, child or attempt budget",
@@ -903,7 +909,7 @@ impl ProductAgentTree {
 
     /// Opens the next attempt on an idle finished child, under its result
     /// schema. The previous attempt keeps its output and usage.
-    fn open_hosted_followup(&mut self, id: &str, now: u64) {
+    pub(super) fn open_hosted_followup(&mut self, id: &str, now: u64) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
@@ -918,7 +924,7 @@ impl ProductAgentTree {
         self.bump();
     }
 
-    fn hosted_message_id(&mut self) -> Result<String> {
+    pub(super) fn hosted_message_id(&mut self) -> Result<String> {
         let sequence = self.next_message_sequence;
         self.next_message_sequence = sequence
             .checked_add(1)
@@ -926,7 +932,7 @@ impl ProductAgentTree {
         Ok(format!("m{sequence}"))
     }
 
-    fn insert_hosted_mail(&mut self, mail: MailRecord) {
+    pub(super) fn insert_hosted_mail(&mut self, mail: MailRecord) {
         self.inbound
             .entry(mail.to.clone())
             .or_default()

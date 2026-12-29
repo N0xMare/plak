@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::projects;
-use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::v14::{AGENT_UPDATES, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use super::lifecycle::LifecycleResult;
 use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
-    CloseNode, IngressIdentity, NewSession, RowFields, SessionCreation, SessionStop,
+    CloseNode, IngressIdentity, MessageNode, NewSession, RowFields, SessionCreation, SessionStop,
     StagedImageInput, StopSession, SubmitMode, SubmitSession,
 };
 use crate::hosted::cloud::line::QueueEdit;
@@ -211,6 +211,13 @@ pub trait HomeBinding {
         request: &'a CloseNode,
     ) -> LocalFuture<'a, Result<SessionStop>>;
 
+    /// Reserves and delivers the user's message to a sub-agent.
+    fn message_node<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>>;
+
     /// Asks each line of `tree`, or of its node `agent`, to stop its
     /// processes, or the one `process`; answers the wire reply kind.
     fn stop_processes<'a>(
@@ -343,6 +350,11 @@ impl Connection {
             projects: self.caps.iter().any(|cap| cap == projects::CAPABILITY),
         }
     }
+
+    /// Whether the client reads sub-agents' live text and activity.
+    fn agent_updates(&self) -> bool {
+        self.caps.iter().any(|cap| cap == AGENT_UPDATES)
+    }
 }
 
 /// The node a connection is attached to.
@@ -396,6 +408,12 @@ pub struct Attached {
         skip_serializing_if = "Option::is_none"
     )]
     pub topology_rev: Option<u64>,
+    /// When the next agent tree and usage may be sent, in Unix milliseconds.
+    #[serde(default, rename = "treeAt")]
+    pub tree_at: i64,
+    /// The last change of its agents' activity the client was sent.
+    #[serde(default)]
+    pub activity: u64,
     /// The child transcript shown on this root attachment.
     #[serde(default)]
     pub agent: Option<OpenAgent>,
@@ -411,6 +429,18 @@ pub struct OpenAgent {
     pub id: String,
     /// What the last view of it returned, opaque here; none before one.
     pub mark: Option<String>,
+    /// The child's line object, once a view named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// That line's live revision the client was brought up to.
+    #[serde(default)]
+    pub live: u64,
+    /// The reply the client shows as a live row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<frames::LiveReply>,
+    /// The bytes of that reply the client was sent.
+    #[serde(default)]
+    pub sent: u64,
 }
 
 impl Attached {
@@ -728,20 +758,24 @@ where
                 urgent,
                 client_id,
             } => {
-                // Hosted operator mail reaches the root as a root submission:
-                // urgent steers its running turn, otherwise it queues a
-                // follow-up or starts a turn when idle. Child mail has no
-                // hosted delivery path, so it is refused before any write.
+                // Mail to the root is a root submission: urgent steers its
+                // running turn, otherwise it queues a follow-up or starts a
+                // turn when idle. A sub-agent's is the tree's to deliver.
                 let Some(node) = self.attached(attachment, &[])? else {
                     return Ok(());
                 };
                 if node.tree_id != node.agent_id {
                     self.refuse(root_only())?;
-                } else if target != node.tree_id {
-                    self.refuse(RequestRefusal::MailRefused {
-                        detail: "hosted operator mail reaches only the root".to_owned(),
-                    })?;
                 } else if let Some(client_id) = client_id {
+                    if target != node.tree_id {
+                        let request = MessageNode {
+                            request_id: client_id.to_string(),
+                            tree_id: node.tree_id.clone(),
+                            target,
+                            text,
+                        };
+                        return self.message(client_id, request).await;
+                    }
                     let mode = match (&node.turn, urgent) {
                         (None, _) => SubmitMode::Prompt,
                         (Some(_), true) => SubmitMode::Steer,
@@ -1469,6 +1503,33 @@ where
         let frame = frames::control(self.request_id()?, result, false, None, false)?;
         self.answer(frame)?;
         Ok(())
+    }
+
+    async fn message(
+        &mut self,
+        client_id: wire::ClientDraftId,
+        request: MessageNode,
+    ) -> Result<()> {
+        use crate::orchestration::protocol::TopologyErrorCode as Code;
+        let identity = self.identity();
+        let Submitted { duplicate, receipt } =
+            self.sockets.message_node(&identity, &request).await?;
+        match receipt {
+            // The agent can never run again; the detail says why.
+            SessionStop::Rejected {
+                code:
+                    Code::RecipientRecoveryRequired | Code::FollowupClosed | Code::FollowupWorkspaceGone,
+                message: detail,
+            } => self
+                .refuse(RequestRefusal::MailRefused { detail })
+                .map(drop),
+            receipt => {
+                let id = self.request_id()?;
+                let frame = frames::control(id, receipt, false, Some(client_id), duplicate)?;
+                self.answer(frame)?;
+                Ok(())
+            }
+        }
     }
 
     /// A request id is scoped to its connection; this UUID names the

@@ -429,6 +429,15 @@ pub enum TreeRequest {
         /// Attached node whose grant authorizes the operation.
         caller: String,
     },
+    /// The user's message to a sub-agent, sent by any of their devices.
+    MessageNode {
+        /// The sub-agent.
+        target: String,
+        /// The user's words.
+        text: String,
+        /// When Home took it, Unix milliseconds.
+        sent_at_ms: u64,
+    },
     /// The operator deleted a queued follow-up before its line started it.
     QueueWithdrawn {
         /// The line that held it.

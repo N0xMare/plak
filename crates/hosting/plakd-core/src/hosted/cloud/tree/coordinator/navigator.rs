@@ -26,7 +26,8 @@ fn truncate_utf8(text: &str, limit: usize) -> String {
 }
 
 /// The tree in deterministic preorder. Rows carry only what the hosted
-/// roster records; live progress and runner-local waits stay empty.
+/// roster records: Home fills in live progress, which it hears from the
+/// lines, and runner-local waits stay empty.
 pub(super) fn tree_view(tree: &ProductAgentTree, runners: HostedRunners<'_>) -> TreeView {
     TreeView {
         tree_id: tree.tree_id.clone(),

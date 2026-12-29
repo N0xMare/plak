@@ -114,6 +114,9 @@ pub(in super::super) fn command_effect(
                 }),
             )
         }
+        // Mail joins the turn its line is running, however far that turn's
+        // own commits moved the head the tree last projected.
+        (AgentCommandKind::Wake, _) => (None, None),
         (AgentCommandKind::RootBatch, false) | (_, true) => {
             return Err(TreeStoreError::corrupt(
                 "command effect names a different role",

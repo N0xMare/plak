@@ -842,7 +842,7 @@ fn processes(lines: &[LineStatus], owners: &BTreeMap<String, String>) -> Vec<Pro
                 };
                 Some(ProcessView {
                     id: format!("{}:p{}", line.line, job.number),
-                    command: job.command.split_whitespace().collect::<Vec<_>>().join(" "),
+                    command: job.command,
                     owner: owner.clone(),
                     started_at: job.started_at.seconds,
                     elapsed_ms: job.elapsed_ms,

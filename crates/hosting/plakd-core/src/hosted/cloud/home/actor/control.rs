@@ -5,8 +5,8 @@ use serde_json::json;
 
 use super::super::socket::{ForkRequest, HomeBinding, NodeRequest, ProcessStop, Submitted};
 use super::super::{
-    CloseNode, DocumentRefusal, ForkSession, NewSession, RowFields, SessionCreation, SessionExport,
-    SessionStop, StagedImageInput, StopSession, SubmitSession, stage_key, wire,
+    CloseNode, DocumentRefusal, ForkSession, MessageNode, NewSession, RowFields, SessionCreation,
+    SessionExport, SessionStop, StagedImageInput, StopSession, SubmitSession, stage_key, wire,
 };
 use super::{
     HomeActor, HomePlatform, HomeResponse, IngressIdentity, LocalFuture, RETRY_MS, Result,
@@ -339,6 +339,23 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
                 )
                 .await
                 .0)
+        })
+    }
+
+    fn message_node<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a MessageNode,
+    ) -> LocalFuture<'a, Result<Submitted>> {
+        Box::pin(async move {
+            let (receipt, duplicate) = self
+                .send_tree_request(
+                    &request.tree_id,
+                    || request.valid() && self.allowed(identity).unwrap_or(false),
+                    || self.run(|tx| tx.message_node(identity, request, self.now())),
+                )
+                .await;
+            Ok(Submitted { duplicate, receipt })
         })
     }
 

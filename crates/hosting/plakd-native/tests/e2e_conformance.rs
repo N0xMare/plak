@@ -103,6 +103,8 @@ use tokio::time::Instant;
 mod machines;
 #[path = "e2e_conformance/projects.rs"]
 mod projects;
+#[path = "e2e_conformance/subagents.rs"]
+mod subagents;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -800,6 +802,9 @@ fn script_step(body: &Value) -> ScriptStep {
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
 
+    if let Some(step) = subagents::script(&all_user_text, &prompt, turn_calls.len()) {
+        return step;
+    }
     let task = ["survey the machines", prompt.as_str()]
         .into_iter()
         .find(|task| all_user_text.contains(task))

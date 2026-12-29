@@ -69,6 +69,9 @@ pub const LINE_STORE_REVISION: u64 = 10;
 pub const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
+/// The command id prefix of mail from the user that joins a running turn; the
+/// message and that turn follow.
+pub(crate) const USER_MAIL: &str = "user-mail:";
 /// How often an unsettled line wakes to keep its work alive or retry it.
 pub const DRIVE_INTERVAL_MS: i64 = 20_000;
 /// First redelivery delay for a newly queued fact.
@@ -818,9 +821,9 @@ fn apply_command<S: Sql>(
     if state.phase != Phase::Open || !queue_fits(tx, None, &command.text)? {
         return Ok(REJECTED);
     }
-    // A root send-now steers its exact turn. Urgent child mail (a child
-    // wake) steers whichever turn the child is running and is refused when
-    // it runs none, so the mail stays unread in the tree.
+    // A root send-now steers its exact turn. A wake is mail for whichever
+    // turn the line is running and is refused when it runs none, so the mail
+    // stays unread in the tree.
     let steers = effect
         .root
         .as_ref()
@@ -2177,14 +2180,15 @@ pub fn settle_turn<S: Sql>(
         // Any steer admitted for this turn that was not dispatched before the turn ended
         // is promoted into a queued follow-up turn so the user's message is never dropped.
         // A recovered runner answer was never admitted by the tree, so it never starts a
-        // turn: it stays queued for the next admitted turn.
+        // turn: it stays queued for the next admitted turn. Nor does the notice of a
+        // message to a sub-agent: like a child's mail, the tree withdraws it.
         tx.run(
             "INSERT OR IGNORE INTO line_turn
              SELECT command, (SELECT coalesce(max(ord),0) FROM line_turn) + row_number() OVER (ORDER BY ord),
                     text,NULL,0,NULL,0 FROM line_steer
              WHERE applied=0 AND (target_turn='' OR target_turn=?1)
-             AND command NOT LIKE 'recovered:%'",
-            &[Text(turn_id)],
+             AND command NOT LIKE 'recovered:%' AND substr(command,1,length(?2))<>?2",
+            &[Text(turn_id), Text(USER_MAIL)],
         )?;
     }
     if turn.is_some() {

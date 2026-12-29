@@ -886,7 +886,10 @@ receipt or, for a pending wait, its later wait result. Operator topology
 requests on the wire travel through Home's durable outbox to the tree;
 close and interrupt of a node are checked against the attached node's
 topology grant. Operator mail reaches the root as a root
-submission: urgent mail steers a running turn, otherwise it queues.
+submission: urgent mail steers a running turn, otherwise it queues. Mail to
+a sub-agent travels as `TreeRequest::MessageNode` (chapter 03 section 15.1).
+Its client draft id fences it like a prompt, so a device that lost the answer
+sends it again.
 
 **Call detail.** A request names the attached session and a call,
 optionally a child node of that session's tree. The tree names the line
@@ -922,7 +925,8 @@ attachment loss accounting.
   frame carries is 64-bit at most.
 - **Handshake.** The client's first frame is `hello`. Home answers `welcome`
   with protocol version 14, its binary id, its host generation, the state
-  key `hosted:<home id>`, no extension and no session, or
+  key `hosted:<home id>`, the optional functions in `caps` that both sides
+  named, no extension and no session, or
   `refused` (`version_mismatch` or `malformed`) and closes. A client that
   sends no `hello` within the handshake deadline is closed. Compare host
   generations for equality only; the generation advances on each Home
@@ -1013,9 +1017,9 @@ attachment loss accounting.
   unavailable revision or a live gap gets a fresh snapshot. Home frames live
   text against a bounded, evictable segment; recovery never invents missing
   text. A root attachment may open one child's transcript: Home sends that
-  child's snapshot and then patches scoped to the agent on the same
-  attachment, re-baselining when a patch cannot apply, and leaves the root's
-  own view unchanged. Older history and exact row slices are separate reads.
+  child's snapshot and then patches and live text scoped to the agent on the
+  same attachment (chapter 03 section 16), re-baselining when a patch cannot
+  apply, and leaves the root's own view unchanged. Older history and exact row slices are separate reads.
   `attachment_status` reports delivery counters.
 - **Quit, release and stop.** `quit` detaches the attachment and never ends
   the session. `release_session` only unloads the connection's interest; it
@@ -1418,10 +1422,14 @@ format cut. The credential gateway and runners stay on owner machines.
   each line's latest wait and sends an attachment of that turn
   `model_request_queued`, then `model_request_started` once the dispatch or
   response starts, so a waiting turn never reads as thinking.
+  What the turn does now goes the same way, in a third sequence and at most
+  ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
   commit or a resync, carries the reply streamed so far, and later text goes
   on from there. Live text names the feed position its response started from,
   so a baseline that already holds the saved reply leaves the live one out.
+  A commit brings an attachment a new baseline only when it moved the
+  attached agent's own transcript, turn, notices or binding.
 - **Revisions.** On Cloudflare the object protocol and each store change
   revision in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver
@@ -2017,8 +2025,10 @@ the terminals of the session's own turns as the projector applies them: an
 inherited terminal stays on its source's ledger, and a rebuild behind
 retention counts the retained window. Every attachment baseline carries
 `session_usage`: the ledgers of the attached agent and each agent below it,
-and their sum. A cost summed over fewer turns than the ledger counts is a
-lower bound. The ledger is presentation like the events.
+and their sum. Usage that changes without a new baseline is sent alone, at
+the pace of the agent tree (chapter 03 section 16). A cost summed over fewer
+turns than the ledger counts is a lower bound. The ledger is presentation
+like the events.
 
 Each agent's entry also has `last_turn`, the timing of that session's last
 finished turn: when its line took the prompt, waited for a runner channel or

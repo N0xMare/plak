@@ -223,6 +223,7 @@ pub mod text;
 pub mod tool_surface;
 mod tree_store;
 mod turns;
+mod user_mail;
 
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
 use lineage::TreeLineage;

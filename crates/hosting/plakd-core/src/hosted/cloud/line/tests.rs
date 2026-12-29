@@ -1901,6 +1901,38 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
         late_steer,
         Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
     );
+    // The notice of a message to a sub-agent joins the turn like a steer, but
+    // starts none when the turn ends first: the tree keeps it unread.
+    let notice = CommandEffect {
+        line_id: line_id(),
+        expected_locator: None,
+        expected_attempt: None,
+        command: AgentCommand::intent(
+            "user-mail:m1:turn-1",
+            "root",
+            None,
+            AgentCommandKind::Wake,
+            "told",
+            vec!["m1".to_owned()],
+        ),
+        root: None,
+    };
+    let told = line.send(
+        "m7a",
+        Expectations::default(),
+        serde_json::to_value(notice).unwrap(),
+    );
+    assert_eq!(
+        told,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    let texts = |turn: &str| -> Vec<String> {
+        line.tx(|p| pending_steers(p, turn))
+            .into_iter()
+            .map(|steer| steer.text)
+            .collect()
+    };
+    assert_eq!(texts("turn-1").last().map(String::as_str), Some("told"));
     publish(&line, 2, terminal_fact("cmd-1"));
     // Once turn-1 has a terminal fact, further steers targeting turn-1 are rejected.
     let post_terminal_steer = line.send(
@@ -1951,6 +1983,10 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     let promoted = line.tx(|p| state(p)).unwrap().turn.unwrap();
     assert_eq!(promoted.command, "steer-late");
     assert_eq!(promoted.text, "late pivot");
+    line.tx(|p| record_turn(p, "steer-late", "turn-3"));
+    publish(&line, 4, terminal_fact("steer-late"));
+    assert!(line.tx(|p| settle_turn(p, "steer-late", Some("turn-3"))));
+    assert!(line.tx(|p| state(p)).unwrap().turn.is_none());
 }
 
 fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
