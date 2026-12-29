@@ -82,7 +82,7 @@ impl Accounts {
         for account in &mut self.all {
             if !account.refreshing && name.is_none_or(|name| name == account.name) {
                 account.refreshing = true;
-                account.ask(out);
+                account.ask("POST", out);
             }
         }
     }
@@ -97,7 +97,7 @@ impl Accounts {
     ) -> Option<Change> {
         let mut all = self.all.iter_mut();
         let change = if let Some(account) = all.find(|account| account.asked == Some(ticket)) {
-            account.answered(answer, now);
+            account.answered(ticket, answer, now, out);
             Change::Allowance
         } else if self.listed(ticket, answer, out) {
             Change::Accounts
@@ -128,11 +128,16 @@ impl Accounts {
         let mut held: BTreeMap<_, _> = held.map(|held| (held.name.clone(), held)).collect();
         for row in listed.into_iter().filter(|row| valid_account(&row.account)) {
             let mut account = held.remove(&row.account).unwrap_or_default();
-            account.take(row);
-            // One that answered since the list was asked for is as new.
-            if account.asked.is_none() && account.read_at < self.asked_at {
+            // What it answered to a later call is newer than the list.
+            if account.told < Some(ticket) {
+                account.told = Some(ticket);
+                account.take(row);
+            }
+            if account.asked.is_none() && account.read < Some(ticket) {
+                // A refresh of all asked for those it knew itself.
+                let new = self.refreshing && account.read.is_none();
                 account.refreshing = self.refreshing;
-                account.ask(out);
+                account.ask(if new { "POST" } else { "GET" }, out);
             }
             self.all.push(account);
         }
@@ -268,8 +273,10 @@ pub struct Account {
     limits: Option<Limits>,
     error: Option<String>,
     asked: Option<Ticket>,
-    /// When it last answered.
-    read_at: Option<u64>,
+    /// Its last call that was answered.
+    read: Option<Ticket>,
+    /// The latest call that told of it, which can be that of the list.
+    told: Option<Ticket>,
     refreshing: bool,
 }
 
@@ -348,19 +355,30 @@ impl Account {
         self.plan = row.plan.or(self.plan.take());
     }
 
-    fn ask(&mut self, out: &mut Out) {
+    fn ask(&mut self, method: &'static str, out: &mut Out) {
         let path = format!("/api/gateway/account/{}", self.name);
-        let method = if self.refreshing { "POST" } else { "GET" };
         self.asked = Some(out.call(Call {
             method,
             ..Call::get(path)
         }));
     }
 
-    fn answered(&mut self, answer: &Result<Body, NoAnswer>, now: u64) {
+    fn answered(
+        &mut self,
+        ticket: Ticket,
+        answer: &Result<Body, NoAnswer>,
+        now: u64,
+        out: &mut Out,
+    ) {
         self.asked = None;
+        self.read = Some(ticket);
+        // A list that was asked for later came first. Which of them is newer
+        // only another read tells.
+        if self.told > Some(ticket) {
+            self.ask("GET", out);
+            return;
+        }
         self.refreshing = false;
-        self.read_at = Some(now);
         let told = answer.as_ref().map_err(ToString::to_string);
         let mut row = match told.and_then(|body| row_of(body, &self.name)) {
             Ok(row) => row,
@@ -370,6 +388,7 @@ impl Account {
             }
         };
         let allowance = row.allowance.take();
+        self.told = Some(ticket);
         self.take(row);
         self.error = None;
         match allowance {

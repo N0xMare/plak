@@ -255,8 +255,8 @@ impl std::fmt::Display for NoAnswer {
 const UNEXPECTED: &str = "the host answered something else";
 
 /// Which request or wait an action belongs to. One the client no longer
-/// needs, as after the connection dropped, is ignored.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// needs, as after the connection dropped, is ignored. A later one is greater.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Ticket(u64);
 
 /// What an action changed so far.

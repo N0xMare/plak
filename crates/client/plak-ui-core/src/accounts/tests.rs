@@ -136,6 +136,70 @@ fn accounts_are_read_after_their_list_and_again_when_a_minute_has_passed() {
 }
 
 #[test]
+fn accounts_are_read_again_after_the_clock_was_set_back() {
+    let mut host = Host {
+        now: 86_400,
+        ..Host::default()
+    };
+    host.does(Action::LoadAccounts);
+    let rows = [row("claude", "ready")];
+    host.lists(&rows);
+    host.tells("claude", meter(80, ()));
+    host.now = 100;
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    assert_eq!(host.lists(&rows), [format!("GET {}", path("claude"))]);
+    host.tells("claude", meter(70, ()));
+    assert_eq!(host.left("claude"), Some(70));
+}
+
+#[test]
+fn what_was_asked_for_last_stands_whenever_it_is_answered() {
+    let ran_out = [row("claude", "refresh_required")];
+    let listed = || {
+        let mut host = Host::default();
+        host.does(Action::LoadAccounts);
+        host.lists(&ran_out);
+        host.tells_row(&ran_out[0]);
+        host.now = 100;
+        host
+    };
+    // The account answers before the list that was asked for earlier.
+    let mut host = listed();
+    host.does(Action::RefreshAccounts(None));
+    host.tells("claude", meter(80, ()));
+    assert_eq!(host.lists(&ran_out), NOTHING);
+    assert!(host.account("claude").ready);
+    assert!(!host.client.accounts().refreshing());
+    // One that failed knows less than the list.
+    host.does(Action::RefreshAccounts(None));
+    host.answers(&path("claude"), Err(NoAnswer::Unknown("timeout".into())));
+    assert_eq!(host.lists(&ran_out), NOTHING);
+    assert!(!host.account("claude").ready);
+    assert_eq!(host.account("claude").error(), Some("timeout"));
+
+    // The list was asked for after the account and answers first: they
+    // overlap, so the account is read once more.
+    let mut host = listed();
+    host.does(Action::RefreshAccounts(Some("claude".into())));
+    host.does(Action::LoadAccounts);
+    assert_eq!(host.lists(&[row("claude", "revoked")]), NOTHING, "it runs");
+    let mut old = row("claude", "ready");
+    old["allowance"] = meter(80, ());
+    let answer = Ok(json!({"account": old}));
+    assert_eq!(
+        host.answers(&path("claude"), answer),
+        [format!("GET {}", path("claude"))]
+    );
+    let account = host.account("claude");
+    assert_eq!(account.status, AccountStatus::Revoked);
+    assert!(account.refreshing() && account.loading() && account.limits().is_none());
+    host.tells("claude", meter(70, ()));
+    let account = host.account("claude");
+    assert!(account.ready && !account.refreshing() && !account.loading());
+    assert_eq!(host.left("claude"), Some(70));
+}
+
+#[test]
 fn a_refresh_renews_logins_and_asks_for_each_account_once() {
     let mut host = Host::default();
     host.does(Action::LoadAccounts);
@@ -157,6 +221,9 @@ fn a_refresh_renews_logins_and_asks_for_each_account_once() {
     assert!(host.client.accounts().refreshing());
     host.tells("claude", meter(60, ()));
     assert_eq!(host.lists(&rows), NOTHING, "both were asked for already");
+    // Its refresh began before the list, so it is read once more after it.
+    host.tells("codex", meter(55, ()));
+    assert!(host.client.accounts().refreshing());
     host.tells("codex", meter(50, ()));
     assert_eq!(
         (host.left("claude"), host.left("codex")),
@@ -187,7 +254,15 @@ fn a_refresh_of_all_runs_once_and_until_its_last_account_is_read() {
     // One that is new in the list belongs to it.
     rows.push(row("grok", "ready"));
     host.now = 107;
-    assert_eq!(host.lists(&rows), [format!("POST {}", path("grok"))]);
+    assert_eq!(
+        host.lists(&rows),
+        [
+            format!("GET {}", path("codex")),
+            format!("POST {}", path("grok"))
+        ],
+        "codex answered to a call from before the list"
+    );
+    host.tells("codex", meter(60, ()));
     host.now = 300;
     assert_eq!(host.does(all()), NOTHING, "it still reads grok");
     assert_eq!(host.does(Action::LoadAccounts), NOTHING);
