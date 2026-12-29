@@ -596,6 +596,7 @@ export async function testIngress() {
         const answered = await expect(send(projectPath, browser, { method: "PUT", body: "{}", headers: match },
             { HOME: { getByName: () => ({ projects: reply }) } }), code, label);
         check(await answered.text() === (body ? JSON.stringify(body) : ""), label + ": body");
+        check(answered.headers.has("content-type") === !!body, label + ": only a body has a type");
     }
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");
