@@ -11,6 +11,7 @@
 //!   [`wire::WIRE_VERSION`] must match exactly, without negotiation;
 //! * the hosted Home's session-scoped workspace and process reads in
 //!   [`workspace_view`];
+//! * the hosted Home's [`projects`] and the runner reads behind them;
 //! * the [`topology`] request/receipt shapes and the tree, node, attempt and
 //!   workspace row vocabularies serialized into tree snapshots and tool
 //!   receipts. [`topology::TopologyErrorCode`] is the closed refusal
@@ -37,6 +38,8 @@ pub mod limits;
 pub mod notice_remedy;
 #[deny(missing_docs)]
 pub mod observation;
+#[deny(missing_docs)]
+pub mod projects;
 #[deny(missing_docs)]
 pub mod refusal;
 #[deny(missing_docs)]

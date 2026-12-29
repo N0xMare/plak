@@ -8665,6 +8665,25 @@
       "maxLength": 160,
       "type": "string"
     },
+    "SessionProject": {
+      "additionalProperties": false,
+      "description": "The project a session belongs to, on its directory row.",
+      "properties": {
+        "id": {
+          "description": "The project's id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its display name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
     "SessionResidency": {
       "description": "Whether the host holds a session (spec 02 §4.4, residency in a host).",
       "oneOf": [
@@ -8762,6 +8781,17 @@
             "string",
             "null"
           ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionProject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project whose folder on this machine the session works in. Sent\nonly on a socket whose hello and welcome both name the `projects`\ncapability."
         },
         "residency": {
           "$ref": "#/$defs/SessionResidency"
@@ -11647,6 +11677,67 @@
             "op",
             "runner",
             "workspace",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Creates a session of a stored project on one machine: in the\nproject's main folder there, or in a clone the session makes first.\nAnswered as `new_session` is.",
+          "properties": {
+            "accounts": {
+              "description": "As [`Op::NewSession`]'s.",
+              "items": {
+                "$ref": "#/$defs/AccountChoice2"
+              },
+              "type": "array"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CreationModel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Advanced root-only model override."
+            },
+            "op": {
+              "const": "new_project_session",
+              "type": "string"
+            },
+            "profile": {
+              "description": "Exact profile; the project's default when neither it, `template`\nnor `model` is given. Not combined with those.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project": {
+              "description": "The project's id.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "As [`Op::NewSession`]'s: a retry of one action answers its session.",
+              "type": "string"
+            },
+            "runner": {
+              "$ref": "#/$defs/RunnerLabel",
+              "description": "The paired machine."
+            },
+            "template": {
+              "description": "The root template.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "runner",
+            "project",
             "request_id"
           ],
           "type": "object"

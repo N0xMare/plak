@@ -50,6 +50,11 @@ pub struct SessionRow {
     pub source_kind: Option<SessionSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_revision: Option<u64>,
+    /// The project whose folder on this machine the session works in. Sent
+    /// only on a socket whose hello and welcome both name the `projects`
+    /// capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::projects::SessionProject>,
     pub differences: Vec<ProfileDifference>,
     pub created_at: u64,
     pub updated_at: u64,
