@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use plak_client::view::Row;
+use plakd_wire_types::views::presentation::ActivityKind;
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 
 use super::RowId;
@@ -71,13 +72,13 @@ impl Live {
             .is_some_and(|at| self.is(stored[at]))
     }
 
-    /// Whether a tool ran since it streamed. Only a complete reply calls tools,
-    /// so no later one is this one sent anew.
+    /// Whether it called a tool since it streamed. Only a complete reply does,
+    /// so no later one is this one sent anew. A compaction and what a cell
+    /// calls are tool rows too, but come at any time.
     fn called(&self, stored: &[&Row]) -> bool {
         let since = stored.partition_point(|row| Some(row.key) <= self.after);
-        stored[since..]
-            .iter()
-            .any(|row| row.row.as_tool().is_some())
+        let mut tools = stored[since..].iter().filter_map(|row| row.row.as_tool());
+        tools.any(|tool| tool.kind != ActivityKind::Compact && tool.cell_id.is_none())
     }
 }
 
@@ -140,7 +141,12 @@ impl Identities {
         });
         let mut fresh: Vec<&Row> = fresh.copied().collect();
         let mut settled = BTreeMap::new();
+        // A reply is stored after the row it follows and, when the next one is
+        // known, before the row that one follows.
+        let next: Vec<_> = self.live.iter().skip(1).map(|live| live.after).collect();
+        let mut next = next.into_iter();
         self.live.retain_mut(|held| {
+            let end = next.next();
             if let Some((.., text)) = live.filter(|(key, ..)| *key == held.key) {
                 held.missing = false;
                 held.whole = false;
@@ -151,10 +157,15 @@ impl Identities {
                 return false;
             }
             held.missing = true;
-            let Some(at) = fresh.iter().position(|row| held.is(row)) else {
-                // A new reply that is not this one may be this one with its
-                // text changed, so holding this one could show it twice.
-                return fresh.is_empty()
+            let start = held.after;
+            let place =
+                |row: &Row| Some(row.key) > start && end.is_none_or(|end| Some(row.key) <= end);
+            let own = |row: &&Row| place(row) && held.is(row);
+            let Some(at) = fresh.iter().position(own) else {
+                // A new reply in its place that is not this one may be this one
+                // with its text changed, so holding this one could show it
+                // twice.
+                return !fresh.iter().any(|row| place(row))
                     && (live.is_none() || held.called(stored))
                     && turn.is_some()
                     && held.turn.as_deref() == turn;
