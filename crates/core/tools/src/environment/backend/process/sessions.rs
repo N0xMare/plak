@@ -226,6 +226,10 @@ pub(super) struct JoinedSession {
     pub(super) foreground_control: OperationContext,
     pub(super) stop_grace_millis: Arc<AtomicU64>,
     pub(super) command: String,
+    /// The command as it was started, or none for a restored terminal.
+    pub(super) source: Option<JoinedProcessCommand>,
+    /// `source` redacted, made when a machine's process list first asks.
+    pub(super) redacted: std::sync::OnceLock<String>,
     pub(super) started_at: plakous_model::Timestamp,
     pub(super) started: Instant,
     pub(super) ended: Mutex<Option<Duration>>,
@@ -302,6 +306,8 @@ impl JoinedSession {
             foreground_control: OperationContext::new(CancellationToken::new()),
             stop_grace_millis: Arc::new(AtomicU64::new(2000)),
             command: view.command.clone(),
+            source: None,
+            redacted: std::sync::OnceLock::new(),
             started_at: view.started_at,
             started: Instant::now(),
             ended: Mutex::new(Some(view.elapsed)),
@@ -827,14 +833,24 @@ impl JoinedProcessSessions {
     expect(dead_code, reason = "read only by the unix host backend")
 )]
 pub(super) fn displayed_command(command: &JoinedProcessCommand) -> String {
-    let text = match command {
+    crate::internal::sanitize_job_command(&command_text(command))
+}
+
+/// The command for a machine's process list. Redaction comes first: escaped
+/// line ends hide where a word starts, and a cut can hide what a secret is.
+pub(super) fn redacted_command(command: &JoinedProcessCommand) -> String {
+    let text = crate::internal::preview::command(&command_text(command));
+    crate::internal::sanitize_job_command(&text)
+}
+
+fn command_text(command: &JoinedProcessCommand) -> String {
+    match command {
         JoinedProcessCommand::Shell { command, .. } => command.to_string(),
         JoinedProcessCommand::Literal {
             executable,
             arguments,
         } => format!("{} {}", executable.display(), arguments.join(" ")),
-    };
-    crate::internal::sanitize_job_command(&text)
+    }
 }
 
 impl ExecutionEnvironment {

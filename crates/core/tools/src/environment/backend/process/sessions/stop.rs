@@ -1,18 +1,26 @@
 use super::{
     Arc, Duration, ExecutionBackendError, Instant, JoinedProcessSessionId, JoinedProcessSessions,
     JoinedProcessStatus, Ordering, PROMOTED, cleanup_unresolved_error, conflict_error,
-    invalid_request, lock, recovery_required_error,
+    invalid_request, lock, recovery_required_error, redacted_command,
 };
 
 impl JoinedProcessSessions {
     pub(crate) fn live_processes(&self) -> Vec<crate::internal::LiveProcess> {
-        lock(&self.inner.state)
-            .active
-            .values()
+        let active: Vec<_> = lock(&self.inner.state).active.values().cloned().collect();
+        active
+            .iter()
             .filter(|session| !lock(&session.shared).status.is_terminal())
             .map(|session| crate::internal::LiveProcess {
                 pid: session.pid,
-                command: session.command.clone(),
+                command: session
+                    .redacted
+                    .get_or_init(|| {
+                        session
+                            .source
+                            .as_ref()
+                            .map_or_else(String::new, redacted_command)
+                    })
+                    .clone(),
                 promoted: session.promoted.load(Ordering::Acquire) == PROMOTED,
             })
             .collect()

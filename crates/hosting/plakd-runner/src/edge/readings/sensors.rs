@@ -303,12 +303,11 @@ fn listed(
     seen: &HashSet<Pid>,
     hosts: &mut Hosts,
 ) -> Vec<Process> {
-    // A command may hold a credential, so redact it whole before the cut.
+    // The daemon redacted each command whole, so a cut shows no secret.
     let leaders: HashMap<u32, (&HeldProcess, String)> = held
         .iter()
         .map(|command| {
-            let text = plakous::tools::preview_redaction::text(&command.command);
-            let text = text.chars().take(COMMAND_CHARS).collect();
+            let text = command.command.chars().take(COMMAND_CHARS).collect();
             (command.pid, (command, text))
         })
         .collect();
