@@ -799,6 +799,7 @@ where
     ) -> Result<bool> {
         let mut baseline = false;
         let mut unread = false;
+        let line = node.line.clone();
         if noted.committed || woke {
             // A baseline replaces the live row too. Mid-turn commits land
             // while a later response streams, so the baseline carries the
@@ -845,7 +846,8 @@ where
             self.publish_agent(node, false).await?;
         }
         self.publish_wait(node)?;
-        if !(noted.live || woke && node.live > 0) {
+        // The line a session moved to may have streamed before the move showed.
+        if !(noted.live || woke && node.live > 0 || node.line != line) {
             return Ok(unread);
         }
         let after = if woke { 0 } else { node.live };
@@ -1346,6 +1348,10 @@ where
         }
         node.turn = view.turn.filter(|turn| valid_turn(turn));
         node.terminal = view.terminal.filter(|turn| valid_turn(turn));
+        // Each line numbers its live batches on its own.
+        if node.line != view.line {
+            node.live = 0;
+        }
         node.line = view.line;
         node.baselines += u64::from(view.baseline);
         Ok(true)

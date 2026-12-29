@@ -328,7 +328,9 @@ impl LineState {
     pub fn unsettled(&self) -> bool {
         match self.phase {
             Phase::Open => {
+                // The tree learns of the line from its first record.
                 !self.created
+                    || self.feed_seq == 0
                     || self.turn.as_ref().is_some_and(|turn| !turn.held)
                     || self.compaction.is_some()
             }

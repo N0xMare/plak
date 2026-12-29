@@ -612,13 +612,15 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
         assert!(Instant::now() < deadline, "never moved: {outcome}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    // A client that attaches during the reply sees what it streamed so far,
-    // behind everything the session already held.
+    // A client that stayed attached sees the reply stream, and one that
+    // attaches during it what it streamed so far, behind everything the
+    // session already held.
     gateway.hold.arm();
     conn.submit(&view, Mode::Prompt, "carry on".to_owned(), Vec::new())
         .await
         .unwrap();
     gateway.hold.wait_entered().await;
+    while live_reply(&mut conn).await.as_deref() != Some("went ") {}
     let deadline = Instant::now() + Duration::from_secs(20);
     while transcript(&stack, &node).await.0.as_deref() != Some("went ") {
         assert!(Instant::now() < deadline, "the reply is not shown");

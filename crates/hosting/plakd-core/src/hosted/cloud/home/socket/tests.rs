@@ -3366,6 +3366,54 @@ async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
     assert_eq!(host.object_reads.take()[0].1[2]["seed"], Value::Null);
 }
 
+/// A line numbers its live batches on its own, so the one a session moved
+/// to can start below what the client was last shown of the one before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_sees_the_live_text_of_the_line_its_session_moved_to() {
+    for streams_first in [false, true] {
+        let sockets = sockets(
+            json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+            "agent_id": TREE, "attachment": 2, "seq": 5, "turn": null, "line": "l1",
+            "live": (3 << 24) + 50}}),
+        );
+        let host = sockets.host();
+        let stream = || {
+            let text = json!([{"kind": "text", "turn": TURN, "segment": 0, "text": "streaming"}]);
+            let tree = format!("tree:{TREE}");
+            sockets
+                .keep_deltas(&tree, "l2", (2 << 24) + 1, &text.to_string())
+                .unwrap();
+        };
+        let refresh = |committed| {
+            sockets.refreshed(
+                &0,
+                Noted {
+                    committed,
+                    live: !committed,
+                    ..Noted::default()
+                },
+            )
+        };
+        if streams_first {
+            stream();
+            refresh(false).await.unwrap();
+        }
+        let moved = json!({"cursor": "4", "seq": 6, "line": "l2", "turn": TURN, "frames": []});
+        host.answer("wire_attach", Some(moved));
+        refresh(true).await.unwrap();
+        if !streams_first {
+            stream();
+            refresh(false).await.unwrap();
+        }
+        let shown = host
+            .object_reads
+            .take()
+            .into_iter()
+            .any(|(_, read)| read[2]["seed"]["text"] == "streaming");
+        assert!(shown, "streams first: {streams_first}");
+    }
+}
+
 /// A client shown `revision` 1, "Hello ", of a reply that is now
 /// "Hello wor", which resyncs. Answers the text the baseline carries.
 async fn resynced(segment: Option<u64>, live_bytes: Option<u64>) -> (Rc<HomeSockets<Host>>, Value) {
