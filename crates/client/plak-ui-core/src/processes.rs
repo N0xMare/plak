@@ -94,7 +94,7 @@ impl Processes {
     }
 }
 
-fn parse(body: &Body) -> Option<ProcessList> {
+pub(crate) fn parse(body: &Body) -> Option<ProcessList> {
     let all = Vec::<ProcessView>::deserialize(body.value.get("processes")?).ok()?;
     let (mut running, mut finished): (Vec<_>, Vec<_>) =
         (all.into_iter()).partition(|process| process.status.is_live());
