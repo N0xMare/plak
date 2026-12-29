@@ -43,6 +43,8 @@ pub struct Noted {
     pub live: bool,
     /// Its attached root line's queue changed.
     pub queue: bool,
+    /// That queue may be an older one, so the line is read.
+    pub queue_unsure: bool,
     /// What agents of its attached tree do changed.
     pub activity: bool,
     /// The directory sessions that changed.
@@ -408,9 +410,23 @@ where
         mark: &str,
         view: &str,
     ) -> Result<&'static str> {
+        let compared = self
+            .wire
+            .live
+            .borrow()
+            .queues
+            .get(&line.to_owned())
+            .is_some();
         let kind = self.keep_queue(tree, line, mark, view);
         if kind == "applied" {
-            self.notice(tree.get("tree:".len()..).unwrap_or_default(), Change::Queue)?;
+            // Home drops the queues of the lines it heard of least recently.
+            // Without one it cannot tell whether this one comes late.
+            let change = if compared {
+                Change::Queue
+            } else {
+                Change::QueueUnsure
+            };
+            self.notice(tree.get("tree:".len()..).unwrap_or_default(), change)?;
         }
         Ok(kind)
     }
@@ -819,7 +835,7 @@ where
         {
             let published = self.publish_queue(&mut node, false, false).await;
             self.connection.node = Some(node);
-            unread |= published?;
+            unread |= published? || noted.queue_unsure && !retry;
         }
         if (woke || noted.activity)
             && let Some(mut node) = self.connection.node.take()
@@ -1478,21 +1494,12 @@ where
         }
         node.seeded(open, live_bytes);
         self.publish_wait(&mut node)?;
-        // The client asked for this session, so its queue may be read from
-        // the line when Home holds none; the attachment is saved first, as
-        // without the read.
-        let unheld = node.line().is_none_or(|line| {
-            self.sockets
-                .wire
-                .live
-                .borrow()
-                .queues
-                .get(&line.to_owned())
-                .is_none()
-        });
+        // The client asked for this session, so its queue is read from the
+        // line: one Home holds can have come late. The attachment is saved
+        // first, as without the read.
         self.connection.node = Some(node.clone());
         self.sockets.save(self.socket, self.connection)?;
-        let published = self.publish_queue(&mut node, true, unheld).await;
+        let published = self.publish_queue(&mut node, true, true).await;
         self.connection.node = Some(node);
         if published.is_err() {
             let retry = self.sockets.host.now_ms() + REFRESH_RETRY_MS;

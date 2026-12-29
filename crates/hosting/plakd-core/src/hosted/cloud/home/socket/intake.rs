@@ -79,6 +79,8 @@ pub(super) enum Change {
     Live,
     /// Its root line's queue.
     Queue,
+    /// Its root line's queue, which Home held no other of: it may be late.
+    QueueUnsure,
     /// What its agents do.
     Activity,
 }
@@ -106,6 +108,10 @@ impl Work {
                 Change::Committed => self.noted.committed = true,
                 Change::Live => self.noted.live = true,
                 Change::Queue => self.noted.queue = true,
+                Change::QueueUnsure => {
+                    self.noted.queue = true;
+                    self.noted.queue_unsure = true;
+                }
                 Change::Activity => self.noted.activity = true,
             }
         }

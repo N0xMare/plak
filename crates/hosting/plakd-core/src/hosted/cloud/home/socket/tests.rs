@@ -3513,6 +3513,7 @@ const LIVE: Noted = Noted {
     committed: false,
     live: true,
     queue: false,
+    queue_unsure: false,
     activity: false,
     changed: None,
     released: false,
@@ -3968,7 +3969,12 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     let host = sockets.host();
     let tree = format!("tree:{TREE}");
     let mark = |seq: u64| json!({"generation": "1", "seq": seq});
-    let old = queue_view(&[("a", 1, "one"), ("b", 1, "two")]).to_string();
+    let old = queue_view(&[("a", 1, "one"), ("b", 1, "two")]);
+    let mut first = old.clone();
+    first["mark"] = mark(1);
+    let old = old.to_string();
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    host.answer("queue", Some(first));
     sockets
         .queue_changed(&tree, "l1", &mark(1).to_string(), &old)
         .unwrap();
@@ -3981,6 +3987,7 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
     settle(&sockets).await;
     sent(&sockets);
     peer_sent(&sockets, other);
+    host.reads();
 
     // The line marks its push 2 and the read 3; the read arrives first.
     let new = queue_view(&[("b", 2, "two"), ("a", 1, "one")]);
@@ -4035,15 +4042,15 @@ async fn a_queue_read_before_its_push_reaches_every_socket_once() {
 }
 
 /// Home keeps the queues of some lines only. A client whose queue changed and
-/// was dropped before it was sent gets it from the line, and a view that comes
-/// late does not take a client back to an older one.
+/// was dropped before it was sent gets it from the line, also when an older
+/// view comes late, and that one does not take a client back.
 #[tokio::test(flavor = "current_thread")]
 async fn a_queue_other_queues_pushed_out_still_reaches_its_client() {
     let tree = format!("tree:{TREE}");
     let mark = |seq: u64| json!({"generation": "1", "seq": seq});
     let a = queue_view(&[("a", 1, "one")]);
     let b = queue_view(&[("b", 1, "two")]);
-    for sent_first in [false, true] {
+    for (sent_first, late) in [(false, false), (false, true), (true, true)] {
         let sockets = attached(None);
         let host = sockets.host();
         let push = |tree: &str, line: &str, seq: u64, view: &Value| {
@@ -4062,8 +4069,8 @@ async fn a_queue_other_queues_pushed_out_still_reaches_its_client() {
         for n in 0..64 {
             push(&format!("tree:other{n}"), &format!("other{n}"), 1, &a);
         }
-        if sent_first {
-            // The line's view before the one shown arrives only now.
+        if late {
+            // The line's view before that one arrives only now.
             push(&tree, "l1", 2, &a);
         }
         let mut read = b.clone();
@@ -4078,6 +4085,44 @@ async fn a_queue_other_queues_pushed_out_still_reaches_its_client() {
         assert!(shown.iter().all(|id| id == "b"), "{shown:?}");
         assert!(saved(&sockets).get("retry").is_none());
     }
+}
+
+/// Home cannot tell that a view came late once it dropped the later one. A
+/// client that connects again gets the queue from the line, and so do those
+/// already there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_reconnects_gets_the_queue_its_line_holds() {
+    let sockets = sockets(json!({"generation": "1", "checked": "1", "node": null}));
+    project_listed(&sockets);
+    let host = sockets.host();
+    host.tree.replace(Some((1, BTreeMap::new())));
+    let mark = |seq: u64| json!({"generation": "2", "seq": seq});
+    let push = |tree: &str, line: &str, seq: u64, id: &str| {
+        let view = queue_view(&[(id, 1, id)]).to_string();
+        let pushed = sockets.queue_changed(tree, line, &mark(seq).to_string(), &view);
+        assert_eq!(pushed.unwrap(), "applied");
+    };
+    let tree = format!("tree:{TREE}");
+    push(&tree, "l1", 99, "held");
+    for n in 0..64 {
+        push(&format!("tree:other{n}"), &format!("other{n}"), 1, "other");
+    }
+    push(&tree, "l1", 98, "stale");
+    settle(&sockets).await;
+    let other = peer(
+        &sockets,
+        "p",
+        json!({"node": {"tree_id": TREE, "agent_id": TREE, "attachment": 3,
+        "seq": 5, "turn": null, "line": "l1"}}),
+    );
+    let mut read = queue_view(&[("held", 1, "held")]);
+    read["mark"] = mark(100);
+    host.answer("queue", Some(read));
+    let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+    sockets.message(&0, Some(request(1, &attach))).await;
+    settle(&sockets).await;
+    assert_eq!(queues(sent(&sockets)), ["held"]);
+    assert_eq!(queues(peer_sent(&sockets, other)), ["held"]);
 }
 
 /// The first message of each queue among `frames`.
