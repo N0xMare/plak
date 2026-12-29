@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use plak_client::{Body, Call};
+use plakd_wire_types::valid_account;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -125,7 +126,7 @@ impl Accounts {
         };
         let held = std::mem::take(&mut self.all).into_iter();
         let mut held: BTreeMap<_, _> = held.map(|held| (held.name.clone(), held)).collect();
-        for row in listed.into_iter().filter(|row| valid(&row.account)) {
+        for row in listed.into_iter().filter(|row| valid_account(&row.account)) {
             let mut account = held.remove(&row.account).unwrap_or_default();
             account.take(row);
             // One that answered since the list was asked for is as new.
@@ -138,18 +139,6 @@ impl Accounts {
         self.all.sort_by_key(|account| account.family);
         true
     }
-}
-
-/// Whether `name` is one that a gateway gives, as in `claude/work`. It becomes
-/// part of a route, and of a command that the user runs.
-fn valid(name: &str) -> bool {
-    let part = |part: &str| {
-        part.len() <= 32
-            && part.starts_with(|first: char| first.is_ascii_lowercase())
-            && (part.bytes()).all(|at| matches!(at, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-    };
-    let (provider, own) = name.split_once('/').unwrap_or((name, "own"));
-    part(provider) && part(own)
 }
 
 /// What the gateway's status tells.

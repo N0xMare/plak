@@ -60,3 +60,16 @@ pub enum Vertical {
     XaiApi,
     Openrouter,
 }
+
+/// Whether `name` is one that a gateway gives an account, as in `claude/work`.
+/// It becomes part of a route, and of a command that the user runs.
+#[must_use]
+pub fn valid_account(name: &str) -> bool {
+    let part = |part: &str| {
+        part.len() <= 32
+            && part.starts_with(|first: char| first.is_ascii_lowercase())
+            && (part.bytes()).all(|at| matches!(at, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    };
+    let (provider, own) = name.split_once('/').unwrap_or((name, "own"));
+    part(provider) && part(own)
+}

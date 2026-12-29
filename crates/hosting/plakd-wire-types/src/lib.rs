@@ -79,7 +79,7 @@ mod round_trip_tests;
 mod wire_serde_tests;
 
 mod accounts;
-pub use accounts::{AccountChoice, AccountChoiceRefusal, Vertical};
+pub use accounts::{AccountChoice, AccountChoiceRefusal, Vertical, valid_account};
 pub mod hosted_settings;
 pub use hosted_settings::HostedSettings;
 pub mod lifecycle;

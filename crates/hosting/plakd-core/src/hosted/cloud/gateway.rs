@@ -7,6 +7,7 @@ use futures_util::{
     StreamExt,
     future::{Either, join_all, select},
 };
+use plakd_wire_types::valid_account;
 #[cfg(target_arch = "wasm32")]
 pub(super) use plakous::runtime::sleep;
 use plakous::runtime::{HttpRequest, HttpTransport};
@@ -14,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 mod projection;
-use projection::{Allowance, Row, code, integer, valid_account};
+use projection::{Allowance, Row, code, integer};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
