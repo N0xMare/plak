@@ -381,6 +381,9 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
                 turn: Some(turn_id),
             },
         },
+        Op::Draft(OpV14::MoveRootAccount { .. }) => {
+            return Ok((Some(id), Request::reply(not_supported(id)?, Vec::new())));
+        }
         Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
     Ok((Some(id), request))

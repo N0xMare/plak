@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// The capability a client names in `Hello.caps` to receive
 /// [`RootAccountView`], and a host in `Welcome.caps` when it serves it with
-/// `ContinueAtReset`, `CancelContinue` and `ChooseAccount`.
+/// `ContinueAtReset`, `CancelContinue` and `MoveRootAccount`.
 pub const ROOT_ACCOUNT_CAP: &str = "root_account";
 
 /// The account a session's root runs on, and the usage limit that stopped its
@@ -28,7 +28,8 @@ pub struct RootAccountView {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RootLimit {
-    /// The failed root turn; `ContinueAtReset` and `CancelContinue` name it.
+    /// The failed root turn, which the three requests name. While the root
+    /// waits to continue, the turn it waits to resubmit.
     pub turn_id: String,
     /// When the account reached its limit.
     pub since: u64,
