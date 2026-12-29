@@ -41,7 +41,7 @@ pub fn file_named(said: &str, root: &str) -> Option<(String, Option<usize>)> {
         None => (said, None),
     };
     let path = match path.strip_prefix(root.trim_end_matches('/')) {
-        Some(below) if path.starts_with('/') => below.strip_prefix('/')?,
+        Some(below) if path.starts_with('/') && !root.is_empty() => below.strip_prefix('/')?,
         _ => path.strip_prefix("./").unwrap_or(path),
     };
     let plain = |c: char| c.is_alphanumeric() || "/._-+@[]()".contains(c);

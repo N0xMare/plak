@@ -677,4 +677,6 @@ fn a_text_names_a_file_only_when_it_looks_like_one() {
     ] {
         assert_eq!(named(said), None, "{said}");
     }
+    // Where the agent works is not known yet.
+    assert_eq!(file_named("/etc/a.rs", ""), None);
 }
