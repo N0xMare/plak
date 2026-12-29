@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use plakd_wire_types::v14::{AttentionReason, SessionPreview, SessionRow};
@@ -104,12 +105,13 @@ impl Session {
             .unwrap_or(path)
     }
 
-    /// Whether it did nothing for `after` and waits for nobody.
-    fn inactive(&self, now: u64, after: Option<u64>) -> bool {
-        let quiet = now.saturating_sub(self.row.updated_at);
-        self.status >= Status::Stopped
-            && self.continues_at.is_none()
-            && after.is_some_and(|after| quiet >= after)
+    /// When it will have done nothing for `after`, unless it works or waits for
+    /// somebody.
+    fn inactive_at(&self, after: Option<u64>) -> Option<u64> {
+        let quiet = self.status >= Status::Stopped && self.continues_at.is_none();
+        after
+            .filter(|_| quiet)
+            .map(|after| self.row.updated_at.saturating_add(after))
     }
 
     /// Its place in a group. A working session's last activity moves with each
@@ -220,6 +222,8 @@ pub struct Sessions {
     /// The open session while it waits for a limit to reset, and until when.
     waits: Option<(String, u64)>,
     groups: Option<Vec<SessionGroup>>,
+    /// The times at which the same sessions are inactive as in `groups`.
+    settled: Range<u64>,
 }
 
 impl Default for Sessions {
@@ -230,6 +234,7 @@ impl Default for Sessions {
             held: BTreeMap::new(),
             waits: None,
             groups: None,
+            settled: 0..0,
         }
     }
 }
@@ -243,7 +248,7 @@ impl Sessions {
     pub(crate) fn set_inactive_after(&mut self, time: Option<u64>, now: u64) -> bool {
         let changed = self.inactive_after != time;
         self.inactive_after = time;
-        self.tick(now) || changed
+        self.arrange_again(now) || changed
     }
 
     /// The list in order, without empty groups; `None` until the host sent it.
@@ -307,26 +312,36 @@ impl Sessions {
                 *held = Arc::new(Session::new(held.row.clone(), until));
             }
         }
-        self.tick(now)
+        self.arrange_again(now)
     }
 
     pub(crate) fn group_by(&mut self, by: GroupBy, now: u64) -> bool {
         let changed = self.by != by;
         self.by = by;
-        self.tick(now) || changed
+        self.arrange_again(now) || changed
     }
 
-    /// Moves the sessions that became inactive by `now`.
+    /// Moves the sessions that became inactive by `now`. It costs nothing
+    /// until one does, as a UI asks this in every frame.
     pub(crate) fn tick(&mut self, now: u64) -> bool {
+        !self.settled.contains(&now) && self.arrange_again(now)
+    }
+
+    /// Arranges the list once the host sent it.
+    fn arrange_again(&mut self, now: u64) -> bool {
         self.groups.is_some() && self.arrange(now)
     }
 
     fn arrange(&mut self, now: u64) -> bool {
         let mut groups: BTreeMap<GroupKey, Vec<Arc<Session>>> = BTreeMap::new();
+        self.settled = 0..u64::MAX;
         for session in self.held.values() {
-            let key = if session.inactive(now, self.inactive_after) {
+            let inactive_at = session.inactive_at(self.inactive_after);
+            let key = if let Some(at) = inactive_at.filter(|at| *at <= now) {
+                self.settled.start = self.settled.start.max(at);
                 GroupKey::Inactive
             } else {
+                self.settled.end = self.settled.end.min(inactive_at.unwrap_or(u64::MAX));
                 match self.by {
                     GroupBy::Project => GroupKey::Project(session.project().into()),
                     GroupBy::Status => GroupKey::Status(session.status),
