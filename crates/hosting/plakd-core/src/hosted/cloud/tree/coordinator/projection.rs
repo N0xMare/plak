@@ -1,14 +1,13 @@
-use plakous::model::TurnOrigin;
+use plakous::model::{HistorySegmentKind, TurnOrigin};
 use plakous::sessions::{
     AgentSessions, SessionLocator, SessionOperationId,
-    feed::{FeedCancelCause, FeedChange, FeedCommandKind, FeedFact, FeedRecord, FeedTurnOutcome},
+    feed::{FeedChange, FeedCommandKind, FeedFact, FeedRecord, FeedTurnOutcome},
 };
 
 use crate::hosted::sessions::projector::{
     self, ProductIntents, ReadItem, ReadValue, SessionViews, SubmissionKind, UserMessage,
     ViewWrites,
 };
-use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::tree::hosted::line_create_id;
 use crate::orchestration::tree::{AgentCommand, AgentCommandKind, CommandFact};
 
@@ -183,25 +182,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         ) {
             tree.hosted_transcript_changed();
         }
-        // What this page's history says a line's steers reached.
-        let steers = tree
-            .commands()
-            .values()
-            .any(|command| command.recipient == node && command.kind == AgentCommandKind::Wake);
-        let read: Vec<&str> = facts
-            .reads
-            .iter()
-            .filter(|_| steers)
-            .filter_map(|(_, value)| match value {
-                ReadValue::Items(Some(items)) => Some(items),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(ReadItem::user_text)
-            .collect();
-        for text in read {
-            tree.hosted_steer_applied(&node, text);
-        }
         for record in records {
             let header = record.header();
             for fact in record.facts() {
@@ -289,6 +269,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             now,
                         )?;
                     }
+                    // The steers this turn's model reads from here on.
+                    FeedFact::HistoryAppended {
+                        segment: HistorySegmentKind::Steering,
+                        ..
+                    } => {
+                        let planned = projector::plan_reads(record);
+                        for text in facts
+                            .reads
+                            .iter()
+                            .filter(|(request, _)| planned.contains(request))
+                            .filter_map(|(_, value)| match value {
+                                ReadValue::Items(Some(items)) => Some(items),
+                                _ => None,
+                            })
+                            .flatten()
+                            .filter_map(ReadItem::user_text)
+                        {
+                            tree.hosted_steer_applied(&node, text);
+                        }
+                    }
                     FeedFact::TurnTerminal {
                         command_id,
                         turn_id,
@@ -298,16 +298,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         steering_settled_unapplied,
                     } => {
                         if *steering_settled_unapplied {
-                            let stopped = tree
-                                .node(&node)
-                                .is_ok_and(|node| node.status == NodeStatus::Interrupted)
-                                || matches!(
-                                    outcome,
-                                    FeedTurnOutcome::Cancelled {
-                                        cause: FeedCancelCause::Requested
-                                    }
-                                );
-                            tree.hosted_return_unapplied(&node, &turn_id.to_string(), stopped);
+                            tree.hosted_return_unapplied(&node, &turn_id.to_string());
                         }
                         if matches!(
                             outcome,

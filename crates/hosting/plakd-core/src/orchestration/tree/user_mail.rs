@@ -50,8 +50,8 @@ impl ProductAgentTree {
     ///
     /// # Errors
     ///
-    /// Refuses an agent that is closed or can never run again, and one with
-    /// no room for another unread message.
+    /// Refuses an agent that is closed, closing or can never run again, a
+    /// deleted session's, and one with no room for another unread message.
     pub(crate) fn hosted_message_from_user(
         &mut self,
         target: &str,
@@ -63,7 +63,11 @@ impl ProductAgentTree {
         let parent = node.parent_agent_id.clone().ok_or_else(|| {
             TopologyError::new(Code::GrantDenied, "the root takes prompts, not mail")
         })?;
-        if node.status == NodeStatus::Closed {
+        // One closed mid-turn stays interrupted until that turn ends.
+        let closing = self
+            .attempt(target)
+            .is_some_and(|attempt| attempt.status == AttemptStatus::Closed);
+        if node.status == NodeStatus::Closed || closing || self.teardown_since().is_some() {
             return Err(TopologyError::new(
                 Code::RecipientClosed,
                 "recipient cannot receive mail",
@@ -98,6 +102,15 @@ impl ProductAgentTree {
                 "too many of your messages are still unread",
             ));
         }
+        // The send time tells one message's row from another's.
+        let last = self
+            .inbound
+            .get(target)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find_map(|id| Some(self.mail(id)?.user_message()?.0));
+        let sent_at_ms = last.map_or(sent_at_ms, |last| sent_at_ms.max(last.saturating_add(1)));
         let message_id = self.hosted_message_id()?;
         let mail = |message_id, to, body, priority, in_reply_to| MailRecord {
             message_id,
@@ -110,7 +123,7 @@ impl ProductAgentTree {
             disposition: MailDisposition::Queued,
             durable: MailDurableState::Accepted,
         };
-        // Urgent until it has started an attempt: see `hosted_open_for_user`.
+        // Urgent while it may start an attempt: see `hosted_open_for_user`.
         self.insert_hosted_mail(mail(
             message_id.clone(),
             target.to_owned(),
@@ -165,9 +178,10 @@ impl ProductAgentTree {
     }
 
     /// Opens the next attempt of finished sub-agent `node` for its unread
-    /// messages `mail`, and names the one its Start carries: the oldest.
-    /// Each message can start one attempt, so a Start the line refuses is
-    /// not tried again without a new message.
+    /// messages `mail`, if one of them is urgent, and names the one its Start
+    /// carries: the oldest. That one starts no other attempt. When an earlier
+    /// Start already carried it in vain, neither does the urgent one, so a
+    /// Start that keeps failing is not repeated without a new message.
     pub(crate) fn hosted_open_for_user(
         &mut self,
         node: &str,
@@ -188,19 +202,24 @@ impl ProductAgentTree {
             return None;
         }
         self.open_hosted_followup(node, now);
-        self.messages.get_mut(&starter)?.priority = MessagePriority::Deferred;
         let carried = self.messages.get_mut(&oldest)?;
+        let again = carried.disposition == MailDisposition::Started;
         carried.disposition = MailDisposition::Started;
-        Some((carried.clone(), HostedDelivery::Followup))
+        carried.priority = MessagePriority::Deferred;
+        let carried = carried.clone();
+        if again {
+            self.messages.get_mut(&starter)?.priority = MessagePriority::Deferred;
+        }
+        Some((carried, HostedDelivery::Followup))
     }
 
-    /// Whoever stops `node` stops the messages it has not read from starting
-    /// it again; they reach it once something else does.
+    /// Whoever stops `node` stops the messages it has not read by then from
+    /// starting it again; they reach it once something else does.
     pub(crate) fn hosted_hold_user_mail(&mut self, node: &str) {
         let mut held = false;
         for mail in self.messages.values_mut().filter(|mail| {
             mail.to == node
-                && mail.durable == MailDurableState::Accepted
+                && mail.durable != MailDurableState::Delivered
                 && mail.priority == MessagePriority::Urgent
                 && mail.user_message().is_some()
         }) {
@@ -221,6 +240,7 @@ impl ProductAgentTree {
             .filter(|command| {
                 command.recipient == node
                     && command.kind == AgentCommandKind::Wake
+                    && command.fact == Some(CommandFact::Accepted)
                     && command.text == text
             })
             .flat_map(|command| &command.message_ids)
@@ -238,9 +258,8 @@ impl ProductAgentTree {
     }
 
     /// `node`'s `turn` ended with accepted steers it never applied: the mail
-    /// from the user among them is unread again. After a stop it starts no
-    /// turn, as [`Self::hosted_hold_user_mail`] says.
-    pub(crate) fn hosted_return_unapplied(&mut self, node: &str, turn: &str, stopped: bool) {
+    /// from the user among them is unread again.
+    pub(crate) fn hosted_return_unapplied(&mut self, node: &str, turn: &str) {
         for command in self.commands.values_mut().filter(|command| {
             command.recipient == node
                 && command.kind == AgentCommandKind::Wake
@@ -256,9 +275,6 @@ impl ProductAgentTree {
                     command.fact = Some(CommandFact::Returned);
                 }
             }
-        }
-        if stopped {
-            self.hosted_hold_user_mail(node);
         }
         self.bump();
     }
