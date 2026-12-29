@@ -1,0 +1,192 @@
+use plakd_wire_types::observation::QueueDrainState;
+use plakd_wire_types::v14::{ObservationV14, QueueItem};
+use serde_json::json;
+
+use super::*;
+use crate::Action;
+use crate::open::tests::{App, accepted, connected, event, lost};
+
+fn queued(id: &str, revision: u64, text: &str, truncated: bool) -> QueueItem {
+    serde_json::from_value(json!({"id": id, "revision": revision, "rejected": false,
+        "text": text, "images": [], "truncated": truncated}))
+    .unwrap()
+}
+
+fn queue(items: Vec<QueueItem>, drain: QueueDrainState) -> Action {
+    let queue = ObservationV14::QueueSnapshot { items, drain };
+    event(1, v14::Observation::Draft(queue))
+}
+
+fn verdict(applied: bool, id: &str) -> Action {
+    let id = id.into();
+    let verdict = if applied {
+        SessionObservation::QueueEditApplied { id }
+    } else {
+        SessionObservation::QueueEditRefused { id }
+    };
+    event(1, v14::Observation::unchanged(verdict).unwrap())
+}
+
+fn edit(revision: u64) -> Control {
+    let (id, text) = ("one".into(), "new".into());
+    Control::EditQueued { id, revision, text }
+}
+
+fn failed(control: &Control, reason: &str) -> Vec<Change> {
+    let (control, reason) = (control.clone(), reason.into());
+    vec![Change::Failed { control, reason }]
+}
+
+#[test]
+fn an_edit_against_an_old_revision_fails_and_says_so() {
+    let live = QueueDrainState::LiveAutoDrain;
+    let mut app = App::live(0, &[]);
+    let told = app.act(queue(vec![queued("one", 1, "old", false)], live));
+    assert_eq!(told, [Change::Queue]);
+
+    app.act(Action::Control(edit(1)));
+    let intent =
+        json!({"kind": "edit_queued", "body": {"id": "one", "revision": 1, "text": "new"}});
+    assert_eq!(app.op()["intent"], intent);
+    let ticket = app.asked();
+    // A verdict names only the message, so a second change must wait.
+    let told = app.act(Action::Control(edit(1)));
+    assert_eq!(
+        told,
+        failed(&edit(1), "another change of the message is not over")
+    );
+    assert_eq!(app.answer(ticket, Ok(accepted())), []);
+    let told = app.act(queue(vec![queued("one", 2, "theirs", false)], live));
+    assert_eq!(told, [Change::Queue]);
+    assert_eq!(app.act(verdict(false, "one")), failed(&edit(1), CHANGED));
+
+    app.act(Action::Control(edit(2)));
+    let ticket = app.asked();
+    // The verdict can come first.
+    assert_eq!(app.act(verdict(true, "one")), []);
+    assert_eq!(app.answer(ticket, Ok(accepted())), []);
+    assert_eq!(app.act(lost()), [Change::Link, Change::Load]);
+}
+
+#[test]
+fn a_cut_queued_message_is_read_whole_before_it_is_edited() {
+    let mut app = App::live(0, &[]);
+    let cut = || {
+        queue(
+            vec![queued("one", 1, "lo", true)],
+            QueueDrainState::RestoredPaused,
+        )
+    };
+    app.act(cut());
+    assert!(app.client.open().unwrap().queue().unwrap().paused);
+    let told = app.act(Action::Control(edit(1)));
+    assert_eq!(
+        told,
+        failed(&edit(1), "only a part of the message is loaded")
+    );
+
+    app.act(Action::Control(Control::ReadQueued { id: "one".into() }));
+    for (offset, text) in [(0, "lon"), (3, "g")] {
+        let op = app.op();
+        assert_eq!(
+            (&op["op"], &op["offset"]),
+            (&json!("queue_item_read"), &json!(offset))
+        );
+        let ticket = app.asked();
+        let end = offset + text.len() as u64;
+        let part = Answer::V14(AnswerV14::QueueItem {
+            id: "one".into(),
+            revision: 1,
+            offset,
+            end,
+            text: text.into(),
+            last: offset > 0,
+        });
+        app.answer(ticket, Ok(part));
+    }
+    // The host still sends the message cut.
+    app.act(cut());
+    let queue = app.client.open().unwrap().queue().unwrap();
+    assert_eq!(queue.items, [queued("one", 1, "long", false)]);
+    app.act(Action::Control(edit(1)));
+    assert_eq!(app.op()["intent"]["kind"], "edit_queued");
+}
+
+#[test]
+fn a_control_that_was_not_done_is_told_once_and_never_asked_again() {
+    let mut app = App::live(0, &[]);
+    app.act(Action::Control(Control::StopProcesses));
+    let processes = json!({"kind": "stop_processes", "body": {"id": null, "interrupt": false}});
+    assert_eq!(app.op()["intent"], processes);
+    let ticket = app.asked();
+    assert_eq!(app.answer(ticket, Ok(accepted())), []);
+    app.act(Action::Control(Control::Stop));
+    assert_eq!(app.op()["intent"], json!({"kind": "interrupt"}));
+    let ticket = app.asked();
+    let told = app.act(lost());
+    let reason = "the connection ended before the host answered; it may be done";
+    assert!(
+        told.contains(&failed(&Control::Stop, reason)[0]),
+        "{told:?}"
+    );
+    assert_eq!(
+        app.answer(ticket, Err(NoAnswer::Unknown("closed".into()))),
+        []
+    );
+    let told = app.act(Action::Control(Control::Stop));
+    assert_eq!(
+        told,
+        failed(&Control::Stop, "there is no connection to the host")
+    );
+    app.act(connected());
+    app.asked();
+    let told = app.act(Action::Control(Control::Stop));
+    assert_eq!(told, failed(&Control::Stop, "the session is not loaded"));
+}
+
+#[test]
+fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
+    let items = || vec![queued("one", 1, "old", false)];
+    let mut app = App::live(0, &[]);
+    app.act(queue(items(), QueueDrainState::LiveAutoDrain));
+    app.act(Action::Control(edit(1)));
+    let ticket = app.asked();
+    app.answer(ticket, Ok(accepted()));
+    let told = app.act(Action::Open("b".into()));
+    assert_eq!(told, [Change::Open, failed(&edit(1), LEFT)[0].clone()]);
+}
+
+#[test]
+fn a_session_is_renamed_and_archived_without_being_open() {
+    let mut app = App::default();
+    app.act(connected());
+    let session = || "b".to_owned();
+    let title = Some("New".to_owned());
+    let rename = Control::Rename {
+        session: session(),
+        title,
+    };
+    app.act(Action::Control(rename.clone()));
+    assert_eq!(
+        *app.op(),
+        json!({"op": "rename_session", "session": "b", "title": "New"})
+    );
+    let ticket = app.asked();
+    let told = app.answer(ticket, Err(NoAnswer::Refused("too long".into())));
+    assert_eq!(told, failed(&rename, "too long"));
+
+    for archived in [true, false] {
+        app.act(Action::Control(Control::Archive {
+            session: session(),
+            archived,
+        }));
+        let op = json!({"op": "archive_session", "session": "b", "archived": archived});
+        assert_eq!(*app.op(), op);
+        let ticket = app.asked();
+        let updated = wire::Answer::ArchiveUpdated {
+            session: session(),
+            archived,
+        };
+        assert_eq!(app.answer(ticket, Ok(Answer::Wire(updated))), []);
+    }
+}

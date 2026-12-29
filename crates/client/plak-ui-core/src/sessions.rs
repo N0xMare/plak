@@ -49,8 +49,10 @@ impl Session {
         need(&self.row)
     }
 
-    /// Whether its turn, a sub-agent or a background process runs, which
-    /// [`Status::NeedsYou`] hides. Archiving it stops none of them.
+    /// Whether its turn, a sub-agent or a background process runs, as far as
+    /// its row tells, which [`Status::NeedsYou`] hides. Archiving it stops none
+    /// of them. A host that does not know its runner's processes lists none:
+    /// only the session's `processes` route tells of those.
     pub fn runs(&self) -> bool {
         runs(&self.row)
     }
