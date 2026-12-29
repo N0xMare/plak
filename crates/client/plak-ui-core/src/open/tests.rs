@@ -156,6 +156,13 @@ pub(crate) fn connected() -> Action {
     Action::Link(LinkEvent::Connected(Vec::new()))
 }
 
+/// The host says that `turn` starts, or ended.
+fn turn(attachment: u64, turn: &str, runs: bool) -> [Action; 2] {
+    let busy = v14::Observation::unchanged(SessionObservation::SetBusy(runs));
+    let busy = event(attachment, busy.unwrap());
+    [lifecycle(attachment, turn, runs), busy]
+}
+
 type Drawn = (Option<RowId>, String);
 
 /// An app that redraws only what the changes name; every action checks that
@@ -262,12 +269,9 @@ impl App {
 
     /// The host says that `turn` starts, or ended.
     pub fn turn(&mut self, attachment: u64, turn: &str, runs: bool) {
-        self.act(lifecycle(attachment, turn, runs));
-        let busy = SessionObservation::SetBusy(runs);
-        self.act(event(
-            attachment,
-            v14::Observation::unchanged(busy).unwrap(),
-        ));
+        for action in self::turn(attachment, turn, runs) {
+            self.act(action);
+        }
     }
 
     pub fn answer(&mut self, ticket: Ticket, answer: Result<Answer, NoAnswer>) -> Vec<Change> {
@@ -1064,4 +1068,63 @@ fn only_a_queue_the_host_sends_costs_a_look_at_it() {
     assert!(app.open().queue().is_none());
     app.act(queue());
     assert!(app.open().queue().is_some());
+}
+
+#[test]
+fn the_folder_is_read_again_when_a_turn_or_a_step_that_may_write_ends() {
+    // How often the folder is read, which the host answers.
+    let reads = |app: &mut App, actions: Vec<Action>| {
+        let mut asked: Vec<_> = actions.into_iter().flat_map(|act| app.act(act)).collect();
+        asked.retain(|change| matches!(change, Change::Call { .. }));
+        for change in &asked {
+            if let Change::Call { ticket, .. } = change {
+                let (ticket, answer) = (*ticket, Err(NoAnswer::Refused("no".into())));
+                app.act(Action::Called { ticket, answer });
+            }
+        }
+        asked.len()
+    };
+    let tool = |anchor, name: &str, state: &str| {
+        let row = json!({"kind": "tool", "call_id": "c", "name": name,
+            "activity_kind": "tool", "state": state});
+        item(anchor, serde_json::from_value(row).unwrap())
+    };
+    let mut app = App::live(1, &[user(5, "go")]);
+    let shown = Action::Folder(crate::FolderAction::ShowFiles(true));
+    assert_eq!(reads(&mut app, vec![shown]), 1);
+    assert_eq!(reads(&mut app, turn(1, "t", true).into()), 0);
+    let mut rows = vec![user(5, "go")];
+    for (revision, name, state, times) in [
+        (2, "edit", "running", 0),
+        (3, "edit", "done", 1),
+        (4, "read", "done", 0),
+        // It was over before the client heard of it.
+        (5, "bash", "failed:exit 1", 1),
+    ] {
+        let at = 5 + revision.max(3);
+        rows.retain(|row| row.key != key(at));
+        rows.push(tool(at, name, state));
+        let page = page(1, revision, 1, &rows);
+        assert_eq!(reads(&mut app, vec![page]), times, "{name} {state}");
+    }
+    assert_eq!(reads(&mut app, turn(1, "t", false).into()), 1);
+    app.act(Action::LoadOlder);
+    let older = app.asked();
+    app.answer(older, Ok(STARTED));
+    let old = history(1, 7, 0, &[tool(1, "edit", "done")]);
+    assert_eq!(reads(&mut app, vec![old]), 0);
+}
+
+#[test]
+fn the_transcript_tells_which_sub_agents_there_are() {
+    let told = |anchor, agent: &str, event: &str| {
+        let row = json!({"kind": "milestone", "agent_id": agent, "event": event});
+        item(anchor, serde_json::from_value(row).unwrap())
+    };
+    let mut app = App::live(1, &[user(5, "go"), told(6, "c2", "spawned")]);
+    let agents = |app: &App| app.client.open().unwrap().agents().to_vec();
+    assert_eq!(agents(&app), ["c2"]);
+    let rows = [told(7, "c2", "finished"), told(8, "c1", "spawned")];
+    app.act(page(1, 2, 1, &rows));
+    assert_eq!(agents(&app), ["c2", "c1"]);
 }

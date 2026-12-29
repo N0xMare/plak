@@ -7,12 +7,12 @@ use plak_client::{Answer, Event, Skipped, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::observation::QueueDrainState;
 use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, ObservationV14, OpV14};
-use plakd_wire_types::views::transcript::RowKey;
+use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 
 use crate::limit::{AccountStep, RootAccount, Standing};
 use crate::messages::Told;
-use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work};
+use crate::transcript::{Entry, Shown, ToolGroup, Transcript, Work, may_write};
 use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED};
 
 /// How far following the open session has come. Rows shown before stay in
@@ -87,6 +87,7 @@ struct OlderPage {
 }
 
 /// The open session.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Debug)]
 pub struct Open {
     session: String,
@@ -98,6 +99,10 @@ pub struct Open {
     transcript: Transcript,
     /// The turn that ran when the host last said.
     turn: Option<String>,
+    /// Whether a step that may have changed files ended.
+    changed_files: bool,
+    /// The sub-agents that the rows shown tell of.
+    agents: Vec<String>,
     queue: Option<Queue>,
     account: RootAccount,
     /// The messages of the prompt rows the host named one for.
@@ -123,6 +128,8 @@ impl Open {
             attached: false,
             transcript: Transcript::default(),
             turn: None,
+            changed_files: false,
+            agents: Vec::new(),
             queue: None,
             account: RootAccount::default(),
             names: BTreeMap::new(),
@@ -177,6 +184,11 @@ impl Open {
     /// [`Status::Working`]: crate::Status::Working
     pub const fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// Whether a step that may have changed files ended since this was asked.
+    pub(crate) fn changed_files(&mut self) -> bool {
+        std::mem::take(&mut self.changed_files)
     }
 
     /// The queue as the host last sent it; `None` until it did.
@@ -316,6 +328,11 @@ impl Open {
     /// The transcript's list in order; `None` until its first page.
     pub fn entries(&self) -> Option<&[Entry]> {
         self.transcript.entries()
+    }
+
+    /// The sub-agents that the transcript shown tells of, by their ids.
+    pub fn agents(&self) -> &[String] {
+        &self.agents
     }
 
     /// What to draw for a key of [`Open::entries`].
@@ -472,6 +489,18 @@ impl Open {
             return;
         }
         let changed = changed.unwrap_or_default();
+        // Rows before those shown are of older work.
+        let first = self.entries().and_then(<[Entry]>::first).map(Entry::key);
+        let mut new = changed.iter().filter(|key| Some(**key) > first);
+        let wrote = |key: &RowKey| view.row(*key).is_some_and(|row| may_write(&row.row));
+        self.changed_files |= first.is_some() && new.any(wrote);
+        for row in changed.iter().filter_map(|key| view.row(*key)) {
+            if let TranscriptRow::Milestone(event) = &row.row
+                && !self.agents.contains(&event.agent_id)
+            {
+                self.agents.push(event.agent_id.clone());
+            }
+        }
         let splice = self.transcript.update(view.rows(), &changed, turn);
         out.redraw(splice);
         self.turn = turn.map(str::to_owned);
