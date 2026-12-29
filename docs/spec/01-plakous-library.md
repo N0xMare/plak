@@ -3097,6 +3097,24 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   following a link or running a process, under count, depth and time
   bounds that `crates/hosting/plakd-runner/src/catalog.rs` owns. A runner
   without configured roots lists nothing.
+  `workspace.projects` requires advertised `workspace-projects` in the same
+  way and is read the same way. Its payload is one
+  `plakd_wire_types::projects::ProjectsRead`: the clones below the roots by
+  git remote, each with its git worktrees and jj workspaces; the branch,
+  uncommitted files and distance from the remote of one folder; the main
+  folder a checkout belongs to; where a new clone would go; and the GitHub
+  repositories of the machine's `gh` login. A folder is read as it stands:
+  the runner never fetches, pulls, resets or stashes, so the distance is from
+  the remote as last fetched. Reading a jj workspace lets `jj` record the
+  working copy in its operation log, as any `jj` command does. A path is read
+  and answered only inside the roots, and a search ends at the bounds in
+  `crates/hosting/plakd-runner/src/catalog/projects.rs`.
+  The tree step `VcsCall::Clone` needs the same capability. It clones a
+  repository beside its destination, the folder named after the repository in
+  the first root, and moves it there whole, so a failed or interrupted clone
+  leaves nothing. It replaces nothing but an empty folder. A clone Plak
+  itself made there of the same address answers success, so the step can be
+  repeated.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.
 

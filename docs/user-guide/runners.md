@@ -232,6 +232,43 @@ are empty and one more key says why:
 A runner name the host has not paired answers `404`. A body that is not such
 an object, or is over its bounds, answers `400`.
 
+### Projects
+
+A project is a repository the host remembers: its address, its main folder on
+each machine that has one, a default profile, and what it needs of a machine,
+such as `macos` or `nvidia-gpu`. Save one with
+`PUT /api/projects/<uuid>` and `If-Match: "0"`:
+
+```json
+{"name": "Plak", "repository": "https://github.com/N0xMare/plak",
+ "folders": [{"runner_id": "<runner_id>", "path": "/home/me/dev/plak"}],
+ "profile": "careful", "needs": ["macos"]}
+```
+
+`GET /api/runners/<name>/clones` suggests folders: the clones inside the
+runner's roots, at most four levels down, with their remotes, worktrees and jj
+workspaces. The machine must be online when you save a folder, because the
+runner confirms that it is the main folder of a clone of that repository.
+Later changes send the project's current `revision` in `If-Match`. Deleting a
+project deletes no files.
+
+`POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
+branch, its number of uncommitted files and how far it is behind its remote
+as last fetched. Plak never fetches, pulls, resets or stashes.
+
+`GET /api/runners/<name>/repositories` lists the GitHub repositories of the
+machine's own `gh` login. The login stays on the machine.
+
+A session of a project starts in its folder on the chosen machine. If the
+machine has none, the session first clones the repository into the runner's
+first root, with the machine's own git credentials, and shows the clone as its
+first step. The clone then becomes the project's folder there. If a folder of
+that name already exists, save it as the project's folder or move it away.
+
+These answers carry `"kind"`: `answered`, `refused` with the runner's reason,
+`unavailable` when the runner did not answer, or `unsupported` when its build
+is too old. Upgrade the runner to use projects.
+
 ### Unpair
 
 `POST` or `DELETE /admin/runners/<name>/unpair` removes the pin. It answers

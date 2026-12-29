@@ -49,6 +49,12 @@ resets it; retained catch-up patches are still numbered from one.
   status frame includes `request_id`.
 - `frame: blob_refused`: discard that staged blob and don't use its ID in
   an intent.
+- `projects` in `hello.caps`: a host that serves projects answers it in
+  `welcome.caps`, and that socket's directory rows then carry `project`, the
+  id and name of the session's project. Without it no row does.
+- `op: new_project_session`: create a session from a stored project on one
+  machine. It needs no capability and is answered as `new_session` is. Send
+  it only to a host that answers `projects`.
 - Directory row `preview`, `cost_root`, `cost_tree` and `superseded_by`:
   display the available facts and use the successor ID instead of treating a
   predecessor as the current session.
