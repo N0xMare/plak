@@ -387,10 +387,10 @@ answers `invalid_title` with its closed reason.
 A session without an override is listed with a generated title: the start
 of its first message on one line, cut at a word (`listed_title` in
 `crates/hosting/plakd-core/src/hosted/product/mod.rs`). A fork or an import
-takes it from the first message it carries. The title costs no model call,
-later messages do not change it, and clearing the override lists it again. An
-export carries only the override, so `import-all` never turns a generated
-title into one.
+takes it from the first message it carries, without its image chips. The title
+costs no model call, later messages do not change it, and clearing the override
+lists it again. An export carries only the override, so `import-all` never turns
+a generated title into one.
 
 Archive sets or clears the archive override. It is reversible, starts and
 stops no work and repeats as a no-op. Directory reads omit archived
