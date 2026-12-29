@@ -178,7 +178,7 @@ async fn e2e_a_process_names_the_session_that_runs_it() {
     .await;
     let plak = process.plak.unwrap();
     assert_eq!(plak.agent.as_deref(), Some("root"));
-    assert!(plak.command.starts_with("for i in"), "{plak:?}");
+    assert_eq!(plak.command, "for …");
     let sessions = routes::get(&stack.client_host, "/api/machines")
         .await
         .unwrap();

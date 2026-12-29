@@ -397,6 +397,36 @@ fn a_gap_in_the_clock_ends_a_run_of_heavy_minutes() {
     assert_eq!(add(&mut hour, 0, 60, 90.0), StateKind::Busy);
 }
 
+/// A quiet machine is free only since the last gap, from its first seconds on,
+/// and nothing from before the gap says how it is now.
+#[test]
+fn a_free_machine_answers_only_for_the_time_since_a_gap() {
+    let free = |reason: &str| (StateKind::Free, reason.to_owned());
+    let mut hour = Hour::default();
+    hour.add(&cpu(1, 60.0), MINUTE);
+    let mut woke = cpu(54, 85.0);
+    hour.add(&woke, Duration::from_secs(2));
+    assert_eq!(hour.state(&woke), None, "a spike as it wakes");
+    woke.cpu_percent = Some(2.0);
+    woke.sampled_at += 20_000;
+    hour.add(&woke, Duration::from_secs(20));
+    assert_eq!(
+        judge(&hour, &woke),
+        free("Little CPU use in the last minute")
+    );
+
+    let mut hour = Hour::default();
+    hour.add(&cpu(1, 60.0), MINUTE);
+    for (at, percent, reason) in [
+        (55, 2.0, "Little CPU use in the last minute"),
+        (56, 30.0, "At most 30% CPU in the last 2 minutes"),
+        (57, 2.0, "At most 30% CPU in the last 3 minutes"),
+    ] {
+        hour.add(&cpu(at, percent), MINUTE);
+        assert_eq!(judge(&hour, &cpu(at, percent)), free(reason));
+    }
+}
+
 /// A total without one GPU's memory would show less than is in use. A GPU
 /// that shares the machine's memory has none of its own to add.
 #[test]

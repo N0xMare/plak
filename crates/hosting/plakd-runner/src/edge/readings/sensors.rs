@@ -308,7 +308,6 @@ fn listed(
     seen: &HashSet<Pid>,
     hosts: &mut Hosts,
 ) -> Vec<Process> {
-    // The daemon redacted each command whole, so a cut shows no secret.
     let leaders: HashMap<u32, (&HeldProcess, String)> = held
         .iter()
         .map(|command| {

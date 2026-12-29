@@ -843,8 +843,7 @@ pub(super) fn displayed_command(command: &JoinedProcessCommand) -> String {
     crate::internal::displayed_job_command(&text)
 }
 
-/// The command for a machine's process list. Redaction comes first: escaped
-/// line ends hide where a word starts, and a cut can hide what a secret is.
+/// The command's outline for a machine's process list.
 pub(super) fn redacted_command(command: &JoinedProcessCommand) -> String {
     let text = match command {
         JoinedProcessCommand::Shell { command, .. } => crate::internal::preview::command(command),

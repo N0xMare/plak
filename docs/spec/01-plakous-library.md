@@ -2987,12 +2987,13 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   value gets the load alone. The uplink holds the last hour in memory, minute
   by minute, across reconnects but not across its own restart. The state and
   its reason follow from that hour and from what work waits for now: Linux
-  pressure, or macOS's memory pressure level and the load per thread. An hour
-  without a closed minute judges heavy use only once half a minute is seen;
-  until then the state is null. It is null too while the latest minute has no
-  CPU reading. A minute without one ends a run of heavy minutes, and a free
-  machine is called free only since then. So does a gap, which is time that no
-  reading covers: a sleep, or a clock set forward. The minutes move with a clock
+  pressure, or macOS's memory pressure level and the load per thread. Until a
+  minute closed at the start or after a gap, heavy use counts only once half a
+  minute is seen; until then the state is null. It is null too while the latest minute has no
+  CPU reading. A minute without one ends a run of heavy minutes, and so does a
+  gap, which is time that no reading covers: a sleep, or a clock set forward.
+  The reason of a free machine speaks only of the time since the last of
+  either. The minutes move with a clock
   set back. The rules and limits live in
   `crates/hosting/plakd-runner/src/edge/readings/`.
   A reading the machine cannot give is null, never zero. That holds for a GPU

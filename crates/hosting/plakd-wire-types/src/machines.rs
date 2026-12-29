@@ -266,7 +266,7 @@ pub struct Process {
 pub struct PlakProcess {
     /// The runner line that holds it.
     pub line: String,
-    /// The start of the agent's command, with secrets redacted.
+    /// The outline of the agent's command, with `…` for every value.
     pub command: String,
     /// The session, once the host has matched the line to one.
     pub session: Option<String>,
