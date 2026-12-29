@@ -288,7 +288,7 @@ readings it sends only its machine's readings (chapter 01 §8.4), after the
 same authentication and consent as a bind. A process is listed by its
 program's name, never its arguments, which can hold secrets. Only a command
 that a line of the asking home runs adds the start of that command, redacted
-as in section 5; another home's looks like any other process. Every
+by the daemon as in section 5; another home's looks like any other process. Every
 principal of a home sees all of that. The minute report, which the relay can
 read, carries no process. Idle carrier probes
 use hibernation auto-response and confer no application or owner
@@ -839,6 +839,14 @@ remain. Redact other strings and keys as text; discard later key collisions.
 Keep safe usage prose/fields. Redaction followed by bounding is a fixed
 point: move any cut that would make a new match. Reapplying to imported/
 stored rows is a no-op; no exhaustive/adversarial guarantee.
+
+A command in a machine's process list passes that redactor and then rules of
+its own, `command` in `crates/core/model/src/redaction.rs`: values of
+variables and flags whose name says secret, quoted or on a continued line, and
+`curl` credentials. The daemon redacts the command as written, before it
+escapes line ends or cuts the text. These rules stay out of the shared
+redactor, because stored rows must remain a fixed point of it. A value whose
+name does not say secret, such as `KEY=` or `-p value`, stays visible.
 
 Explicit private wire capture is separate from normal telemetry and grant no transcript, dispatch or qualification
 authority. See chapter 05 for capture scope, safe extraction and retention.

@@ -26,6 +26,10 @@ const STRAINED_MEMORY: f32 = 10.0;
 const STRAINED_DISK: f32 = 30.0;
 const STRAINED_CPU: f32 = 80.0;
 
+/// How much of the open minute must be seen before it counts as one. A
+/// moment's use says nothing of a minute.
+const ENOUGH: Duration = Duration::from_secs(30);
+
 const MINUTE_MS: u64 = IDLE_PERIOD_MS;
 const MINUTE: Duration = Duration::from_millis(MINUTE_MS);
 
@@ -34,6 +38,8 @@ const MINUTE: Duration = Duration::from_millis(MINUTE_MS);
 pub(super) struct Hour {
     closed: VecDeque<Minute>,
     open: Open,
+    /// When the last readings were taken.
+    last: Option<u64>,
 }
 
 /// Readings weighted by the time each covers.
@@ -69,6 +75,7 @@ impl Hour {
     /// Adds readings that cover the time since the previous ones, and
     /// answers whether they closed a minute.
     pub(super) fn add(&mut self, readings: &Readings, covered: Duration) -> bool {
+        self.follow_clock(readings.sampled_at, covered);
         let gpus = readings.gpus.as_deref().unwrap_or_default();
         self.open.elapsed += covered;
         self.open.cpu.add(readings.cpu_percent, covered);
@@ -102,6 +109,29 @@ impl Hour {
         closes
     }
 
+    /// Compares the machine's clock with the time the readings cover, which
+    /// neither a clock change nor sleep adds to.
+    fn follow_clock(&mut self, now: u64, covered: Duration) {
+        let covered = u64::try_from(covered.as_millis()).unwrap_or(u64::MAX);
+        let Some(last) = self.last.replace(now) else {
+            return;
+        };
+        let expected = last.saturating_add(covered);
+        let back = expected.saturating_sub(now);
+        if back > MINUTE_MS / 2 {
+            // The clock was set back. The minutes happened as long ago as
+            // before, so they move with it.
+            for minute in &mut self.closed {
+                minute.at = minute.at.saturating_sub(back);
+            }
+        }
+        if now.saturating_sub(expected) > MINUTE_MS {
+            // It slept, or the clock was set forward. A minute from before
+            // cannot go on after it.
+            self.open = Open::default();
+        }
+    }
+
     /// How long until the open minute closes.
     pub(super) fn closes_in(&self) -> Duration {
         MINUTE.saturating_sub(self.open.elapsed)
@@ -111,7 +141,7 @@ impl Hour {
         self.closed.iter().cloned().collect()
     }
 
-    /// The machine's state now, or none before its first CPU reading.
+    /// The machine's state now, or none before there is enough to judge by.
     pub(super) fn state(&self, readings: &Readings) -> Option<State> {
         if let Some(reason) = strained(readings) {
             return Some(State {
@@ -119,22 +149,28 @@ impl Hour {
                 reason,
             });
         }
-        // Until a minute closes, the open one is all there is.
-        let open = self.closed.is_empty().then_some(&self.open.last);
-        let minutes: Vec<(u64, f32)> = self
+        let heavy = |percent: f32| percent >= HEAVY_PERCENT;
+        let closed: Vec<(u64, f32)> = self
             .closed
             .iter()
-            .chain(open)
             .filter_map(|minute| Some((minute.at, minute.cpu_percent?)))
             .collect();
-        let newest = minutes.last()?.0;
-        let heavy = |percent: f32| percent >= HEAVY_PERCENT;
+        // Until a minute closes, the open one is all there is.
+        let enough = self.open.elapsed >= ENOUGH;
+        let open = (enough || closed.is_empty())
+            .then_some(self.open.last.cpu_percent)
+            .flatten();
+        if closed.is_empty() && !enough && heavy(open?) {
+            // The start of a build and a moment's spike look the same.
+            return None;
+        }
 
         // The heavy minutes in a row until now, without a gap in time.
         let mut run = Vec::new();
-        let mut next = newest;
-        for &(at, percent) in minutes.iter().rev() {
-            if !heavy(percent) || next.saturating_sub(at) > 2 * MINUTE_MS {
+        let mut next = readings.sampled_at;
+        for &(at, percent) in closed.iter().rev() {
+            let quiet_now = open.is_some_and(|open| !heavy(open));
+            if quiet_now || !heavy(percent) || next.saturating_sub(at) > 2 * MINUTE_MS {
                 break;
             }
             run.push(percent);
@@ -149,16 +185,23 @@ impl Hour {
             });
         }
 
-        // A runner that started lately says how far back it can see.
-        let span = match minutes.len() {
+        // How far back the minutes reach, time asleep included. A runner that
+        // started lately cannot see a whole hour.
+        let oldest = closed
+            .first()
+            .map_or(readings.sampled_at, |minute| minute.0);
+        let reach = (readings.sampled_at.saturating_sub(oldest) + MINUTE_MS / 2) / MINUTE_MS + 1;
+        let span = match usize::try_from(reach).unwrap_or(HISTORY_MINUTES) {
             0 | 1 => "minute".to_owned(),
-            seen if seen + 1 < HISTORY_MINUTES => format!("{seen} minutes"),
+            minutes if minutes + 1 < HISTORY_MINUTES => format!("{minutes} minutes"),
             _ => "hour".to_owned(),
         };
-        let bursts = minutes
+        let minutes: Vec<f32> = closed
             .iter()
-            .filter(|(_, percent)| heavy(*percent))
-            .count();
+            .map(|(_, percent)| *percent)
+            .chain(open)
+            .collect();
+        let bursts = minutes.iter().filter(|percent| heavy(**percent)).count();
         if bursts > 0 {
             let plural = if bursts == 1 { "" } else { "s" };
             return Some(State {
@@ -166,10 +209,7 @@ impl Hour {
                 reason: format!("{bursts} heavy minute{plural} in the last {span}"),
             });
         }
-        let peak = minutes
-            .iter()
-            .map(|(_, percent)| *percent)
-            .fold(0.0, f32::max);
+        let peak = minutes.into_iter().fold(0.0, f32::max);
         Some(State {
             kind: StateKind::Free,
             reason: if peak < LITTLE_PERCENT {

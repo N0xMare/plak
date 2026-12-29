@@ -225,3 +225,108 @@ fn a_machine_without_pressure_readings_is_judged_by_memory_level_and_load() {
     assert_eq!(judge(Some(MemoryPressure::Normal), 15.9).0, StateKind::Free);
     assert_eq!(judge(None, 1.0).0, StateKind::Free);
 }
+
+fn ats(hour: &Hour) -> Vec<u64> {
+    hour.minutes()
+        .iter()
+        .map(|minute| minute.at / MINUTE_MS)
+        .collect()
+}
+
+fn judge(hour: &Hour, last: &Readings) -> (StateKind, String) {
+    let state = hour.state(last).unwrap();
+    (state.kind, state.reason)
+}
+
+/// The clock went back two hours in the middle of a build. The build went
+/// on, and the history keeps its order and its distance from now.
+#[test]
+fn minutes_move_with_a_clock_that_was_set_back() {
+    let mut hour = Hour::default();
+    for at in 200..204 {
+        hour.add(&cpu(at, 95.0), MINUTE);
+    }
+    hour.add(&cpu(80, 95.0), MINUTE);
+    assert_eq!(ats(&hour), [76, 77, 78, 79, 80]);
+    let next = cpu(81, 95.0);
+    hour.add(&next, MINUTE);
+    assert_eq!(
+        judge(&hour, &next),
+        (StateKind::Busy, "95% CPU for 6 minutes".into())
+    );
+    for at in 82..150 {
+        hour.add(&cpu(at, 1.0), MINUTE);
+    }
+    assert_eq!(ats(&hour), (90..150).collect::<Vec<_>>(), "the old ones go");
+}
+
+#[test]
+fn minutes_before_a_sleep_are_not_until_now_and_count_by_the_clock() {
+    let mut hour = Hour::default();
+    for at in 1..=6 {
+        hour.add(&cpu(at, 95.0), MINUTE);
+    }
+    // Two seconds after it woke, nothing says the build still runs.
+    let woke = cpu(50, 2.0);
+    hour.add(&woke, Duration::from_secs(2));
+    assert_eq!(
+        judge(&hour, &woke),
+        (
+            StateKind::Bursts,
+            "6 heavy minutes in the last 50 minutes".into()
+        )
+    );
+
+    // A minute cut by sleep does not go on after it.
+    let mut hour = Hour::default();
+    hour.add(&cpu(1, 95.0), Duration::from_secs(40));
+    hour.add(&cpu(50, 5.0), Duration::from_secs(2));
+    assert_eq!(hour.closes_in(), Duration::from_secs(58));
+    let minute = cpu(51, 5.0);
+    assert!(hour.add(&minute, Duration::from_secs(58)));
+    assert_eq!(hour.minutes()[0].cpu_percent, Some(5.0));
+}
+
+#[test]
+fn the_open_minute_counts_once_half_of_it_is_seen() {
+    // A spike as the runner starts is not a minute.
+    let mut hour = Hour::default();
+    let mut last = cpu(100, 85.0);
+    hour.add(&last, Duration::from_secs(1));
+    assert_eq!(hour.state(&last), None);
+    last = cpu(101, 3.0);
+    hour.add(&last, Duration::from_secs(59));
+    assert_eq!(
+        judge(&hour, &last),
+        (StateKind::Free, "Little CPU use in the last minute".into())
+    );
+    // A build that began after a quiet minute shows before the next closes.
+    last.cpu_percent = Some(100.0);
+    for (seconds, kind) in [(28, StateKind::Free), (2, StateKind::Bursts)] {
+        last.sampled_at += seconds * 1_000;
+        hour.add(&last, Duration::from_secs(seconds));
+        assert_eq!(judge(&hour, &last).0, kind);
+    }
+    assert_eq!(
+        judge(&hour, &last).1,
+        "1 heavy minute in the last 2 minutes"
+    );
+
+    // One that ended is over once half a quiet minute is seen, and the open
+    // minute is none of the five that make a machine busy.
+    let mut hour = Hour::default();
+    for at in 1..=4 {
+        hour.add(&cpu(at, 90.0), MINUTE);
+    }
+    let mut last = cpu(4, 90.0);
+    last.sampled_at += 40_000;
+    hour.add(&last, Duration::from_secs(40));
+    assert_eq!(judge(&hour, &last).0, StateKind::Bursts);
+    last.sampled_at += 20_000;
+    hour.add(&last, Duration::from_secs(20));
+    assert_eq!(judge(&hour, &last).0, StateKind::Busy);
+    last.cpu_percent = Some(2.0);
+    last.sampled_at += 30_000;
+    hour.add(&last, Duration::from_secs(30));
+    assert_eq!(judge(&hour, &last).0, StateKind::Bursts);
+}

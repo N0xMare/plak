@@ -204,3 +204,108 @@ fn gateway_keys_cookies_and_oauth_params_are_redacted_idempotently() {
     let prose = "exit code=1 status=200";
     assert_eq!(text(prose), prose);
 }
+
+/// Each command holds `hunter2` as the secret and shows nothing of it.
+#[test]
+fn a_command_shows_no_value_that_its_name_calls_secret() {
+    let cases = [
+        (
+            "export AWS_SECRET_ACCESS_KEY=hunter2",
+            "export AWS_SECRET_ACCESS_KEY=[redacted]",
+        ),
+        ("SECRET_KEY=hunter2 ./run", "SECRET_KEY=[redacted] ./run"),
+        (
+            "export PRIVATE_KEY=-hunter2",
+            "export PRIVATE_KEY=[redacted]",
+        ),
+        (
+            "export API_KEY_PROD=hunter2; ls",
+            "export API_KEY_PROD=[redacted]; ls",
+        ),
+        (
+            "PGPASSWORD=hunter2 psql -h db",
+            "PGPASSWORD=[redacted] psql -h db",
+        ),
+        (
+            "export TOKEN=\"my hunter2 token\" && ls",
+            "export TOKEN=\"[redacted]\" && ls",
+        ),
+        ("TOKEN='my hunter2'\"'\"'s' ls", "TOKEN='[redacted]' ls"),
+        (
+            "deploy --password=\"my hunter2 pass\" -v",
+            "deploy --password=\"[redacted]\" -v",
+        ),
+        (
+            "deploy --password=hunter2 -v",
+            "deploy --password=[redacted] -v",
+        ),
+        (
+            "deploy --password hunter2 -v",
+            "deploy --password [redacted] -v",
+        ),
+        (
+            "deploy --api-key 'a hunter2' -v",
+            "deploy --api-key '[redacted]' -v",
+        ),
+        (
+            "deploy --token \\\n  hunter2 -v",
+            "deploy --token \\\n  [redacted] -v",
+        ),
+        (
+            "docker run -e \"DB_PASSWORD=hunter2\" -e \"X=1\" db",
+            "docker run -e \"DB_PASSWORD=[redacted]\" -e \"X=1\" db",
+        ),
+        (
+            "bash -c \"TOKEN=\\\"a hunter2\\\" ./run\"",
+            "bash -c \"TOKEN=\\\"[redacted]\\\" ./run\"",
+        ),
+        (
+            "curl -u admin:hunter2 https://x.test",
+            "curl -u admin:[redacted] https://x.test",
+        ),
+        (
+            "curl -s \"https://x.test/?a=1&b=2\" \\\n --user 'me:hunter2'",
+            "curl -s \"https://x.test/?a=1&b=2\" \\\n --user 'me:[redacted]'",
+        ),
+        (
+            "curl 'https://x.test/?page=2&apikey=hunter2'",
+            "curl 'https://x.test/?page=2&apikey=[redacted]'",
+        ),
+        (
+            "curl 'https://x.test/?page=2&auth=hunter2'",
+            "curl 'https://x.test/?page=2&auth=[redacted]'",
+        ),
+        (
+            "echo hi\nAuthorization: hunter2",
+            "echo hi\nAuthorization: [redacted]",
+        ),
+    ];
+    for (input, expected) in cases {
+        let shown = command(input);
+        assert_eq!(shown, expected);
+        assert_eq!(command(&shown), shown, "idempotent: {input}");
+    }
+}
+
+#[test]
+fn an_ordinary_command_is_shown_as_it_is() {
+    for input in [
+        "cargo test -p plakd-runner --all-features -- --nocapture",
+        "mkdir -p build/out && cp -p a b",
+        "ssh -p 22 host.test uptime",
+        "docker run -u 1000:1000 -v \"$PWD:/src\" img make -j8",
+        "docker build --secret id=npm,src=.npmrc .",
+        "docker login --username me --password-stdin < pass.txt",
+        "git clone https://git@github.com/a/b.git",
+        "git commit -m \"Rotate the token: keep password prompts\"",
+        "TOKENIZERS_PARALLELISM=false python train.py --max-tokens 4096 --token-budget 100",
+        "MAX_TOKENS=4096 TOKEN_FILE=/run/token PASSWORD_STORE_DIR=~/.pass ./run",
+        "deploy --token \"$DEPLOY_TOKEN\" --password=${PASS} --secret $1",
+        "gh auth login --with-token < token.txt",
+        "rg -n 'token|secret' src --glob '!target'",
+        "make KEY=value KEYS=2 all",
+        "for i in $(seq 1500); do [ -e done ] && break; sleep 0.02; done",
+    ] {
+        assert_eq!(command(input), input);
+    }
+}

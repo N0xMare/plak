@@ -19,6 +19,9 @@ use crate::hosted::cloud::runner::readings;
 const WIDTH: usize = 6;
 /// Most sessions asked for one report, the working ones first.
 const ASKED: usize = 60;
+/// How long a line no session has yet is not asked about again. A new session
+/// reaches the directory a moment after its first command can start.
+const RETRY_MS: i64 = 5_000;
 
 /// The machines somebody watches, by machine id.
 #[derive(Default)]
@@ -26,14 +29,15 @@ pub(super) struct Watches(Rc<RefCell<HashMap<String, Rc<Watch>>>>);
 
 /// One watched machine: a single channel, however many views ask.
 #[derive(Default)]
-struct Watch {
+pub(super) struct Watch {
     /// When the watch ends unless another request extends it.
     until: Cell<i64>,
     /// The last live report, once one arrived.
     latest: RefCell<Option<Report>>,
-    /// The session and agent of each runner line seen, or none for a line
-    /// no session here has.
-    lines: RefCell<HashMap<String, Option<(String, String)>>>,
+    /// The session and agent of each runner line seen.
+    lines: RefCell<HashMap<String, (String, String)>>,
+    /// The lines no session here had, and when to ask about them again.
+    missing: RefCell<HashMap<String, i64>>,
 }
 
 impl<P: HomePlatform> HomeActor<P> {
@@ -151,18 +155,23 @@ impl<P: HomePlatform> HomeActor<P> {
     }
 
     /// Names the session and agent of each process Plak started.
-    async fn name_sessions(
+    pub(super) async fn name_sessions(
         &self,
         watch: &Watch,
         sessions: &[MachineSession],
         mut detail: Detail,
     ) -> Detail {
+        let now = self.now();
+        let missing = |line: &str| {
+            let missing = watch.missing.borrow();
+            missing.get(line).is_some_and(|until| now < *until)
+        };
         let mut unknown: BTreeSet<String> = detail
             .processes
             .iter()
             .flatten()
             .filter_map(|process| Some(process.plak.as_ref()?.line.clone()))
-            .filter(|line| !watch.lines.borrow().contains_key(line))
+            .filter(|line| !watch.lines.borrow().contains_key(line) && !missing(line))
             .collect();
         let mut answered = true;
         for batch in sessions[..sessions.len().min(ASKED)].chunks(WIDTH) {
@@ -186,14 +195,14 @@ impl<P: HomePlatform> HomeActor<P> {
                     } else {
                         target.agent_id
                     };
-                    let known = Some((session.session.clone(), agent));
+                    let known = (session.session.clone(), agent);
                     watch.lines.borrow_mut().insert(line, known);
                 }
             }
         }
         if answered {
-            let mut lines = watch.lines.borrow_mut();
-            lines.extend(unknown.into_iter().map(|line| (line, None)));
+            let retry = unknown.into_iter().map(|line| (line, now + RETRY_MS));
+            watch.missing.borrow_mut().extend(retry);
         }
         let lines = watch.lines.borrow();
         for plak in detail
@@ -202,7 +211,7 @@ impl<P: HomePlatform> HomeActor<P> {
             .flatten()
             .filter_map(|process| process.plak.as_mut())
         {
-            if let Some(Some((session, agent))) = lines.get(&plak.line) {
+            if let Some((session, agent)) = lines.get(&plak.line) {
                 plak.session = Some(session.clone());
                 plak.agent = Some(agent.clone());
             }

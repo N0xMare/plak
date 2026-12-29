@@ -34,6 +34,8 @@ struct Mock {
     active: Cell<usize>,
     fail_sockets: Cell<bool>,
     presence: RefCell<String>,
+    lineless: Cell<bool>,
+    asked: Cell<u32>,
     routes: Cell<u32>,
 }
 
@@ -55,6 +57,8 @@ fn actor() -> Rc<HomeActor<Mock>> {
         active: Cell::new(0),
         fail_sockets: Cell::new(false),
         presence: RefCell::new(String::new()),
+        lineless: Cell::new(false),
+        asked: Cell::new(0),
         routes: Cell::new(0),
     })
     .unwrap();
@@ -286,7 +290,13 @@ impl HomePlatform for Mock {
         _: &'a str,
         _: Option<&'a str>,
     ) -> LocalFuture<'a, Result<Vec<ProcessTarget>>> {
-        Box::pin(async { Ok(targets()) })
+        self.asked.set(self.asked.get() + 1);
+        let found = if self.lineless.get() {
+            Vec::new()
+        } else {
+            targets()
+        };
+        Box::pin(async { Ok(found) })
     }
     fn line_stop_processes<'a>(
         &'a self,
@@ -558,6 +568,53 @@ async fn a_view_opens_a_readings_channel_only_to_a_runner_that_reported_readings
     for reading in ["state", "cpu_busy_percent", "memory_free_gib", "gpus"] {
         assert_eq!(machine.get(reading), Some(&Value::Null), "{reading}");
     }
+}
+
+/// A command can run before its session's line is known here. The process
+/// gets its session within the same watch, without asking on every report.
+#[tokio::test]
+async fn a_process_is_named_once_its_line_has_a_session() {
+    use super::super::settings::MachineSession;
+    use plakd_wire_types::machines::{Detail, PlakProcess, Process};
+
+    let actor = actor();
+    let host = actor.host();
+    host.lineless.set(true);
+    let watch = machines::Watch::default();
+    let sessions = [MachineSession {
+        tree: "t".into(),
+        session: "s".into(),
+        busy: true,
+    }];
+    let named = async || {
+        let detail = Detail {
+            processes: Some(vec![Process {
+                plak: Some(PlakProcess {
+                    line: "l3".into(),
+                    ..PlakProcess::default()
+                }),
+                ..Process::default()
+            }]),
+            ..Detail::default()
+        };
+        let detail = actor.name_sessions(&watch, &sessions, detail).await;
+        let plak = detail.processes.unwrap().remove(0).plak.unwrap();
+        plak.session.zip(plak.agent)
+    };
+    assert_eq!(named().await, None);
+    host.lineless.set(false);
+    host.now.set(4_000);
+    assert_eq!(named().await, None);
+    assert_eq!(
+        host.asked.get(),
+        1,
+        "a missing line is not asked for at once"
+    );
+    host.now.set(5_000);
+    let known = Some(("s".to_owned(), "a3".to_owned()));
+    assert_eq!(named().await, known);
+    assert_eq!(named().await, known);
+    assert_eq!(host.asked.get(), 2, "a known line is not asked for again");
 }
 
 #[tokio::test]

@@ -568,3 +568,30 @@ fn observer_callbacks_may_reenter_sessions_without_deadlocking() -> TestResult {
     );
     Ok(())
 }
+
+/// A machine's process list shows a running command redacted, a secret on a
+/// later line included, and its own line still sees it as it was.
+#[test]
+fn a_live_process_shows_its_command_redacted_before_line_ends_are_escaped() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let sessions = sessions(directory.path())?;
+    let secret = format!("ghp_{}", "a1".repeat(12));
+    // The long value shrinks, so text near the bound of 1,024 bytes moves up.
+    let command = format!(
+        "read line\n: {secret}\n: --password hunter2\nTOKEN={} : {secret}",
+        "x".repeat(930)
+    );
+    let session = sessions.start(
+        request(&command, true)?,
+        OperationContext::new(CancellationToken::new()),
+    )?;
+    let live = crate::internal::live_processes(&sessions);
+    assert_eq!(live.len(), 1);
+    assert_eq!(
+        live[0].command,
+        "read line\\n: [redacted]\\n: --password [redacted]\\nTOKEN=[redacted] : [redacted]"
+    );
+    assert!(!live[0].promoted);
+    sessions.stop(session, JobStopReason::Model)?;
+    join_until_drained(&sessions)
+}
