@@ -10,8 +10,9 @@ gateway reads `<home>/gateway.toml` and the runner
 `<home>/runner/runner.toml`; credentials stay in the gateway's home
 (chapter 02 §2.3). No file overlays from a project directory. The `plak`
 client reads `$PLAK_CONFIG`, else `$XDG_CONFIG_HOME/plak/config.toml`, else
-`~/.config/plak/config.toml`. A hosted home's settings live only in its
-settings document.
+`~/.config/plak/config.toml`. A program that changes this file reads,
+checks and replaces it under the lock file beside it. A hosted home's
+settings live only in its settings document.
 
 `plak-host` reads `<home>/host/host.toml` unless `--config` selects another
 file. The closed grammar, bounds and defaults belong to

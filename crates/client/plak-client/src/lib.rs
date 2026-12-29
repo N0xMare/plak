@@ -35,7 +35,7 @@ pub mod wire;
 
 pub use call::{Body, Call, Reply};
 #[cfg(not(target_arch = "wasm32"))]
-pub use config::{Config, Host};
+pub use config::{Config, Host, NewHost};
 #[cfg(not(target_arch = "wasm32"))]
 pub use connection::{Connection, Events, Pending, Requests};
 #[cfg(not(target_arch = "wasm32"))]
