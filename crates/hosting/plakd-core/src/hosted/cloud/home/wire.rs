@@ -343,6 +343,9 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireEr
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
             return Ok((Some(id), Request::Status { attachment }));
         }
+        Op::Draft(OpV14::ContinueAtReset { .. } | OpV14::CancelContinue { .. }) => {
+            Request::reply(not_supported(id)?, Vec::new())
+        }
         Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
     Ok((Some(id), request))

@@ -9,6 +9,8 @@ pub use crate::lifecycle::{HostLifecyclePhase, HostLifecycleReason, HostLifecycl
 
 mod directory;
 pub use directory::*;
+mod root_account;
+pub use root_account::*;
 #[cfg(feature = "schema")]
 mod schema;
 #[cfg(feature = "schema")]
@@ -99,6 +101,17 @@ pub enum OpV14 {
     },
     AttachmentStatus {
         attachment: AttachmentId,
+    },
+    /// Resubmit the root turn a usage limit stopped, once, when the limit
+    /// resets ([`RootLimit`]). Kept across host restarts.
+    ContinueAtReset {
+        attachment: AttachmentId,
+        turn_id: String,
+    },
+    /// Withdraw that request before the host acts on it.
+    CancelContinue {
+        attachment: AttachmentId,
+        turn_id: String,
     },
 }
 
@@ -283,6 +296,11 @@ pub enum RequestRefusalV14 {
         runner: RunnerLabel,
         reason: Box<PlacementReason>,
     },
+    /// The answer to a refused `ChooseAccount`, `ContinueAtReset` or
+    /// `CancelContinue`. Nothing changed.
+    AccountChoiceRefused {
+        reason: Box<crate::AccountChoiceRefusal>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -343,4 +361,8 @@ pub enum ObservationV14 {
     /// State: replaces the attachment's recorded usage. Sent with a first
     /// page and whenever a finished turn changes it.
     SessionUsage(Box<SessionUsageView>),
+    /// State: replaces the attachment's root account. Sent with a root
+    /// attach and on every change, only to a client whose `Hello.caps` names
+    /// [`ROOT_ACCOUNT_CAP`].
+    RootAccount(Box<RootAccountView>),
 }
