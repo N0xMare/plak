@@ -1,6 +1,7 @@
 //! A turn cut short by a runner that restarts under its command: nobody can
 //! tell what the command did, so the turn ends as one that needs a recovery.
 
+use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::notice_remedy::NoticeRemedy;
 
 use super::subagents::session;
@@ -109,6 +110,32 @@ async fn e2e_a_turn_cut_short_by_its_runner_says_so_and_the_next_message_runs() 
     let after = shown(&stack, &node).await;
     assert_eq!(after, (1, Some(REPLY.to_owned())));
     assert!(!needs_recovery(&mut conn).await);
+    assert_eq!(ran(&stack), 1);
+    stack.shutdown().await;
+}
+
+/// A recovery closes the turn at once, without a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_recovery_closes_a_turn_cut_short_by_its_runner() {
+    let mut stack = E2eStack::start().await;
+    let mut conn = Connection::open(&stack.client_host, "recovery")
+        .await
+        .unwrap();
+    let node = session(&stack, &mut conn).await;
+    let mut view = conn.attach(&node).await.unwrap();
+    let (phase, ()) = tokio::join!(turn(&mut conn, &mut view, PROMPT), cut_short(&mut stack));
+    assert_eq!(phase, TurnPhase::RecoveryRequired);
+
+    conn.control(&view, SessionIntent::Recover).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while needs_recovery(&mut conn).await {
+        assert!(Instant::now() < deadline, "the recovery changed nothing");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(shown(&stack, &node).await, (1, None));
+    assert_eq!(turn(&mut conn, &mut view, NEXT).await, TurnPhase::Completed);
+    let after = shown(&stack, &node).await;
+    assert_eq!(after, (1, Some(REPLY.to_owned())));
     assert_eq!(ran(&stack), 1);
     stack.shutdown().await;
 }

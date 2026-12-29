@@ -186,13 +186,24 @@ impl Feed {
         let checkpoint = id(self.fresh());
         self.head = checkpoint;
         let revision = self.seq + 1;
+        // A commit that starts a root turn leaves its work on the head.
+        let starts = |fact: &FeedFact| {
+            matches!(
+                fact,
+                FeedFact::CommandAccepted {
+                    kind: FeedCommandKind::Root { .. },
+                    ..
+                }
+            )
+        };
+        let working = facts.iter().any(starts);
         self.push(
             branch,
             &serde_json::json!({"advanced": {
                 "parent": parent.to_string(),
                 "checkpoint": checkpoint.to_string(),
                 "revision": revision,
-                "head": "quiescent",
+                "head": if working { "working" } else { "quiescent" },
             }}),
             checkpoint,
             facts,

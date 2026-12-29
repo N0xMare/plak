@@ -2499,6 +2499,25 @@ fn recovery_releases_only_the_commands_it_discards_across_restart() {
     }
 }
 
+/// A user can recover as soon as the turn's end shows, which is before the line
+/// settles it. A turn that still runs has nothing to recover.
+#[test]
+fn an_ended_turn_can_be_recovered_before_it_is_settled() {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    line.send(
+        "m1",
+        Expectations::default(),
+        root_effect("first", "one", None),
+    );
+    line.tx(|p| record_turn(p, "first", "turn-1"));
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 10)));
+    publish(&line, 2, terminal_fact("first"));
+    assert!(line.state().turn.is_some());
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
+}
+
 #[test]
 fn recover_reopens_a_refused_line_in_place() {
     let mut line = Line::new();

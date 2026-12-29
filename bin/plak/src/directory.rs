@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::{Args, Subcommand};
 use plak_client::config::HostConfig;
 use plak_client::{Config, Connection, Error, Host, routes};
-use plakd_wire_types::v14::SessionRow;
+use plakd_wire_types::v14::{AttentionReason, SessionRow};
 use plakd_wire_types::wire;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -92,6 +92,17 @@ pub fn row_object(row: &SessionRow) -> Value {
         "updated_at": row.updated_at})
 }
 
+/// What a line adds to the activity of a session that waits for a recovery.
+pub fn recovery(row: &SessionRow) -> &'static str {
+    let needed =
+        |reason: &AttentionReason| matches!(reason, AttentionReason::RecoveryRequired { .. });
+    if row.attention.iter().any(needed) {
+        ", needs recovery"
+    } else {
+        ""
+    }
+}
+
 fn row_line(row: &SessionRow) -> String {
     let activity = serde_json::to_value(row.activity)
         .ok()
@@ -109,8 +120,10 @@ fn row_line(row: &SessionRow) -> String {
     let label: String = label.chars().take(60).collect();
     let archived = if row.archived { " archived" } else { "" };
     format!(
-        "{}  {activity}{archived}  {}  {label}",
-        row.session, row.runner.name
+        "{}  {activity}{}{archived}  {}  {label}",
+        row.session,
+        recovery(row),
+        row.runner.name
     )
 }
 
@@ -351,4 +364,32 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
         }
     }
     Ok(Exit::Completed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_that_waits_for_a_recovery_says_so() {
+        let row = |attention: Value| -> SessionRow {
+            serde_json::from_value(json!({
+                "session": "s", "node": {"tree_id": "t", "agent_id": "t"}, "title": "fix it",
+                "workspace": "/w", "runner": {"name": "box", "runner_id": "r"},
+                "runner_status": {"status": "unknown"}, "attention": attention,
+                "cost_root": {"status": "unknown"},
+                "cost_tree": {"cost": {"status": "unknown"}, "complete": false},
+                "activity_seq": 1, "archived": false, "superseded_by": null, "differences": [],
+                "created_at": 1, "updated_at": 2, "residency": "dormant", "activity": "idle",
+                "live_work": plakd_wire_types::v14::LiveWork::default(), "environment": "host"
+            }))
+            .unwrap()
+        };
+        let stuck = json!([{"reason": "recovery_required", "since": 1}]);
+        assert_eq!(
+            row_line(&row(stuck)),
+            "s  idle, needs recovery  box  fix it"
+        );
+        assert_eq!(row_line(&row(json!([]))), "s  idle  box  fix it");
+    }
 }

@@ -293,6 +293,9 @@ impl<'a> TranscriptProjector<'a> {
         {
             self.project_recovery_abandonment(turn)?;
         }
+        if !terminal && record_checkpoint(self.record).is_some() && !self.views.state.head_working {
+            self.end_recovery_pause();
+        }
         Ok(())
     }
 

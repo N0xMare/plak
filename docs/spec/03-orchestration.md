@@ -944,7 +944,13 @@ bounded reads its records name. The tree applies only records past the
 conversation's projector cursor; they must belong to the line's session
 and branch and be contiguous, and a seeded line's first record must be its
 genesis. A page that breaks its bounds or these rules applies none of its
-records and settles the node `recovery_required`. The session projector
+records and settles the node `recovery_required`. Once such a node can run
+again, the tree answers a page that starts past its cursor with the last
+record it has, and the line sends every later record again from its store. It
+asks only a line whose page says that it resends, and never for a stopped
+node, so a record that is refused again stops the node again. A line whose
+feed no longer keeps those records sends the rest without that offer, which
+the tree refuses. The session projector
 (chapter 02 section 2.6) derives the views; the tree then joins the page's
 facts in order: an accepted command acknowledges its mail and binds its
 turn, which moves a `pending` child to `running`; a committed tool result

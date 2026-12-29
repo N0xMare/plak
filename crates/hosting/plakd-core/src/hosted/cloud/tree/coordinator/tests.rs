@@ -330,6 +330,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             presentation: None,
             timing: None,
             notices: Vec::new(),
+            resends: false,
         }),
         130,
     );
@@ -447,6 +448,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         presentation: None,
         timing: None,
         notices: Vec::new(),
+        resends: false,
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -659,6 +661,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
                 presentation: None,
                 timing: None,
                 notices: Vec::new(),
+                resends: false,
             }),
             100 + seq,
         )
@@ -957,6 +960,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
         presentation: None,
         timing: None,
         notices: Vec::new(),
+        resends: false,
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -1062,6 +1066,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
                 presentation: None,
                 timing: None,
                 notices: Vec::new(),
+                resends: false,
             }),
             20 + seq,
         )
@@ -1594,6 +1599,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         presentation: None,
         timing: None,
         notices: Vec::new(),
+        resends: false,
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -1973,6 +1979,7 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
         presentation: None,
         timing: None,
         notices: Vec::new(),
+        resends: false,
     })
 }
 
@@ -3809,6 +3816,7 @@ fn a_lines_notices_post_one_session_warning_each_per_message() {
             presentation: None,
             timing: None,
             notices: texts.iter().map(|text| (*text).to_owned()).collect(),
+            resends: false,
         })
     };
     let broken = "skill not listed: skill /w/.agents/skills/broken front matter is not closed";
@@ -4149,6 +4157,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
             presentation: None,
             timing: None,
             notices: Vec::new(),
+            resends: false,
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -4600,6 +4609,7 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
         presentation: Some("code-mode-js".to_owned()),
         timing: None,
         notices: Vec::new(),
+        resends: false,
     });
     let receipt = send(&tree, &root, 2, cells, 101);
     assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));
@@ -5313,6 +5323,98 @@ fn a_parent_reopens_its_child_that_needs_recovery_on_the_same_conversation() {
             && text.contains("check what landed, then finish"),
         "{text}"
     );
+}
+
+/// A node stopped at a page the tree refused gets the missing records once it
+/// can run again, and only from a line that sends them again.
+#[test]
+fn a_node_that_runs_again_after_a_refused_page_gets_its_records() {
+    use std::cell::Cell;
+
+    use crate::hosted::cloud::tree::FactsGap;
+    use crate::orchestration::protocol::NodeStatus::RecoveryRequired;
+
+    for node in [ID, "c1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let tree = reopen(dir, 10);
+        create(&tree, None);
+        drain(&tree, dir, 110);
+        let (child, start) = running(&tree, dir, 110, spawn());
+        let (line, command, first) = if node == ID {
+            let page = facts(ID, 1, vec![accepted("first", turn(1))]);
+            let line = line_object(&line_for_node(ID, ID).unwrap());
+            let taken = send(&tree, &line, 2, page, 111).settlement;
+            assert_eq!(taken, Settlement::Applied(json!(1)));
+            (line, "first".to_owned(), 3)
+        } else {
+            (child, start.command.command_id, 2)
+        };
+        let seq = Cell::new(first);
+        let page = |record: u64, whole: bool, resends: bool| {
+            let locator = head(&line_create_id(ID, node));
+            let ends = ended(&command, turn(1), FeedTurnOutcome::RecoveryRequired);
+            let said = if record == 2 { vec![ends] } else { Vec::new() };
+            let TreeRequest::Facts(mut page) = facts(node, record, said) else {
+                unreachable!()
+            };
+            if whole {
+                page.reads.push((
+                    ReadRequest::Abandoned {
+                        branch: locator.branch_id(),
+                        checkpoint: locator.checkpoint_id(),
+                        turn_id: turn(1),
+                    },
+                    ReadValue::Abandoned(None),
+                ));
+            }
+            page.resends = resends;
+            seq.set(seq.get() + 1);
+            send(&tree, &line, seq.get() - 1, TreeRequest::Facts(page), 120).settlement
+        };
+        let run_again = || {
+            if node == ID {
+                let recovered = TreeRequest::LineRecovered {
+                    line: line_for_node(ID, ID).unwrap(),
+                };
+                seq.set(seq.get() + 1);
+                send(&tree, &line, seq.get() - 1, recovered, 130);
+            } else {
+                let text = TopologyTool::MessageAgent(mail_to("c1", "go on"));
+                tool(&tree, 2, "again", text);
+            }
+            assert_ne!(status(&tree, node), RecoveryRequired);
+        };
+        // A stopped child's saved transcript is dropped, so it needs all of it.
+        let had = u64::from(node == ID);
+        let gap = Settlement::Applied(json!(FactsGap { resend_after: had }));
+        let missing = "operation_recovery_required";
+
+        assert_eq!(refusal(&page(2, false, true)), missing);
+        assert_eq!(
+            refusal(&page(3, false, true)),
+            missing,
+            "a stopped node asks nothing"
+        );
+        run_again();
+        if node == ID {
+            assert_eq!(refusal(&page(3, false, false)), missing, "an older line");
+            assert_eq!(status(&tree, node), RecoveryRequired);
+            run_again();
+            assert_eq!(page(3, false, true), gap);
+            assert_eq!(refusal(&page(2, false, true)), missing);
+            assert_eq!(refusal(&page(3, false, true)), missing, "it asks once");
+            assert_eq!(status(&tree, node), RecoveryRequired);
+            run_again();
+        }
+        assert_eq!(page(3, false, true), gap);
+        for record in had + 1..=3 {
+            let taken = page(record, record == 2, true);
+            assert_eq!(taken, Settlement::Applied(json!(record)));
+        }
+        // The old turn's end does not stop what runs now.
+        assert_ne!(status(&tree, node), RecoveryRequired);
+    }
 }
 
 #[test]

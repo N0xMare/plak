@@ -125,6 +125,15 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+/// The tree's answer to facts that start past records it does not have: it
+/// refused them, or a page before them, and its node can run again since.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactsGap {
+    /// The last record the tree has. The line sends every later one again.
+    pub resend_after: u64,
+}
+
 /// Immutable seed identity for a hosted fork or rebind (spec 03 §14.4).
 /// The tree records it before creating the line and passes it through
 /// unchanged; the line admits only a history whose facade commitment equals
@@ -359,6 +368,10 @@ pub struct LineFacts {
     /// compaction failed. The tree posts each to the session once per message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// Whether the line sends records again when the tree answers with a
+    /// [`FactsGap`]. An older line does not, so the tree never asks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resends: bool,
 }
 
 /// One step of a nested call a line's Code Mode cell made. A step may be

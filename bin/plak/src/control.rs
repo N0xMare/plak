@@ -200,8 +200,9 @@ pub async fn show(out: &Out, host: Option<&str>, args: ShowArgs) -> Result<Exit,
         _ => "idle",
     };
     out.line(&format!(
-        "session {}  {state}{}",
+        "session {}  {state}{}{}",
         row.session,
+        crate::directory::recovery(&row),
         row.title
             .as_ref()
             .map_or_else(String::new, |title| format!("  {title}"))
