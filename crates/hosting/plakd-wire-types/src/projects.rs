@@ -436,7 +436,7 @@ pub struct FoundClone {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloneListing {
-    /// By folder.
+    /// By folder. One the machine refuses to read is left out.
     pub clones: Vec<FoundClone>,
     /// Whether a bound left some out.
     pub truncated: bool,
@@ -475,9 +475,9 @@ pub struct FolderState {
     /// The branch checked out; absent when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// How many files have uncommitted changes, untracked ones included and
-    /// those of a repository inside the folder left out.
-    /// Absent when git cannot say without running the repository's filters.
+    /// How many files have uncommitted changes, untracked ones included.
+    /// Absent when git cannot say without running the repository's filters
+    /// or following a repository inside the folder. jj leaves those out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<u64>,
     /// The distance from the remote; absent without a fetched remote branch.

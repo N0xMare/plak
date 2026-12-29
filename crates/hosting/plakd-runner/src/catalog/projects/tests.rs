@@ -77,6 +77,18 @@ impl Machine {
         path
     }
 
+    /// A clone beside the root. Its files are its own: git links those of a
+    /// clone on one disk.
+    fn outside(&self) -> PathBuf {
+        let outside = self.remote.with_file_name("outside");
+        let (from, to) = (text(&self.remote), text(&outside));
+        git(
+            self.home.path(),
+            &["clone", "--quiet", "--no-hardlinks", &from, &to],
+        );
+        outside
+    }
+
     /// Adds `count` commits to the remote from another clone.
     fn advance(&self, count: usize) {
         let other = tempfile::tempdir().unwrap();
@@ -408,18 +420,6 @@ fn a_folder_outside_the_roots_or_a_checkout_is_told_apart() {
             .folder(&text(&machine.root.join("gone")), true),
         Err(WorkspaceRefusal::NotFound)
     );
-    // A pointer out of the roots is not followed.
-    std::fs::write(
-        plain.join(".git"),
-        format!("gitdir: {}\n", machine.remote.display()),
-    )
-    .unwrap();
-    assert_eq!(
-        machine.catalog().folder(&text(&plain), true).unwrap().main,
-        None
-    );
-    assert_eq!(main_folder(&machine, &plain), Ok(None));
-    assert_eq!(machine.catalog().clones().clones, []);
 }
 
 /// Replaces `path` with a link to where its content is now.
@@ -532,14 +532,31 @@ fn a_worktree_that_leads_git_elsewhere_is_refused() {
     assert_eq!(refusal(), WorkspaceRefusal::LinkedGit);
 }
 
-/// The configuration a link leads to is not read for remotes either.
+/// jj opens the `.git` beside its own files, so that is the clone's own too.
 #[test]
-fn a_found_clone_with_a_linked_configuration_names_no_remote() {
+fn a_jj_folder_with_the_git_directory_of_another_is_refused() {
+    if !jj_available() {
+        return;
+    }
     let machine = Machine::new();
-    let main = machine.clone_to("plak");
-    link_away(&main.join(".git/config"), &machine.root.join("moved"));
-    let clones = machine.catalog().clones().clones;
-    assert_eq!((clones.len(), &clones[0].remotes), (1, &Vec::new()));
+    let other = machine.clone_to("other");
+    let remote = text(&machine.remote);
+    jj_in(
+        &machine.root,
+        &["git", "clone", "--colocate", &remote, "plak"],
+    );
+    let side = machine.root.join("side");
+    jj_in(
+        &machine.root.join("plak"),
+        &["workspace", "add", &text(&side)],
+    );
+    assert!(main_folder(&machine, &side).is_ok());
+    let pointer = format!("gitdir: {}\n", other.join(".git").display());
+    std::fs::write(side.join(".git"), pointer).unwrap();
+    assert_eq!(
+        main_folder(&machine, &side),
+        Err(WorkspaceRefusal::LinkedGit)
+    );
 }
 
 /// What git, its users and other tools make of a clone every day.
@@ -564,7 +581,8 @@ fn an_everyday_checkout_is_not_refused() {
     for (folder, belongs) in [(&main, &main), (&shallow, &shallow), (&topic, &main)] {
         let state = machine.catalog().folder(&text(folder), true).unwrap();
         assert_eq!(state.main, Some(text(belongs)));
-        assert!(state.uncommitted.is_some(), "{}", folder.display());
+        // git would follow the `.git` of the submodule checked out in `main`.
+        assert_eq!(state.uncommitted.is_none(), folder == &main);
     }
     // A submodule's git data is in the repository that has it.
     assert_eq!(
@@ -630,39 +648,305 @@ fn reading_a_folder_fetches_no_missing_commit() {
     assert_eq!(contents(&main), before);
 }
 
-/// A checkout inside another is a folder of its own, so what git makes of
-/// where it leads does not change the count.
+/// git follows the `.git` of a repository inside another even to list files,
+/// so there is no count unless git is told to ignore that folder.
 #[test]
-fn a_checkout_inside_another_does_not_count() {
+fn a_repository_inside_another_leaves_the_count_unknown() {
     let machine = Machine::new();
     let main = machine.clone_to("plak");
-    let outside = machine.home.path().canonicalize().unwrap().join("outside");
-    git(
-        machine.home.path(),
-        &["clone", "--quiet", &text(&machine.remote), "outside"],
-    );
-    let head = git(&main, &["rev-parse", "HEAD"]);
-    let link = format!("160000,{head},linked");
-    git(&main, &["update-index", "--add", "--cacheinfo", &link]);
-    git(&main, &["commit", "--quiet", "-m", "linked"]);
-    let pointer = format!("gitdir: {}\n", outside.join(".git").display());
-    for name in ["linked", "untracked", "untracked/deep"] {
-        std::fs::create_dir(main.join(name)).unwrap();
-        std::fs::write(main.join(name).join(".git"), &pointer).unwrap();
-        std::fs::write(main.join(name).join("file"), "").unwrap();
-    }
-    machine.clone_to("plak/own");
-    std::fs::create_dir(main.join("new")).unwrap();
-    std::fs::write(main.join("new/file"), "").unwrap();
+    commit(&main, "own");
+    std::fs::write(main.join("own"), "edited").unwrap();
     let count = || {
         let state = machine.catalog().folder(&text(&main), true).unwrap();
+        assert_eq!(state.branch.as_deref(), Some("main"));
         state.uncommitted
     };
     assert_eq!(count(), Some(1));
-    commit(&outside, "more");
-    assert_eq!(count(), Some(1), "a commit outside");
-    std::fs::remove_dir_all(&outside).unwrap();
-    assert_eq!(count(), Some(1), "nothing outside");
+    // Plak's own copies are ignored once it made one.
+    std::fs::write(main.join(".git/info/exclude"), ".plak/worktrees/\n/build\n").unwrap();
+    git(&main, &["worktree", "add", "-q", ".plak/worktrees/c1"]);
+    machine.clone_to("plak/build/deep/fetched");
+    assert_eq!(count(), Some(1), "ignored");
+    // To git the second name also means the ignored `build` at the top.
+    for name in ["new/deep", ":/build"] {
+        let inner = main.join(name);
+        git(&main, &["init", "--quiet", &text(&inner)]);
+        assert_eq!(count(), None, "{name}");
+        std::fs::remove_dir_all(inner).unwrap();
+        assert_eq!(count(), Some(1));
+    }
+    // A tracked one counts as seen whatever the patterns say.
+    let head = git(&main, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{head},build/deep/fetched");
+    git(&main, &["update-index", "--add", "--cacheinfo", &link]);
+    assert_eq!(count(), None, "a tracked one");
+}
+
+/// Every folder and file at `path` and below it.
+fn everything(path: &Path) -> Vec<PathBuf> {
+    let mut all = vec![path.to_path_buf()];
+    let mut next = 0;
+    while let Some(path) = all.get(next).cloned() {
+        if path.symlink_metadata().unwrap().is_dir() {
+            all.extend(
+                std::fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+        next += 1;
+    }
+    all
+}
+
+/// What `act` opened or made at `path` and below it, by access time.
+fn opened(path: &Path, act: impl FnOnce()) -> Vec<PathBuf> {
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    let before = everything(path);
+    for path in &before {
+        let times = std::fs::FileTimes::new().set_accessed(long_ago);
+        std::fs::File::open(path).unwrap().set_times(times).unwrap();
+    }
+    act();
+    let read = |path: &PathBuf| path.metadata().unwrap().accessed().unwrap() != long_ago;
+    let read: Vec<_> = before.iter().filter(|path| read(path)).cloned().collect();
+    let made = everything(path)
+        .into_iter()
+        .filter(|path| !before.contains(path));
+    made.chain(read).collect()
+}
+
+/// Whatever leads out of a checkout, and wherever it is, no read of the
+/// project opens or makes anything there.
+#[test]
+fn no_read_follows_a_checkout_out_of_the_roots() {
+    use WorkspaceRefusal::LinkedGit;
+    let machine = Machine::new();
+    let outside = machine.outside();
+    for folder in ["workspaces/c1", ".git/worktrees/topic"] {
+        std::fs::create_dir_all(outside.join(folder)).unwrap();
+    }
+    std::fs::write(outside.join("workspaces/c1/file"), "").unwrap();
+    let away = outside.join(".git");
+    // The filesystem has to record what the test asks about.
+    let entry = outside.join("workspaces/c1/file");
+    assert_eq!(
+        opened(&outside, || drop(std::fs::read(&entry))),
+        std::slice::from_ref(&entry)
+    );
+
+    let link = |to: &Path, at: PathBuf| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    let point = |at: &Path| {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("file"), "").unwrap();
+        std::fs::write(at.join(".git"), format!("gitdir: {}\n", away.display())).unwrap();
+    };
+    // Reads `top`, and its folder `inner` as a session's folder is.
+    let check = |what: &str,
+                 top: &Path,
+                 listed: bool,
+                 change: &dyn Fn(),
+                 want: Result<(), WorkspaceRefusal>| {
+        let inner = top.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let known = machine.catalog().folder(&text(top), true).unwrap();
+        change();
+        let read = opened(&outside, || {
+            for (path, observe) in [(top, true), (top, false), (&inner, false)] {
+                let state = machine.catalog().folder(&text(path), observe);
+                assert_eq!(
+                    state.as_ref().map(|state| &state.main),
+                    want.as_ref().map(|()| &known.main),
+                    "{what}"
+                );
+            }
+            let clones = machine.catalog().clones().clones;
+            assert_eq!(
+                clones.iter().any(|clone| clone.path == text(top)),
+                listed,
+                "{what}"
+            );
+            assert!(
+                clones.iter().all(|clone| clone.checkouts.is_empty()),
+                "{what}"
+            );
+        });
+        assert_eq!(read, Vec::<PathBuf>::new(), "{what}");
+    };
+    let mut fresh = 0;
+    let mut clone = || {
+        fresh += 1;
+        machine.clone_to(&format!("plak-{fresh}"))
+    };
+    let main = clone();
+    check(
+        "a `.git` link",
+        &main,
+        false,
+        &|| {
+            std::fs::remove_dir_all(main.join(".git")).unwrap();
+            link(&away, main.join(".git"));
+        },
+        Err(LinkedGit),
+    );
+    let main = clone();
+    check(
+        "a `.git` file",
+        &main,
+        false,
+        &|| {
+            std::fs::remove_dir_all(main.join(".git")).unwrap();
+            point(&main);
+        },
+        Err(LinkedGit),
+    );
+    for name in ["worktrees", "config", "HEAD", "refs", "objects"] {
+        let main = clone();
+        let at = main.join(".git").join(name);
+        check(
+            name,
+            &main,
+            false,
+            &|| {
+                let _ = std::fs::rename(&at, main.join("aside"));
+                link(&away.join(name), at.clone());
+            },
+            Err(LinkedGit),
+        );
+    }
+    let main = clone();
+    check(
+        "a `.jj` link",
+        &main,
+        false,
+        &|| link(&outside, main.join(".jj")),
+        Err(LinkedGit),
+    );
+    let main = clone();
+    check(
+        "Plak's own folder",
+        &main,
+        true,
+        &|| link(&outside, main.join(".plak")),
+        Ok(()),
+    );
+    let main = clone();
+    check(
+        "a repository inside",
+        &main,
+        true,
+        &|| point(&main.join("part")),
+        Ok(()),
+    );
+    let main = clone();
+    check(
+        "a link inside",
+        &main,
+        true,
+        &|| link(&away, main.join("part/.git")),
+        Ok(()),
+    );
+    let main = clone();
+    check(
+        "a submodule",
+        &main,
+        true,
+        &|| {
+            let head = git(&main, &["rev-parse", "HEAD"]);
+            git(
+                &main,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{head},part"),
+                ],
+            );
+            point(&main.join("part"));
+        },
+        Ok(()),
+    );
+    if !jj_available() {
+        return;
+    }
+    jj_in(
+        machine.home.path(),
+        &[
+            "git",
+            "clone",
+            "--no-colocate",
+            &text(&machine.remote),
+            "jj",
+        ],
+    );
+    std::fs::rename(machine.home.path().join("jj/.jj"), outside.join(".jj")).unwrap();
+    let main = clone();
+    check(
+        "a `.jj` link to a repository",
+        &main,
+        false,
+        &|| link(&outside.join(".jj"), main.join(".jj")),
+        Err(LinkedGit),
+    );
+    // A link below `.jj`, of a workspace and of the clone it came from.
+    let main = machine.root.join("linked");
+    let side = machine.root.join("linked-side");
+    jj_in(
+        &machine.root,
+        &[
+            "git",
+            "clone",
+            "--no-colocate",
+            &text(&machine.remote),
+            "linked",
+        ],
+    );
+    jj_in(&main, &["workspace", "add", &text(&side)]);
+    for (top, at) in [(&side, "working_copy"), (&main, "repo/op_heads")] {
+        let away = outside.join(at.replace('/', "-"));
+        let at = top.join(".jj").join(at);
+        let change = || link_away(&at, &away);
+        check(&text(&at), top, false, &change, Err(LinkedGit));
+    }
+    // jj opens a `.git` beside its own files.
+    for (name, option) in [("hidden", "--no-colocate"), ("shown", "--colocate")] {
+        jj_in(
+            &machine.root,
+            &["git", "clone", option, &text(&machine.remote), name],
+        );
+        let main = machine.root.join(name);
+        let side = machine.root.join(format!("{name}-side"));
+        jj_in(&main, &["workspace", "add", &text(&side)]);
+        check(
+            name,
+            &side,
+            false,
+            &|| {
+                let _ = std::fs::remove_file(side.join(".git"));
+                point(&side);
+            },
+            Err(LinkedGit),
+        );
+    }
+    let main = machine.root.join("hidden");
+    check(
+        "a `.git` link beside `.jj`",
+        &main,
+        false,
+        &|| link(&away, main.join(".git")),
+        Err(LinkedGit),
+    );
+    let main = machine.root.join("shown");
+    check(
+        "jj with a repository inside",
+        &main,
+        true,
+        &|| point(&main.join("part")),
+        Ok(()),
+    );
 }
 
 #[test]

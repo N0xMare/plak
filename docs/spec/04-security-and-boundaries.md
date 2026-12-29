@@ -195,13 +195,24 @@ directory outside `hooks`, a `commondir` or alternate object store, or
 configuration that names another file, a `core.worktree` or a store of
 branches with an address. The git directory is the `.git` of the main folder,
 or the record of a worktree there; for a jj workspace it may be the one in
-jj's own store, and nothing below `.jj` is a link. This is checked before git
-runs in the folder. Then git itself must find a checkout there, whose top
+jj's own store. `.git` and `.jj` are not links, nothing below `.jj` is one, and
+a `.git` beside `.jj` passes the same rule, because jj opens it. A `.git` that
+leads out of the roots or nowhere is refused too, never taken for a folder
+without a repository. Then git itself must find a checkout there, whose top
 folder and git directory are the expected ones, so a bare repository is
-refused; jj needs no such checkout. A folder must pass before it is described,
-saved as a project's folder, reused as a finished clone or used to start a
-project's session, and a refusal names its kind. Git reads of a folder fetch
-no missing object, and a checkout inside it does not count as its change.
+refused; jj needs no such checkout.
+
+One function makes this check, and no project read starts `git` or `jj` in a
+folder, or lists what its git data names, without it: to describe or list a
+folder, to name its main folder, to save it for a project, to reuse a finished
+clone or to start a project's session. A refusal names its kind; the list of
+clones leaves the folder out. The check sees the folder as it is then: a
+process that swaps a file between the check and the read is not stopped, and
+could read the same files itself. Git reads of a folder fetch no missing
+object. `git status` follows the `.git` of a repository inside the folder, so
+Plak looks for one first, without following links, and reports the number of
+uncommitted files as unknown unless git ignores the folder that holds it. jj
+does not enter such a folder.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes

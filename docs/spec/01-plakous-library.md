@@ -3139,7 +3139,10 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   and the GitHub repositories of the machine's `gh` login. A folder is a
   checkout only if its git directory has a `HEAD`, objects and refs. One whose
   git data is linked or leads elsewhere is refused as `linked_git`,
-  `redirected_git`, `unchecked_git` or `no_checkout` (chapter 04 section 2.6).
+  `redirected_git`, `unchecked_git` or `no_checkout` (chapter 04 section 2.6),
+  and left out of the clones. The number of uncommitted files is absent when
+  git cannot count them without running a filter or following the `.git` of a
+  repository inside the folder.
   A folder is read as it stands:
   the runner never fetches, pulls, resets or stashes, so the distance is from
   the remote as last fetched. Reading a jj workspace lets `jj` record the
