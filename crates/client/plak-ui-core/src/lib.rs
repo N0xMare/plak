@@ -31,6 +31,7 @@ mod notices;
 mod open;
 mod processes;
 mod projects;
+mod recovery;
 mod sessions;
 pub mod settings;
 mod transcript;
@@ -40,6 +41,7 @@ use controls::Controls;
 use messages::Outbox;
 use notices::Notices;
 use processes::Processes;
+use recovery::Repair;
 use settings::{Settings, SettingsAction};
 
 pub use accounts::{
@@ -64,6 +66,7 @@ pub use notices::{News, Notice};
 pub use open::{Load, Older, Open, Queue};
 pub use processes::ProcessList;
 pub use projects::{Found, Projects};
+pub use recovery::Recovery;
 pub use sessions::{
     GroupBy, GroupKey, INACTIVE_AFTER, Need, Session, SessionGroup, Sessions, Status,
 };
@@ -150,6 +153,9 @@ pub enum Action {
     /// when the user did. [`Open::account`] shows how it goes. Nothing happens
     /// when the session stands differently by now.
     Account(AccountStep, Seen),
+    /// Recover the open session, while [`Client::recovery`] says that it needs
+    /// it. No command runs again.
+    Recover,
     /// The answer to [`Change::Call`], or why there is none. Every call needs
     /// one.
     Called {
@@ -246,6 +252,8 @@ pub enum Change {
     Queue,
     /// [`Open::account`].
     Account,
+    /// [`Client::recovery`].
+    Recovery,
     /// The host did not do this, or may have done it without an answer. It is
     /// told once.
     Failed { control: Control, reason: String },
@@ -477,6 +485,7 @@ pub struct Client {
     agents: Agents,
     processes: Processes,
     controls: Controls,
+    repair: Repair,
     archive: Archive,
     accounts: Accounts,
     notices: Notices,
@@ -501,7 +510,9 @@ impl Client {
         let before = loads(self);
         let account = |open: &Option<Open>| open.as_ref().map(|open| open.root_account().version());
         let account_before = account(&self.open);
+        let recovery_before = self.recovery();
         self.act(action, now);
+        self.repair.follow(self.needs_recovery());
         let attachment = self.open.as_ref().and_then(Open::attachment);
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
@@ -561,6 +572,9 @@ impl Client {
         if account(&self.open) != account_before && !changes.contains(&Change::Open) {
             changes.push(Change::Account);
         }
+        if self.recovery() != recovery_before && !changes.contains(&Change::Open) {
+            changes.push(Change::Recovery);
+        }
         let waits = self.open.as_ref().and_then(Open::waits);
         if self.sessions.wait(waits, now) && !changes.contains(&Change::Sessions) {
             changes.push(Change::Sessions);
@@ -577,6 +591,7 @@ impl Client {
         self.open = Some(Open::new(session, None));
         self.agents = Agents::default();
         self.processes = Processes::default();
+        self.repair = Repair::default();
     }
 
     /// Opens the new session once it exists, and keeps its plan up to date.
@@ -672,6 +687,7 @@ impl Client {
                 self.agents.detach();
                 self.outboxes.values_mut().for_each(Outbox::detach);
                 self.controls.detach(out);
+                self.repair.detach();
                 self.monitor.detach();
                 self.new.detach();
                 self.extensions = None;
@@ -743,6 +759,7 @@ impl Client {
                     self.extended = answer.is_ok();
                 } else if !outboxes.any(|outbox| outbox.answered(ticket, &answer))
                     && !self.new.answered(ticket, &answer)
+                    && !self.repair.answered(ticket, &answer, out)
                     && !(self.controls).answered(ticket, &answer, self.open.as_mut(), out)
                     && !self.agents.answered(ticket, &answer, out)
                 {
@@ -768,6 +785,7 @@ impl Client {
                     return;
                 }
                 self.monitor.waited(ticket);
+                self.repair.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
                     && !self.new.waited(ticket, out)
                     && !self.folder.waited(ticket)
@@ -881,6 +899,14 @@ impl Client {
                     open.settle_account(step, seen, out);
                 }
                 None
+            }
+            Action::Recover => {
+                if self.needs_recovery().is_some()
+                    && let Some(open) = &self.open
+                {
+                    self.repair.ask(open, &mut self.out);
+                }
+                return;
             }
             Action::Called { ticket, answer } => {
                 if let Some((session, runs)) = self.archive.told(ticket, &answer) {
@@ -1011,6 +1037,24 @@ impl Client {
 
     pub const fn open(&self) -> Option<&Open> {
         self.open.as_ref()
+    }
+
+    /// How the open session stands while it needs a recovery; `None` for one
+    /// that needs none, that works or that is archived. The list tells, also of
+    /// a session whose transcript shows no end of the turn. A turn that was
+    /// stopped needs none, and [`Open::clone_failed`] has none.
+    pub fn recovery(&self) -> Option<Recovery> {
+        self.needs_recovery().map(|_| self.repair.standing())
+    }
+
+    fn needs_recovery(&self) -> Option<u64> {
+        let open = self.open.as_ref().filter(|open| !open.running())?;
+        // The host tells of a failed clone in the same way.
+        if open.entries().is_none() || open.clone_failed().is_some() {
+            return None;
+        }
+        let row = &self.session(open.session())?.row;
+        recovery::needed(row).filter(|_| !row.archived)
     }
 
     /// The sub-agents of the open session, once [`AgentAction::Watch`] or

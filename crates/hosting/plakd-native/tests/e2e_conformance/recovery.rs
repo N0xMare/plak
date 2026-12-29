@@ -7,9 +7,9 @@ use plakd_wire_types::notice_remedy::NoticeRemedy;
 use super::subagents::session;
 use super::*;
 
-const PROMPT: &str = "cut this short";
-const NEXT: &str = "go on after the cut";
-const REPLY: &str = "Going on.";
+pub(super) const PROMPT: &str = "cut this short";
+pub(super) const NEXT: &str = "go on after the cut";
+pub(super) const REPLY: &str = "Going on.";
 
 /// The scripted reply of this scenario, if `prompt` is one of its messages.
 pub(super) fn script(prompt: &str, calls: usize) -> Option<ScriptStep> {
