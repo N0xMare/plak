@@ -346,6 +346,30 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         accounts: Vec<AccountChoice>,
     },
+    /// Creates a session of a stored project on one machine: in the
+    /// project's main folder there, or in a clone the session makes first.
+    /// Answered as `new_session` is.
+    NewProjectSession {
+        /// The paired machine.
+        runner: RunnerLabel,
+        /// The project's id.
+        project: String,
+        /// Exact profile; the project's default when neither it, `template`
+        /// nor `model` is given. Not combined with those.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        /// The root template.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<String>,
+        /// Advanced root-only model override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<CreationModel>,
+        /// As [`Op::NewSession`]'s: a retry of one action answers its session.
+        request_id: String,
+        /// As [`Op::NewSession`]'s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accounts: Vec<AccountChoice>,
+    },
     /// One bounded creation-picker read with request-scoped progress.
     SessionOptions {
         /// Optional runner-owned path validation.
@@ -419,6 +443,7 @@ impl Op {
             Self::WatchSessions { .. } => "watch_sessions",
             Self::UnwatchSessions { .. } => "unwatch_sessions",
             Self::NewSession { .. } => "new_session",
+            Self::NewProjectSession { .. } => "new_project_session",
             Self::SessionOptions { .. } => "session_options",
             Self::RenameSession { .. } => "rename_session",
             Self::ArchiveSession { .. } => "archive_session",

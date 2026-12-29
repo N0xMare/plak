@@ -104,6 +104,7 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                     name: row.runner.name,
                     runner_id: row.runner.runner_id,
                 },
+                project: None,
                 runner_status: v14::RunnerStatus::Unknown,
                 attention: row.attention,
                 preview: None,
