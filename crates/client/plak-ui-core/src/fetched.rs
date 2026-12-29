@@ -42,7 +42,7 @@ impl<T> Fetched<T> {
         matches!(self.error, Some(NoAnswer::Missing(_)))
     }
 
-    pub fn loading(&self) -> bool {
+    pub const fn loading(&self) -> bool {
         self.asked.is_some()
     }
 

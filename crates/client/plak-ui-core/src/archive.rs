@@ -75,6 +75,11 @@ impl Archive {
         self.wanted
     }
 
+    /// Whether the last read of the list is over.
+    pub(crate) const fn read(&self) -> bool {
+        self.wanted && !self.list.loading()
+    }
+
     /// The archived session with this ID, as far as the list was read.
     pub(crate) fn get(&self, session: &str) -> Option<&Session> {
         let mut held = self.list.value()?.iter();

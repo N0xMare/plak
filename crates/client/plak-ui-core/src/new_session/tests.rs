@@ -504,6 +504,10 @@ fn picks_stay_while_other_sessions_are_open_and_go_once_the_session_starts() {
 #[test]
 fn a_started_session_opens_and_gets_its_first_message() {
     let (mut client, _) = offered(options());
+    client.apply(directory(true, Vec::new()), NOW);
+    let asked = requests(&client.apply(Action::LoadArchived, NOW));
+    let none = Answer::V14(AnswerV14::Sessions { rows: Vec::new() });
+    answer_with(&mut client, asked[0].0, Ok(none));
     pick(&mut client, Pick::Machine("tars1-id".into()));
     let (ticket, op) = start(&mut client);
     let mut sent = serde_json::to_value(&op).unwrap();
@@ -531,6 +535,7 @@ fn a_started_session_opens_and_gets_its_first_message() {
         if call.path.starts_with("/api/sessions/new/"))
     };
     assert!(changes.iter().any(read), "{changes:?}");
+    // It is not missing while the lists do not name it yet.
     let open = client.open().unwrap();
     assert_eq!((open.session(), open.load()), ("new", &Load::Loading));
     let message = client.messages("new").next().unwrap();
@@ -539,6 +544,12 @@ fn a_started_session_opens_and_gets_its_first_message() {
         ("Fix it", &SendState::Sending)
     );
     assert_eq!(client.new_session().start(), None);
+
+    let mut told = |rows| client.apply(directory(false, rows), NOW);
+    assert_eq!(requests(&told(vec![row("other", json!({}))])), []);
+    let asked = requests(&told(vec![row("new", json!({}))]));
+    let attach = |(_, op): &(Ticket, v14::Op)| matches!(op, v14::Op::Draft(OpV14::Attach { .. }));
+    assert!(asked.iter().any(attach), "{asked:?}");
 }
 
 #[test]

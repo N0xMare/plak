@@ -534,6 +534,7 @@ impl Client {
                 let row = |id: &str| self.sessions.get(id).or_else(|| self.archive.get(id));
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
+                    self.sessions.groups().is_some() && self.archive.read(),
                     self.extended,
                     &mut self.out,
                 );
@@ -605,6 +606,9 @@ impl Client {
             let outbox = self.outboxes.entry((session.clone(), None)).or_default();
             outbox.add(text, Vec::new(), false);
             self.enter(session);
+            if let Some(open) = &mut self.open {
+                open.made = true;
+            }
             self.out.changes.extend([Change::Started, Change::Open]);
         }
         let out = &mut self.out;
