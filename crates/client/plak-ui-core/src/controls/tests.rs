@@ -261,6 +261,35 @@ fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
 }
 
 #[test]
+fn the_host_tells_how_often_it_sent_all_of_a_session() {
+    let status = |attachment, sent: u64| {
+        let frame = json!({"frame": "attachment_status", "attachment": attachment,
+            "request_id": 9, "states_replaced": 0, "events_dropped": 0, "deltas_evicted": 0,
+            "patches_skipped": 0, "baselines_sent": sent, "seq_gaps": 0, "bytes_queued": 0,
+            "queue_len": 0});
+        Action::Frame(serde_json::from_value(frame).unwrap())
+    };
+    let refreshes = |app: &App| app.client.open().unwrap().refreshes();
+    let mut app = App::live(0, &[]);
+    let attachment = app.client.open().unwrap().attachment().unwrap();
+    assert_eq!(refreshes(&app), None, "nobody asked");
+    app.act(Action::Control(Control::ReadDelivery));
+    assert_eq!(
+        *app.op(),
+        json!({"op": "attachment_status", "attachment": attachment})
+    );
+    let ticket = app.asked();
+    let requested = Answer::V14(AnswerV14::AttachmentStatusRequested);
+    assert_eq!(app.answer(ticket, Ok(requested)), []);
+    assert_eq!(app.act(status(attachment, 2)), [Change::Load]);
+    app.act(status(attachment + 1, 5));
+    assert_eq!(refreshes(&app), Some(2), "of the open session");
+    // The host counts anew for the next connection.
+    app.act(lost());
+    assert_eq!(refreshes(&app), None);
+}
+
+#[test]
 fn a_session_is_renamed_and_archived_without_being_open() {
     let mut app = App::default();
     app.act(connected());

@@ -247,6 +247,7 @@ fn what_is_typed_while_a_save_runs_is_kept() {
         };
         host.act(SettingsAction::Edit(part.clone()));
         host.set(&part, NAME, saved.name().unwrap_or_default());
+        host.set(&part, "/root", "lead");
         host.set(&part, path, first);
         let asked = host.act(SettingsAction::Save(part.clone()));
         host.set(&part, path, second);
@@ -300,6 +301,117 @@ fn the_default_profile_is_a_copy_that_follows_only_its_own() {
     host.take(saved);
     assert_eq!(host.document["default_profile"], before);
     assert_eq!(host.client.settings().default_profile(), None);
+}
+
+#[test]
+fn the_default_keeps_what_only_the_host_knows() {
+    let mut host = Host::new();
+    let main = profile("main");
+    host.act(SettingsAction::Edit(main.clone()));
+    host.set(&main, "/summary", "Everyday work");
+    host.document["default_profile"]["later"] = json!(42);
+    host.revision += 1;
+    let (ticket, _) = host.act(SettingsAction::Save(main.clone())).unwrap();
+    let again = host.answer(ticket, Err(NoAnswer::Outdated("changed".into())));
+    host.tell(again);
+    let saved = host.act(SettingsAction::Save(main));
+    host.take(saved);
+    let default = &host.document["default_profile"];
+    assert_eq!(default["summary"], "Everyday work");
+    assert_eq!(default["later"], 42);
+    let saved = host.act(SettingsAction::SetDefault("solo".into()));
+    host.take(saved);
+    let default = &host.document["default_profile"];
+    assert_eq!(
+        *default,
+        json!({"root": "lead", "working_set": [], "later": 42})
+    );
+}
+
+#[test]
+fn an_edit_goes_with_its_profile_only_once_the_host_deleted_that() {
+    let unknown = || NoAnswer::Unknown("no answer".into());
+    for (answer, deletes, kept) in [
+        (None, true, false),
+        (Some(NoAnswer::Refused("no".into())), false, true),
+        (Some(NoAnswer::Outdated("changed".into())), false, true),
+        (Some(unknown()), false, true),
+        (Some(unknown()), true, false),
+    ] {
+        let (mut host, solo) = (Host::new(), profile("solo"));
+        host.act(SettingsAction::Edit(solo.clone()));
+        host.set(&solo, "/summary", "Alone");
+        let (ticket, call) = host.act(SettingsAction::Delete(solo.clone())).unwrap();
+        assert!(host.draft(&solo).changed());
+        if deletes {
+            host.document = call.body.unwrap();
+        }
+        let case = format!("{answer:?}, {deletes}");
+        let answer = answer.map_or_else(|| Ok(host.body()), Err);
+        if let Some(again) = host.answer(ticket, answer) {
+            host.tell(Some(again));
+        }
+        let settings = host.client.settings();
+        assert_eq!(settings.draft(&solo).is_some(), kept, "{case}");
+        // One that another device deletes later is not what was asked here.
+        if kept {
+            let profiles = host.document["profiles"].as_object_mut();
+            profiles.unwrap().remove("solo");
+            let asked = host.act(SettingsAction::Load);
+            host.tell(asked);
+            assert!(host.draft(&solo).gone(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn what_no_session_can_start_with_is_not_made_default() {
+    type Break = fn(&mut Value);
+    let cases: [(Break, &str); 4] = [
+        (
+            |all| all["profiles"]["solo"]["root"] = json!(null),
+            "Choose one",
+        ),
+        (
+            |all| all["profiles"]["solo"]["root"] = json!("gone"),
+            "“gone”",
+        ),
+        (
+            |all| all["profiles"]["solo"]["working_set"] = json!(["gone"]),
+            "“gone”",
+        ),
+        // The lead starts this one.
+        (
+            |all| all["templates"]["scout"]["protocol"] = json!("chat"),
+            "scout cannot start",
+        ),
+    ];
+    for (breaks, said) in cases {
+        let mut host = Host::new();
+        breaks(&mut host.document);
+        let asked = host.act(SettingsAction::Load);
+        host.tell(asked);
+        let saved = host.act(SettingsAction::SetDefault("solo".into()));
+        assert!(saved.is_none(), "{said}");
+        let failed = host.client.settings().failed();
+        let told = matches!(failed, Some(NotSaved::Unfit(why)) if why.contains(said));
+        assert!(told, "{said}: {failed:?}");
+    }
+}
+
+#[test]
+fn a_lead_that_got_another_name_meanwhile_is_not_saved() {
+    let (mut host, new, scout) = (Host::new(), Part::Profile(None), template("scout"));
+    host.act(SettingsAction::Edit(new.clone()));
+    host.set(&new, NAME, "quick");
+    host.set(&new, "/root", "scout");
+    host.act(SettingsAction::Edit(scout.clone()));
+    host.set(&scout, NAME, "finder");
+    let saved = host.act(SettingsAction::Save(scout));
+    host.take(saved);
+    assert!(host.act(SettingsAction::Save(new.clone())).is_none());
+    let problem = host.draft(&new).problem("/root");
+    assert_eq!(problem, Some("There is no agent template “scout”."));
 }
 
 #[test]
@@ -413,7 +525,40 @@ type Sets = &'static [(&'static str, &'static [&'static str])];
 #[test]
 fn values_that_do_not_go_together_are_found_before_a_save() {
     let (host, main, scout) = (Part::Host, profile("main"), template("scout"));
-    let cases: [(&Part, Sets, Option<&str>); 13] = [
+    let (new, lead) = (Part::Profile(None), template("lead"));
+    let cases: [(&Part, Sets, Option<&str>); 24] = [
+        // No session could start with these, though the host takes them.
+        (&new, &[(NAME, &["new"])], Some("/root")),
+        (&new, &[(NAME, &["new"]), ("/root", &["lead"])], None),
+        (&main, &[("/root", &["gone"])], Some("/root")),
+        (&main, &[("/working_set", &["gone"])], Some("/working_set")),
+        (&lead, &[("/spawns", &["scout", "gone"])], Some("/spawns")),
+        (&lead, &[("/protocol", &["chat"])], Some("/protocol")),
+        (
+            &lead,
+            &[("/processing_tier", &["priority"])],
+            Some("/processing_tier"),
+        ),
+        (&scout, &[("/processing_tier", &["priority"])], None),
+        (
+            &scout,
+            &[("/account", &["openrouter"]), ("/protocol", &["chat"])],
+            None,
+        ),
+        (
+            &scout,
+            &[
+                ("/account", &["openrouter"]),
+                ("/processing_tier", &["priority"]),
+            ],
+            Some("/processing_tier"),
+        ),
+        // Of a provider that only a newer client knows.
+        (
+            &scout,
+            &[("/account", &["later"]), ("/protocol", &["chat"])],
+            None,
+        ),
         (
             &host,
             &[
@@ -469,10 +614,12 @@ fn values_that_do_not_go_together_are_found_before_a_save() {
         let mut host = Host::new();
         host.act(SettingsAction::Edit(part.clone()));
         for (path, to) in sets {
-            let field = part.fields().iter().find(|field| field.path == *path);
-            match field.unwrap().kind {
-                Kind::List(..) => host.list(part, path, to),
-                _ => host.set(part, path, to[0]),
+            let mut fields = part.fields().iter();
+            let list = |field: &Field| field.path == *path && matches!(field.kind, Kind::List(..));
+            if fields.any(list) {
+                host.list(part, path, to);
+            } else {
+                host.set(part, path, to[0]);
             }
         }
         let saved = host.act(SettingsAction::Save(part.clone()));
@@ -547,8 +694,8 @@ fn the_hosts_own_reason_is_told_at_the_field_it_names() {
 fn a_host_without_settings_is_told_from_one_that_cannot_tell_them() {
     let mut host = Host::new();
     let (ticket, _) = host.act(SettingsAction::Load).unwrap();
-    let old = "HTTP 404 from /api/settings".to_owned();
-    host.answer(ticket, Err(NoAnswer::Refused(old)));
+    let old = "this host has no /api/settings".to_owned();
+    host.answer(ticket, Err(NoAnswer::Missing(old)));
     assert!(host.client.settings().unsupported());
     // What was read stays.
     assert!(host.client.settings().document().is_some());

@@ -222,8 +222,9 @@ pub enum Change {
     Skipped,
     /// Another session is open.
     Open,
-    /// [`Open::load`], [`Open::older`], [`Open::outdated`] or
-    /// [`Open::running`], of the session or its open sub-agent.
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`],
+    /// [`Open::running`] or [`Open::refreshes`], of the session or its open
+    /// sub-agent.
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
@@ -354,9 +355,9 @@ impl From<plak_client::Error> for NoAnswer {
     }
 }
 
-impl std::fmt::Display for NoAnswer {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+impl NoAnswer {
+    fn reason(&self) -> &str {
+        match self {
             Self::Refused(reason)
             | Self::Missing(reason)
             | Self::Outdated(reason)
@@ -364,7 +365,13 @@ impl std::fmt::Display for NoAnswer {
             | Self::Bound(reason)
             | Self::Unknown(reason) => reason,
             Self::Unread(error) => folder::why(*error),
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason())
     }
 }
 
@@ -486,7 +493,8 @@ impl Client {
     pub fn apply(&mut self, action: Action, now: u64) -> Vec<Change> {
         let load = |open: &Open| {
             let (older, outdated) = (open.older(), open.outdated());
-            (open.load().clone(), older, outdated, open.running())
+            let load = (open.load().clone(), older, outdated);
+            (load, open.running(), open.refreshes())
         };
         let loads =
             |client: &Self| [&client.open, &client.agents.open].map(|open| open.as_ref().map(load));
@@ -498,7 +506,7 @@ impl Client {
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);
         if let Some(open) = &mut self.open {
-            let ran = before[0].as_ref().is_some_and(|(.., running)| *running);
+            let ran = before[0].as_ref().is_some_and(|(_, running, _)| *running);
             if open.changed_files() || (ran && !open.running()) {
                 self.folder.refresh();
             }

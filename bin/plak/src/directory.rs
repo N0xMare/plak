@@ -269,19 +269,9 @@ pub async fn status(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
     Ok(Exit::Completed)
 }
 
-fn config() -> Result<(PathBuf, Config), Failure> {
-    let path = Config::path().map_err(|error| Failure::from_error("config", &error))?;
-    let config = Config::load(&path).map_err(|error| Failure::from_error("config", &error))?;
-    Ok((path, config))
-}
-
 pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
-    let (path, mut config) = config()?;
-    let save = |config: &Config| {
-        config
-            .save(&path)
-            .map_err(|error| Failure::from_error("config", &error))
-    };
+    let failed = |error| Failure::from_error("config", &error);
+    let path = Config::path().map_err(failed)?;
     match command {
         HostCommand::Add(add) => {
             let entry = HostConfig {
@@ -296,13 +286,15 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
             };
             Host::new(add.name.clone(), entry.clone())
                 .map_err(|error| Failure::from_error("host add", &error))?;
-            config.hosts.insert(add.name.clone(), entry);
-            if add.default || config.default.is_none() {
-                config.default = Some(add.name);
+            let mut edit = Config::edit(&path).map_err(failed)?;
+            edit.config.hosts.insert(add.name.clone(), entry);
+            if add.default || edit.config.default.is_none() {
+                edit.config.default = Some(add.name);
             }
-            save(&config)?;
+            edit.save().map_err(failed)?;
         }
         HostCommand::Ls => {
+            let config = Config::load(&path).map_err(failed)?;
             for (name, entry) in &config.hosts {
                 let default = config.default.as_deref() == Some(name.as_str());
                 if out.json {
@@ -334,20 +326,22 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
             }
         }
         HostCommand::Use { name } => {
-            if !config.hosts.contains_key(&name) {
+            let mut edit = Config::edit(&path).map_err(failed)?;
+            if !edit.config.hosts.contains_key(&name) {
                 return Err(Failure::usage(format!("no host named {name}")).hint("plak host ls"));
             }
-            config.default = Some(name);
-            save(&config)?;
+            edit.config.default = Some(name);
+            edit.save().map_err(failed)?;
         }
         HostCommand::Rm { name } => {
-            if config.hosts.remove(&name).is_none() {
+            let mut edit = Config::edit(&path).map_err(failed)?;
+            if edit.config.hosts.remove(&name).is_none() {
                 return Err(Failure::usage(format!("no host named {name}")).hint("plak host ls"));
             }
-            if config.default.as_deref() == Some(name.as_str()) {
-                config.default = None;
+            if edit.config.default.as_deref() == Some(name.as_str()) {
+                edit.config.default = None;
             }
-            save(&config)?;
+            edit.save().map_err(failed)?;
         }
     }
     Ok(Exit::Completed)
