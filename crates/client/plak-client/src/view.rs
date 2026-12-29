@@ -92,6 +92,8 @@ impl std::fmt::Display for Ended {
 pub enum Change {
     /// No row: the session's state, or a part of a page not yet whole.
     State,
+    /// No row: the queue, sent anew.
+    Queue,
     /// Only the text of this row, which grew.
     Text(RowKey),
     /// The rows at these keys, both lists in transcript order. A key in both
@@ -694,7 +696,7 @@ impl View {
             }
             v14::Observation::Draft(ObservationV14::QueueSnapshot { items, drain }) => {
                 self.queue = Some((items.clone(), *drain));
-                return Effect::Applied(Change::State);
+                return Effect::Applied(Change::Queue);
             }
             v14::Observation::Draft(_) => return Effect::Ignored,
         };
@@ -724,11 +726,12 @@ impl View {
                     revision: item.revision,
                     rejected: item.rejected,
                     text: item.text,
+                    image_count: item.images.len(),
                     images: item.images,
                     truncated: false,
-                    image_count: 0,
                 });
                 self.queue = Some((items.collect(), *drain));
+                return Effect::Applied(Change::Queue);
             }
             _ => return Effect::Ignored,
         }
@@ -1805,6 +1808,22 @@ pub(crate) mod tests {
         view.apply(&sent(newest(2, max, &[(2, "two")])));
         assert_eq!(texts(&view), ["one", "two"]);
         assert_eq!(view.older_rows(), max - 1);
+    }
+
+    #[test]
+    fn a_queue_tells_how_many_images_a_message_has() {
+        let mut view = root();
+        let queue = SessionObservation::QueueSnapshot {
+            items: vec![
+                serde_json::from_value(serde_json::json!({"id": "one", "revision": 1,
+                    "rejected": false, "text": "look", "images": ["a.png", "b.png"]}))
+                .unwrap(),
+            ],
+            drain: QueueDrainState::LiveAutoDrain,
+        };
+        let queue = event(1, v14::Observation::unchanged(queue).unwrap());
+        assert_eq!(view.apply(&queue), Effect::Applied(Change::Queue));
+        assert_eq!(view.queue.unwrap().0[0].image_count, 2);
     }
 
     #[test]

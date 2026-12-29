@@ -59,13 +59,14 @@ pub enum Control {
 }
 
 impl Control {
-    /// The queued message it changes: the host tells later whether it did.
-    fn changes(&self) -> Option<&str> {
+    /// The queued message it changes, and the revision it changes: the host
+    /// tells later whether it did.
+    fn changes(&self) -> Option<(&str, u64)> {
         match self {
-            Self::EditQueued { id, .. }
-            | Self::DeleteQueued { id, .. }
-            | Self::MoveQueued { id, .. }
-            | Self::SendQueuedNow { id, .. } => Some(id),
+            Self::EditQueued { id, revision, .. }
+            | Self::DeleteQueued { id, revision }
+            | Self::MoveQueued { id, revision, .. }
+            | Self::SendQueuedNow { id, revision } => Some((id, *revision)),
             _ => None,
         }
     }
@@ -147,12 +148,9 @@ pub(crate) struct Controls(Vec<Asked>);
 impl Controls {
     pub(crate) fn ask(&mut self, control: Control, open: Option<&Open>, out: &mut Out) {
         // The host's verdict names only the message.
-        let changes = control.changes();
-        let twice = changes.is_some()
-            && self
-                .0
-                .iter()
-                .any(|asked| asked.control.changes() == changes);
+        let id = |control: &Control| control.changes().map(|(id, _)| id.to_owned());
+        let changes = id(&control);
+        let twice = changes.is_some() && self.0.iter().any(|asked| id(&asked.control) == changes);
         let op = if twice {
             Err("another change of the message is not over".into())
         } else {
@@ -177,10 +175,13 @@ impl Controls {
         }
     }
 
-    /// Only `attachment` still hears whether a queued message was changed.
+    /// Only `attachment` still hears whether a queued message was changed, and
+    /// reads one.
     pub(crate) fn leave(&mut self, attachment: Option<u64>, out: &mut Out) {
-        let left =
-            |asked: &mut Asked| asked.control.changes().is_some() && asked.attachment != attachment;
+        let left = |asked: &mut Asked| {
+            let reads = matches!(asked.control, Control::ReadQueued { .. });
+            (reads || asked.control.changes().is_some()) && asked.attachment != attachment
+        };
         for asked in self.0.extract_if(.., left) {
             out.fail(asked.control, LEFT.into());
         }
@@ -266,20 +267,15 @@ impl Controls {
             SessionObservation::QueueEditRefused { id } => (id, false),
             _ => return,
         };
-        let at = self.0.iter().position(|asked| {
-            asked.attachment == Some(*attachment) && asked.control.changes() == Some(id)
+        let found = self.0.iter().enumerate().find_map(|(at, asked)| {
+            let (changed, revision) = asked.control.changes()?;
+            (asked.attachment == Some(*attachment) && changed == id).then_some((at, revision))
         });
-        let Some(asked) = at.map(|at| self.0.remove(at)) else {
+        let Some((at, revision)) = found else {
             return;
         };
+        let asked = self.0.remove(at);
         if !applied {
-            let revision = match &asked.control {
-                Control::EditQueued { revision, .. }
-                | Control::DeleteQueued { revision, .. }
-                | Control::MoveQueued { revision, .. }
-                | Control::SendQueuedNow { revision, .. } => *revision,
-                _ => return,
-            };
             // The host sends the queue as it is before it refuses.
             let mut items = open
                 .and_then(Open::queue)

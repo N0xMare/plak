@@ -16,7 +16,7 @@ use super::*;
 use crate::tests::{NOW, directory, row};
 use crate::{Action, Client, LinkEvent, Message, ReadState, RowId, Splice, StepKind};
 
-const LIVE: u64 = 1 << 63;
+pub(crate) const LIVE: u64 = 1 << 63;
 
 pub(crate) fn key(anchor: u64) -> RowKey {
     RowKey::new(anchor, Lane::Runtime, 0)
@@ -89,7 +89,7 @@ pub(crate) fn event(attachment: u64, observation: v14::Observation) -> Action {
     })
 }
 
-fn stream(attachment: u64, offset: u64, text: &str) -> Action {
+pub(crate) fn stream(attachment: u64, offset: u64, text: &str) -> Action {
     let stream = TranscriptStream {
         row: key(LIVE),
         offset,
@@ -1039,4 +1039,22 @@ fn a_group_says_what_its_steps_did() {
             "{row}"
         );
     }
+}
+
+#[test]
+fn only_a_queue_the_host_sends_costs_a_look_at_it() {
+    let queue = || {
+        let (items, drain) = (Vec::new(), QueueDrainState::LiveAutoDrain);
+        let queue = ObservationV14::QueueSnapshot { items, drain };
+        event(1, v14::Observation::Draft(queue))
+    };
+    let mut app = App::live(0, &[]);
+    app.act(queue());
+    assert!(app.open().queue().is_some());
+    // Only a look can bring it back.
+    app.client.open.as_mut().unwrap().queue = None;
+    app.turn(1, "t", true);
+    assert!(app.open().queue().is_none());
+    app.act(queue());
+    assert!(app.open().queue().is_some());
 }
