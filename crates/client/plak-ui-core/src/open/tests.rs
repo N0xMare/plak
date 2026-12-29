@@ -220,10 +220,11 @@ impl App {
     }
 
     /// What [`Change::Load`] tells of.
-    fn state(&self) -> Option<(Load, Older, bool, bool)> {
+    fn state(&self) -> Option<(Load, Older, bool, bool, Option<u64>)> {
         let open = self.client.open()?;
         let (older, outdated) = (open.older(), open.outdated());
-        Some((open.load().clone(), older, outdated, open.running()))
+        let (load, running) = (open.load().clone(), open.running());
+        Some((load, older, outdated, running, open.refreshes()))
     }
 
     /// Does what the changes say and returns the others.
@@ -385,7 +386,10 @@ fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     assert_eq!(app.open().entries(), None);
     assert_eq!(app.act(page(1, 1, 0, &[user(1, "go")])), [Change::Load]);
     assert_eq!(app.texts(), ["go"]);
-    assert_eq!(app.state(), Some((Load::Live, Older::None, false, false)));
+    assert_eq!(
+        app.state(),
+        Some((Load::Live, Older::None, false, false, None))
+    );
     // The next connection attaches it again, also when the list dropped it.
     app.act(lost());
     app.act(directory(false, vec![row("a", json!({"archived": true}))]));
@@ -831,7 +835,10 @@ fn an_unreadable_snapshot_fails_a_load_and_marks_an_open_transcript_outdated() {
 
     let mut app = App::live(0, &[user(1, "go")]);
     app.act(skipped(Some("snapshot"), Some(1), None));
-    assert_eq!(app.state(), Some((Load::Live, Older::None, true, false)));
+    assert_eq!(
+        app.state(),
+        Some((Load::Live, Older::None, true, false, None))
+    );
     // The next would be as unreadable, so none is asked for.
     app.act(stream(1, 90, "x"));
     app.quiet();
@@ -856,7 +863,10 @@ fn a_message_the_client_does_not_know_is_told_once_until_a_new_connection() {
     assert!(!app.client.skipped());
     assert_eq!(app.act(unknown()), [Change::Skipped]);
     assert_eq!(app.act(unknown()), []);
-    assert_eq!(app.state(), Some((Load::Live, Older::None, false, false)));
+    assert_eq!(
+        app.state(),
+        Some((Load::Live, Older::None, false, false, None))
+    );
     app.act(lost());
     assert!(app.client.skipped());
     assert!(app.act(connected()).contains(&Change::Skipped));

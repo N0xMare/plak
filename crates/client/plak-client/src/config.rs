@@ -22,9 +22,12 @@
 //! token, two lines the owner's Access service token ID and secret.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 use url::Url;
 
 use crate::{Error, Result};
@@ -102,56 +105,30 @@ impl Config {
             .map_err(|error| Error::Config(format!("{}: {}", path.display(), error.message())))
     }
 
-    /// Writes the file at `path`, readable only by its owner.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let text = toml::to_string(self).map_err(|error| Error::Config(error.to_string()))?;
-        write_private(path, &text)
+    /// The file at `path`, to change while no other `plak` program does.
+    pub fn edit(path: &Path) -> Result<Edit> {
+        let locked = || {
+            std::fs::create_dir_all(path.with_file_name(""))?;
+            // Not the file itself, which each save replaces.
+            let mut lock = File::options();
+            let lock = lock.create(true).truncate(false).write(true);
+            let lock = lock.open(path.with_extension("lock"))?;
+            lock.lock()?;
+            Ok(lock)
+        };
+        let lock = locked().map_err(|error: std::io::Error| failed(path, error))?;
+        Ok(Edit {
+            config: Self::load(path)?,
+            path: path.to_owned(),
+            _lock: lock,
+        })
     }
 
-    /// Adds the host at `url` to the file at `path`, once it took `token`. The
-    /// token goes into a private file beside it, and nothing stays when the
-    /// host cannot be used.
-    pub async fn add(
-        path: &Path,
-        name: &str,
-        url: &str,
-        token: &str,
-        binary_id: &str,
-    ) -> Result<()> {
-        let known = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        if !name.bytes().all(known) || name.trim_start_matches('.').is_empty() {
-            return Err(Error::Config(
-                "use letters, digits, dots, hyphens or underscores for the name".into(),
-            ));
-        }
-        if Self::load(path)?.hosts.contains_key(name) {
+    fn free(&self, name: &str) -> Result<()> {
+        if self.hosts.contains_key(name) {
             return Err(Error::Config(format!("there is a host named {name}")));
         }
-        let token = token.trim();
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Error::Config("this is not a device token".into()));
-        }
-        let file = path.with_file_name("tokens").join(name);
-        let entry = HostConfig {
-            url: url.trim().trim_end_matches('/').to_owned(),
-            bearer_file: Some(file.clone()),
-            ..HostConfig::default()
-        };
-        let host = Host::new(name.to_owned(), entry.clone())?;
-        write_private(&file, token)?;
-        let saved = match crate::Connection::open(&host, binary_id).await {
-            // Read again: the user can change the file meanwhile.
-            Ok(_) => Self::load(path).and_then(|mut config| {
-                config.hosts.insert(name.to_owned(), entry);
-                config.default.get_or_insert_with(|| name.to_owned());
-                config.save(path)
-            }),
-            Err(error) => Err(error),
-        };
-        if saved.is_err() {
-            let _ = std::fs::remove_file(&file);
-        }
-        saved
+        Ok(())
     }
 
     /// The host `name`, else the default host, else the only host.
@@ -178,6 +155,94 @@ impl Config {
     }
 }
 
+/// The configuration while it is changed. Dropped, it changes nothing.
+pub struct Edit {
+    pub config: Config,
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Edit {
+    /// Writes the file, readable only by its owner.
+    pub fn save(self) -> Result<()> {
+        let text =
+            toml::to_string(&self.config).map_err(|error| Error::Config(error.to_string()))?;
+        let file = private(&self.path.with_file_name(""), ".config-", &text)?;
+        let saved = file.persist(&self.path);
+        saved.map_err(|error| failed(&self.path, error.error))?;
+        Ok(())
+    }
+}
+
+/// A host that took a token. Nothing of it is written before it is saved.
+pub struct NewHost {
+    path: PathBuf,
+    host: Host,
+    token: String,
+}
+
+impl NewHost {
+    /// Asks the host at `url` whether it takes `token`, to add it as `name` to
+    /// the file at `path`.
+    pub async fn ask(
+        path: PathBuf,
+        name: &str,
+        url: &str,
+        token: &str,
+        binary_id: &str,
+    ) -> Result<Self> {
+        let known = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        if !name.bytes().all(known) || name.trim_start_matches('.').is_empty() {
+            return Err(Error::Config(
+                "use letters, digits, dots, hyphens or underscores for the name".into(),
+            ));
+        }
+        Config::load(&path)?.free(name)?;
+        let token = token.trim().to_owned();
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error::Config("this is not a device token".into()));
+        }
+        let entry = HostConfig {
+            url: url.trim().trim_end_matches('/').to_owned(),
+            ..HostConfig::default()
+        };
+        let mut host = Host::new(name.to_owned(), entry)?;
+        host.settled = Some(Headers(vec![bearer(&token)]));
+        crate::Connection::open(&host, binary_id).await?;
+        Ok(Self { path, host, token })
+    }
+
+    /// Adds the host, with its token in a private file of its own, unless its
+    /// name was taken meanwhile.
+    pub fn save(self) -> Result<()> {
+        let Host {
+            name, mut config, ..
+        } = self.host;
+        let mut edit = Config::edit(&self.path)?;
+        edit.config.free(&name)?;
+        // No other host ever had this file, and it goes unless all is saved.
+        let tokens = self.path.with_file_name("tokens");
+        let file = private(&tokens, &format!("{name}-"), &self.token)?;
+        config.bearer_file = Some(file.path().to_owned());
+        edit.config.default.get_or_insert_with(|| name.clone());
+        edit.config.hosts.insert(name, config);
+        edit.save()?;
+        let kept = file.into_temp_path().keep();
+        kept.map_err(|error| failed(&error.path, error.error))?;
+        Ok(())
+    }
+}
+
+/// What authenticates a client, which no log may show.
+#[derive(Clone)]
+struct Headers(Vec<(&'static str, String)>);
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Headers")
+    }
+}
+
 /// A resolved host: its endpoint, credentials and defaults.
 #[derive(Clone, Debug)]
 pub struct Host {
@@ -186,10 +251,12 @@ pub struct Host {
     /// The configuration it came from.
     pub config: HostConfig,
     pub(crate) url: Url,
+    settled: Option<Headers>,
 }
 
 impl Host {
-    /// Checks the URL; credentials are read when a connection opens.
+    /// Checks the URL. Credentials are read for each connection and request,
+    /// unless the host is [`Host::settled`].
     pub fn new(name: String, config: HostConfig) -> Result<Self> {
         let url = Url::parse(&config.url)
             .map_err(|error| Error::Config(format!("host {name}: url {}: {error}", config.url)))?;
@@ -226,7 +293,18 @@ impl Host {
                 "host {name}: give one of bearer_file, access_file and access_env"
             )));
         }
-        Ok(Self { name, config, url })
+        Ok(Self {
+            name,
+            config,
+            url,
+            settled: None,
+        })
+    }
+
+    /// The host with its credentials as they are now, for all that goes there.
+    pub fn settled(mut self) -> Result<Self> {
+        self.settled = Some(Headers(self.credentials()?));
+        Ok(self)
     }
 
     /// The web origin every request names in `Origin`.
@@ -236,6 +314,9 @@ impl Host {
 
     /// The request headers that authenticate this client.
     pub(crate) fn credentials(&self) -> Result<Vec<(&'static str, String)>> {
+        if let Some(Headers(headers)) = &self.settled {
+            return Ok(headers.clone());
+        }
         if let Some(path) = &self.config.access_file {
             let text = read_private(path)?;
             let mut lines = text.lines();
@@ -249,7 +330,7 @@ impl Host {
         }
         if let Some(path) = &self.config.bearer_file {
             let token = read_private(path)?;
-            return Ok(vec![("authorization", format!("Bearer {}", token.trim()))]);
+            return Ok(vec![bearer(&token)]);
         }
         if !self.config.access_env {
             return Ok(Vec::new());
@@ -282,7 +363,7 @@ impl Host {
             .filter(|line| !line.trim().is_empty())
             .collect();
         match lines.as_slice() {
-            [token] => Ok(vec![("authorization", format!("Bearer {}", token.trim()))]),
+            [token] => Ok(vec![bearer(token)]),
             [id, secret] => Ok(access(id, secret)),
             _ => Err(Error::Config(format!(
                 "{}: expected the owner token, or the client ID and secret on two lines",
@@ -299,39 +380,40 @@ fn access(id: &str, secret: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Writes `text` to a file that only its owner can read, whole or not at all.
-fn write_private(path: &Path, text: &str) -> Result<()> {
+fn bearer(token: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {}", token.trim()))
+}
+
+fn failed(path: &Path, error: impl fmt::Display) -> Error {
+    Error::Config(format!("{}: {error}", path.display()))
+}
+
+/// A new file in `folder` with `text`, which only its owner can read. It goes
+/// when it is dropped.
+fn private(folder: &Path, prefix: &str, text: &str) -> Result<NamedTempFile> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let failed = |error: std::io::Error| Error::Config(format!("{}: {error}", path.display()));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(failed)?;
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    // One that was left there could be readable by others.
-    let _ = std::fs::remove_file(&temporary);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .map_err(failed)?;
-    file.write_all(text.as_bytes()).map_err(failed)?;
-    std::fs::rename(&temporary, path).map_err(failed)
+    let written = || {
+        std::fs::create_dir_all(folder)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempfile_in(folder)?;
+        file.write_all(text.as_bytes())?;
+        Ok(file)
+    };
+    written().map_err(|error: std::io::Error| failed(folder, error))
 }
 
 /// A credential file, refused when others may read it.
 fn read_private(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt as _;
-    let failed = |detail: String| Error::Config(format!("{}: {detail}", path.display()));
-    let metadata = std::fs::metadata(path).map_err(|error| failed(error.to_string()))?;
+    let metadata = std::fs::metadata(path).map_err(|error| failed(path, error))?;
     if metadata.mode() & 0o077 != 0 {
         return Err(failed(
-            "must be readable only by its owner (chmod 600)".into(),
+            path,
+            "must be readable only by its owner (chmod 600)",
         ));
     }
-    std::fs::read_to_string(path).map_err(|error| failed(error.to_string()))
+    std::fs::read_to_string(path).map_err(|error| failed(path, error))
 }
 
 #[cfg(test)]
@@ -421,6 +503,17 @@ mod tests {
         assert!(matches!(refused, Err(Error::Config(text)) if text.contains("two lines")));
     }
 
+    /// Adds a host as a client does whose user waits for it.
+    async fn add(path: &Path, name: &str, url: &str, token: &str) -> Result<()> {
+        let new = NewHost::ask(path.to_owned(), name, url, token, "me").await?;
+        new.save()
+    }
+
+    /// How many files a folder has.
+    fn files(folder: &Path) -> usize {
+        std::fs::read_dir(folder).map_or(0, Iterator::count)
+    }
+
     /// The address of a host that takes one connection and tells what
     /// credentials came with it.
     async fn answers() -> (String, tokio::task::JoinHandle<Option<String>>) {
@@ -454,9 +547,7 @@ mod tests {
         let path = dir.path().join("plak/config.toml");
         for name in ["home", "work"] {
             let (url, host) = answers().await;
-            Config::add(&path, name, &url, " tok-en\n", "me")
-                .await
-                .unwrap();
+            add(&path, name, &url, " tok-en\n").await.unwrap();
             assert_eq!(host.await.unwrap().unwrap(), "Bearer tok-en");
             // What `credentials` refuses when others can read it.
             let saved = Config::load(&path).unwrap().host(Some(name)).unwrap();
@@ -486,13 +577,100 @@ mod tests {
             ("..", nobody, "s3cr3t"),
             ("", nobody, "s3cr3t"),
         ] {
-            let added = Config::add(&path, name, url, token, "me").await;
+            let added = add(&path, name, url, token).await;
             let error = added.expect_err(name).to_string();
             assert!(!error.contains("cr3t"), "{error}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
-            let left = std::fs::read_dir(dir.path().join("tokens"));
-            assert_eq!(left.map_or(0, Iterator::count), 0, "{name:?}");
+            assert_eq!(files(&dir.path().join("tokens")), 0, "{name:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_was_taken_meanwhile_keeps_its_own_address_and_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut asked = Vec::new();
+        for token in ["first", "second", "third"] {
+            let (url, _) = answers().await;
+            let new = NewHost::ask(path.clone(), "home", &url, token, "me").await;
+            asked.push((new.unwrap(), url));
+        }
+        // Nothing is there of a host that the user could still give up.
+        assert_eq!(files(dir.path()), 0);
+        let (second, url) = asked.remove(1);
+        second.save().unwrap();
+        for (late, _) in asked {
+            let refused = late.save().unwrap_err().to_string();
+            assert!(refused.contains("there is a host named home"), "{refused}");
+        }
+        let home = Config::load(&path).unwrap().host(Some("home")).unwrap();
+        assert_eq!(home.config.url, url.trim_end_matches('/'));
+        assert_eq!(home.credentials().unwrap()[0].1, "Bearer second");
+        assert_eq!(files(&dir.path().join("tokens")), 1);
+    }
+
+    #[tokio::test]
+    async fn a_host_that_is_not_added_takes_no_other_token_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Its file could be the unfinished one of `home`.
+        let (url, _) = answers().await;
+        add(&path, "home.tmp", &url, "neighbor").await.unwrap();
+        assert!(add(&path, "home", &url, "s3cr3t").await.is_err());
+        // One that was removed may still be open in a client.
+        let (url, _) = answers().await;
+        add(&path, "home", &url, "old").await.unwrap();
+        let open = Config::load(&path).unwrap().host(Some("home")).unwrap();
+        let mut edit = Config::edit(&path).unwrap();
+        edit.config.hosts.remove("home");
+        edit.save().unwrap();
+        let (url, _) = answers().await;
+        add(&path, "home", &url, "new").await.unwrap();
+        let config = Config::load(&path).unwrap();
+        for (host, token) in [
+            (config.host(Some("home.tmp")).unwrap(), "Bearer neighbor"),
+            (config.host(Some("home")).unwrap(), "Bearer new"),
+            (open, "Bearer old"),
+        ] {
+            assert_eq!(host.credentials().unwrap()[0].1, token);
+        }
+    }
+
+    #[test]
+    fn no_change_is_lost_when_several_programs_change_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = &dir.path().join("plak/config.toml");
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                scope.spawn(move || {
+                    for each in 0..20 {
+                        let mut edit = Config::edit(path).unwrap();
+                        let host = HostConfig::default();
+                        edit.config.hosts.insert(format!("{writer}-{each}"), host);
+                        edit.save().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(Config::load(path).unwrap().hosts.len(), 160);
+        // It and its lock.
+        assert_eq!(files(&dir.path().join("plak")), 2);
+    }
+
+    #[test]
+    fn a_settled_host_keeps_its_credentials_to_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = file(dir.path(), "token", "first\n", 0o600);
+        let host = host(HostConfig {
+            url: "http://127.0.0.1:8788".into(),
+            bearer_file: Some(token.clone()),
+            ..HostConfig::default()
+        });
+        let settled = host.clone().settled().unwrap();
+        std::fs::write(&token, "second").unwrap();
+        assert_eq!(settled.credentials().unwrap()[0].1, "Bearer first");
+        assert_eq!(host.credentials().unwrap()[0].1, "Bearer second");
+        assert!(!format!("{settled:?}").contains("first"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! document: reading one that another device changed moves the edit onto it.
 //! The document stays JSON, so what this client does not know is kept.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use plak_client::{Body, Call};
 use plakd_wire_types::hosted_settings::{DISPLAY_NAME_CHARS, SUMMARY_CHARS, TAG_CHARS, TAG_LIMIT};
@@ -157,7 +157,7 @@ const PROFILE: &[Field] = &[
     may("/display_name", Kind::Line(DISPLAY_NAME_CHARS)),
     may("/summary", Kind::Line(SUMMARY_CHARS)),
     may("/tags", Kind::List(TAG_LIMIT, TAG_CHARS)),
-    may("/root", Kind::Text),
+    need("/root", Kind::Text),
     need("/working_set", Kind::List(MAX_WORKING_SET, usize::MAX)),
     may("/root_composition", COMPOSITIONS),
 ];
@@ -359,6 +359,8 @@ pub enum NotSaved {
     Refused(String),
     /// No answer came, so it may be saved. Reading the settings tells.
     Unsure(String),
+    /// No session could start with it, so the host was not asked.
+    Unfit(String),
 }
 
 /// An edit of one part that is not saved.
@@ -521,9 +523,23 @@ impl Draft {
         }
         match self.part {
             Part::Host => self.check_host(&mut all),
-            Part::Template(_) => self.check_template(&mut all),
+            Part::Template(_) => {
+                all.extend(unfit(&self.value));
+                if all.is_empty() {
+                    let helpers = unable(next, texts(self.value("/spawns")));
+                    all.extend(helpers.map(|said| ("/spawns", said)));
+                }
+            }
             Part::Profile(_) => {
                 let root = text(&self.value, "/root");
+                let lead = if root.is_empty() {
+                    Some("Choose one: no session can start without it.".into())
+                } else {
+                    unable(next, [root])
+                };
+                all.extend(lead.map(|said| ("/root", said)));
+                let helpers = unable(next, texts(self.value("/working_set")));
+                all.extend(helpers.map(|said| ("/working_set", said)));
                 let root = (Part::Template(None)).of(document, root);
                 let cells = text(&self.value, "/root_composition").starts_with("code-mode");
                 if cells && root.is_some_and(|root| text(root, "/account") == COMPAT) {
@@ -606,31 +622,44 @@ impl Draft {
             Some(_) => {}
         }
     }
+}
 
-    fn check_template(&self, all: &mut Vec<(&'static str, String)>) {
-        let account = text(&self.value, "/account");
-        for (path, said) in [
-            ("/account", "Choose a provider."),
-            ("/model", "Choose a model."),
-        ] {
-            if text(&self.value, path).is_empty() {
-                all.push((path, said.into()));
-            }
-        }
-        if account == COMPAT {
-            if self.value("/effort").is_some() {
-                all.push(("/effort", "A local model server takes no effort.".into()));
-            }
-            if text(&self.value, "/composition").starts_with("code-mode") {
-                all.push(("/composition", NO_CELLS.into()));
-            }
-        }
-        let odd = |tool: &&str| tools(account).is_some_and(|known| !known.contains(tool));
-        if let Some(tool) = texts(self.value("/tools")).find(odd) {
-            let said = format!("This provider does not offer {tool}.");
-            all.push(("/tools", said));
+/// What keeps an agent of this template from starting.
+fn unfit(template: &Value) -> Vec<(&'static str, String)> {
+    let account = text(template, "/account");
+    let mut all = Vec::new();
+    for (path, said) in [
+        ("/account", "Choose a provider."),
+        ("/model", "Choose a model."),
+    ] {
+        if text(template, path).is_empty() {
+            all.push((path, said.into()));
         }
     }
+    if account == COMPAT {
+        if at(template, "/effort").is_some() {
+            all.push(("/effort", "A local model server takes no effort.".into()));
+        }
+        if text(template, "/composition").starts_with("code-mode") {
+            all.push(("/composition", NO_CELLS.into()));
+        }
+    }
+    // What a provider that this client does not know allows, only the host can say.
+    let Some(known) = tools(account) else {
+        return all;
+    };
+    if let Some(tool) = texts(at(template, "/tools")).find(|tool| !known.contains(tool)) {
+        let said = format!("This provider does not offer {tool}.");
+        all.push(("/tools", said));
+    }
+    if account != "codex" && at(template, "/processing_tier").is_some() {
+        all.push(("/processing_tier", "Only Codex has another speed.".into()));
+    }
+    if account != "openrouter" && !matches!(text(template, "/protocol"), "" | "auto") {
+        let said = "Only OpenRouter has another protocol.";
+        all.push(("/protocol", said.into()));
+    }
+    all
 }
 
 const NO_CELLS: &str = "A local model server cannot run Code Mode.";
@@ -665,14 +694,11 @@ fn default_profile(document: &Value) -> Option<&str> {
     named.map(|(name, _)| name.as_str()).min()
 }
 
+/// Copies what this client knows: the host may keep more there, and newer.
 fn set_default(document: &mut Value, profile: &Value) {
-    let default = document.pointer_mut("/default_profile");
-    if let (Some(default), Value::Object(profile)) = (default, profile) {
+    if let Some(default) = document.pointer_mut("/default_profile") {
         for Field { path, .. } in PROFILE {
-            put(default, path, None);
-        }
-        if let Value::Object(default) = default {
-            default.extend(profile.clone());
+            put(default, path, at(profile, path).cloned());
         }
     }
 }
@@ -710,27 +736,44 @@ fn has_line_tools(document: &Value, template: &str) -> bool {
     tools.is_some_and(|tools| tools.get(template).is_some())
 }
 
+/// The templates `names` and all that agents of theirs can start, with `None`
+/// for one that is not there.
+fn reached<'a>(
+    document: &'a Value,
+    names: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<&'a str, Option<&'a Value>> {
+    let mut pending: Vec<_> = names.into_iter().collect();
+    let mut all = BTreeMap::new();
+    while let Some(name) = pending.pop() {
+        let template = Part::Template(None).of(document, name);
+        if all.insert(name, template).is_none() {
+            pending.extend(texts(template.and_then(|template| at(template, "/spawns"))));
+        }
+    }
+    all
+}
+
 /// A template that an agent can start but could not choose, because it has no
 /// description.
 fn undescribed(document: &Value) -> Option<&str> {
     let profiles = entries(document, "/profiles").map(|(_, profile)| profile);
     let profiles = profiles.chain(document.pointer("/default_profile"));
-    let mut pending: Vec<_> = profiles
-        .flat_map(|profile| texts(at(profile, "/working_set")))
-        .collect();
-    let mut seen = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        let Some(template) = Part::Template(None).of(document, name) else {
-            continue;
+    let helpers = profiles.flat_map(|profile| texts(at(profile, "/working_set")));
+    let mut all = reached(document, helpers).into_iter();
+    let empty = |template| text(template, "/description").trim().is_empty();
+    all.find_map(|(name, template)| template.is_some_and(empty).then_some(name))
+}
+
+/// Why a session with these templates could not start.
+fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut all = reached(document, names).into_iter();
+    all.find_map(|(name, template)| {
+        let Some(template) = template else {
+            return Some(format!("There is no agent template “{name}”."));
         };
-        if seen.insert(name) {
-            if text(template, "/description").trim().is_empty() {
-                return Some(name);
-            }
-            pending.extend(texts(at(template, "/spawns")));
-        }
-    }
-    None
+        let (_, said) = unfit(template).into_iter().next()?;
+        Some(format!("{name} cannot start. {said}"))
+    })
 }
 
 /// What names a template.
@@ -768,6 +811,8 @@ pub struct Settings {
     drafts: Vec<Draft>,
     /// The save that runs, and the edit as it was sent.
     saving: Option<(Ticket, Option<Draft>)>,
+    /// What was to be deleted, until the host tells whether it still has it.
+    deleted: Option<Part>,
     failed: Option<NotSaved>,
 }
 
@@ -789,7 +834,7 @@ impl Settings {
 
     /// Whether the host is too old to tell its settings.
     pub fn unsupported(&self) -> bool {
-        (self.error()).is_some_and(|error| error.starts_with("HTTP 404 "))
+        self.saved.missing()
     }
 
     pub fn loading(&self) -> bool {
@@ -891,9 +936,15 @@ impl Settings {
                 let Some(mut next) = self.document().cloned() else {
                     return;
                 };
-                if let Some(profile) = Part::Profile(None).of(&next, &name).cloned() {
-                    set_default(&mut next, &profile);
-                    self.send(next, None, out);
+                let part = Part::Profile(Some(name.clone()));
+                let Some(profile) = part.of(&next, &name).cloned() else {
+                    return;
+                };
+                set_default(&mut next, &profile);
+                let same = Draft::new(part, name, Some(profile.clone()), profile);
+                match same.check(&next, &next).into_iter().next() {
+                    Some((_, said)) => self.failed = Some(NotSaved::Unfit(said)),
+                    None => drop(self.send(next, None, out)),
                 }
             }
             SettingsAction::Delete(part) => {
@@ -909,7 +960,7 @@ impl Settings {
                     .and_then(Value::as_object_mut)
                     .and_then(|table| table.remove(name));
                 if self.send(next, None, out) {
-                    self.drafts.retain(|draft| draft.part != part);
+                    self.deleted = Some(part);
                 }
             }
         }
@@ -1002,7 +1053,9 @@ impl Settings {
             Err(NoAnswer::Outdated(_)) => NotSaved::Outdated,
             Err(unsure) => NotSaved::Unsure(unsure.to_string()),
         };
-        if !matches!(failed, NotSaved::Refused(_)) {
+        if matches!(failed, NotSaved::Refused(_)) {
+            self.deleted = None;
+        } else {
             self.saved.read(Call::get(ROUTE), out);
         }
         match sent.and_then(|sent| self.draft_mut(&sent.part)) {
@@ -1040,6 +1093,12 @@ impl Settings {
         let Some(document) = saved.and_then(|saved| saved.document.as_ref()) else {
             return;
         };
+        if self.saving.is_none()
+            && let Some(part) = self.deleted.take()
+            && (part.name()).is_some_and(|name| part.of(document, name).is_none())
+        {
+            self.drafts.retain(|draft| draft.part != part);
+        }
         let unsure = |failed: &Option<NotSaved>| matches!(failed, Some(NotSaved::Unsure(_)));
         (self.drafts).retain(|draft| !(unsure(&draft.failed) && draft.arrived(document)));
         for draft in &mut self.drafts {
