@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use plakd_wire_types::machines::{
-    HISTORY_MINUTES, IDLE_PERIOD_MS, MemoryPressure, Minute, Readings, State, StateKind,
+    Gpu, HISTORY_MINUTES, IDLE_PERIOD_MS, MemoryPressure, Minute, Readings, State, StateKind,
 };
 
 /// A minute at or over this average CPU use is heavy.
@@ -30,21 +30,33 @@ const STRAINED_CPU: f32 = 80.0;
 /// moment's use says nothing of a minute.
 const ENOUGH: Duration = Duration::from_secs(30);
 
+/// More time than this that no reading covers is a gap: the machine slept, or
+/// its clock was set. A look at a daemon that hangs takes up to ten seconds.
+const GAP_MS: u64 = 15_000;
+
 const MINUTE_MS: u64 = IDLE_PERIOD_MS;
 const MINUTE: Duration = Duration::from_millis(MINUTE_MS);
 
 /// The closed minutes, oldest first, and the one still open.
 #[derive(Default)]
 pub(super) struct Hour {
-    closed: VecDeque<Minute>,
+    closed: VecDeque<Closed>,
     open: Open,
     /// When the last readings were taken.
     last: Option<u64>,
 }
 
+struct Closed {
+    minute: Minute,
+    /// Whether it follows the minute before it without a gap.
+    follows: bool,
+}
+
 /// Readings weighted by the time each covers.
 #[derive(Default)]
 struct Open {
+    /// Whether a gap comes before it.
+    after_gap: bool,
     elapsed: Duration,
     cpu: Average,
     gpu: Average,
@@ -88,21 +100,22 @@ impl Hour {
             cpu_percent: self.open.cpu.get(),
             memory_used: readings.memory_used,
             gpu_percent: self.open.gpu.get(),
-            gpu_memory_used: gpus
-                .iter()
-                .filter_map(|gpu| gpu.memory_used)
-                .reduce(u64::saturating_add),
+            gpu_memory_used: gpu_memory(gpus),
             temperature_c: readings.temperature_c,
         };
         // A timer may fire a little early; that must not cost a period.
         let closes = self.open.elapsed + Duration::from_secs(1) >= MINUTE;
         if closes {
-            self.closed.push_back(std::mem::take(&mut self.open).last);
+            let open = std::mem::take(&mut self.open);
+            self.closed.push_back(Closed {
+                minute: open.last,
+                follows: !open.after_gap,
+            });
         }
         // A machine that slept has a gap, so age counts as well as number.
         let hour = MINUTE_MS.saturating_mul(u64::try_from(HISTORY_MINUTES).unwrap_or(u64::MAX));
         self.closed
-            .retain(|minute| minute.at.saturating_add(hour) > readings.sampled_at);
+            .retain(|closed| closed.minute.at.saturating_add(hour) > readings.sampled_at);
         while self.closed.len() > HISTORY_MINUTES {
             self.closed.pop_front();
         }
@@ -121,14 +134,16 @@ impl Hour {
         if back > MINUTE_MS / 2 {
             // The clock was set back. The minutes happened as long ago as
             // before, so they move with it.
-            for minute in &mut self.closed {
-                minute.at = minute.at.saturating_sub(back);
+            for closed in &mut self.closed {
+                closed.minute.at = closed.minute.at.saturating_sub(back);
             }
         }
-        if now.saturating_sub(expected) > MINUTE_MS {
-            // It slept, or the clock was set forward. A minute from before
-            // cannot go on after it.
-            self.open = Open::default();
+        if now.saturating_sub(expected) > GAP_MS {
+            // A minute from before cannot go on after it.
+            self.open = Open {
+                after_gap: true,
+                ..Open::default()
+            };
         }
     }
 
@@ -138,7 +153,10 @@ impl Hour {
     }
 
     pub(super) fn minutes(&self) -> Vec<Minute> {
-        self.closed.iter().cloned().collect()
+        self.closed
+            .iter()
+            .map(|closed| closed.minute.clone())
+            .collect()
     }
 
     /// The machine's state now, or none before there is enough to judge by.
@@ -150,31 +168,28 @@ impl Hour {
             });
         }
         let heavy = |percent: f32| percent >= HEAVY_PERCENT;
-        let closed: Vec<(u64, f32)> = self
-            .closed
-            .iter()
-            .filter_map(|minute| Some((minute.at, minute.cpu_percent?)))
-            .collect();
         // Until a minute closes, the open one is all there is.
         let enough = self.open.elapsed >= ENOUGH;
-        let open = (enough || closed.is_empty())
-            .then_some(self.open.last.cpu_percent)
-            .flatten();
-        if closed.is_empty() && !enough && heavy(open?) {
+        let open = (enough || self.closed.is_empty()).then_some(self.open.last.cpu_percent);
+        // Without a CPU reading of the latest minute nothing says how the
+        // machine is now.
+        let latest = open.or_else(|| Some(self.closed.back()?.minute.cpu_percent))??;
+        if self.closed.is_empty() && !enough && heavy(latest) {
             // The start of a build and a moment's spike look the same.
             return None;
         }
 
-        // The heavy minutes in a row until now, without a gap in time.
+        // The heavy minutes in a row until now. A minute without a reading
+        // ends them, and so does a gap.
         let mut run = Vec::new();
-        let mut next = readings.sampled_at;
-        for &(at, percent) in closed.iter().rev() {
-            let quiet_now = open.is_some_and(|open| !heavy(open));
-            if quiet_now || !heavy(percent) || next.saturating_sub(at) > 2 * MINUTE_MS {
+        let mut follows = heavy(latest) && !self.open.after_gap;
+        for closed in self.closed.iter().rev() {
+            let percent = closed.minute.cpu_percent.filter(|percent| heavy(*percent));
+            let Some(percent) = percent.filter(|_| follows) else {
                 break;
-            }
+            };
             run.push(percent);
-            next = at;
+            follows = closed.follows;
         }
         if run.len() >= BUSY_MINUTES {
             #[allow(clippy::cast_precision_loss, reason = "at most 60 minutes")]
@@ -185,31 +200,40 @@ impl Hour {
             });
         }
 
+        let known = |closed: &Closed| Some((closed.minute.at, closed.minute.cpu_percent?));
         // How far back the minutes reach, time asleep included. A runner that
         // started lately cannot see a whole hour.
-        let oldest = closed
-            .first()
-            .map_or(readings.sampled_at, |minute| minute.0);
-        let reach = (readings.sampled_at.saturating_sub(oldest) + MINUTE_MS / 2) / MINUTE_MS + 1;
-        let span = match usize::try_from(reach).unwrap_or(HISTORY_MINUTES) {
-            0 | 1 => "minute".to_owned(),
-            minutes if minutes + 1 < HISTORY_MINUTES => format!("{minutes} minutes"),
-            _ => "hour".to_owned(),
+        let span = |oldest: Option<&(u64, f32)>| {
+            let oldest = oldest.map_or(readings.sampled_at, |minute| minute.0);
+            let reach =
+                (readings.sampled_at.saturating_sub(oldest) + MINUTE_MS / 2) / MINUTE_MS + 1;
+            match usize::try_from(reach).unwrap_or(HISTORY_MINUTES) {
+                0 | 1 => "minute".to_owned(),
+                minutes if minutes + 1 < HISTORY_MINUTES => format!("{minutes} minutes"),
+                _ => "hour".to_owned(),
+            }
         };
-        let minutes: Vec<f32> = closed
-            .iter()
-            .map(|(_, percent)| *percent)
-            .chain(open)
-            .collect();
-        let bursts = minutes.iter().filter(|percent| heavy(**percent)).count();
+        let open = open.flatten();
+        let minutes: Vec<_> = self.closed.iter().filter_map(known).collect();
+        let used = minutes.iter().map(|minute| minute.1).chain(open);
+        let bursts = used.filter(|percent| heavy(*percent)).count();
         if bursts > 0 {
             let plural = if bursts == 1 { "" } else { "s" };
+            let span = span(minutes.first());
             return Some(State {
                 kind: StateKind::Bursts,
                 reason: format!("{bursts} heavy minute{plural} in the last {span}"),
             });
         }
-        let peak = minutes.into_iter().fold(0.0, f32::max);
+        // Nobody can say that a minute without a reading was quiet, so this
+        // speaks of the minutes since then.
+        let since: Vec<_> = self.closed.iter().rev().map_while(known).collect();
+        let peak = since
+            .iter()
+            .map(|minute| minute.1)
+            .chain(open)
+            .fold(0.0, f32::max);
+        let span = span(since.last());
         Some(State {
             kind: StateKind::Free,
             reason: if peak < LITTLE_PERCENT {
@@ -219,6 +243,17 @@ impl Hour {
             },
         })
     }
+}
+
+/// The memory in use on all GPUs that have their own. One that did not say
+/// how much leaves no total.
+fn gpu_memory(gpus: &[Gpu]) -> Option<u64> {
+    let mut own = gpus
+        .iter()
+        .filter(|gpu| gpu.memory_total.is_some() || gpu.memory_used.is_some())
+        .peekable();
+    own.peek()?;
+    own.map(|gpu| gpu.memory_used).sum()
 }
 
 /// Why work waits, when it does. Linux measures the waiting; a machine that

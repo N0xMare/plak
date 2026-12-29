@@ -4,7 +4,7 @@
 //! runner somebody watches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use futures_util::future::join_all;
@@ -17,10 +17,12 @@ use crate::hosted::cloud::runner::readings;
 
 /// Sessions asked at once for the lines of a machine's processes.
 const WIDTH: usize = 6;
-/// Most sessions asked for one report, the working ones first.
+/// Most sessions asked for one report, those at work there first. The next
+/// report asks the following ones.
 const ASKED: usize = 60;
-/// How long a line no session has yet is not asked about again. A new session
-/// reaches the directory a moment after its first command can start.
+/// How long a line that no session has is not asked about again, twice as long
+/// each time. A new session reaches the directory a moment after its first
+/// command can start.
 const RETRY_MS: i64 = 5_000;
 
 /// The machines somebody watches, by machine id.
@@ -36,8 +38,18 @@ pub(super) struct Watch {
     latest: RefCell<Option<Report>>,
     /// The session and agent of each runner line seen.
     lines: RefCell<HashMap<String, (String, String)>>,
-    /// The lines no session here had, and when to ask about them again.
-    missing: RefCell<HashMap<String, i64>>,
+    /// The lines of the last report whose session is not known yet.
+    searches: RefCell<HashMap<String, Search>>,
+}
+
+/// The search for the session of one line.
+#[derive(Default)]
+struct Search {
+    /// The trees that do not have it.
+    asked: HashSet<String>,
+    /// When to start again once every tree was asked, and after how long.
+    again: i64,
+    wait: i64,
 }
 
 impl<P: HomePlatform> HomeActor<P> {
@@ -69,7 +81,7 @@ impl<P: HomePlatform> HomeActor<P> {
         detailed: bool,
     ) -> Result<Machine> {
         let sessions = self.run(|tx| tx.machine_sessions(&machine))?;
-        let working = sessions.iter().filter(|session| session.busy).count();
+        let working = sessions.iter().filter(|session| session.working).count();
         let mut row = Machine {
             name,
             runner_id: machine,
@@ -85,15 +97,19 @@ impl<P: HomePlatform> HomeActor<P> {
         {
             watched.until.set(self.watch_end());
         }
-        let live = watched
-            .as_ref()
-            .and_then(|watched| Some((watched, watched.latest.borrow().clone()?)));
-        if let Some((watched, report)) = live {
+        // Every request reads the readings, and only one machine's own view
+        // the rest.
+        let live = watched.as_ref().and_then(|watched| {
+            let latest = watched.latest.borrow();
+            let report = latest.as_ref()?;
+            let detail = detailed.then(|| report.detail.clone());
+            Some((watched, report.readings.clone(), detail))
+        });
+        if let Some((watched, readings, detail)) = live {
             row.live = true;
-            row.readings = Some(report.readings);
-            if detailed {
-                let detail = self.name_sessions(watched, &sessions, report.detail).await;
-                row.detail = Some(detail);
+            row.readings = Some(readings);
+            if let Some(detail) = detail {
+                row.detail = Some(self.name_sessions(watched, &sessions, detail).await);
             }
         } else {
             let status = self.presence(&row.name, &row.runner_id).await;
@@ -162,19 +178,24 @@ impl<P: HomePlatform> HomeActor<P> {
         mut detail: Detail,
     ) -> Detail {
         let now = self.now();
-        let missing = |line: &str| {
-            let missing = watch.missing.borrow();
-            missing.get(line).is_some_and(|until| now < *until)
-        };
         let mut unknown: BTreeSet<String> = detail
             .processes
             .iter()
             .flatten()
             .filter_map(|process| Some(process.plak.as_ref()?.line.clone()))
-            .filter(|line| !watch.lines.borrow().contains_key(line) && !missing(line))
+            .filter(|line| !watch.lines.borrow().contains_key(line))
             .collect();
-        let mut answered = true;
-        for batch in sessions[..sessions.len().min(ASKED)].chunks(WIDTH) {
+        let page: Vec<&MachineSession> = {
+            let mut searches = watch.searches.borrow_mut();
+            searches.retain(|line, _| unknown.contains(line));
+            unknown.retain(|line| now >= searches.entry(line.clone()).or_default().again);
+            let unasked = |session: &&MachineSession| {
+                let mut lines = unknown.iter();
+                lines.any(|line| !searches[line].asked.contains(&session.tree))
+            };
+            sessions.iter().filter(unasked).take(ASKED).collect()
+        };
+        for batch in page.chunks(WIDTH) {
             if unknown.is_empty() {
                 break;
             }
@@ -182,11 +203,8 @@ impl<P: HomePlatform> HomeActor<P> {
                 .iter()
                 .map(|session| self.host().tree_process_targets(&session.tree, None));
             for (session, targets) in batch.iter().zip(join_all(trees).await) {
-                let Ok(targets) = targets else {
-                    answered = false;
-                    continue;
-                };
-                for target in targets {
+                // One that did not answer is asked again in the next search.
+                for target in targets.unwrap_or_default() {
                     let Some(line) = target.line_id.filter(|line| unknown.remove(line)) else {
                         continue;
                     };
@@ -200,9 +218,18 @@ impl<P: HomePlatform> HomeActor<P> {
                 }
             }
         }
-        if answered {
-            let retry = unknown.into_iter().map(|line| (line, now + RETRY_MS));
-            watch.missing.borrow_mut().extend(retry);
+        for line in unknown {
+            let mut searches = watch.searches.borrow_mut();
+            let search = searches.entry(line).or_default();
+            search
+                .asked
+                .extend(page.iter().map(|session| session.tree.clone()));
+            let all = |session: &MachineSession| search.asked.contains(&session.tree);
+            if sessions.iter().all(all) {
+                search.asked.clear();
+                search.wait = search.wait.saturating_mul(2).max(RETRY_MS);
+                search.again = now.saturating_add(search.wait);
+            }
         }
         let lines = watch.lines.borrow();
         for plak in detail

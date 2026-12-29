@@ -237,6 +237,16 @@ impl ProductAgentTree {
             .collect()
     }
 
+    /// The stable runner ids of the runners an agent's turn or the session's
+    /// clone runs on now.
+    pub(crate) fn hosted_working_runner_ids(&self) -> BTreeSet<&str> {
+        let turns = self.nodes.values().filter(|node| node.active_turn);
+        turns
+            .filter_map(|node| node.placement.runner_id.as_deref())
+            .chain(self.hosted_session_runner_id().filter(|_| self.cloning()))
+            .collect()
+    }
+
     /// A new child and a re-task both take one live slot and one attempt.
     /// The attempt bound counts attempts opened since `prompt_since`, when
     /// the root's current user prompt was submitted.

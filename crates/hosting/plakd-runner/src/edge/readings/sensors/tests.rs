@@ -81,6 +81,44 @@ fn a_reading_that_needs_a_comparison_is_missing_at_first() {
     );
 }
 
+/// A shell that becomes another program is named by that one, also when it
+/// was seen before.
+#[test]
+fn a_process_is_named_by_the_program_it_runs_now() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "read go; exec sleep 60"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held = [HeldProcess {
+        host_id: "home".into(),
+        line: "line".into(),
+        pid: child.id(),
+        command: "wait".into(),
+        job: true,
+    }];
+    let mut sensors = Sensors::new();
+    let mut name = || {
+        let processes = sensors.detail(&held).0.processes.unwrap();
+        let row = processes.into_iter().find(|row| row.plak.is_some());
+        row.map(|row| row.name)
+    };
+    let before = name();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"go\n").unwrap();
+    let mut after = None;
+    for _ in 0..200 {
+        after = name();
+        if after.as_deref() == Some("sleep") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(before.is_some_and(|name| name != "sleep"));
+    assert_eq!(after.as_deref(), Some("sleep"));
+}
+
 /// Every program a command starts belongs to it, in its process group or
 /// out of it; any other process is known by its name alone.
 #[test]

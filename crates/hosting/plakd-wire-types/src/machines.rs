@@ -44,7 +44,7 @@ pub struct Machine {
     /// Whether [`Machine::readings`] are live, taken every two seconds. If
     /// not, they are the runner's last report of once a minute.
     pub live: bool,
-    /// This host's sessions on the machine that are working now.
+    /// This host's sessions with an agent at work on the machine now.
     pub working_sessions: u32,
     /// The latest readings, or `null` when it is offline, has not reported
     /// yet or its runner is too old to report any.
@@ -72,10 +72,12 @@ pub struct Readings {
     pub sampled_at: u64,
     /// What the machine is.
     pub system: System,
-    /// How free the machine is, once it has a reading to judge by.
+    /// How free the machine is, or `null` while its latest minute has no CPU
+    /// reading to judge by.
     pub state: Option<State>,
     /// Plak commands running on it, for every host, whether an agent waits for
-    /// them or they are background jobs.
+    /// them or they are background jobs. `null` when the runner could not find
+    /// out, and then no [`Process::plak`] of the same report is known either.
     pub jobs: Option<u32>,
     /// CPU in use across all threads since the previous reading.
     pub cpu_percent: Option<f32>,
@@ -251,7 +253,9 @@ pub struct Process {
     pub memory: Option<u64>,
     /// When it started.
     pub started_at: Option<u64>,
-    /// What started it, when that was a session of this host.
+    /// What started it, when that was a session of this host. While
+    /// [`Readings::jobs`] is `null` nothing is known of that, and this is `null`
+    /// for every process.
     pub plak: Option<PlakProcess>,
 }
 
@@ -282,7 +286,8 @@ pub struct Minute {
     pub memory_used: Option<u64>,
     /// Average use of the busiest GPU.
     pub gpu_percent: Option<f32>,
-    /// GPU memory in use at its end, over all GPUs.
+    /// GPU memory in use at its end, over all GPUs that have their own, or
+    /// `null` when one of them did not report it.
     pub gpu_memory_used: Option<u64>,
     /// The hottest CPU sensor at its end.
     pub temperature_c: Option<f32>,

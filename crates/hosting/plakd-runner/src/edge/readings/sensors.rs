@@ -283,7 +283,9 @@ impl Sensors {
             );
             let processes = system.processes();
             detail.process_count = u32::try_from(processes.len()).ok();
-            detail.processes = Some(listed(processes, held, &watched.seen, &mut hosts));
+            let mut rows = listed(processes, held, &watched.seen, &mut hosts);
+            name_now(&mut rows);
+            detail.processes = Some(rows);
             watched.seen = processes.keys().copied().collect();
         }
         (detail, hosts)
@@ -404,6 +406,30 @@ fn listed(
         rows.extend(rest);
     }
     rows
+}
+
+/// Names each process by the program it runs now. `sysinfo` keeps the name a
+/// process had when it was first seen, and one that a shell just started has
+/// the shell's until it runs its own program.
+fn name_now(rows: &mut [Process]) {
+    let Ok(mut fresh) = sysinfo::System::new() else {
+        return;
+    };
+    let pids: Vec<Pid> = rows.iter().map(|row| Pid::from_u32(row.pid)).collect();
+    fresh.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        false,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    for row in rows {
+        let started_at = |process: &&sysinfo::Process| {
+            process.start_time().checked_mul(1000).filter(|at| *at > 0) == row.started_at
+        };
+        // Another process may have its ID by now.
+        if let Some(process) = fresh.process(Pid::from_u32(row.pid)).filter(started_at) {
+            row.name = process.name().to_string_lossy().into_owned();
+        }
+    }
 }
 
 /// The process group of `pid`, or none for the kernel's own threads and for

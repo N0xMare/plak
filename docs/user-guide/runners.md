@@ -222,7 +222,9 @@ did not report that reading:
 - NVIDIA GPUs need `nvidia-smi` on the runner's `PATH` or in its usual place.
   `gpus` is `null` when they cannot be read and `[]` when the machine has none.
 - The state is `null` for up to half a minute after a runner starts on a busy
-  machine.
+  machine, and while the CPU use cannot be read.
+- `jobs` is `null` when the runner's daemon did not answer. Then no process
+  names its session, whether an agent started it or not.
 - A virtual machine often has no temperature sensor.
 - A runner or relay older than these readings gives none.
 

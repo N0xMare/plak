@@ -287,11 +287,11 @@ impl HomePlatform for Mock {
     }
     fn tree_process_targets<'a>(
         &'a self,
-        _: &'a str,
+        tree: &'a str,
         _: Option<&'a str>,
     ) -> LocalFuture<'a, Result<Vec<ProcessTarget>>> {
         self.asked.set(self.asked.get() + 1);
-        let found = if self.lineless.get() {
+        let found = if self.lineless.get() || tree.starts_with("other") {
             Vec::new()
         } else {
             targets()
@@ -584,7 +584,7 @@ async fn a_process_is_named_once_its_line_has_a_session() {
     let sessions = [MachineSession {
         tree: "t".into(),
         session: "s".into(),
-        busy: true,
+        working: true,
     }];
     let named = async || {
         let detail = Detail {
@@ -615,6 +615,93 @@ async fn a_process_is_named_once_its_line_has_a_session() {
     assert_eq!(named().await, known);
     assert_eq!(named().await, known);
     assert_eq!(host.asked.get(), 2, "a known line is not asked for again");
+}
+
+/// An idle session's command is found however many sessions the machine has,
+/// with a bounded number asked for each report.
+#[tokio::test]
+async fn a_process_is_named_by_the_last_of_many_sessions() {
+    use plakd_wire_types::machines::{Detail, PlakProcess, Process};
+
+    let actor = actor();
+    let machine = pin().machine;
+    let row = |session: &str, updated_at: usize| json!({"session":session,"runner":{"runner_id":machine},"busy":false,"updated_at":updated_at});
+    let project = |tree: &str, body| {
+        let projection = projection(tree, Some(body));
+        actor.project_directory(&projection, &[]).unwrap();
+    };
+    project("t", row("old", 1));
+    for n in 0..150 {
+        let name = format!("other{n}");
+        project(&name, row(&name, n + 2));
+    }
+    let sessions = actor.run(|tx| tx.machine_sessions(&machine)).unwrap();
+    assert_eq!(sessions.len(), 151);
+    let named = async |watch: &machines::Watch, line: &str| {
+        let detail = Detail {
+            processes: Some(vec![Process {
+                plak: Some(PlakProcess {
+                    line: line.into(),
+                    ..PlakProcess::default()
+                }),
+                ..Process::default()
+            }]),
+            ..Detail::default()
+        };
+        let before = actor.host().asked.get();
+        let detail = actor.name_sessions(watch, &sessions, detail).await;
+        let plak = detail.processes.unwrap().remove(0).plak.unwrap();
+        (plak.session, actor.host().asked.get() - before)
+    };
+    let watch = machines::Watch::default();
+    assert_eq!(named(&watch, "l3").await, (None, 60));
+    assert_eq!(named(&watch, "l3").await, (None, 60));
+    assert_eq!(named(&watch, "l3").await, (Some("old".into()), 31));
+    assert_eq!(named(&watch, "l3").await, (Some("old".into()), 0));
+    // A line that nobody has is asked about ever less often.
+    let watch = machines::Watch::default();
+    let mut asked = Vec::new();
+    for second in 0..60 {
+        actor.host().now.set(second * 1_000);
+        if named(&watch, "nobody").await.1 > 0 {
+            asked.push(second);
+        }
+    }
+    assert_eq!(asked, [0, 1, 2, 7, 8, 9, 19, 20, 21, 41, 42, 43]);
+}
+
+/// A session works on a machine only while an agent does there. The root's
+/// turn keeps another machine from being unpaired, and does not use it.
+#[tokio::test]
+async fn a_session_counts_only_on_the_machines_it_works_on() {
+    let actor = actor();
+    let machine = pin().machine;
+    let mut working = Vec::new();
+    for (own, busy, runners) in [
+        ("m0", true, Some(json!(["m0"]))),
+        ("m0", true, Some(json!(["m0", machine]))),
+        (&*machine, true, Some(json!(["m1"]))),
+        (&*machine, true, Some(json!([machine]))),
+        (&*machine, false, Some(json!([]))),
+        // Stored before the tree named them.
+        ("m0", true, None),
+        (&*machine, true, None),
+        (&*machine, false, None),
+    ] {
+        let mut body = json!({
+            "session":"s", "runner":{"runner_id":own}, "busy":busy, "updated_at":1,
+            "remote_runners":if own == "m0" { json!([machine]) } else { json!([]) },
+        });
+        if let Some(runners) = runners {
+            body["working_runners"] = runners;
+        }
+        let mut projection = projection("t", Some(body));
+        projection.revision = u64::try_from(working.len()).unwrap() + 1;
+        actor.project_directory(&projection, &[]).unwrap();
+        let rows = actor.machine_rows(false).await.unwrap();
+        working.push(rows[0].working_sessions);
+    }
+    assert_eq!(working, [0, 1, 0, 1, 0, 0, 1, 0]);
 }
 
 #[tokio::test]

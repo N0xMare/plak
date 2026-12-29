@@ -2989,16 +2989,24 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   its reason follow from that hour and from what work waits for now: Linux
   pressure, or macOS's memory pressure level and the load per thread. An hour
   without a closed minute judges heavy use only once half a minute is seen;
-  until then the state is null. The minutes move with a clock set back, and
-  time asleep is a gap that ends a run of heavy minutes. The rules and limits
-  live in `crates/hosting/plakd-runner/src/edge/readings/`.
+  until then the state is null. It is null too while the latest minute has no
+  CPU reading. A minute without one ends a run of heavy minutes, and a free
+  machine is called free only since then. So does a gap, which is time that no
+  reading covers: a sleep, or a clock set forward. The minutes move with a clock
+  set back. The rules and limits live in
+  `crates/hosting/plakd-runner/src/edge/readings/`.
   A reading the machine cannot give is null, never zero. That holds for a GPU
   list that lacks a GPU: a machine with an NVIDIA card or `nvidia-smi` whose
-  GPUs could not be read reports null, not an empty list. `nvidia-smi` runs
+  GPUs could not be read reports null, not an empty list. GPU memory over an
+  hour is a total only when every GPU with memory of its own reported it.
+  `nvidia-smi` runs
   beside the other readings and never delays them for long; when it fails or
   hangs, it ends with whatever it started. The uplink asks its
   daemon for the running commands with `Processes`, which only the machine's
-  own inspecting connection may ask; it starts no daemon to ask one.
+  own inspecting connection may ask; it starts no daemon to ask one. When the
+  daemon does not answer, `jobs` is null, which says that the owner of every
+  listed process is unknown. An inspection takes only the answer that names its
+  own request.
 - A promoted job is re-adoptable; an unpromoted process belongs to its call
   and holder. Serialize starts and promotions with transfer and check holder
   and instance lease at actual admission. Terminate foreground work before

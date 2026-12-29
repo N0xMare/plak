@@ -113,7 +113,7 @@ pub enum PairingProof {
 pub(super) struct MachineSession {
     pub(super) tree: String,
     pub(super) session: String,
-    pub(super) busy: bool,
+    pub(super) working: bool,
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
@@ -254,7 +254,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .is_some())
     }
 
-    /// The sessions with an agent on `machine`, working ones first.
+    /// The sessions with an agent on `machine`, those at work there first. A
+    /// row stored before the tree named its working machines counts for the
+    /// session's own.
     ///
     /// # Errors
     /// Returns an error if SQL fails.
@@ -262,18 +264,22 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let mut sessions = Vec::new();
         self.object.sql().visit(
             "SELECT substr(tree,6),json_extract(row,'$.session'),
-             CAST(coalesce(json_extract(row,'$.busy'),0) AS TEXT) AS busy
+             CAST(CASE WHEN json_type(row,'$.working_runners') IS NULL
+               THEN coalesce(json_extract(row,'$.busy')=1
+                 AND json_extract(row,'$.runner.runner_id')=?1,0)
+               ELSE EXISTS (SELECT 1 FROM json_each(row,'$.working_runners') WHERE value=?1)
+             END AS TEXT) AS working
              FROM home_directory WHERE row IS NOT NULL
              AND json_extract(row,'$.session') IS NOT NULL
              AND (json_extract(row,'$.runner.runner_id')=?1
                OR EXISTS (SELECT 1 FROM json_each(row,'$.remote_runners') WHERE value=?1))
-             ORDER BY busy DESC, json_extract(row,'$.updated_at') DESC",
+             ORDER BY working DESC, json_extract(row,'$.updated_at') DESC",
             &[Text(machine)],
             |row| {
                 sessions.push(MachineSession {
                     tree: row.text(0)?.to_owned(),
                     session: row.text(1)?.to_owned(),
-                    busy: row.text(2)? == "1",
+                    working: row.text(2)? == "1",
                 });
                 Ok(())
             },

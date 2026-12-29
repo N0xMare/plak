@@ -81,6 +81,8 @@ fn a_clone_is_the_first_step_and_the_root_starts_in_it() {
         assert_eq!(rows[0]["state"], "running");
         assert_eq!(creates(&tree, 100), [] as [bool; 0], "nothing starts yet");
         assert_eq!(directory(&tree)["busy"], true);
+        let machine = json!(["fixture-runner"]);
+        assert_eq!(directory(&tree)["working_runners"], machine);
         assert_eq!(directory(&tree)["cloned"], false);
 
         settle_stages(&tree, &host).await;
@@ -97,6 +99,7 @@ fn a_clone_is_the_first_step_and_the_root_starts_in_it() {
         drain(&tree, &fixture.dir, now);
         assert_eq!(directory(&tree)["cloned"], true);
         assert_eq!(directory(&tree)["busy"], false);
+        assert_eq!(directory(&tree)["working_runners"], json!([]));
         let sent = tree.alarm(now).unwrap().remove(0);
         let command: CommandEffect = decode(&sent.envelope.body).unwrap();
         assert_eq!(command.command.command_id, PROMPT);

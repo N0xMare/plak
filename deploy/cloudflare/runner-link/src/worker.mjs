@@ -25,6 +25,7 @@ const HOSTED_TTL = 15 * 60 * 1000;
 const WINDOW = 8;
 const CHUNK = 32 * 1024;
 const encoder = new TextEncoder();
+const MAX_LOAD_BYTES = 4096;
 
 // The hosted Worker owns the Access verifier; wrangler bundles it from there.
 async function assertAccess(request, env, actor, audience) {
@@ -108,7 +109,9 @@ function channelCap(env, runnerTag) {
 // none. Anything else is not a load report. The readings a newer runner adds
 // pass through for Home to decode.
 function machineLoad(message) {
-    if (typeof message !== "string" || !message.startsWith(LOAD) || message.length > 4096) return undefined;
+    if (typeof message !== "string" || !message.startsWith(LOAD)) return undefined;
+    // In bytes, as the native relay counts. No character is less than one.
+    if (message.length > MAX_LOAD_BYTES || encoder.encode(message).byteLength > MAX_LOAD_BYTES) return undefined;
     let load;
     try {
         load = JSON.parse(message.slice(LOAD.length));

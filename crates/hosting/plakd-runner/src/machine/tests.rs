@@ -60,6 +60,56 @@ async fn ps_inspects_an_unpaired_daemon_only_on_the_same_protocol() {
     );
 }
 
+/// An answer that names another request says nothing about this one.
+#[tokio::test]
+async fn an_inspection_takes_only_the_answer_to_its_own_request() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let bind = Bind {
+        host_id: "inspector".into(),
+        host_instance: "ps".into(),
+        version: version(),
+        inspect: true,
+    };
+    let hello: plakous::runner::protocol::Hello = serde_json::from_value(serde_json::json!({
+        "version": version(), "binary_id": null, "runner_id": "machine", "instance": "i",
+        "boot_id": "boot", "machine_id": null, "descriptor": null, "capabilities": [],
+        "path": null, "home": null, "job_bound": 1,
+    }))
+    .unwrap();
+    for id in ["ps", "another"] {
+        let (request_id, asked) = (id.to_owned(), INSPECTION.to_owned());
+        let lines = RunnerFrame::Lines {
+            request_id: request_id.clone(),
+            lines: Vec::new(),
+        };
+        let processes = RunnerFrame::Processes {
+            request_id,
+            processes: Vec::new(),
+        };
+        for (ask, answer) in [
+            (
+                HostFrame::Lines {
+                    request_id: asked.clone(),
+                },
+                lines,
+            ),
+            (HostFrame::Processes { request_id: asked }, processes),
+        ] {
+            let (client, mut daemon) = tokio::net::UnixStream::pair().unwrap();
+            for frame in [RunnerFrame::Hello(hello.clone()), answer.clone()] {
+                let bytes = frame::encode(&frame).unwrap();
+                daemon.write_all(&bytes).await.unwrap();
+            }
+            let taken = ask_daemon(client, bind.clone(), ask).await;
+            match id {
+                "ps" => assert_eq!(taken.unwrap().1, answer),
+                _ => assert!(taken.is_err(), "{taken:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn managed_edge_daemon_is_a_separate_user_service_with_a_clean_environment() {
     let root = tempfile::tempdir().unwrap();
