@@ -789,7 +789,7 @@ pub(super) fn creation(
 
 /// The refusal of a request whose outcome Home cannot tell yet.
 pub(super) fn unknown_outcome(id: RequestId) -> Result<String, WireError> {
-    unavailable(id, "outcome unknown; read state before retrying")
+    unavailable(id, wire::OUTCOME_UNKNOWN)
 }
 
 /// The answer to a control receipt: of a submission (with its client id),

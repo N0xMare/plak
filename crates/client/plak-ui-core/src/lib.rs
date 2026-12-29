@@ -226,6 +226,8 @@ impl From<plak_client::Error> for NoAnswer {
         match error {
             Error::Refused(refusal) if refusal.pending() => Self::Known(text),
             Error::Refused(refusal) if refusal.bound() => Self::Bound(text),
+            Error::Refused(refusal) if refusal.outdated() => Self::Outdated(text),
+            Error::Refused(refusal) if refusal.unknown() => Self::Unknown(text),
             Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 404, .. } => Self::Missing(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),

@@ -64,6 +64,27 @@ impl Refusal {
         )
     }
 
+    /// Whether the queued message it names has changed or is gone.
+    pub fn outdated(&self) -> bool {
+        matches!(
+            &self.0,
+            v14::RequestRefusal::Draft(v14::RequestRefusalV14::QueueItemChanged)
+        )
+    }
+
+    /// Whether what it asked for may have happened, or still will.
+    pub fn unknown(&self) -> bool {
+        match &self.0 {
+            v14::RequestRefusal::Draft(draft) => {
+                matches!(draft, v14::RequestRefusalV14::CreationPending)
+            }
+            v14::RequestRefusal::Shared(shared) => {
+                matches!(shared.as_inner(), wire::RequestRefusal::SessionUnavailable { detail }
+                    if detail == wire::OUTCOME_UNKNOWN)
+            }
+        }
+    }
+
     /// Whether the host holds the request's ID for one that differs. That one
     /// may have been done or refused.
     pub fn bound(&self) -> bool {
