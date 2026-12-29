@@ -94,6 +94,8 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/subagents.rs"]
+mod subagents;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -788,6 +790,10 @@ fn script_step(body: &Value) -> ScriptStep {
         .into_iter()
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
+
+    if let Some(step) = subagents::script(&all_user_text, &prompt, turn_calls.len()) {
+        return step;
+    }
 
     // Child subagent turn (delegated with structured Result schema).
     if all_user_text.contains("Result schema:") {
