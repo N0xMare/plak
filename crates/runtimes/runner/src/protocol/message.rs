@@ -16,6 +16,9 @@ pub mod verbs {
     /// Bounded directory listing inside the runner's roots. Sent only to a
     /// runner that advertises [`super::capabilities::WORKSPACE_DIRECTORIES`].
     pub const WORKSPACE_DIRECTORIES: &str = "workspace.directories";
+    /// Bounded project reads. Sent only to a runner that advertises
+    /// [`super::capabilities::WORKSPACE_PROJECTS`].
+    pub const WORKSPACE_PROJECTS: &str = "workspace.projects";
     /// Fresh workspace admission on the runner.
     pub const WORKSPACE_VALIDATE: &str = "workspace.validate";
     /// Fixed bounded operator status or single-entry diff read.
@@ -65,6 +68,9 @@ pub mod capabilities {
     pub const STREAMS: &str = "streams";
     /// The read-only `workspace.directories` verb for a workspace picker.
     pub const WORKSPACE_DIRECTORIES: &str = "workspace-directories";
+    /// The read-only `workspace.projects` verb, and the `clone` effect of
+    /// `vcs.effect`.
+    pub const WORKSPACE_PROJECTS: &str = "workspace-projects";
 }
 
 /// Diagnostic report of a foreground process stopped when authority ended.

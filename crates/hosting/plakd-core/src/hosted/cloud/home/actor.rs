@@ -5,6 +5,7 @@ mod cache;
 mod control;
 mod operator;
 mod processes;
+mod projects;
 mod runners;
 
 use std::cell::RefCell;

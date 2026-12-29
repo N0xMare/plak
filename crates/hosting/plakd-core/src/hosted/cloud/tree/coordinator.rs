@@ -23,6 +23,7 @@ use crate::hosted::cloud::{
     Receipt, RevisionCodec, Settlement, Stream,
 };
 
+mod clone;
 mod genesis;
 mod navigator;
 mod projection;
@@ -1028,6 +1029,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Home's delete reservation: follow-ups held behind a paused drain or
     /// unstarted turns deferred on a transient outage or busy runner.
     pub fn close_for_delete(&self, now: i64, held: &[String]) -> Result<bool> {
+        if self.close_cloning(now)? {
+            return Ok(true);
+        }
         self.store.inspect(|tx, tree| {
             let Some(tree) = tree else {
                 return Ok(true);

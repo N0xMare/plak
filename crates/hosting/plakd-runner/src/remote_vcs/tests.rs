@@ -170,3 +170,56 @@ fn the_runner_answers_only_about_admitted_paths() {
         "nothing ran outside the roots"
     );
 }
+
+/// A clone reads its source and writes its folder, so both must lie inside
+/// the roots, and a repository on the machine cannot be copied out of a
+/// folder the host may not see.
+#[test]
+fn a_clone_stays_inside_the_roots_at_both_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let base = home.path().canonicalize().unwrap();
+    let root = base.join("root");
+    std::fs::create_dir(&root).unwrap();
+    let seed = plakous_test_support::vcs::git_repo();
+    for bare in [base.join("plak.git"), root.join("plak.git")] {
+        let made = std::process::Command::new("git")
+            .args(["clone", "--quiet", "--bare"])
+            .arg(seed.path())
+            .arg(bare)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    let served = root.clone();
+    let admits = Arc::new(move |path: &Path| {
+        crate::home::admitted(std::slice::from_ref(&served), &[], path)
+    });
+    let (runtime, _loopback, link) = runner(&root, admits);
+    let clone = |source: &Path, path: PathBuf| {
+        let source = format!("file://{}", source.display());
+        let call = VcsCall::Clone {
+            repository: plakd_wire_types::projects::Repository::parse(&source).unwrap(),
+            path,
+        };
+        let key = format!("{call:?}");
+        let answer = runtime
+            .block_on(link.call(RunnerCall::tree(
+                RunnerVerb::VcsEffect,
+                serde_json::to_value(call).unwrap(),
+                "tree1",
+                key,
+            )))
+            .unwrap();
+        serde_json::from_value::<Result<(), VcsError>>(answer).unwrap()
+    };
+    for (source, path) in [
+        (base.join("plak.git"), root.join("plak")),
+        (root.join("plak.git"), base.join("plak")),
+        (root.join("plak.git"), root.join("other")),
+    ] {
+        clone(&source, path.clone()).unwrap_err();
+        assert!(!path.exists(), "{}", path.display());
+    }
+    clone(&root.join("plak.git"), root.join("plak")).unwrap();
+    assert!(root.join("plak/SEED.txt").is_file());
+}

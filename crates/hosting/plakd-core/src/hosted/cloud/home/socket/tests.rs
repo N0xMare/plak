@@ -4668,3 +4668,76 @@ async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
         .unwrap();
     assert_eq!(sockets.host().reads(), ["wire_agent"]);
 }
+
+/// Projects reach the sockets that asked for them in their `hello`, and no
+/// other.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_socket_that_asked_for_projects_is_sent_them() {
+    use plakd_wire_types::projects::{ProjectDraft, Repository};
+
+    let sockets = sockets(json!({}));
+    let asked = peer(&sockets, "asked", json!({}));
+    sockets
+        .run(|home| {
+            home.project_directory(&DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: "tree:t".into(),
+                    dst: "home".into(),
+                },
+                revision: 1,
+                body: Some(json!({"session":"t","node":{"tree_id":"t","agent_id":"root"},
+                    "workspace":"/work/plak/crates","runner":{"name":"runner","runner_id":"machine",
+                    "workspace_root":"/work/plak","workspace_cwd":"/work/plak"},"status":"completed",
+                    "created_at":1000,"updated_at":1000,"archived":false})),
+            })
+        })
+        .unwrap();
+    let watch = json!({"op": "watch_sessions", "include_archived": true});
+    for (socket, caps) in [(0, json!([])), (asked, json!(["projects", "unheard_of"]))] {
+        let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": caps});
+        sockets
+            .route(&socket, &hello.to_string(), true, false)
+            .await
+            .unwrap();
+        sockets
+            .route(&socket, &request(7, &watch), false, false)
+            .await
+            .unwrap();
+    }
+    let plain = sent(&sockets);
+    assert_eq!(tags(&plain), [["welcome"], ["response"], ["directory"]]);
+    assert!(!plain[0][0].to_string().contains("projects"), "{plain:?}");
+    assert!(!plain[2][0].to_string().contains("project"), "{plain:?}");
+    let named = peer_sent(&sockets, asked);
+    let caps = named[0][0]["caps"].as_array().unwrap();
+    assert!(caps.contains(&json!("projects")), "{caps:?}");
+    assert_eq!(named[2][0]["frame"], "directory");
+    assert!(!named[2][0].to_string().contains("project\""), "{named:?}");
+
+    let draft = ProjectDraft {
+        name: "Plak".into(),
+        repository: Repository::parse("https://github.com/n0xmare/plak").unwrap(),
+        folders: vec![plakd_wire_types::projects::ProjectFolder {
+            runner_id: "machine".into(),
+            path: "/work/plak".into(),
+        }],
+        profile: None,
+        needs: Vec::new(),
+    };
+    let id = "00000000-0000-4000-8000-0000000000a1";
+    sockets
+        .run(|home| home.put_project(id, 0, &draft, NOW).map(drop))
+        .unwrap();
+    sockets.projects_changed().unwrap();
+    settle(&sockets).await;
+    assert_eq!(sent(&sockets), NOTHING, "the other socket is left alone");
+    let named = peer_sent(&sockets, asked);
+    assert_eq!(tags(&named), [["directory"]]);
+    let row = &named[0][0]["rows"][0];
+    assert_eq!(
+        row["project"],
+        json!({"id": id, "name": "Plak"}),
+        "{named:?}"
+    );
+}

@@ -146,7 +146,8 @@ table layouts and revision numbers are owned by the stores in
   of section 2.6. The tree admits through its tree store.
 - **Home.** Home keeps the home identity, settings revisions, runner pins,
   directory rows, creation and stop receipts, session lifecycle overrides
-  (title, archive and delete), usage events, staged images and the history
+  (title, archive and delete), projects, the main folder of each session's
+  checkout, usage events, staged images and the history
   index. Usage events, staged images and history entries are bounded; the
   bounds are in Home's code.
 
@@ -919,13 +920,16 @@ attachment loss accounting.
   frame carries is 64-bit at most.
 - **Handshake.** The client's first frame is `hello`. Home answers `welcome`
   with protocol version 14, its binary id, its host generation, the state
-  key `hosted:<home id>`, no capabilities, no extension and no session, or
+  key `hosted:<home id>`, no extension and no session, or
   `refused` (`version_mismatch` or `malformed`) and closes. A client that
   sends no `hello` within the handshake deadline is closed. Compare host
   generations for equality only; the generation advances on each Home
   activation because the earlier activation's live cache is gone. A
   hibernating socket keeps the generation it was welcomed with and refreshes
-  its view on wake.
+  its view on wake. A client that names `projects` in `hello.caps` finds it
+  in `welcome.caps` and is sent project state on that socket. A client that
+  does not is sent none, so one that refuses unknown fields keeps working.
+  Home ignores a capability it does not know and names no other.
 - **Requests.** Each request id gets one answer. Acceptance into the mailbox
   or outbox is not execution; effects arrive as observations. A refused
   request did nothing; an unknown outcome is separate and is never resent
@@ -964,6 +968,13 @@ attachment loss accounting.
   pending, running and sealing descendants; the tree has no held children
   and does not know its runner's processes, so both stay 0.
   Directory reads never open a tree or a line.
+  On a socket that asked for projects a row's `project` is the id and name of
+  the project its session belongs to: the one it is being cloned for, else
+  the project whose folder on the session's machine is or most closely holds
+  the main folder of its checkout. Home asks the runner for that main folder
+  when it creates the session, so a worktree or workspace beside the clone
+  belongs too. The session stores no project: a watch gets its rows again
+  when a project changes.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
   and answers `created` only after the new tree's committed genesis receipt;
@@ -977,6 +988,14 @@ attachment loss accounting.
   runner that is offline, unrouted or without the workspace verbs leaves the
   check to the runner when the session opens the workspace. A replayed
   `request_id` returns its recorded result whatever the verdict.
+  `new_project_session {runner, project, profile?, request_id}` is the same
+  creation from a stored project. It starts in the project's folder on that
+  machine. Without one, Home asks the runner where a clone goes and the
+  session starts by cloning there (chapter 03 section 14.4); an occupied
+  destination, an offline runner and one too old for projects are refused
+  before anything is reserved. The project's default profile applies when
+  the creation names no profile, template or model. Once the clone is there
+  Home stores it as the project's folder on that machine.
   `session_options` reads the paired runners with their known presence, the
   profiles, one row per settings template, the gateway's accounts by
   provider kind and an optional workspace probe. A template is ready when the
@@ -1058,7 +1077,8 @@ bindings; incomplete deployment configuration refuses requests with `503`.
 - **Browser traffic** requires HTTPS on the exact configured web origin.
   Only `GET` and `HEAD` are served, plus `PUT /api/settings`,
   `POST /api/gateway/status`, `POST /api/gateway/account/<account>`,
-  `POST /api/runners/<name>/dirs` and the session reads
+  `POST /api/runners/<name>/dirs`, `POST /api/runners/<name>/folder`,
+  `PUT` and `DELETE /api/projects/<id>` and the session reads
   `POST /api/sessions/<session>/<route>`, which require the app's own `Origin`.
   No API route takes a query. The
   `/wire` upgrade requires `GET`, the exact `Origin` and no query. Ingress
@@ -1099,6 +1119,25 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   `400`. A runner that does not list, did not answer or refused the prefix
   still answers `200` with an empty listing that says which, so a client
   falls back to a typed path.
+- **Projects.** `GET /api/projects` lists the stored projects.
+  `PUT /api/projects/<id>` saves one whole under the id its client drew, and
+  `DELETE` forgets it; both name the project's revision in `If-Match`, 0 to
+  create, and answer `412` once it moved on and `428` without one. The bodies
+  are those of `plakd_wire_types::projects`. A project holds a repository, at
+  most one main folder per machine, a default profile and what it needs of a
+  machine. No two projects share a repository or a folder. Home stores a
+  new folder only after its machine confirmed that it is the main folder of
+  a clone of that repository, so that machine must be online. A refused save
+  answers `400`, `409` or `422` with a closed reason and a sentence. Deleting
+  a project touches no file and no session.
+- **Machine reads for projects.** `GET /api/runners/<name>/clones`,
+  `POST /api/runners/<name>/folder` and
+  `GET /api/runners/<name>/repositories` each send one `workspace.projects`
+  read (chapter 01 section 8.4) as the directory listing does. An unpaired
+  name answers `404`; otherwise the answer is `200` with what the machine
+  said or which of refused, unsupported (its runner is too old) and
+  unavailable it was. Home adds to each clone the project it could serve and
+  keeps none of these answers.
 - **Session reads.** `POST /api/sessions/<session>/<route>` serves the
   Files, Changes and Processes views of one session, `POST` only. Each body
   may name `node`, a child agent id; without it the read is of the root.

@@ -230,6 +230,8 @@ export class Home extends DurableObject {
     gatewayAccount(id, account, refresh = false) { return this.#http(id, { kind: "gatewayAccount", account, refresh }); }
     runnersStatus(id) { return this.#http(id, { kind: "runnersStatus" }); }
     runnerDirectories(id, runner, body) { return this.#http(id, { kind: "runnerDirectories", runner }, body); }
+    // One of the project operations the ingress decided: its kind and fields.
+    projects(id, op, body) { return this.#http(id, op, body); }
     sessionRead(id, session, route, body) { return this.#http(id, { kind: "sessionRead", session, route }, body); }
 
     stagedExport(line, head, digest) { return this.#run(a => a.staged_export(line, head, digest) ?? null); }

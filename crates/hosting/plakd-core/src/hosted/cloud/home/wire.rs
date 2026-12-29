@@ -6,6 +6,7 @@ mod directory;
 mod viewport;
 
 use crate::hosted::cloud::line::QueueEdit;
+use plakd_wire_types::projects::CAPABILITY;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{SessionIntent, wire};
@@ -225,7 +226,7 @@ impl Request {
 
 /// The optional functions this host serves, by the names `hello` and
 /// `welcome` give them.
-const CAPS: &[&str] = &[v14::AGENT_UPDATES];
+const CAPS: &[&str] = &[v14::AGENT_UPDATES, CAPABILITY];
 
 /// Admits the first protocol frame: the `welcome` frame and the optional
 /// functions both sides named, or the `refused` frame to send before closing.
@@ -394,6 +395,16 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
             profile: Some(_),
             model: Some(_),
             ..
+        }
+        | Op::NewProjectSession {
+            profile: Some(_),
+            template: Some(_),
+            ..
+        }
+        | Op::NewProjectSession {
+            profile: Some(_),
+            model: Some(_),
+            ..
         } => {
             let text = malformed(id, "profile cannot be combined with template or model")?;
             return Ok(Request::reply(text, Vec::new()));
@@ -415,6 +426,27 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
                 template,
                 model,
                 accounts,
+                project: None,
+            }));
+        }
+        Op::NewProjectSession {
+            runner,
+            project,
+            profile,
+            template,
+            model,
+            request_id,
+            accounts,
+        } => {
+            return Ok(Request::Create(NewSession {
+                request_id,
+                runner,
+                workspace: String::new(),
+                profile,
+                template,
+                model,
+                accounts,
+                project: Some(project),
             }));
         }
         Op::SessionOptions { workspace } => return Ok(Request::Options { workspace }),

@@ -113,14 +113,15 @@ before the deploy, in its alarm. It does not read its lines, so their storage
 and any runner copies and pins stay, and its delete does not wait for an
 active turn. Deploy a format cut only when no Tree or Line storage exists.
 Home
-storage is revision 6: revision 2 adds `home_session_override`,
+storage is revision 7: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled and adds `home_wire_ticket` and `home_wire_upload`;
 revision 5 keeps the lines' MCP tool listings; revision 6 moves runner roots,
 staged imports and redelivery failure counters into SQLite so no Durable Object
-uses KV storage. The session store is the
+uses KV storage; revision 7 adds `home_project` and `home_session_folder`, and
+a store at revision 6 is migrated in place. The session store is the
 facade's epoch-44 row store; open upgrades epoch 43 in place. Epoch 43 is
 the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,

@@ -356,6 +356,12 @@ pub enum ProjectsRead {
         /// The folder, inside a root.
         path: String,
     },
+    /// The main folder of the checkout that holds a folder, as an optional
+    /// path: what [`FolderState::main`] says, without reading its state.
+    MainFolder {
+        /// The folder, inside a root.
+        path: String,
+    },
     /// Where a new clone goes, as [`CloneTarget`].
     CloneTarget {
         /// What would be cloned.
@@ -479,7 +485,8 @@ pub struct FolderState {
 pub struct CloneTarget {
     /// The repository's folder name inside the machine's first root.
     pub path: String,
-    /// Whether something is there already, so nothing can be cloned to it.
+    /// Whether something else is there already, so nothing can be cloned to
+    /// it. A clone of the repository that Plak made there does not count.
     pub exists: bool,
 }
 

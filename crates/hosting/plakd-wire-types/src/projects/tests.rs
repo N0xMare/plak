@@ -23,6 +23,8 @@ fn an_address_git_could_misread_is_refused() {
         "",
         "--upload-pack=touch /tmp/x",
         "-oProxyCommand=x@h:o/r",
+        "-v@h:o/r",
+        "ssh://-v@h/o/r",
         "ext::sh -c id",
         "ext::sh%20-c%20id@h:o/r",
         "https://token@github.com/o/r",

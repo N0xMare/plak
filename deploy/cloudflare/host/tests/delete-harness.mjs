@@ -14,8 +14,22 @@
 // a call deeper than 16 is refused with Cloudflare's error.
 import { Home as E2eHome, Tree as E2eTree, Line as E2eLine, wireClient } from "./e2e.mjs";
 import { TreeBinding } from "./plakd_cloudflare.js";
+import { FakeRunner as BaseRunner } from "./runner-harness.mjs";
 
-export { FakeRunner } from "./runner-harness.mjs";
+/** The fake runner, also answering a tree's clone of a repository. */
+export class FakeRunner extends BaseRunner {
+    #clone;
+    #clones = [];
+
+    scriptClone(answer) { this.#clone = answer; }
+
+    clones() { return this.#clones; }
+
+    vcsRequest(request, _instance, send) {
+        this.#clones.push(request.operation.payload);
+        send({ kind: "result", request_id: request.request_id, payload: this.#clone });
+    }
+}
 
 const DEPTH_LIMIT = 16;
 const DEPTH_ERROR = "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many "
@@ -179,14 +193,14 @@ async function host(env, route, tool, channels) {
     check((await home.admin(owner, { kind: "pair", runner: "fake" },
         body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
 
-    const connect = async () => {
+    const connect = async caps => {
         const { kind, ticket } = await home.openWire(member);
         check(kind === "upgrade", "Home issued a wire ticket", kind);
         const upgrade = await home.fetch("https://home.invalid/wire/" + ticket, { headers: { upgrade: "websocket" } });
         check(upgrade.status === 101, "Home upgraded the socket", upgrade.status);
         upgrade.webSocket.accept();
         const client = wireClient(upgrade.webSocket);
-        client.hello();
+        client.hello(caps);
         await client.read(frame => frame.frame === "welcome", "welcome");
         return client;
     };
@@ -274,6 +288,89 @@ export const deletion = {
             client.all.filter(frame => frame.frame === "detached"));
         client.socket.close(1000);
         console.log("deletion passed: sessions with runner work delete, and the next session attaches");
+    },
+};
+
+// Projects through the real Home, Tree and Line: an older runner is named as
+// one, a session is started in a clone it makes first, and one whose clone
+// fails says why.
+export const projects = {
+    async test(_ctrl, env) {
+        const { home, member, connect, ask, shell } =
+            await host(env, { account: "openrouter", model: "vendor/model-wide" }, "bash");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const repository = "https://github.com/n0xmare/plak";
+        const id = "00000000-0000-4000-8000-0000000000a1";
+        const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+        const api = async (op, body) => {
+            const reply = await home.projects(member, op, body && new Response(JSON.stringify(body)).body);
+            const text = await reply.text();
+            return { status: reply.status, body: text && JSON.parse(text) };
+        };
+        const put = (expectedRevision, folders) => api({ kind: "putProject", project: id, expectedRevision },
+            { name: "Plak", repository, folders });
+        const folder = { runner_id: MACHINE, path: WORK };
+        const create = client => ask(client, { op: "new_project_session", request_id: crypto.randomUUID(),
+            runner: { name: "fake", runner_id: MACHINE }, project: id }, "created");
+        const first = async client => (await client.read(frame => frame.frame === "snapshot", "snapshot")).items[0].row;
+
+        // The runner advertises no project reads yet: it is asked nothing.
+        const refused = await put("0", [folder]);
+        check(refused.status === 422 && refused.body.error === "machine_unsupported"
+            && refused.body.message.includes("too old"), "a folder an older runner cannot confirm", refused);
+        check(same((await api({ kind: "runnerClones", runner: "fake" })).body, { kind: "unsupported" }),
+            "an older runner's clones are unsupported");
+        check((await put("0", [])).status === 200, "a project without a folder");
+        const client = await connect(["projects"]);
+        check(client.all[0].caps.includes("projects"), "the host answers the capability", client.all[0]);
+        const old = await create(client);
+        check(JSON.stringify(old.refused).includes("too old"), "a clone on an older runner is refused", old);
+        check((await fake.clones()).length === 0, "an older runner is asked to clone nothing");
+
+        // The session clones the repository first, then runs its prompt in it.
+        await fake.advertise(["workspace-verbs", "workspace-projects"]);
+        await fake.scriptProjects({ clone_target: { Ok: { path: WORK, exists: false } }, clones: { Ok: { clones: [
+            { path: WORK, remotes: [{ name: "origin", repository }], checkouts: [] }], truncated: false } } });
+        await fake.scriptClone({ Ok: null });
+        const found = await api({ kind: "runnerClones", runner: "fake" });
+        check(found.body.answer.clones[0].project === id, "a clone names its project", found);
+        const created = (await create(client)).ok;
+        check(created?.answer === "created", "session created", created);
+        const attached = await ask(client, { op: "attach", node: created.node }, "attach", 15_000);
+        await shell(client, { attachment: attached.ok.attachment }, "echo cloned");
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 60_000);
+        const clones = await fake.clones();
+        check(clones.length === 1 && clones[0].path === WORK && clones[0].repository === repository, "one clone", clones);
+        const fresh = await connect();
+        await ask(fresh, { op: "attach", node: created.node }, "attach", 15_000);
+        const cloned = await first(fresh);
+        check(cloned.name === "clone_repository" && cloned.state === "done", "the clone is the first row", cloned);
+        const stored = (await api({ kind: "listProjects" })).body.projects[0];
+        check(stored.revision === 2 && same(stored.folders, [folder]), "the clone is the project's folder", stored);
+        const listed = async client => (await ask(client, { op: "list_sessions", include_archived: true }, "list"))
+            .ok.rows.find(row => row.session === created.session).project;
+        check(same(await listed(client), { id, name: "Plak" }), "the list names the project");
+        check(await listed(fresh) === undefined, "a client that did not ask is not told");
+        fresh.socket.close(1000);
+
+        // A failed clone says why; the session still deletes.
+        check((await put("2", [])).status === 200, "the folder is forgotten");
+        await fake.scriptClone({ Err: { kind: "MintFailed", detail: "repository not found", reclamation_refusal: null } });
+        const failing = (await create(client)).ok;
+        let row;
+        for (const end = Date.now() + 15_000; row?.state !== "failed"; await sleep(100)) {
+            check(Date.now() < end, "the clone failed", row);
+            const reader = await connect();
+            await ask(reader, { op: "attach", node: failing.node }, "attach", 15_000);
+            row = await first(reader);
+            reader.socket.close(1000);
+        }
+        check(row.detail.includes("repository not found"), "the failed clone says why", row);
+        const deleted = await ask(client, { op: "delete_session", session: failing.session }, "delete", 30_000);
+        check(deleted.ok?.answer === "deleted", "a session whose clone failed deletes", deleted);
+        check((await api({ kind: "deleteProject", project: id, expectedRevision: "3" })).status === 204, "deleted");
+        client.socket.close(1000);
+        console.log("projects passed: an older runner is named, a session clones first, a failed clone says why");
     },
 };
 

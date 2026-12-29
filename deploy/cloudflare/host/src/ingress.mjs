@@ -129,6 +129,13 @@ function settingsReply(reply, head, write) {
     return secure(reply, head, headers);
 }
 
+function projectReply(reply, head) {
+    // These carry no body; a refused save explains itself in JSON.
+    if ([204, 404, 412, 428].includes(reply?.status)) return secure(reply, true, new Headers());
+    if (reply?.status === 400 && reply.body === null) return refuse(400);
+    return jsonReply(reply, head, 200, 400, 409, 422);
+}
+
 async function serveApi(home, id, op, body, head) {
     switch (op.kind) {
         case "getSettings": return settingsReply(await home.browserSettings(id), head, false);
@@ -143,6 +150,9 @@ async function serveApi(home, id, op, body, head) {
             if (reply instanceof Response && (reply.status === 400 || reply.status === 404)) return refuse(reply.status);
             return jsonReply(reply, head, 200);
         }
+        case "listProjects": case "putProject": case "deleteProject":
+        case "runnerClones": case "runnerFolder": case "runnerRepositories":
+            return projectReply(await home.projects(id, op, body), head);
         case "sessionRead": return jsonReply(await home.sessionRead(id, op.session, op.route, body), head,
             200, 400, 404, 409, 422, 501, 502, 503, 504);
         default: return refuse(503);

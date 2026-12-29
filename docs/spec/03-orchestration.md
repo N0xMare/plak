@@ -1020,6 +1020,16 @@ but an adopt reruns under the next step, and an adopt faults, leaving its
 copy `adopting` and answering the adopter `recovery_required`. An
 unreachable runner backs the stage off with a bounded backoff.
 
+A session created to clone its project's repository opens a clone stage with
+its genesis. The stage's row, `clone_repository`, is the first of the root's
+transcript and is updated in place. The root's line is created once the clone
+is there; prompts sent before wait in the tree, and the session reads busy. A
+clone that fails, or a runner that does not advertise `workspace-projects`,
+puts its reason in the row, creates no line, withdraws the waiting prompts
+with a notice and leaves the root `recovery_required`. The session can be
+deleted while its clone runs: no line is created, and a clone that still
+finishes stays on the machine.
+
 A forked child's line is created once its copy is minted; a failed mint fails
 the attempt `mint_failed` or `mint_unavailable`. A child that ends in its copy
 goes `sealing`, and its result mail, naming the candidate, is sent when the

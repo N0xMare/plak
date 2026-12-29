@@ -5,6 +5,7 @@ use plakd_wire_types::workspace_view::{SessionRoute, WorkspaceReadError as Failu
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::super::RowFields;
 use super::super::socket::ProcessStop;
 use super::{HomeActor, HomePlatform, HomeResponse, IngressIdentity, Result};
 use crate::hosted::cloud::runner::workspace_view::{self, Placement, SessionRead};
@@ -165,7 +166,7 @@ impl<P: HomePlatform> HomeActor<P> {
         }
         let tree = &stop.tree_id;
         if self
-            .run(|tx| tx.directory_rows(Some(tree), false))?
+            .run(|tx| tx.directory_rows(Some(tree), RowFields::default()))?
             .is_empty()
         {
             return Ok("unknown_node".into());
