@@ -33,6 +33,11 @@ fn edit(revision: u64) -> Control {
     Control::EditQueued { id, revision, text }
 }
 
+fn delete(revision: u64) -> Control {
+    let id = "one".into();
+    Control::DeleteQueued { id, revision }
+}
+
 /// `app` has `a` open on a host with these optional functions.
 fn on(mut app: App, caps: &[&str]) -> App {
     let caps = caps.iter().map(|cap| (*cap).to_owned()).collect();
@@ -79,6 +84,51 @@ fn an_edit_against_an_old_revision_fails_and_says_so() {
     assert_eq!(app.act(verdict(true, "one")), []);
     assert_eq!(app.answer(ticket, Ok(accepted())), []);
     assert_eq!(app.act(lost()), [Change::Link, Change::Load]);
+}
+
+#[test]
+fn a_change_is_told_by_its_own_answer() {
+    let live = QueueDrainState::LiveAutoDrain;
+    let mut app = on(App::default(), &[v14::QUEUE_ANSWERS]);
+    app.act(queue(vec![queued("one", 1, "old", false)], live));
+    app.act(Action::Control(edit(1)));
+    let edited = app.asked();
+    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    assert_eq!(told, failed(&edit(1), "timed out"));
+
+    // The next change of the same revision does not wait for the lost one.
+    app.act(Action::Control(delete(1)));
+    let deleted = app.asked();
+    app.act(queue(vec![queued("one", 2, "new", false)], live));
+    let told = app.answer(deleted, Err(NoAnswer::Outdated("changed".into())));
+    assert_eq!(told, failed(&delete(1), CHANGED));
+    // Nothing is left to be told.
+    let told = app.act(lost());
+    assert_eq!(told, [Change::Link, Change::Load]);
+}
+
+#[test]
+fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
+    let live = QueueDrainState::LiveAutoDrain;
+    let mut app = App::live(0, &[]);
+    app.act(queue(vec![queued("one", 1, "old", false)], live));
+    app.act(Action::Control(edit(1)));
+    let edited = app.asked();
+    let told = app.answer(edited, Err(NoAnswer::Unknown("timed out".into())));
+    assert_eq!(told, failed(&edit(1), "timed out"));
+
+    // The verdict names only the message, so the next change must wait for it.
+    let told = app.act(Action::Control(delete(1)));
+    let waits = "another change of the message is not over";
+    assert_eq!(told, failed(&delete(1), waits));
+    app.quiet();
+    app.act(queue(vec![queued("one", 2, "new", false)], live));
+    assert_eq!(app.act(verdict(true, "one")), []);
+    app.act(Action::Control(delete(2)));
+    app.asked();
+    app.act(queue(vec![queued("one", 3, "theirs", false)], live));
+    let told = app.act(verdict(false, "one"));
+    assert_eq!(told, failed(&delete(2), CHANGED));
 }
 
 #[test]

@@ -56,7 +56,7 @@ pub use transcript::{
 /// The optional functions of a host that [`Client`] supports, for the Hello of
 /// each connection. An older host does not know them: [`Client::offers`] tells
 /// which ones this host has.
-pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP];
+pub const CAPS: &[&str] = &[v14::ROOT_ACCOUNT_CAP, v14::QUEUE_ANSWERS];
 
 /// Something the user did, the connection reported, or time passing.
 #[derive(Clone, Debug)]
@@ -434,6 +434,7 @@ impl Client {
                     {
                         open.forget_account();
                     }
+                    self.controls.answers = caps.iter().any(|cap| cap == v14::QUEUE_ANSWERS);
                     self.extensions = Some(out.request(v14::Op::Draft(OpV14::EnableExtensions)));
                     if std::mem::take(&mut self.skipped) {
                         out.changes.push(Change::Skipped);

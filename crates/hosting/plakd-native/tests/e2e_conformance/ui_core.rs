@@ -25,6 +25,7 @@ use super::*;
 /// How long the host sends nothing once it waits for the test.
 const QUIET: Duration = Duration::from_millis(50);
 const LIMIT: Duration = Duration::from_secs(30);
+const TIMED_OUT: &str = "the host did not answer in time";
 /// Rows at or past this anchor are not stored yet.
 const LIVE: u64 = 1 << 63;
 
@@ -79,6 +80,8 @@ enum Net {
     Fine,
     /// The host answers, but the answer is lost.
     Deaf,
+    /// The host answers, but the app is told that no answer came in time.
+    Late,
     /// They never leave.
     Dead,
 }
@@ -182,7 +185,10 @@ impl App {
                             lost.fetch_add(1, Ordering::SeqCst);
                             return;
                         }
-                        let answer = answer.map_err(NoAnswer::from);
+                        let mut answer = answer.map_err(NoAnswer::from);
+                        if net == Net::Late {
+                            answer = Err(NoAnswer::Unknown(TIMED_OUT.to_owned()));
+                        }
                         let _ = sender.send(Action::Answered { ticket, id, answer });
                     });
                 }
@@ -727,6 +733,35 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     let reason = "the message changed or left the queue in the meantime";
     assert_eq!(apps[0].failed, [(edit("eins"), reason.to_owned())]);
 
+    // An edit whose answer is lost is done all the same, and what the host
+    // says of it is not taken for that on the next change.
+    apps[0].failed.clear();
+    let (one, revision) = apps[0].queued("uno");
+    let text = "eins".to_owned();
+    let changes = [
+        Control::EditQueued {
+            id: one.clone(),
+            revision,
+            text,
+        },
+        Control::DeleteQueued { id: one, revision },
+    ];
+    for (change, net) in changes.iter().zip([Net::Late, Net::Fine]) {
+        apps[0].net = net;
+        let told = apps[0].failed.len();
+        apps[0].control(change.clone());
+        apps[0].until("answer", |app| app.failed.len() > told).await;
+    }
+    let told = [TIMED_OUT, reason].map(str::to_owned);
+    assert_eq!(
+        apps[0].failed,
+        changes.into_iter().zip(told).collect::<Vec<_>>()
+    );
+    both(&mut apps, "late edit", |app| {
+        app.queue() == ["eins", "two", "three"]
+    })
+    .await;
+
     let (id, revision) = apps[0].queued("three");
     apps[0].control(Control::MoveQueued {
         id,
@@ -734,10 +769,10 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
         to: 0,
     });
     both(&mut apps, "move", |app| {
-        app.queue() == ["three", "uno", "two"]
+        app.queue() == ["three", "eins", "two"]
     })
     .await;
-    let (id, revision) = apps[1].queued("uno");
+    let (id, revision) = apps[1].queued("eins");
     apps[1].control(Control::DeleteQueued { id, revision });
     both(&mut apps, "deletion", |app| app.queue() == ["three", "two"]).await;
     let (id, revision) = apps[1].queued("two");
@@ -787,7 +822,7 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
         });
         assert!(rows.any(|row| *row == TranscriptRow::steer("left")));
     }
-    assert!(apps[0].failed.len() == 1 && apps[1].failed.is_empty());
+    assert!(apps[0].failed.len() == 2 && apps[1].failed.is_empty());
     stack.shutdown().await;
 }
 
