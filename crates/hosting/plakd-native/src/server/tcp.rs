@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::alarms::now_unix_ms;
 use crate::auth::{AuthError, AuthRole, TokenAuth};
-use crate::runner_link::RunnerLink;
+use crate::runner_link::{LOAD_RESPONSE, LOAD_RESPONSE_HEADER, RunnerLink};
 use crate::supervisor::NATIVE_OWNER_PRINCIPAL;
 
 use super::admin::serve_admin;
@@ -45,7 +45,6 @@ use super::wire::serve_wire_upgrade;
 use super::{DEFAULT_COOKIE_TTL_SECS, ServerState};
 
 const MAX_LOGIN_BODY_BYTES: usize = 4_096;
-const RUNNER_LOAD_HEADER: &str = "plak-runner-load";
 
 /// Runs the TCP HTTP/WS accept loop until `stop` transitions to `true`.
 pub(crate) async fn serve_tcp_listener(
@@ -297,7 +296,7 @@ fn handle_runner_link_upgrade(
         .header(CONNECTION, "Upgrade")
         .header(SEC_WEBSOCKET_ACCEPT, accept);
     if is_primary {
-        builder = builder.header(RUNNER_LOAD_HEADER, "1");
+        builder = builder.header(LOAD_RESPONSE_HEADER, LOAD_RESPONSE);
     }
     builder
         .body(Full::new(Bytes::new()))

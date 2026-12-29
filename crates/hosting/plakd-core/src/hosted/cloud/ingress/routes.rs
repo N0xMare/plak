@@ -32,6 +32,13 @@ pub enum BrowserApiRoute {
     },
     /// Read paired runner availability.
     RunnersStatus,
+    /// Read what every paired machine is doing.
+    Machines,
+    /// Read what one paired machine is doing, with detail.
+    Machine {
+        /// Logical runner name.
+        runner: String,
+    },
     /// Browse one runner's workspace roots.
     RunnerDirectories {
         /// Logical runner name.
@@ -130,6 +137,8 @@ pub(super) enum Endpoint<'a> {
     Accounts,
     Account(&'a str),
     Runners,
+    Machines,
+    Machine(&'a str),
     Directories(&'a str),
     Read(&'a str, &'a str),
     Other,
@@ -159,11 +168,17 @@ pub(super) fn browser(path: &str) -> Endpoint<'_> {
     {
         return Endpoint::Directories(runner);
     }
+    if let Some(runner) = path.strip_prefix("/api/machines/")
+        && name(runner)
+    {
+        return Endpoint::Machine(runner);
+    }
     match path {
         "/api/settings" => Endpoint::Settings,
         "/api/gateway/status" => Endpoint::Status,
         "/api/gateway/accounts" => Endpoint::Accounts,
         "/api/runners/status" => Endpoint::Runners,
+        "/api/machines" => Endpoint::Machines,
         _ => Endpoint::Other,
     }
 }
@@ -195,6 +210,10 @@ impl Endpoint<'_> {
                 refresh,
             },
             Self::Runners => Api::RunnersStatus,
+            Self::Machines => Api::Machines,
+            Self::Machine(runner) => Api::Machine {
+                runner: runner.into(),
+            },
             Self::Directories(runner) => Api::RunnerDirectories {
                 runner: runner.into(),
             },

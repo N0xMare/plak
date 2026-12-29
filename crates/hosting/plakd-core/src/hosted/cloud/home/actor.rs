@@ -3,6 +3,7 @@
 
 mod cache;
 mod control;
+mod machines;
 mod operator;
 mod processes;
 mod runners;
@@ -93,6 +94,7 @@ pub struct HomeActor<P> {
     pub(super) binary: String,
     pub(super) this: Weak<Self>,
     pub(super) wire: SocketState,
+    machines: machines::Watches,
     owners: LineOwnerCache,
     catalogs: RefCell<SharedCatalogs>,
     /// Keep publication out of the arm-to-reserve interval. While holding this
@@ -108,6 +110,7 @@ impl<H: HomeHost> HomeActor<H> {
             binary,
             this: this.clone(),
             wire: SocketState::default(),
+            machines: machines::Watches::default(),
             owners: LineOwnerCache::default(),
             catalogs: RefCell::default(),
             alarm_writer: Mutex::new(()),

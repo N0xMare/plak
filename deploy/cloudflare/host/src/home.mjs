@@ -229,6 +229,8 @@ export class Home extends DurableObject {
     gatewayAccounts(id) { return this.#http(id, { kind: "gatewayAccounts" }); }
     gatewayAccount(id, account, refresh = false) { return this.#http(id, { kind: "gatewayAccount", account, refresh }); }
     runnersStatus(id) { return this.#http(id, { kind: "runnersStatus" }); }
+    machines(id) { return this.#http(id, { kind: "machines" }); }
+    machine(id, runner) { return this.#http(id, { kind: "machine", runner }); }
     runnerDirectories(id, runner, body) { return this.#http(id, { kind: "runnerDirectories", runner }, body); }
     sessionRead(id, session, route, body) { return this.#http(id, { kind: "sessionRead", session, route }, body); }
 

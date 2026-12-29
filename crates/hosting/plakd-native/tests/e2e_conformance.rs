@@ -38,6 +38,7 @@
 //!    `changes/status`, `changes/diff`), and real `jj` fork/mint/seal/adopt/unmint.
 //! 9. A usage limit in the watched session list until the next prompt, and a
 //!    resync and an attach during a held reply.
+//! 10. A machine's live readings and its processes' sessions.
 
 #![allow(
     clippy::expect_used,
@@ -94,6 +95,8 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+#[path = "e2e_conformance/machines.rs"]
+mod machines;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
 
@@ -788,6 +791,11 @@ fn script_step(body: &Value) -> ScriptStep {
         .into_iter()
         .flatten()
         .any(|t| t["name"].as_str() == Some("exec") && t["type"].as_str() == Some("custom"));
+
+    let last = turn_calls.last().and_then(|call| call["name"].as_str());
+    if let Some(step) = machines::script(&prompt, &turn_calls, last.and_then(output_of)) {
+        return step;
+    }
 
     // Child subagent turn (delegated with structured Result schema).
     if all_user_text.contains("Result schema:") {

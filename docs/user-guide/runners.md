@@ -193,6 +193,36 @@ is online. `load` is what the runner last reported of its machine,
 figure `null` when the machine reports none, or `null` without a report. `roots` is the list of roots the runner named in its last
 directory listing, or `null` if the host has not listed it since pairing.
 
+### Read what machines are doing
+
+`GET /api/machines` lists every paired machine with its CPU, load, memory,
+temperature and GPUs, and one state with its reason:
+
+| State | Meaning |
+| --- | --- |
+| `free` | No heavy minute in the last hour. |
+| `bursts` | Heavy minutes in the last hour, but not five in a row until now. |
+| `busy` | 70% CPU or more for the last five minutes or longer. |
+| `strained` | Work waits for memory, disk or CPU. |
+
+`GET /api/machines/<name>` adds the CPU per thread, disks, networks, the last
+hour and the busiest processes. A process an agent started names its session;
+any other shows its program's name and no arguments.
+
+Ask every two seconds while a view is open. The runner then reads its machine
+every two seconds, and `live` is `true` once those readings arrive. Ten seconds
+after the last request it goes back to once a minute. `null` means the machine
+did not report that reading:
+
+- Linux needs `/proc/pressure` for the waiting times. Without it, the state
+  uses the load per CPU thread.
+- NVIDIA GPUs need `nvidia-smi` on the runner's `PATH` or in its usual place.
+- A virtual machine often has no temperature sensor.
+- A runner or relay older than these readings gives none.
+
+The hour is kept in the uplink's memory, so it starts again when
+`plak-runner connect --edge` restarts.
+
 ### List directories
 
 `POST /api/runners/<name>/dirs` lists directories on a paired runner so a

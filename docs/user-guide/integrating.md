@@ -18,6 +18,8 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/gateway/accounts` | `GET`, `HEAD` | Gateway readiness without allowances; see [Gateway](gateway.md#gateway-status-on-the-host). |
 | `/api/gateway/account/<account>` | `GET`, `HEAD`, `POST` | One account's row and allowance; `POST` also refreshes that account's token if due. |
 | `/api/runners/status` | `GET`, `HEAD` | Relay presence and known roots of each paired runner. |
+| `/api/machines` | `GET`, `HEAD` | What every paired machine is doing; see [Runners](runners.md#read-what-machines-are-doing). |
+| `/api/machines/<name>` | `GET`, `HEAD` | One machine, with its threads, disks, networks, processes and last hour. |
 | `/api/runners/<name>/dirs` | `POST` | Directories inside a paired runner's roots; see [Runners](runners.md#list-directories). |
 | `/api/sessions/<session>/files/list` | `POST` | Lists a directory in the session's workspace. |
 | `/api/sessions/<session>/files/read` | `POST` | Reads a file in the session's workspace. |

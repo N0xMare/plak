@@ -325,6 +325,7 @@ impl HomePlatform for NativeHomePlatform {
                     mem_used: l.mem_used,
                     mem_total: l.mem_total,
                     sampled_at: l.sampled_at_ms,
+                    readings: l.readings,
                 }),
             })
         })();

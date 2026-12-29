@@ -35,6 +35,7 @@ pub mod channel;
 pub mod directories;
 pub mod leg;
 pub mod pairing;
+pub(super) mod readings;
 pub mod workspace;
 pub mod workspace_view;
 

@@ -1,0 +1,219 @@
+//! What each paired machine is doing, for `GET /api/machines` (chapter 02
+//! §4.5). Home keeps no readings of its
+//! own: it shows the relay's last minute report, or the live reports of a
+//! runner somebody watches.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+
+use futures_util::future::join_all;
+use plakd_wire_types::machines::{Detail, Machine, Readings, Report, StateKind, WATCH_MS};
+
+use super::super::settings::MachineSession;
+use super::{HomeActor, HomePlatform, Result};
+use crate::hosted::cloud::runner::readings;
+
+/// Sessions asked at once for the lines of a machine's processes.
+const WIDTH: usize = 6;
+/// Most sessions asked for one report, the working ones first.
+const ASKED: usize = 60;
+
+/// The machines somebody watches, by machine id.
+#[derive(Default)]
+pub(super) struct Watches(Rc<RefCell<HashMap<String, Rc<Watch>>>>);
+
+/// One watched machine: a single channel, however many views ask.
+#[derive(Default)]
+struct Watch {
+    /// When the watch ends unless another request extends it.
+    until: Cell<i64>,
+    /// The last live report, once one arrived.
+    latest: RefCell<Option<Report>>,
+    /// The session and agent of each runner line seen, or none for a line
+    /// no session here has.
+    lines: RefCell<HashMap<String, Option<(String, String)>>>,
+}
+
+impl<P: HomePlatform> HomeActor<P> {
+    /// Every paired machine by name. Keeps their readings live for
+    /// [`WATCH_MS`] more.
+    pub(super) async fn machine_rows(&self) -> Result<Vec<Machine>> {
+        let pins = self.run(|tx| tx.runner_pins())?;
+        let rows = pins
+            .into_iter()
+            .map(|(name, pin)| self.machine_row(name, pin.machine, false));
+        join_all(rows).await.into_iter().collect()
+    }
+
+    /// The machine paired as `name`, watched and with its detail.
+    pub(super) async fn machine(&self, name: &str) -> Result<Option<Machine>> {
+        let Some(pin) = self.run(|tx| tx.runner_pin(name))? else {
+            return Ok(None);
+        };
+        self.machine_row(name.to_owned(), pin.machine, true)
+            .await
+            .map(Some)
+    }
+
+    async fn machine_row(&self, name: String, machine: String, detailed: bool) -> Result<Machine> {
+        let sessions = self.run(|tx| tx.machine_sessions(&machine))?;
+        let working = sessions.iter().filter(|session| session.busy).count();
+        let mut row = Machine {
+            name,
+            runner_id: machine,
+            online: Some(true),
+            live: false,
+            working_sessions: u32::try_from(working).unwrap_or(u32::MAX),
+            readings: None,
+            detail: None,
+        };
+        let watched = self.machines.0.borrow().get(&row.runner_id).cloned();
+        if let Some(watched) = &watched {
+            watched.until.set(self.watch_end());
+        }
+        let live = watched
+            .as_ref()
+            .and_then(|watched| Some((watched, watched.latest.borrow().clone()?)));
+        if let Some((watched, report)) = live {
+            row.live = true;
+            row.readings = Some(report.readings);
+            if detailed {
+                let detail = self.name_sessions(watched, &sessions, report.detail).await;
+                row.detail = Some(detail);
+            }
+        } else {
+            let status = self.presence(&row.name, &row.runner_id).await;
+            row.online = status.as_ref().map(|status| status.online);
+            row.readings = status.and_then(|status| status.load?.readings);
+            // A runner without readings would only close the channel.
+            if row.readings.is_some() {
+                self.watch(&row.name, &row.runner_id);
+            }
+        }
+        if let Some(readings) = &mut row.readings {
+            name_working(readings, working);
+        }
+        Ok(row)
+    }
+
+    fn watch_end(&self) -> i64 {
+        self.now()
+            .saturating_add(i64::try_from(WATCH_MS).unwrap_or(i64::MAX))
+    }
+
+    /// Opens the machine's readings channel unless it is open.
+    fn watch(&self, name: &str, machine: &str) {
+        let watches = Rc::clone(&self.machines.0);
+        if watches.borrow().contains_key(machine) {
+            return;
+        }
+        let Some(route) = self.route(name, machine) else {
+            return;
+        };
+        let watch = Rc::new(Watch::default());
+        watch.until.set(self.watch_end());
+        let (this, machine) = (self.this.clone(), machine.to_owned());
+        watches
+            .borrow_mut()
+            .insert(machine.clone(), Rc::clone(&watch));
+        let host = Rc::clone(&route.host);
+        host.spawn(Box::pin(async move {
+            let wanted = || {
+                this.upgrade()
+                    .is_some_and(|actor| actor.now() < watch.until.get())
+            };
+            // A relay ends a channel after a while, so one that carried
+            // readings is opened again. Otherwise the next request does it.
+            let mut heard = true;
+            while heard && wanted() {
+                heard = false;
+                let _ = readings::watch(route.host.as_ref(), |report| {
+                    heard = true;
+                    watch.latest.replace(Some(report));
+                    wanted()
+                })
+                .await;
+                // What it last said is no longer live.
+                watch.latest.take();
+            }
+            watches.borrow_mut().remove(&machine);
+        }));
+    }
+
+    /// Names the session and agent of each process Plak started.
+    async fn name_sessions(
+        &self,
+        watch: &Watch,
+        sessions: &[MachineSession],
+        mut detail: Detail,
+    ) -> Detail {
+        let mut unknown: BTreeSet<String> = detail
+            .processes
+            .iter()
+            .flatten()
+            .filter_map(|process| Some(process.plak.as_ref()?.line.clone()))
+            .filter(|line| !watch.lines.borrow().contains_key(line))
+            .collect();
+        let mut answered = true;
+        for batch in sessions[..sessions.len().min(ASKED)].chunks(WIDTH) {
+            if unknown.is_empty() {
+                break;
+            }
+            let trees = batch
+                .iter()
+                .map(|session| self.host().tree_process_targets(&session.tree, None));
+            for (session, targets) in batch.iter().zip(join_all(trees).await) {
+                let Ok(targets) = targets else {
+                    answered = false;
+                    continue;
+                };
+                for target in targets {
+                    let Some(line) = target.line_id.filter(|line| unknown.remove(line)) else {
+                        continue;
+                    };
+                    let agent = if target.parent_agent_id.is_none() {
+                        "root".to_owned()
+                    } else {
+                        target.agent_id
+                    };
+                    let known = Some((session.session.clone(), agent));
+                    watch.lines.borrow_mut().insert(line, known);
+                }
+            }
+        }
+        if answered {
+            let mut lines = watch.lines.borrow_mut();
+            lines.extend(unknown.into_iter().map(|line| (line, None)));
+        }
+        let lines = watch.lines.borrow();
+        for plak in detail
+            .processes
+            .iter_mut()
+            .flatten()
+            .filter_map(|process| process.plak.as_mut())
+        {
+            if let Some(Some((session, agent))) = lines.get(&plak.line) {
+                plak.session = Some(session.clone());
+                plak.agent = Some(agent.clone());
+            }
+        }
+        detail
+    }
+}
+
+/// Adds this host's working sessions to the reason of a machine at rest,
+/// which its runner cannot know.
+fn name_working(readings: &mut Readings, working: usize) {
+    let Some(state) = &mut readings.state else {
+        return;
+    };
+    if matches!(state.kind, StateKind::Free | StateKind::Bursts) {
+        let sessions = match working {
+            0 => "no sessions".to_owned(),
+            1 => "1 session".to_owned(),
+            more => format!("{more} sessions"),
+        };
+        state.reason = format!("{}, {sessions} working", state.reason);
+    }
+}

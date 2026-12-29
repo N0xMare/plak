@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::future::{Either, join_all, select};
+use plakd_wire_types::machines::Readings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -27,6 +28,17 @@ pub struct RunnerLoad {
     pub mem_total: Option<u64>,
     /// Unix milliseconds at the relay.
     pub sampled_at: i64,
+    /// The runner's last readings of once a minute, for `/api/machines`. A
+    /// runner or relay without them, or readings this build cannot decode,
+    /// leave none.
+    #[serde(default, skip_serializing, deserialize_with = "readings")]
+    pub readings: Option<Readings>,
+}
+
+fn readings<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<Readings>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(value)?).ok())
 }
 
 /// A successful relay probe. A failed probe is unknown, not offline.
@@ -134,6 +146,15 @@ impl<P: HomePlatform> HomeActor<P> {
             .collect())
     }
 
+    /// What the relay says of a paired machine, or none when it cannot say.
+    pub(super) async fn presence(&self, name: &str, machine: &str) -> Option<RunnerRelayStatus> {
+        let probe = self.host().runner_presence_query(name, machine);
+        match select(probe, self.host().sleep(2_000)).await {
+            Either::Left((status, _)) => status,
+            Either::Right(_) => None,
+        }
+    }
+
     pub(super) async fn runner_rows(&self) -> Result<Vec<RunnerRow>> {
         let (pins, mut known) = self.run(|tx| Ok((tx.runner_pins()?, tx.runner_roots()?)))?;
         let probes = pins.into_iter().map(|(name, pin)| {
@@ -142,11 +163,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 .filter(|r| r.machine == pin.machine)
                 .map(|r| r.roots);
             async move {
-                let probe = self.host().runner_presence_query(&name, &pin.machine);
-                let status = match select(probe, self.host().sleep(2_000)).await {
-                    Either::Left((status, _)) => status,
-                    Either::Right(_) => None,
-                };
+                let status = self.presence(&name, &pin.machine).await;
                 let online = status.as_ref().map(|s| s.online);
                 let live = status.filter(|s| s.online);
                 RunnerRow {

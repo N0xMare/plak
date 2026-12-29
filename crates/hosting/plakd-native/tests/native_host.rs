@@ -1283,7 +1283,7 @@ async fn runner_link_on_main_tcp_pairs_and_reports_online_presence_to_home() {
         resp.headers()
             .get("plak-runner-load")
             .and_then(|v| v.to_str().ok()),
-        Some("1")
+        Some("2")
     );
 
     // Background runner task handles `edge-open-v2:<channel>` -> real RFC 7250 Ed25519 TLS 1.3 carrier

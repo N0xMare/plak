@@ -81,6 +81,10 @@ A runner that cannot list still answers `200` with empty `roots` and
 `refused: "<reason>"`. `GET /api/runners/status` adds each runner's `roots`
 from its last listing, `null` until one succeeds.
 
+`GET /api/machines` and `GET /api/machines/<name>` answer what the paired
+machines are doing. Home keeps one relay channel open per machine until ten
+seconds after the last such request, which also keeps the object awake.
+
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
 ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private
