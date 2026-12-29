@@ -132,9 +132,11 @@ pub fn unsent(
 }
 
 /// The last second the HTTP-date formatter takes.
+#[cfg(any(feature = "anthropic", feature = "openai"))]
 const MAX_RESET_SECONDS: u64 = 253_402_300_799;
 
 /// Whether a provider's reset time is still ahead, and can be shown.
+#[cfg(any(feature = "anthropic", feature = "openai"))]
 pub(crate) fn coming_reset(seconds: u64) -> bool {
     #[cfg(target_arch = "wasm32")]
     let now = plakous_model::local_runtime::wall_now().map(plakous_model::Timestamp::seconds);
