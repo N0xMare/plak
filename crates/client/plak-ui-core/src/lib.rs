@@ -157,6 +157,8 @@ pub enum NoAnswer {
     Refused(String),
     /// Another device changed it first: nothing happened.
     Outdated(String),
+    /// It has the message already, or did not decide on it yet.
+    Known(String),
     /// None came in time, or an unreadable one: it may have happened.
     Unknown(String),
 }
@@ -166,8 +168,10 @@ impl From<plak_client::Error> for NoAnswer {
         use plak_client::Error;
         let text = error.to_string();
         match error {
-            Error::Refused(refusal) if !refusal.pending() => Self::Refused(text),
-            Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
+            Error::Refused(refusal) if refusal.pending() || text.contains(BOUND) => {
+                Self::Known(text)
+            }
+            Error::Refused(_) | Error::Auth { .. } | Error::Connect { .. } => Self::Refused(text),
             Error::Http { status: 412, .. } => Self::Outdated(text),
             // A proxy says these two when it stopped waiting for the host.
             Error::Http { status, .. }
@@ -182,11 +186,16 @@ impl From<plak_client::Error> for NoAnswer {
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Refused(reason) | Self::Outdated(reason) | Self::Unknown(reason)) = self;
+        let (Self::Refused(reason)
+        | Self::Outdated(reason)
+        | Self::Known(reason)
+        | Self::Unknown(reason)) = self;
         formatter.write_str(reason)
     }
 }
 
+/// What the host says of a message it has when that is sent another way.
+const BOUND: &str = "already bound to different input";
 const UNEXPECTED: &str = "the host answered something else";
 
 /// Which request or wait an action belongs to. One the client no longer
@@ -284,6 +293,8 @@ impl Client {
         let before = self.open.as_ref().map(load);
         let messages = self.shown();
         self.act(action, now);
+        let attachment = self.open.as_ref().and_then(Open::attachment);
+        self.controls.leave(attachment, &mut self.out);
         if let Some(open) = &mut self.open {
             if self.link == Link::Connected && self.extensions.is_none() {
                 let row = |session: &str| self.sessions.get(session);
@@ -294,10 +305,10 @@ impl Client {
             }
             open.pause(&mut self.out);
             if let Some(outbox) = self.outboxes.get_mut(open.session())
-                && let Some((view, names, taken)) = open.told()
+                && let Some(told) = open.told()
             {
-                outbox.settle(view, names, &taken);
-                outbox.send(view, &mut self.out);
+                outbox.settle(&told, &mut self.out);
+                outbox.send(told.view, &mut self.out);
             }
         }
         self.outboxes.retain(|_, outbox| !outbox.is_empty());
@@ -385,6 +396,11 @@ impl Client {
                 None
             }
             Action::Waited(ticket) => {
+                let open = self.open.as_ref().filter(|open| open.live().is_some());
+                let live = open.map(Open::session);
+                for (session, outbox) in &mut self.outboxes {
+                    outbox.waited(ticket, live == Some(session));
+                }
                 if let Some(open) = &mut self.open {
                     open.waited(ticket, out);
                 }
