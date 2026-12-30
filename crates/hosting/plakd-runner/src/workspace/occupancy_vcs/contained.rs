@@ -528,3 +528,142 @@ fn found_by_git(top: &Path, common: &Path) -> Result<(), WorkspaceRefusal> {
         .map(drop)
         .ok_or(WorkspaceRefusal::NoCheckout)
 }
+
+/// Whether a `workspace.changes` request stays within the runner's admitted
+/// roots and outside protected homes, including any `.git` / `commondir`
+/// pointers of a linked worktree or submodule.
+pub(crate) fn changes_admitted(
+    roots: &[PathBuf],
+    protected: &[PathBuf],
+    payload: &serde_json::Value,
+) -> bool {
+    let toplevel = payload
+        .get("request")
+        .and_then(
+            |request| match request.get("query").and_then(serde_json::Value::as_str) {
+                Some("status") => request
+                    .get("repository")
+                    .and_then(serde_json::Value::as_str),
+                Some("diff") => request
+                    .get("repository")
+                    .and_then(|repo| repo.get("toplevel"))
+                    .and_then(serde_json::Value::as_str),
+                _ => None,
+            },
+        )
+        .or_else(|| payload.get("root").and_then(serde_json::Value::as_str));
+    let Some(toplevel) = toplevel.map(Path::new) else {
+        return true;
+    };
+    if !crate::home::admitted(roots, protected, toplevel) {
+        return false;
+    }
+    let Ok(toplevel) = toplevel.canonicalize() else {
+        return true;
+    };
+    let marker = toplevel.join(".git");
+    let metadata = match marker.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    if metadata.is_dir() {
+        return marker.join("commondir").symlink_metadata().is_err();
+    }
+    if !metadata.is_file() {
+        return false;
+    }
+    let canonical_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
+    let Some(git_dir) = pointer(&canonical_roots, &marker, "gitdir: ", GIT_ENDS) else {
+        return false;
+    };
+    if !crate::home::admitted(roots, protected, &git_dir) {
+        return false;
+    }
+    let common_file = git_dir.join("commondir");
+    if common_file.symlink_metadata().is_ok() {
+        let Some(common_dir) = pointer(&canonical_roots, &common_file, "", GIT_ENDS) else {
+            return false;
+        };
+        if !crate::home::admitted(roots, protected, &common_dir) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn changes_admitted_keeps_linked_git_pointers_inside_runner_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let outside = tmp.path().join("outside");
+        let protected = tmp.path().join("home");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&protected).unwrap();
+
+        let in_repo = allowed.join("main");
+        std::fs::create_dir(&in_repo).unwrap();
+        git(&in_repo, &["init", "-q"]);
+        std::fs::write(in_repo.join("a"), "a\n").unwrap();
+        git(&in_repo, &["add", "."]);
+        git(&in_repo, &["commit", "-q", "-m", "init"]);
+
+        let in_wt = allowed.join("wt");
+        git(
+            &in_repo,
+            &["worktree", "add", "--detach", in_wt.to_str().unwrap()],
+        );
+
+        let out_repo = outside.join("secret");
+        std::fs::create_dir(&out_repo).unwrap();
+        git(&out_repo, &["init", "-q"]);
+        std::fs::write(out_repo.join("s"), "s\n").unwrap();
+        git(&out_repo, &["add", "."]);
+        git(&out_repo, &["commit", "-q", "-m", "secret"]);
+
+        // A legitimate worktree placed inside `allowed` whose main repo lies outside `roots`.
+        let escaping_wt = allowed.join("escaping-wt");
+        git(
+            &out_repo,
+            &["worktree", "add", "--detach", escaping_wt.to_str().unwrap()],
+        );
+
+        let roots = vec![allowed];
+        let protected = vec![protected];
+        let status_for = |root: &Path| {
+            serde_json::json!({
+                "root": root,
+                "cwd": root,
+                "request": {"query": "status", "repository": null}
+            })
+        };
+        assert!(changes_admitted(&roots, &protected, &status_for(&in_repo)));
+        assert!(changes_admitted(&roots, &protected, &status_for(&in_wt)));
+        assert!(!changes_admitted(
+            &roots,
+            &protected,
+            &status_for(&escaping_wt)
+        ));
+    }
+}

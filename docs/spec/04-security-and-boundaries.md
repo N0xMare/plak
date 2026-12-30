@@ -164,7 +164,15 @@ with an empty environment, sanitized PATH and fixed settings that disable
 external config, hooks, external diff, prompts, credentials and submodule
 recursion. Untracked entries are listed, not diffed. Noncolocated JJ is
 unsupported; colocated is labeled Git. Stream bounded pipes, kill on limit,
-cancel or drop, and never signal a reaped leader's group. Repository content
+cancel or drop, and never signal a reaped leader's group. Before invoking `git`
+on a checkout, Operator Changes refuses unverified `.git`/`commondir` redirects
+(admitting only a direct `.git` directory, a worktree whose admin `gitdir`
+points back to the checkout, or a submodule under an ancestor superproject
+whose `core.worktree` points back), alternates, git-directory symlinks outside
+`hooks`, path-traversing pack/reftable lists, and repository config directives
+(`include`, external excludes/attributes/orderfile/worktree/refstorage, and filter
+drivers); on a runner, every `.git`/`commondir` pointer also stays inside
+admitted roots and outside protected homes. Repository content
 such as attribute files is data: the bounds, not attribute auditing, limit what
 a hostile repository can cost.
 

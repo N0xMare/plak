@@ -415,3 +415,315 @@ async fn staged_then_restored_worktree_never_refreshes_or_replaces_index() {
     assert_eq!(index(), before);
     assert!(!root.path().join(".git/index.lock").exists());
 }
+
+#[tokio::test]
+async fn linked_git_redirects_config_escapes_and_git_dir_symlinks_are_refused() {
+    let outside = checkout();
+    std::fs::write(outside.path().join("secret.txt"), "top-secret-outside\n").unwrap();
+    git(outside.path(), &["add", "secret.txt"]);
+    git(outside.path(), &["commit", "--quiet", "-m", "secret"]);
+
+    // 1. Linked `.git` file pointing directly to an outside repository's `.git`.
+    let linked = tempfile::tempdir().unwrap();
+    std::fs::write(
+        linked.path().join(".git"),
+        format!("gitdir: {}\n", outside.path().join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(linked.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "linked .git file to outside repo must be refused"
+    );
+
+    // 2. Linked `.git` file pointing to another checkout's worktree admin dir.
+    let legit_wt = tempfile::tempdir().unwrap();
+    let other_wt = legit_wt.path().join("other");
+    git(
+        outside.path(),
+        &["worktree", "add", "--detach", other_wt.to_str().unwrap()],
+    );
+    let forged = tempfile::tempdir().unwrap();
+    std::fs::write(
+        forged.path().join(".git"),
+        std::fs::read_to_string(other_wt.join(".git")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(forged.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "forged worktree pointer with mismatched back-pointer must be refused"
+    );
+
+    // 3. Regular `.git` directory with a `commondir` pointing outside.
+    let bad_common = checkout();
+    std::fs::write(
+        bad_common.path().join(".git/commondir"),
+        format!("{}\n", outside.path().join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(bad_common.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "directory .git with commondir must be refused"
+    );
+
+    // 4. `.git/config` with `[include] path = ...`.
+    let external_cfg = tempfile::tempdir().unwrap();
+    let inc = external_cfg.path().join("extra.gitconfig");
+    std::fs::write(&inc, "[core]\n\texcludesFile = /dev/null\n").unwrap();
+    let included = checkout();
+    git(
+        included.path(),
+        &["config", "include.path", inc.to_str().unwrap()],
+    );
+    assert_eq!(
+        ask(&environment(included.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "include.path must be refused"
+    );
+
+    // 5. `.git/config` with `core.excludesFile`, `core.attributesFile`, or `diff.orderFile`.
+    let secret_file = external_cfg.path().join("secret-patterns");
+    std::fs::write(&secret_file, "probe-line\n").unwrap();
+    for key in ["core.excludesFile", "core.attributesFile", "diff.orderFile"] {
+        let repo = checkout();
+        git(repo.path(), &["config", key, secret_file.to_str().unwrap()]);
+        assert_eq!(
+            ask(&environment(repo.path()), ChangesRequest::status()).await,
+            ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+            "{key} must be refused"
+        );
+    }
+
+    // 6. `.git/config` with a clean filter must refuse without executing it.
+    let filtered = checkout();
+    let marker = external_cfg.path().join("filter-ran");
+    git(
+        filtered.path(),
+        &[
+            "config",
+            "filter.pwn.clean",
+            &format!("sh -c 'touch {} && cat'", marker.display()),
+        ],
+    );
+    std::fs::write(filtered.path().join(".gitattributes"), "file filter=pwn\n").unwrap();
+    std::fs::write(filtered.path().join("file"), "modified\n").unwrap();
+    assert_eq!(
+        ask(&environment(filtered.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "filter.*.clean must be refused"
+    );
+    assert!(!marker.exists(), "clean filter must never execute");
+
+    // 7. `objects/info/alternates` pointing outside.
+    let alt = checkout();
+    std::fs::create_dir_all(alt.path().join(".git/objects/info")).unwrap();
+    std::fs::write(
+        alt.path().join(".git/objects/info/alternates"),
+        format!("{}\n", outside.path().join(".git/objects").display()),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(alt.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "alternates must be refused"
+    );
+
+    // 8. Symlinks inside `.git` (`config`, `refs`, `info/exclude`).
+    let sym_cfg = checkout();
+    std::fs::remove_file(sym_cfg.path().join(".git/config")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join(".git/config"),
+        sym_cfg.path().join(".git/config"),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(sym_cfg.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "symlinked .git/config must be refused"
+    );
+
+    let sym_refs = checkout();
+    std::fs::remove_dir_all(sym_refs.path().join(".git/refs")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join(".git/refs"),
+        sym_refs.path().join(".git/refs"),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(sym_refs.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "symlinked .git/refs must be refused"
+    );
+
+    let sym_excl = checkout();
+    std::fs::create_dir_all(sym_excl.path().join(".git/info")).unwrap();
+    let _ = std::fs::remove_file(sym_excl.path().join(".git/info/exclude"));
+    std::os::unix::fs::symlink(&secret_file, sym_excl.path().join(".git/info/exclude")).unwrap();
+    assert_eq!(
+        ask(&environment(sym_excl.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "symlinked .git/info/exclude must be refused"
+    );
+
+    // 9. Path traversal in `reftable/tables.list`.
+    let reftable = checkout();
+    std::fs::create_dir_all(reftable.path().join(".git/reftable")).unwrap();
+    std::fs::write(
+        reftable.path().join(".git/reftable/tables.list"),
+        "../escape\n",
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&environment(reftable.path()), ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "path-traversing reftable list must be refused"
+    );
+
+    // 10. Crafted `multi-pack-index`: path traversal, duplicate PNAM, or oversize PNAM.
+    let midx_bytes = |chunks: &[([u8; 4], u64)], terminator: u64, payload: &[u8]| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"MIDX");
+        bytes.extend_from_slice(&[1, 1, u8::try_from(chunks.len()).unwrap(), 0]);
+        bytes.extend_from_slice(&0_u32.to_be_bytes());
+        for (id, offset) in chunks {
+            bytes.extend_from_slice(id);
+            bytes.extend_from_slice(&offset.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&terminator.to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    };
+    let table_end = |count: u64| 12 + (count + 1) * 12;
+    let midx_cases: [(&str, Vec<u8>); 3] = [
+        (
+            "path-traversing PNAM",
+            midx_bytes(
+                &[(*b"PNAM", table_end(1))],
+                table_end(1) + 14,
+                b"../escape.idx\0",
+            ),
+        ),
+        (
+            "duplicate PNAM chunks",
+            midx_bytes(
+                &[(*b"PNAM", table_end(2)), (*b"PNAM", table_end(2) + 11)],
+                table_end(2) + 22,
+                b"pack-a.idx\0pack-b.idx\0",
+            ),
+        ),
+        (
+            "oversize PNAM chunk",
+            midx_bytes(
+                &[(*b"PNAM", table_end(1))],
+                table_end(1) + 16 * 1024 * 1024 + 1,
+                b"",
+            ),
+        ),
+    ];
+    for (label, bytes) in midx_cases {
+        let repo = checkout();
+        std::fs::create_dir_all(repo.path().join(".git/objects/pack")).unwrap();
+        std::fs::write(
+            repo.path().join(".git/objects/pack/multi-pack-index"),
+            bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            ask(&environment(repo.path()), ChangesRequest::status()).await,
+            ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+            "{label} must be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn legitimate_git_worktree_submodule_and_hook_symlink_still_work() {
+    let main = checkout();
+    // Symlinked hook, multi-pack-index, and normal developer settings disabled by `-c` still work.
+    git(main.path(), &["gc", "--quiet"]);
+    git(main.path(), &["multi-pack-index", "write"]);
+    std::fs::create_dir_all(main.path().join(".git/hooks")).unwrap();
+    let hook_target = main.path().join("file");
+    std::os::unix::fs::symlink(&hook_target, main.path().join(".git/hooks/pre-commit")).unwrap();
+    git(main.path(), &["config", "core.hooksPath", ".githooks"]);
+    git(main.path(), &["config", "core.fsmonitor", "true"]);
+    std::fs::write(main.path().join("file"), "main-edit\n").unwrap();
+    let main_status = status(&environment(main.path())).await;
+    assert_eq!(main_status.entries[0].path, "file");
+
+    // Legitimate git worktree.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt = wt_parent.path().join("wt");
+    git(
+        main.path(),
+        &["worktree", "add", "-b", "feature", wt.to_str().unwrap()],
+    );
+    std::fs::write(wt.join("file"), "wt-edit\n").unwrap();
+    let wt_env = environment(&wt);
+    let wt_status = status(&wt_env).await;
+    assert_eq!(wt_status.entries.len(), 1);
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&wt_env, diff_request(&wt_status, 0)).await
+    else {
+        panic!("worktree diff");
+    };
+    assert!(text.contains("+wt-edit"));
+
+    // Legitimate git submodule inside main repo and inside a worktree.
+    let sub_src = checkout();
+    let super_repo = checkout();
+    git(
+        super_repo.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_src.path().to_str().unwrap(),
+            "libs/sub",
+        ],
+    );
+    git(super_repo.path(), &["commit", "--quiet", "-m", "add sub"]);
+    let sub_checkout = super_repo.path().join("libs/sub");
+    std::fs::write(sub_checkout.join("file"), "sub-edit\n").unwrap();
+    let sub_env = environment(&sub_checkout);
+    let sub_status = status(&sub_env).await;
+    assert_eq!(sub_status.entries.len(), 1);
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&sub_env, diff_request(&sub_status, 0)).await
+    else {
+        panic!("submodule diff");
+    };
+    assert!(text.contains("+sub-edit"));
+
+    // Submodule checked out inside a worktree of the superproject.
+    let super_wt_parent = tempfile::tempdir().unwrap();
+    let super_wt = super_wt_parent.path().join("super-wt");
+    git(
+        super_repo.path(),
+        &["worktree", "add", "--detach", super_wt.to_str().unwrap()],
+    );
+    git(
+        &super_wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    );
+    let wt_sub = super_wt.join("libs/sub");
+    std::fs::write(wt_sub.join("file"), "wt-sub-edit\n").unwrap();
+    let wt_sub_env = environment(&wt_sub);
+    let wt_sub_status = status(&wt_sub_env).await;
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&wt_sub_env, diff_request(&wt_sub_status, 0)).await
+    else {
+        panic!("worktree submodule diff");
+    };
+    assert!(text.contains("+wt-sub-edit"));
+}

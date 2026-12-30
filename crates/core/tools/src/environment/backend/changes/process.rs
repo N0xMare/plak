@@ -11,6 +11,7 @@ use super::ChangesRefusal;
 
 pub(super) struct Output {
     pub success: bool,
+    pub code: Option<i32>,
     pub bytes: Vec<u8>,
 }
 
@@ -102,7 +103,11 @@ impl Executor {
                     Box::pin(drain(stderr, 8 * 1024)),
                 )?;
                 let status = child.wait().await.map_err(|_| ChangesRefusal::Io)?;
-                Ok(Output { success: status.success(), bytes })
+                Ok(Output {
+                    success: status.success(),
+                    code: status.code(),
+                    bytes,
+                })
             } => output,
         }
     }
@@ -140,6 +145,7 @@ fn command(program: &Path, cwd: &Path, path: &std::ffi::OsStr) -> Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -147,9 +153,19 @@ fn command(program: &Path, cwd: &Path, path: &std::ffi::OsStr) -> Command {
         .arg("--no-optional-locks");
     for setting in [
         "core.fsmonitor=false",
+        "core.hooksPath=/dev/null",
+        "core.pager=cat",
         "core.quotePath=false",
+        "core.sshCommand=false",
+        "core.excludesFile=",
+        "core.attributesFile=",
+        "credential.helper=",
+        "diff.external=",
+        "diff.orderFile=/dev/null",
         "diff.renames=false",
         "diff.autoRefreshIndex=false",
+        "gc.auto=0",
+        "protocol.ext.allow=never",
         "submodule.recurse=false",
         "status.relativePaths=false",
     ] {

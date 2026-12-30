@@ -1190,6 +1190,19 @@ impl RunnerService {
         payload: Value,
         control: OperationContext,
     ) -> ServeFuture {
+        if verb == RunnerVerb::WorkspaceChanges
+            && let Policy::Machine {
+                roots, protected, ..
+            } = &self.inner.policy
+            && !crate::workspace::occupancy_vcs::contained::changes_admitted(
+                roots, protected, &payload,
+            )
+        {
+            return Box::pin(std::future::ready(Ok(serde_json::json!({
+                "answer": "refused",
+                "value": "unsafe_repository",
+            }))));
+        }
         // A bound line keeps the root it bound, so its effects refuse once
         // that root is replaced while a new line there gets the new one.
         let bound = line.and_then(|line| {

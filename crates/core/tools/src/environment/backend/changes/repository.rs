@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Component, Path, PathBuf};
 
 use plakous_model::{Digest, DigestDomain, sha256_hex};
 
@@ -10,6 +10,33 @@ use super::{ChangesContent, ChangesRefusal, ChangesRepository, MAX_CHANGES_INPUT
 use crate::environment::backend::{ExecutionWorkspace, workspace};
 
 static FILESYSTEM_LANES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// What git strips from the end of a pointer file (`gitdir`, `commondir`).
+const GIT_ENDS: &[char] = &['\n', '\r'];
+
+/// Maximum entries examined while auditing a git directory for symlinks.
+const MAX_GIT_DIR_ENTRIES: usize = 1_000_000;
+
+/// Maximum bytes read from a git pack/reftable name list.
+const MAX_LIST_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Config keys that can redirect git outside the repository or run repository
+/// filter commands during `status` / `diff`.
+const FORBIDDEN_CONFIG: &str = concat!(
+    r"^(include(if\..*)?\.path",
+    r"|core\.(worktree|excludesfile|attributesfile|bare)",
+    r"|diff\.orderfile",
+    r"|extensions\.refstorage",
+    r"|filter\..*\.(clean|smudge|process)",
+    r"|attr\.tree)$",
+);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Layout {
+    Main,
+    Worktree,
+    Submodule,
+}
 
 #[derive(Clone)]
 pub(super) struct Repository {
@@ -42,11 +69,15 @@ impl Repository {
         known: Option<PathBuf>,
         executor: Executor,
     ) -> Result<Self, ChangesRefusal> {
-        let identity = blocking(move || {
+        let audit_control = executor.clone();
+        let (identity, layout) = blocking(move || {
             workspace::verified_workspace_root(&workspace).map_err(|_| ChangesRefusal::Conflict)?;
-            identify(workspace.root(), known.as_deref())
+            let (identity, layout) = identify(workspace.root(), known.as_deref())?;
+            audit_git_dirs(&identity, &audit_control)?;
+            Ok((identity, layout))
         })
         .await?;
+        audit_configs(&executor, &identity, layout).await?;
         let mut repo = Self {
             identity,
             empty_tree: String::new(),
@@ -169,18 +200,22 @@ pub(super) async fn content(
 }
 
 /// Identifies the checkout at `known` (or the workspace itself) and the Git
-/// directories it uses.
-pub(super) fn identify(
+/// directories it uses, refusing symlinks and unverified redirects.
+fn identify(
     workspace: &Path,
     known: Option<&Path>,
-) -> Result<ChangesRepository, ChangesRefusal> {
+) -> Result<(ChangesRepository, Layout), ChangesRefusal> {
     let workspace = canonical(workspace)?;
     let toplevel = canonical(known.unwrap_or(&workspace))?;
     if !workspace.starts_with(&toplevel) {
         return Err(ChangesRefusal::UnsafeRepository);
     }
-    let jj = workspace.join(".jj").symlink_metadata().is_ok()
-        || toplevel.join(".jj").symlink_metadata().is_ok();
+    let jj_meta = |dir: &Path| dir.join(".jj").symlink_metadata().ok();
+    let jj_entries = [jj_meta(&workspace), jj_meta(&toplevel)];
+    if jj_entries.iter().flatten().any(fs::Metadata::is_symlink) {
+        return Err(ChangesRefusal::UnsafeRepository);
+    }
+    let jj = jj_entries.iter().any(Option::is_some);
     let marker = toplevel.join(".git");
     let metadata = match fs::symlink_metadata(&marker) {
         Ok(metadata) => metadata,
@@ -193,22 +228,52 @@ pub(super) fn identify(
         }
         Err(_) => return Err(ChangesRefusal::Io),
     };
-    let git_dir = if metadata.is_dir() {
-        canonical(&marker)?
+    let (git_dir, common_dir, layout) = if metadata.is_dir() {
+        let git_dir = canonical(&marker)?;
+        if git_dir.join("commondir").symlink_metadata().is_ok() {
+            return Err(ChangesRefusal::UnsafeRepository);
+        }
+        (git_dir.clone(), git_dir, Layout::Main)
     } else if metadata.is_file() {
         let redirect = read_small(&marker)?;
         let target = redirect
-            .trim_end()
+            .trim_end_matches(GIT_ENDS)
             .strip_prefix("gitdir: ")
             .ok_or(ChangesRefusal::UnsafeRepository)?;
-        canonical(&toplevel.join(target))?
+        let git_dir = no_symlink_path(&toplevel.join(target))?;
+        if !fs::symlink_metadata(&git_dir)
+            .map_err(|_| ChangesRefusal::UnsafeRepository)?
+            .is_dir()
+        {
+            return Err(ChangesRefusal::UnsafeRepository);
+        }
+        match read_small(&git_dir.join("commondir")) {
+            Ok(common) => {
+                let common_dir = no_symlink_path(&git_dir.join(common.trim_end_matches(GIT_ENDS)))?;
+                if git_dir.parent() != Some(&common_dir.join("worktrees"))
+                    || common_dir.join("commondir").symlink_metadata().is_ok()
+                {
+                    return Err(ChangesRefusal::UnsafeRepository);
+                }
+                // Bidirectional binding: the worktree admin dir must point back
+                // to this exact checkout's `.git` file.
+                let back = read_small(&git_dir.join("gitdir"))?;
+                let back = no_symlink_path(&git_dir.join(back.trim_end_matches(GIT_ENDS)))?;
+                if back != marker {
+                    return Err(ChangesRefusal::UnsafeRepository);
+                }
+                (git_dir, common_dir, Layout::Worktree)
+            }
+            Err(ChangesRefusal::NotARepository) => {
+                if !submodule_under_ancestor(&toplevel, &git_dir) {
+                    return Err(ChangesRefusal::UnsafeRepository);
+                }
+                (git_dir.clone(), git_dir, Layout::Submodule)
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         return Err(ChangesRefusal::UnsafeRepository);
-    };
-    let common_dir = match read_small(&git_dir.join("commondir")) {
-        Ok(common) => canonical(&git_dir.join(common.trim_end()))?,
-        Err(ChangesRefusal::NotARepository) => git_dir.clone(),
-        Err(error) => return Err(error),
     };
     let identity = [&workspace, &toplevel, &git_dir, &common_dir]
         .into_iter()
@@ -223,14 +288,298 @@ pub(super) fn identify(
         })
         .collect::<Result<Vec<_>, ChangesRefusal>>()?
         .join("\0");
-    Ok(ChangesRepository {
-        git_view: jj,
-        workspace,
-        toplevel,
-        git_dir,
-        common_dir,
-        identity: sha256_hex(&[identity.as_bytes()]),
-    })
+    Ok((
+        ChangesRepository {
+            git_view: jj,
+            workspace,
+            toplevel,
+            git_dir,
+            common_dir,
+            identity: sha256_hex(&[identity.as_bytes()]),
+        },
+        layout,
+    ))
+}
+
+/// Resolves an absolute path without traversing any symbolic link.
+fn no_symlink_path(path: &Path) -> Result<PathBuf, ChangesRefusal> {
+    if !path.is_absolute() {
+        return Err(ChangesRefusal::UnsafeRepository);
+    }
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                if !at.pop() {
+                    return Err(ChangesRefusal::UnsafeRepository);
+                }
+            }
+            Component::CurDir => continue,
+            _ => at.push(part),
+        }
+        if fs::symlink_metadata(&at)
+            .map_err(|_| ChangesRefusal::UnsafeRepository)?
+            .is_symlink()
+        {
+            return Err(ChangesRefusal::UnsafeRepository);
+        }
+    }
+    let real = canonical(&at)?;
+    if real != at {
+        return Err(ChangesRefusal::UnsafeRepository);
+    }
+    Ok(real)
+}
+
+/// True when `git_dir` lies under `<super_git>/modules/...` where `<super_git>`
+/// is the `.git` directory or worktree gitdir of a strict ancestor of `toplevel`.
+fn submodule_under_ancestor(toplevel: &Path, git_dir: &Path) -> bool {
+    let mut cursor = git_dir.parent();
+    while let Some(dir) = cursor {
+        if dir.file_name().is_some_and(|name| name == "modules")
+            && let Some(super_git) = dir.parent()
+        {
+            if super_git.file_name().is_some_and(|name| name == ".git")
+                && let Some(super_root) = super_git.parent()
+                && toplevel != super_root
+                && toplevel.starts_with(super_root)
+            {
+                return true;
+            }
+            if let Ok(back) = read_small(&super_git.join("gitdir"))
+                && let Ok(super_marker) =
+                    no_symlink_path(&super_git.join(back.trim_end_matches(GIT_ENDS)))
+                && super_marker.file_name().is_some_and(|name| name == ".git")
+                && let Some(super_root) = super_marker.parent()
+                && toplevel != super_root
+                && toplevel.starts_with(super_root)
+            {
+                return true;
+            }
+        }
+        cursor = dir.parent();
+    }
+    false
+}
+
+/// Refuses alternates, symlinks (outside `hooks`), and path-traversing pack or
+/// reftable lists inside the repository's git directories.
+fn audit_git_dirs(identity: &ChangesRepository, executor: &Executor) -> Result<(), ChangesRefusal> {
+    let common = &identity.common_dir;
+    let own = &identity.git_dir;
+    if ["objects/info/alternates", "objects/info/http-alternates"]
+        .iter()
+        .any(|name| common.join(name).symlink_metadata().is_ok())
+    {
+        return Err(ChangesRefusal::UnsafeRepository);
+    }
+    let common_skip = [
+        common.join("hooks"),
+        common.join("worktrees"),
+        common.join("modules"),
+    ];
+    no_links(common, &common_skip, executor)?;
+    if own != common {
+        let own_skip = [own.join("hooks"), own.join("modules")];
+        no_links(own, &own_skip, executor)?;
+    }
+    audit_lists(common, own, executor)
+}
+
+fn no_links(directory: &Path, skip: &[PathBuf], executor: &Executor) -> Result<(), ChangesRefusal> {
+    let mut left = MAX_GIT_DIR_ENTRIES;
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        executor.check()?;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(ChangesRefusal::UnsafeRepository),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|_| ChangesRefusal::UnsafeRepository)?;
+            let kind = entry
+                .file_type()
+                .map_err(|_| ChangesRefusal::UnsafeRepository)?;
+            left = left
+                .checked_sub(1)
+                .ok_or(ChangesRefusal::UnsafeRepository)?;
+            let path = entry.path();
+            if skip.contains(&path) {
+                continue;
+            }
+            if kind.is_symlink() {
+                return Err(ChangesRefusal::UnsafeRepository);
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn audit_lists(common: &Path, own: &Path, executor: &Executor) -> Result<(), ChangesRefusal> {
+    for dir in [common, own] {
+        executor.check()?;
+        let tables = dir.join("reftable/tables.list");
+        if tables.symlink_metadata().is_ok() {
+            beside(&tables, |file| {
+                let len = file.metadata().ok()?.len();
+                let mut remaining = MAX_LIST_BYTES;
+                range_has_slash(file, 0, len, &mut remaining)
+            })?;
+        }
+    }
+    let objects = common.join("objects/pack");
+    let mut lists = Vec::new();
+    let midx = objects.join("multi-pack-index");
+    if midx.symlink_metadata().is_ok() {
+        lists.push(midx);
+    }
+    let midx_dir = objects.join("multi-pack-index.d");
+    if let Ok(entries) = fs::read_dir(&midx_dir) {
+        for entry in entries {
+            let entry = entry.map_err(|_| ChangesRefusal::UnsafeRepository)?;
+            let path = entry.path();
+            if entry
+                .file_type()
+                .map_err(|_| ChangesRefusal::UnsafeRepository)?
+                .is_file()
+                && path.extension().is_some_and(|ext| ext == "midx")
+            {
+                lists.push(path);
+            }
+        }
+    }
+    for list in &lists {
+        executor.check()?;
+        beside(list, packs_have_slash)?;
+    }
+    Ok(())
+}
+
+fn beside(list: &Path, has_slash: impl Fn(&File) -> Option<bool>) -> Result<(), ChangesRefusal> {
+    match workspace::open_regular(list)
+        .ok()
+        .and_then(|file| has_slash(&file))
+    {
+        Some(false) => Ok(()),
+        None if list.symlink_metadata().is_err() => Ok(()),
+        Some(true) | None => Err(ChangesRefusal::UnsafeRepository),
+    }
+}
+
+fn packs_have_slash(file: &File) -> Option<bool> {
+    const ENTRY: usize = 12;
+    let mut header = [0; ENTRY];
+    file.read_exact_at(&mut header, 0).ok()?;
+    let mut table = vec![0; (usize::from(header[6]) + 1) * ENTRY];
+    file.read_exact_at(&mut table, ENTRY as u64).ok()?;
+    let (entries, _) = table.as_chunks::<ENTRY>();
+    let start = |entry: &[u8]| Some(u64::from_be_bytes(entry[4..].try_into().ok()?));
+    let mut remaining = MAX_LIST_BYTES;
+    let mut saw_pnam = false;
+    for pair in entries
+        .windows(2)
+        .filter(|pair| pair[0].starts_with(b"PNAM"))
+    {
+        if saw_pnam {
+            return None;
+        }
+        saw_pnam = true;
+        if range_has_slash(file, start(&pair[0])?, start(&pair[1])?, &mut remaining)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn range_has_slash(file: &File, start: u64, end: u64, remaining: &mut u64) -> Option<bool> {
+    let mut left = end.checked_sub(start)?;
+    *remaining = remaining.checked_sub(left)?;
+    let mut offset = start;
+    let mut buffer = [0_u8; 8192];
+    while left > 0 {
+        let take = usize::try_from(left.min(buffer.len() as u64)).ok()?;
+        file.read_exact_at(&mut buffer[..take], offset).ok()?;
+        if buffer[..take].contains(&b'/') {
+            return Some(true);
+        }
+        offset = offset.checked_add(take as u64)?;
+        left -= take as u64;
+    }
+    Some(false)
+}
+
+/// Refuses repository config files that include other files, set external
+/// ignore/attribute/worktree/refstorage paths, or define clean/smudge filters.
+async fn audit_configs(
+    executor: &Executor,
+    identity: &ChangesRepository,
+    layout: Layout,
+) -> Result<(), ChangesRefusal> {
+    let mut configs = vec![(identity.common_dir.join("config"), true)];
+    configs.push((identity.common_dir.join("config.worktree"), false));
+    if identity.git_dir != identity.common_dir {
+        configs.push((identity.git_dir.join("config.worktree"), false));
+    }
+    let mut saw_submodule_worktree = false;
+    for (config, is_main_config) in configs {
+        if config.symlink_metadata().is_err() {
+            continue;
+        }
+        let path = config.to_str().ok_or(ChangesRefusal::UnsafeRepository)?;
+        let output = executor
+            .run(
+                Path::new("/"),
+                None,
+                &[
+                    "config",
+                    "--file",
+                    path,
+                    "--no-includes",
+                    "--null",
+                    "--get-regexp",
+                    FORBIDDEN_CONFIG,
+                ],
+                64 * 1024,
+            )
+            .await?;
+        // 1 means no matching keys were present.
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(ChangesRefusal::UnsafeRepository);
+        }
+        for entry in output.bytes.split(|byte| *byte == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            let (name, value) = entry
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or((entry, &b""[..]), |end| (&entry[..end], &entry[end + 1..]));
+            match name {
+                b"core.bare" if value == b"false" => {}
+                b"extensions.refstorage" if !value.contains(&b':') => {}
+                b"core.worktree"
+                    if layout == Layout::Submodule && is_main_config && !saw_submodule_worktree =>
+                {
+                    let worktree =
+                        std::str::from_utf8(value).map_err(|_| ChangesRefusal::UnsafeRepository)?;
+                    if no_symlink_path(&identity.git_dir.join(worktree))? != identity.toplevel {
+                        return Err(ChangesRefusal::UnsafeRepository);
+                    }
+                    saw_submodule_worktree = true;
+                }
+                _ if name.starts_with(b"filter.") && value.trim_ascii().is_empty() => {}
+                _ => return Err(ChangesRefusal::UnsafeRepository),
+            }
+        }
+    }
+    if layout == Layout::Submodule && !saw_submodule_worktree {
+        return Err(ChangesRefusal::UnsafeRepository);
+    }
+    Ok(())
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, ChangesRefusal> {
