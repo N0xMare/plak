@@ -2976,7 +2976,7 @@ fn a_root_interrupt_cascades_to_every_running_child() {
 #[test]
 fn interrupt_before_acceptance_waits_for_the_line_before_retasking() {
     let dir = tempfile::tempdir().unwrap();
-    let tree = reopen(dir.path(), 10);
+    let mut tree = reopen(dir.path(), 10);
     create(&tree, None);
     drain(&tree, dir.path(), 10);
     tool(&tree, 1, "spawn", spawn());
@@ -2995,6 +2995,9 @@ fn interrupt_before_acceptance_waits_for_the_line_before_retasking() {
             &format!("stop-{round}"),
             stop(StopMode::Interrupt),
         );
+        // The Start stays on its way through a restart of the tree.
+        drop(tree);
+        tree = reopen(dir.path(), 120);
         let retask = || TopologyTool::MessageAgent(mail_to("c1", "retry"));
         let early = tool(&tree, seq + 1, &format!("early-{round}"), retask());
         assert_eq!(refusal(&early), "followup_not_idle", "{early:?}");
@@ -5618,7 +5621,7 @@ fn a_recovered_child_takes_later_messages_as_any_other() {
 
 /// A tree that must not send a recovery, because lines from before it may still
 /// run, starts a child whose turn needs one at once, on the attempt and head it
-/// knows.
+/// knows. If the line refuses that start, the next message starts another.
 #[test]
 fn a_tree_that_sends_no_recovery_starts_the_child_at_once() {
     use crate::orchestration::protocol::AttemptId;
@@ -5632,13 +5635,94 @@ fn a_tree_that_sends_no_recovery_starts_the_child_at_once() {
     let (child, start) = running(&tree, dir, 110, spawn());
     let end = ends_in_doubt("c1", 2, &start.command.command_id);
     send(&tree, &child, 2, end, 120);
-    let mail = TopologyTool::MessageAgent(mail_to("c1", "go on"));
-    tool(&tree, 2, "mail", mail);
-    let started = effects(&tree, 130);
-    assert_eq!(started.len(), 1, "{started:?}");
-    assert_eq!(started[0].command.command_id, "followup:c1-a2");
-    assert_eq!(started[0].expected_attempt, Some(AttemptId::new("c1", 1)));
-    assert_eq!(controls(&tree, dir), [] as [Value; 0]);
+    for (seq, start, prior) in [(2, "followup:c1-a2", 1), (3, "followup:c1-a3", 2)] {
+        let mail = TopologyTool::MessageAgent(mail_to("c1", "go on"));
+        tool(&tree, seq, start, mail);
+        let mut due = tree.alarm(130).unwrap();
+        assert_eq!(due.len(), 1, "{start}: {due:?}");
+        let delivery = due.remove(0);
+        let effect: CommandEffect = decode(&delivery.envelope.body).unwrap();
+        assert_eq!(effect.command.command_id, start);
+        assert_eq!(effect.expected_attempt, Some(AttemptId::new("c1", prior)));
+        // Refused, it holds up no later message.
+        tree.acknowledge(&fake_line(dir, &delivery, false, false), 130)
+            .unwrap();
+    }
+}
+
+/// Two deployments on one store. In the first, the line refused the Start of a
+/// message, because it named an old head. After the second the child's line
+/// recovers and takes both messages once, also in a store that kept no word of
+/// the refusal, and there without a new message if one still waits.
+#[test]
+fn a_child_whose_start_was_refused_recovers_after_the_second_deployment() {
+    use crate::orchestration::protocol::{AttemptId, NodeStatus};
+
+    let message = |tree: &TreeCoordinator<NativeDatabase>, seq: i64, words: &str| {
+        let request = TreeRequest::MessageNode {
+            target: "c1".to_owned(),
+            text: words.to_owned(),
+            sent_at_ms: 1_000 + seq.unsigned_abs(),
+        };
+        let sent = send(tree, "home", seq, request, 130).settlement;
+        assert_eq!(sent, Settlement::Applied(json!("accepted")));
+    };
+    for (forgot, waits) in [(false, false), (true, false), (true, true)] {
+        let case = format!("forgot {forgot}, waits {waits}");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut tree = reopen(dir, 10);
+        tree.sends_recover = false;
+        create(&tree, None);
+        drain(&tree, dir, 110);
+        let (child, start) = running(&tree, dir, 110, spawn());
+        let end = ends_in_doubt("c1", 2, &start.command.command_id);
+        send(&tree, &child, 2, end, 120);
+        message(&tree, 2, "go on");
+        let refused = tree.alarm(130).unwrap().remove(0);
+        assert_eq!(refused.envelope.msg_id, "followup:c1-a2");
+        let receipt = fake_line(dir, &refused, false, false);
+        assert_eq!(receipt.settlement, Settlement::Fenced);
+        tree.acknowledge(&receipt, 130).unwrap();
+        assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired, "{case}");
+        if waits {
+            // Saved while the child looked busy.
+            let saved = tree.store.update_with(|_, rows| {
+                let saved = rows.hosted_message_from_user("c1", "and on", String::new(), 1_003);
+                saved.map_err(topology_error)
+            });
+            saved.unwrap();
+        }
+        drop(tree);
+        if forgot {
+            let forget = "UPDATE agent_commands SET fact=NULL WHERE command_id=?1 AND withdrawn=1";
+            let changed = sql(&dir.join("tree.sqlite"))
+                .transaction(|tx| tx.run(forget, &[Bind::Text("followup:c1-a2")]));
+            assert_eq!(changed.unwrap(), 1, "{case}");
+        }
+
+        let tree = reopen(dir, 130);
+        if !waits {
+            message(&tree, 3, "and on");
+        }
+        let recover = json!({"op": "recover", "after": 2});
+        assert_eq!(controls(&tree, dir), [recover], "{case}");
+        recovered(&tree, &child, 3, "c1", Some(1), 140);
+        let started = effects(&tree, 140);
+        assert_eq!(started.len(), 1, "{case}: {started:?}");
+        let command = &started[0].command;
+        assert_eq!(command.command_id, "followup:c1-a3", "{case}");
+        assert_eq!(started[0].expected_attempt, Some(AttemptId::new("c1", 1)));
+        assert!(command.text.ends_with("go on"), "{case}: {}", command.text);
+        drain(&tree, dir, 140);
+        let runs = accepted(&command.command_id, turn(2));
+        send(&tree, &child, 4, facts("c1", 3, vec![runs]), 150);
+        assert_eq!(status(&tree, "c1"), NodeStatus::Running, "{case}");
+        // The later message joins the turn.
+        let joins = effects(&tree, 150);
+        assert_eq!(joins.len(), 1, "{case}: {joins:?}");
+        assert!(joins[0].command.text.ends_with("and on"), "{case}");
+    }
 }
 
 /// `node`'s record `seq`: `turn(1)` of `command` ends as one that needs a

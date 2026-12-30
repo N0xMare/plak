@@ -130,6 +130,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if coordinator.store.exists(&tree_id)? {
             coordinator.store.update_with(|tx, tree| {
                 tree.reopen_coordinator();
+                // An older host kept no word of these refusals.
+                let refused = rows::refused_starts(tx, tree)?;
+                for command in &refused {
+                    tree.hosted_command_refused(command);
+                }
+                if !refused.is_empty() {
+                    coordinator.deliver_user_mail(tx, tree, now)?;
+                }
                 coordinator.rebuild_wait_timers(tx, tree)?;
                 coordinator.rebuild_child_start_timers(tx, tree)?;
                 coordinator.rebuild_vcs_timers(tx, tree, now)?;
@@ -537,16 +545,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     rows::settle_effect(tx, tree, frame, receipt).map_err(operation)?;
                 if outcome != ControlReply::Accepted {
                     let withdrawn = tree.withdraw_command(&effect.command.command_id);
-                    // A fenced child start will never receive a feed fact.
-                    if !withdrawn && outcome == ControlReply::Rejected && effect.root.is_none() {
-                        tree.hosted_command_fact(
-                            &effect.command.recipient,
-                            &effect.command.command_id,
-                            crate::orchestration::tree::CommandFact::Rejected,
-                            None,
-                            0,
-                        );
-                    }
                     // The client was told its prompt is accepted, and no
                     // feed fact will name a command the line refused.
                     if withdrawn && let Some(root) = &effect.root {
@@ -558,6 +556,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     {
                         tree.hosted_line_refused(&effect.command.recipient);
                         self.settle_waits(tx, tree, now).map_err(operation)?;
+                    }
+                    // No feed fact will name it, and without one its attempt
+                    // looks as if it could still start.
+                    if outcome == ControlReply::Rejected && effect.root.is_none() {
+                        tree.hosted_command_refused(&effect.command.command_id);
                     }
                 }
                 Ok(())
