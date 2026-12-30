@@ -616,7 +616,7 @@ pub fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> F
             let mut message = match phase {
                 TurnPhase::Cancelled => "the turn was interrupted",
                 TurnPhase::Refused => "the session refused the turn",
-                TurnPhase::RecoveryRequired => "the turn needs recovery",
+                TurnPhase::RecoveryRequired => "the turn ended needing recovery",
                 TurnPhase::Failed => "the turn failed",
                 TurnPhase::Completed | TurnPhase::Admitted | TurnPhase::Unresolved => {
                     "the turn's outcome is unresolved"
@@ -1079,7 +1079,10 @@ mod tests {
     use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
     use serde_json::json;
 
-    use super::{Shown, key_text, parse_key};
+    use plak_client::session::Outcome;
+    use plakd_wire_types::observation::TurnPhase;
+
+    use super::{Exit, Shown, failure, key_text, parse_key};
 
     fn row(anchor: u64, row: TranscriptRow) -> Row {
         Row {
@@ -1090,6 +1093,22 @@ mod tests {
             turn: None,
             caught_up: false,
         }
+    }
+
+    /// The rows still say so once the session was recovered.
+    #[test]
+    fn a_turn_that_needed_a_recovery_is_not_said_to_need_one_still() {
+        let ended = Outcome::Ended {
+            phase: TurnPhase::RecoveryRequired,
+            model_error_kind: None,
+            seen: false,
+        };
+        let failure = failure(&ended, "s", None);
+        let said = "the turn ended needing recovery, as its transcript shows";
+        assert_eq!(
+            (failure.message.as_str(), failure.exit),
+            (said, Exit::TurnError)
+        );
     }
 
     fn prompt(anchor: u64, text: &str) -> Row {
