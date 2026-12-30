@@ -484,6 +484,48 @@ fn a_save_that_is_tried_again_undoes_nothing_of_another_device() {
 }
 
 #[test]
+fn a_read_that_is_asked_for_during_a_save_comes_once_after_it() {
+    for (before, answer) in [
+        (false, None),
+        (true, None),
+        (false, Some(no_answer())),
+        (false, Some(Err(NoAnswer::Refused("no".into())))),
+    ] {
+        let mut host = Host::new();
+        // One that still runs when the save starts, or two while it runs.
+        let early = before.then(|| host.act(SettingsAction::Load)).flatten();
+        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+        if !before {
+            assert!(host.act(SettingsAction::Load).is_none());
+            assert!(host.act(SettingsAction::Load).is_none());
+        }
+        host.document = call.body.unwrap();
+        host.revision += 1;
+        let saved = host.body();
+        host.document["templates"]["scout"]["description"] = json!("Theirs");
+        host.revision += 1;
+        let answer = answer.unwrap_or(Ok(saved));
+        let changes = host.client.apply(Action::Called { ticket, answer }, NOW);
+        let calls = changes
+            .iter()
+            .filter(|change| matches!(change, Change::Call { .. }));
+        assert_eq!(calls.count(), 1);
+        let read = asked(changes);
+        if let Some((ticket, _)) = early {
+            let body = host.body();
+            host.answer(ticket, Ok(body));
+        }
+        host.tell(read);
+        let scout = template("scout");
+        let has = scout.of(host.client.settings().document().unwrap(), "scout");
+        assert_eq!(text(has.unwrap(), "/description"), "Theirs");
+        // The next save has nothing to put off.
+        let saved = host.saves(&Part::Host, &[(ROUNDS, &["300"])]);
+        host.take(saved);
+    }
+}
+
+#[test]
 fn an_answer_that_cannot_be_read_tells_nothing_of_a_save() {
     let mut host = Host::new();
     let unreadable = || Body {
