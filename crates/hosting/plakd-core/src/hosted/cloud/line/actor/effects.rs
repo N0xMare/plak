@@ -551,6 +551,13 @@ impl<H: LineHost> LineActor<H> {
         let link = self.owned_link(owner).await?;
         let request = rpc.request(&link, class, owner, read_window(call));
         match self.exchange(&link, request, Some(call)).await {
+            // The link's own answer to a poll cancelled before it was sent:
+            // the poll never ran, but the process it observes may have.
+            Ok(RunnerFrame::NotSeen { .. })
+                if call.verb() == RunnerVerb::ProcessPoll && call.cancellation().is_cancelled() =>
+            {
+                Err(RunnerFailure::Cancelled)
+            }
             Ok(answer) => answer_value(answer),
             Err(error) => {
                 self.drop_link(&link);

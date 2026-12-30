@@ -50,16 +50,17 @@ impl Script {
     }
 
     fn builder(&self, extensions: Vec<ToolRegistration>) -> AgentBuilder {
-        self.builder_with(Arc::clone(&self.plan), extensions)
+        self.builder_with(self.workspace.path(), Arc::clone(&self.plan), extensions)
     }
 
     fn builder_with(
         &self,
+        workspace: &Path,
         plan: Arc<ScriptPlan>,
         extensions: Vec<ToolRegistration>,
     ) -> AgentBuilder {
         scripted_agent_builder_with_extensions(
-            self.workspace.path(),
+            workspace,
             self.controller.clone(),
             plan,
             Arc::clone(&self.cursor),
@@ -317,7 +318,7 @@ fn a_session_whose_model_changed_since_it_was_recorded_refuses_its_line() {
         let changed: Build = Box::new(move |_| {
             let mut plan = (*script.plan).clone();
             plan.maximum_projected_input /= 2;
-            Ok(script.builder_with(Arc::new(plan), Vec::new()))
+            Ok(script.builder_with(script.workspace.path(), Arc::new(plan), Vec::new()))
         });
         let actor = line.activate(changed);
         line.submit(&actor, "cmd-2", "again");
@@ -1581,4 +1582,135 @@ fn reopening_for_stop_does_not_erase_operation_backoff() {
         assert!(actor.session_owner().is_some());
         assert_eq!(failures(&actor), Some(1));
     });
+}
+
+/// The line's agent with the process tools over the line's runner.
+fn process_tools(line: &SessionLine) -> Build {
+    let script = Rc::clone(&line.script);
+    Box::new(move |tools: RunnerTools| {
+        let runner = tools.runner.expect("runner tools");
+        let process = Arc::new(plakous::tools::ProcessSessionTools::posix_sh().unwrap());
+        let mut tools = process.registrations().unwrap();
+        tools.sort_by_key(|tool| tool.definition().name().as_str().to_owned());
+        let backend = RunnerBackend::new(runner.descriptor, runner.link).unwrap();
+        Ok(plakous::agent::select_runner_backend(
+            script.builder_with(
+                Path::new(&runner.placement.root),
+                Arc::clone(&script.plan),
+                tools,
+            ),
+            Arc::new(backend.validated()),
+        ))
+    })
+}
+
+/// How the line's one turn ended, and what its call number `call` has stored
+/// for the model, if anything.
+async fn turn_end(
+    actor: &LineActor<Host>,
+    call: usize,
+) -> (plakous::sessions::feed::FeedTurnOutcome, Option<String>) {
+    use crate::hosted::cloud::call_detail::CanonicalRead;
+    use plakous::sessions::feed::{FeedCursor, FeedFact, FeedPage, FeedPageRequest, FeedRecord};
+
+    let session = actor.state().unwrap().unwrap().head.session_id();
+    let request = FeedPageRequest::after(FeedCursor::start(session));
+    let Ok(FeedPage::Records { records, .. }) = actor.sessions().feed_page(request).await else {
+        panic!("the feed is not readable")
+    };
+    let (mut calls, mut end) = (Vec::<CallId>::new(), None);
+    for fact in records.iter().flat_map(FeedRecord::facts) {
+        match fact {
+            FeedFact::HistoryAppended { tool_results, .. } => calls.extend(tool_results),
+            FeedFact::TurnTerminal { outcome, .. } => end = Some(*outcome),
+            _ => {}
+        }
+    }
+    let mut stored = None;
+    if let Some(call) = calls.get(call) {
+        let read = line::ops::read_call_detail(actor, &call.to_string()).await;
+        let CanonicalRead::Found { output, .. } = read.unwrap() else {
+            panic!("the call's result is not readable")
+        };
+        stored = Some(output);
+    }
+    (end.expect("the turn ended"), stored)
+}
+
+/// The user stops a command that runs, or the wait for output after input
+/// that was delivered. The model reads that its call was cancelled, not that
+/// nothing ran, and the turn ends with nothing to recover. When instead the
+/// reply of a poll already sent is lost with its channel, that failure stands:
+/// the turn needs recovery.
+#[test]
+fn a_command_stopped_while_it_runs_is_reported_cancelled() {
+    use plakous::sessions::feed::FeedTurnOutcome;
+
+    let call = |name: &str, arguments: Value| {
+        json!({"output": {"tool": {"name": name, "arguments": arguments}},
+            "finish": "tool_calls"})
+    };
+    let start = |command: &str, yield_time_ms: u64| {
+        call(
+            "process_session_start",
+            json!({"command": command, "workdir": ".", "login": false, "tty": false,
+                "keep_stdin_open": true, "yield_time_ms": yield_time_ms, "max_output_bytes": 8192}),
+        )
+    };
+    let write = json!({"session_id": 1, "input": "typed\n", "disposition": "keep_open",
+        "yield_time_ms": 30_000});
+    let started = vec![start("echo typed > proof; exec sleep 60", 60_000)];
+    let written = vec![
+        start("exec cat > proof", 250),
+        call("process_session_write", write),
+    ];
+    for (steps, lose_poll_after) in [
+        (started.clone(), None),
+        (written.clone(), None),
+        (started, Some(RunnerVerb::ProcessStart)),
+        (written, Some(RunnerVerb::ProcessWrite)),
+    ] {
+        local(async move {
+            let stopped = steps.len() - 1;
+            let line = SessionLine::new(Value::from(steps));
+            line.fixture.place();
+            let runner = &line.fixture.runner;
+            runner.lose_poll_after.set(lose_poll_after);
+            let actor = line.activate(process_tools(&line));
+            let body = serde_json::to_value(create(OPERATION)).unwrap();
+            line.send(&actor, "create", Expectations::default(), body);
+            line.submit(&actor, "cmd-1", "run it");
+            let proof = line.fixture.root.join("proof");
+            let stop = async {
+                while actor.running.borrow().is_none()
+                    || runner.lose_poll_after.get().is_some()
+                    || !std::fs::read_to_string(&proof).is_ok_and(|text| text == "typed\n")
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                let control = actor.running.borrow().as_ref().unwrap().1.clone();
+                control.request_cancel().await.unwrap();
+            };
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                futures_util::future::join(actor.drive(), stop),
+            )
+            .await
+            .expect("the command runs and its stopped turn settles");
+            let (end, stored) = turn_end(&actor, stopped).await;
+            if lose_poll_after.is_none() {
+                assert!(matches!(end, FeedTurnOutcome::Cancelled { .. }), "{end:?}");
+                assert_eq!(
+                    stored.as_deref(),
+                    Some("tool invocation failed: execution environment operation was cancelled")
+                );
+            } else {
+                assert!(
+                    matches!(end, FeedTurnOutcome::RecoveryRequired),
+                    "{end:?}: {stored:?}"
+                );
+                assert_eq!(stored, None);
+            }
+        });
+    }
 }

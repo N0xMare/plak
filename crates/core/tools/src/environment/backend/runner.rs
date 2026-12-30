@@ -589,6 +589,9 @@ pub enum RunnerFailure {
     /// before its send. Nothing ran; a placement hold sends it again with
     /// the same key once the runner is ready.
     NotSent(String),
+    /// The caller cancelled a process observation before it was sent. This
+    /// says nothing of the process, which may have run.
+    Cancelled,
     /// A read or observation the link lost: sent on a link that was then
     /// lost, and unanswered within its window. Reading again cannot repeat
     /// an effect, so a placement hold sends it again with the same
@@ -863,6 +866,10 @@ fn failure_error(failure: RunnerFailure) -> ExecutionBackendError {
             )
             .with_proven_no_effect(true)
         }
+        RunnerFailure::Cancelled => backend_error(
+            ExecutionBackendErrorKind::Cancelled,
+            "execution environment operation was cancelled",
+        ),
         RunnerFailure::OutcomeUnknown(detail) | RunnerFailure::ReadInterrupted(detail) => {
             ExecutionBackendError::new(
                 ExecutionBackendErrorKind::RecoveryRequired,

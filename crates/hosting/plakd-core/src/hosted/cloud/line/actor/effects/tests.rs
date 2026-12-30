@@ -27,7 +27,8 @@ use plakous::agent::AgentBuilder;
 use plakous::model::{
     AttemptId, BranchId, CallId, CancellationToken, Digest, DigestDomain, LineId, RunId,
 };
-use plakous::runner::protocol::{LineOwner, VersionTriple};
+use plakous::runner::protocol::frame::decode;
+use plakous::runner::protocol::{HostFrame, LineOwner, VersionTriple};
 use plakous::sessions::{AgentSessions, OpenedSession, SessionBackend};
 use plakous::tools::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerClass, RunnerExtension, RunnerFailure,
@@ -193,6 +194,9 @@ struct Runner {
     down: Cell<bool>,
     blackhole: Cell<bool>,
     sever: Cell<bool>,
+    /// Loses the reply of the first poll sent after this verb: its channel
+    /// delivers nothing more and closes when the poll is cancelled.
+    lose_poll_after: Cell<Option<RunnerVerb>>,
     nonce: Cell<u64>,
     channels: RefCell<Vec<Rc<Channel>>>,
     /// Holds the next channel open until the test answers it, as a slow
@@ -208,6 +212,30 @@ struct Channel {
     runner: Rc<Runner>,
     intent: Cell<bool>,
     closed: Cell<bool>,
+    /// Delivers nothing more: [`Runner::lose_poll_after`].
+    stalled: Cell<bool>,
+}
+
+impl Channel {
+    /// Follows [`Runner::lose_poll_after`] through the frames sent.
+    fn lose_poll(&self, bytes: &[u8]) {
+        let Some(frame) = bytes.get(4..).and_then(|body| decode(body).ok()) else {
+            return;
+        };
+        match (frame, self.runner.lose_poll_after.get()) {
+            (HostFrame::Request(request), Some(verb))
+                if request.operation.verb == verb.as_str() =>
+            {
+                let poll = RunnerVerb::ProcessPoll;
+                self.stalled.set(verb == poll);
+                self.runner
+                    .lose_poll_after
+                    .set((verb != poll).then_some(poll));
+            }
+            (HostFrame::Cancel { .. }, _) if self.stalled.get() => self.close(),
+            _ => {}
+        }
+    }
 }
 
 impl RunnerChannel for Channel {
@@ -229,6 +257,7 @@ impl RunnerChannel for Channel {
         } else {
             bytes
         };
+        self.lose_poll(&bytes);
         if !self.runner.blackhole.get() && !bytes.is_empty() {
             self.writes.unbounded_send(bytes).map_err(|_| "closed")?;
         }
@@ -239,6 +268,9 @@ impl RunnerChannel for Channel {
         Box::pin(std::future::poll_fn(move |context| {
             if self.closed.get() {
                 return Poll::Ready(None);
+            }
+            if self.stalled.get() {
+                return Poll::Pending;
             }
             self.reads.borrow_mut().poll_next_unpin(context)
         }))
@@ -300,6 +332,7 @@ impl RunnerHost for Opener {
                 runner: Rc::clone(&self.0),
                 intent: Cell::new(true),
                 closed: Cell::new(false),
+                stalled: Cell::new(false),
             });
             self.0.channels.borrow_mut().push(Rc::clone(&channel));
             Ok(channel as Rc<dyn RunnerChannel>)
@@ -479,6 +512,7 @@ impl Fixture {
                 down: Cell::new(false),
                 blackhole: Cell::new(false),
                 sever: Cell::new(false),
+                lose_poll_after: Cell::new(None),
                 nonce: Cell::new(0),
                 channels: RefCell::new(Vec::new()),
                 hold: RefCell::new(None),
