@@ -786,6 +786,7 @@ impl Client {
                     return;
                 }
                 self.monitor.waited(ticket);
+                self.controls.waited(ticket, self.open.as_mut(), out);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
                     && !self.new.waited(ticket, out)
                     && !self.folder.waited(ticket)
