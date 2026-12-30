@@ -570,4 +570,34 @@ mod image_row_tests {
             assert_eq!(rows, [TranscriptRow::user(shown), line]);
         }
     }
+
+    /// A result that a message took along reads as one line, not as its envelope.
+    #[test]
+    fn a_result_in_a_message_says_what_the_agent_answered() {
+        let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
+        for (rest, shown) in [
+            (
+                r#""status":"completed","output":"a \"pear\"""#,
+                "result · #c1 · a2 · a \"pear\"",
+            ),
+            (
+                r#""status":"recovery_required","output":null,"failure":"tool","reason":"no answer""#,
+                "result · #c1 · a2 · recovery required · no answer",
+            ),
+        ] {
+            let body = format!(r#"{{"purpose":"result","from":"c1","attempt_id":"c1-a2",{rest}}}"#);
+            let body = body.replace('"', "&quot;");
+            let block = "<child_message message_id=\"m\" from=\"c1\" purpose=\"result\">";
+            let text = format!("look\n\n{frame}\n\n{block}\n{body}\n</child_message>");
+            let item = ReadItem {
+                actor: ReadActor::User,
+                harness_authored: false,
+                parts: vec![ReadPart::Text(text)],
+            };
+            let mut rows = Vec::new();
+            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
+            let line = TranscriptRow::info(NoticeScope::Tree, shown);
+            assert_eq!(rows, [TranscriptRow::user("look"), line]);
+        }
+    }
 }

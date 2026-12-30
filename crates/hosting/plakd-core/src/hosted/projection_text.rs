@@ -409,11 +409,16 @@ pub(crate) fn mail_row(text: &str) -> Option<String> {
     {
         let _ = write!(row, " · {}", short_agent(candidate));
     }
-    let body = object
-        .get("output")
-        .or_else(|| object.get("output_json"))
-        .or_else(|| object.get("body"))
+    if let Some(status) = object
+        .get("status")
         .and_then(serde_json::Value::as_str)
+        .filter(|status| *status != "completed")
+    {
+        let _ = write!(row, " · {}", status.replace('_', " "));
+    }
+    let body = ["output", "output_json", "body", "reason"]
+        .iter()
+        .find_map(|name| object.get(*name)?.as_str())
         .unwrap_or_default();
     if let Some(body) = bounded_text(body, 2048) {
         let _ = write!(row, " · {body}");
@@ -459,11 +464,16 @@ fn child_mail_rows(mut rest: &str) -> Option<Vec<Option<String>>> {
         let (purpose, block) = block.split_once("\">\n")?;
         // Bodies are escaped, so the first closing tag ends this block.
         let (body, after) = block.split_once("\n</child_message>")?;
-        let mut row = format!("{purpose} · {}", short_agent(&unescape_mail(from)));
-        if let Some(body) = bounded_text(&unescape_mail(body), 2048) {
-            let _ = write!(row, " · {body}");
-        }
-        rows.push(Some(row));
+        let body = unescape_mail(body);
+        // Only the host sends a result, as an envelope.
+        let result = (purpose == "result").then(|| mail_row(&body)).flatten();
+        rows.push(Some(result.unwrap_or_else(|| {
+            let mut row = format!("{purpose} · {}", short_agent(&unescape_mail(from)));
+            if let Some(body) = bounded_text(&body, 2048) {
+                let _ = write!(row, " · {body}");
+            }
+            row
+        })));
         rest = after;
     }
     (!rows.is_empty()).then_some(rows)
