@@ -379,6 +379,9 @@ export const vcs = {
         // Discarding c2's copy removes it and drops its candidate's pin.
         const discarded = await settled("discard-c2", "apply_agent_changes", { agent_id: "c2", action: "discard" });
         check(discarded.result?.status === "discarded", "c2 discarded", discarded);
+        // The pin goes after the answer.
+        await until("c2's candidate unpinned", async () =>
+            (await fake.vcsReport()).effects.some(effect => effect.op === "unpin"));
         report = await fake.vcsReport();
         check(!report.paths.includes(c2Path) && report.paths.includes((await node("c1")).path),
             "only the discarded copy is removed", report);
