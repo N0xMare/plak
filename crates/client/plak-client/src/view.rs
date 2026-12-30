@@ -106,6 +106,15 @@ pub enum Change {
     },
 }
 
+/// The end of a turn, as the host told of it.
+#[derive(Clone, Debug)]
+pub struct TurnEnd {
+    pub turn: TurnLifecycle,
+    /// The newest committed row held then, the turn's last: no later turn had
+    /// begun.
+    pub row: Option<RowKey>,
+}
+
 /// One transcript row in a view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Row {
@@ -376,7 +385,7 @@ pub struct View {
     pub rested: Option<RowKey>,
     /// The turn ends the host told of on this attachment, in order. Of turns
     /// that ended close together it tells only of the last.
-    pub ends: Vec<TurnLifecycle>,
+    pub ends: Vec<TurnEnd>,
     /// The queue let go of a prompt while the session was idle: its turn
     /// starts next.
     starting: bool,
@@ -826,7 +835,10 @@ impl View {
                     self.turn = Some(lifecycle.turn_id.clone());
                 } else {
                     self.rested = self.committed_end();
-                    self.ends.push(lifecycle.clone());
+                    self.ends.push(TurnEnd {
+                        turn: lifecycle.clone(),
+                        row: self.rested,
+                    });
                     self.starting = false;
                     if self.turn.as_ref() == Some(&lifecycle.turn_id) {
                         self.turn = None;
@@ -1001,9 +1013,10 @@ impl View {
     }
 
     /// The rows of the turn whose prompt row is `start`, up to the next
-    /// prompt or host wake; no rows when `start` is `None`.
+    /// prompt or host wake; no rows unless the view holds `start`. It holds
+    /// every row between two it holds, so only then are they that turn's.
     pub fn turn(&self, start: Option<RowKey>) -> Vec<&Row> {
-        let Some(start) = start else {
+        let Some(start) = start.filter(|start| self.rows.contains_key(start)) else {
             return Vec::new();
         };
         let mut rows = self.rows.range(start..).map(|(_, row)| row);

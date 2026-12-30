@@ -1803,6 +1803,78 @@ mod tests {
         assert_eq!(told, (ended(TurnPhase::Failed, true), None, true));
     }
 
+    /// The rows of a known turn were dropped with its prompt's: a later page
+    /// shares none with them, and the one before cannot be read. So too for a
+    /// wait that sent nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_whose_rows_are_gone_has_no_other_turns_answer() {
+        for (later, sends) in [None, Some(6), Some(7)]
+            .into_iter()
+            .flat_map(|later| [(later, true), (later, false)])
+        {
+            let welcome = json!({"frame":"welcome","proto":14,"binary_id":"host","extension":null,
+                "host_generation":1,"state_key":"k","caps":[v14::ROW_ORIGINS]});
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let (connection, mut peer) = open_over(Box::new(near), far, welcome).await;
+            let mut connection = connection.unwrap();
+            let first = snapshot(1, "hello", 0);
+            let mut view = attach(&mut connection, &mut peer, first).await;
+            let host = async {
+                let mut id = "00000000-0000-4000-8000-000000000001".to_owned();
+                if sends {
+                    let request = accept(&mut peer, 1).await;
+                    request["op"]["client_id"]
+                        .as_str()
+                        .unwrap()
+                        .clone_into(&mut id);
+                }
+                let mut page = newest(2, 0, &[(1, "hello"), (2, "go on")]);
+                prompt(&mut page.items, 1, &id);
+                peer.frame(&sent(page)).await;
+                peer.frame(&snapshot(5, "mine", 4)).await;
+                peer.frame(&turn(3, "t1", TurnPhase::Completed)).await;
+                if !sends {
+                    peer.frame(&busy(4, false)).await;
+                }
+                let request = asked(&mut peer, "older_history").await;
+                if let Some(from) = later {
+                    // All of the next turn, or its end only.
+                    let mut page = newest(6, 5, &[(6, "next"), (7, "theirs")]);
+                    page.items[0].row.0 = TranscriptRow::user("next");
+                    page.items.retain(|item| item.key.anchor >= from);
+                    peer.frame(&sent(page)).await;
+                    peer.frame(&turn(5, "t2", TurnPhase::Failed)).await;
+                }
+                refuse(&mut peer, &request).await;
+                std::future::pending::<()>().await;
+            };
+            let client = async {
+                let end = Some(Instant::now() + SECOND);
+                let mut sent = None;
+                if sends {
+                    let draft = "go on".into();
+                    let told = connection.submit(&mut view, Mode::Prompt, draft, Vec::new());
+                    sent = Some((told.await.unwrap(), Until::Ended));
+                }
+                let last = connection.wait(&mut view, sent, end, &mut |_| {}).await;
+                let last = last.unwrap();
+                let settled = connection.settle(&mut view, &last).await;
+                let rows = settled.rows.len();
+                (last.outcome, settled.text, settled.unread.is_some(), rows)
+            };
+            let told = tokio::select! {
+                told = client => told,
+                () = host => unreachable!("the host serves until the wait ends"),
+            };
+            let done = ended(TurnPhase::Completed, true);
+            let expected = match later {
+                None => (done, Some("mine".to_owned()), false, 1),
+                Some(_) => (done, None, true, 0),
+            };
+            assert_eq!(told, expected, "{later:?} {sends}");
+        }
+    }
+
     /// The refusal comes right after a message that the client cannot read.
     #[tokio::test(start_paused = true)]
     async fn a_message_that_cannot_be_read_does_not_hold_a_refusal_up() {

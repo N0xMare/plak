@@ -136,10 +136,11 @@ impl Outcome {
     }
 
     /// What the rows of the turn from `start` show; nothing when the host
-    /// may have stored more than the view holds.
+    /// may have stored more than the view holds, or the view lost that row.
     fn read(view: &View, start: Option<RowKey>) -> Self {
+        let lost = start.is_some_and(|start| view.row(start).is_none());
         Self::Ended {
-            phase: if view.outdated() {
+            phase: if view.outdated() || lost {
                 TurnPhase::Unresolved
             } else {
                 read_phase(&view.turn(start))
@@ -156,6 +157,8 @@ pub struct Finished {
     pub outcome: Outcome,
     /// The prompt row the turn began with, when the view holds it.
     pub start: Option<RowKey>,
+    /// The turn's last row, when the host told of its end.
+    pub end: Option<RowKey>,
     /// Whether the wait opened a new connection.
     pub reconnected: bool,
 }
@@ -190,6 +193,8 @@ pub(crate) struct Tracker {
     row: Option<RowKey>,
     /// The turn of that row, once the host named it.
     turn: Option<String>,
+    /// The last row of the waited turn, once the host told of its end.
+    end: Option<RowKey>,
     /// How many ends the view held when the wait began.
     ends: usize,
     /// An idle wait has seen the session busy.
@@ -206,6 +211,7 @@ impl Tracker {
             sent,
             row: None,
             turn: None,
+            end: None,
             ends: view.ends.len(),
             busy_seen: !view.idle(),
             queued: false,
@@ -217,6 +223,7 @@ impl Tracker {
         Finished {
             outcome,
             start: self.row,
+            end: self.end,
             reconnected: false,
         }
     }
@@ -263,8 +270,9 @@ impl Tracker {
             return Some(Outcome::Admitted);
         }
         let turn = self.turn.as_ref();
-        if let Some(end) = view.ends.iter().find(|end| turn == Some(&end.turn_id)) {
-            return Some(Outcome::seen(end));
+        if let Some(end) = (view.ends.iter()).find(|end| turn == Some(&end.turn.turn_id)) {
+            self.end = end.row;
+            return Some(Outcome::seen(&end.turn));
         }
         // Turns run one at a time and are told of after their rows, so any
         // later one says that this one is over. An end can be this one's own
@@ -297,10 +305,11 @@ impl Tracker {
             return None;
         }
         self.row = view.prompt_by(view.rested);
-        Some(
-            ends.last()
-                .map_or_else(|| Outcome::read(view, self.row), Outcome::seen),
-        )
+        let Some(last) = ends.last() else {
+            return Some(Outcome::read(view, self.row));
+        };
+        self.end = last.row;
+        Some(Outcome::seen(&last.turn))
     }
 
     /// When to stop waiting for a prompt that the session does not show as this
@@ -339,7 +348,7 @@ impl Tracker {
             // before counts only if it is the last turn's.
             let prompt = fresh.prompt_by(fresh.rested);
             let turn = prompt.and_then(|key| fresh.row(key)?.turn.as_ref());
-            ends.retain(|end| turn == Some(&end.turn_id));
+            ends.retain(|end| turn == Some(&end.turn.turn_id));
             self.ends = 0;
             self.busy_seen = true;
         }
@@ -680,6 +689,7 @@ impl Connection {
         Ok(Finished {
             outcome: Outcome::read(view, start),
             start,
+            end: None,
             reconnected: false,
         })
     }
@@ -705,6 +715,7 @@ impl Connection {
                 .unwrap_or(Ok(Finished {
                     outcome: Outcome::Deadline,
                     start: None,
+                    end: None,
                     reconnected: false,
                 })),
             None => follow.await,
@@ -716,6 +727,20 @@ impl Connection {
     /// known, only its answer unread.
     pub async fn settle(&mut self, view: &mut View, finished: &Finished) -> Settled {
         let mut rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+        let ended = matches!(finished.outcome, Outcome::Ended { .. });
+        let cut = ended && rows.is_empty() && (finished.start.is_some() || view.has_older());
+        // Without its prompt's row only those up to its last are its own.
+        if cut
+            && let Some(end) = finished
+                .end
+                .filter(|end| view.prompt_by(Some(*end)).is_none())
+        {
+            rows = view
+                .rows
+                .range(..=end)
+                .map(|(_, row)| row.clone())
+                .collect();
+        }
         let mut unread = None;
         let mut text = None;
         if view.outdated() {
@@ -732,6 +757,8 @@ impl Connection {
                 Ok(_) => {}
                 Err(error) => unread = Some(format!("its answer could not be read: {error}")),
             }
+        } else if cut {
+            unread = Some("its answer could not be read: its rows did not come".into());
         }
         Settled { rows, text, unread }
     }
@@ -1417,6 +1444,19 @@ mod tests {
             assert!(view.turn(finished.start).is_empty());
             assert_eq!(finished.outcome, outcome);
         }
+    }
+
+    /// The host kept no row of the prompt's turn when it showed the next one.
+    #[test]
+    fn a_turn_without_a_row_left_did_not_complete_as_far_as_is_known() {
+        let mut view = view_of(vec![user("old")]);
+        let (mut tracker, id) = wait_for(&view);
+        push_from(&mut view, user("mine"), Some(id), Some("t1"));
+        assert!(tracker.step(&view, Until::Ended).is_none());
+        push_from(&mut view, user("theirs"), None, Some("t2"));
+        view.rows.retain(|key, _| key.anchor > 2);
+        let finished = tracker.step(&view, Until::Ended).unwrap();
+        assert_eq!(finished.outcome, ended(TurnPhase::Unresolved, false));
     }
 
     #[test]
