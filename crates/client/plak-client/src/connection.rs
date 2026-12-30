@@ -593,6 +593,9 @@ mod tests {
             key,
             row: TranscriptRow::assistant("é"),
             truncated: Some(3),
+            origin: None,
+            turn: None,
+            caught_up: false,
         };
         let cut = row.clone();
         let read = tokio::spawn(async move {

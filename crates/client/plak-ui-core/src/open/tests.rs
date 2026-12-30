@@ -943,7 +943,10 @@ fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
         Row {
             key: key(2),
             row: TranscriptRow::assistant("All"),
-            truncated: Some(6)
+            truncated: Some(6),
+            origin: None,
+            turn: None,
+            caught_up: false,
         }
     );
     assert_eq!(app.act(Action::ReadRow(key(2))), []);

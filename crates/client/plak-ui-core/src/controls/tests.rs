@@ -39,7 +39,7 @@ fn delete(revision: u64) -> Control {
 }
 
 /// `app` has `a` open on a host with these optional functions.
-fn on(mut app: App, caps: &[&str]) -> App {
+pub(crate) fn on(mut app: App, caps: &[&str]) -> App {
     let caps = caps.iter().map(|cap| (*cap).to_owned()).collect();
     app.act(Action::Link(LinkEvent::Connected(caps)));
     app.act(directory(true, vec![row("a", json!({}))]));

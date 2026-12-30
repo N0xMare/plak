@@ -401,4 +401,4 @@ impl Out {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
-mod tests;
+pub(crate) mod tests;

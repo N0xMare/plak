@@ -1185,6 +1185,9 @@ mod tests {
                 key: key(anchor),
                 row,
                 truncated: None,
+                origin: None,
+                turn: None,
+                caught_up: false,
             },
         );
     }
@@ -1456,6 +1459,9 @@ mod tests {
             key: key(1),
             row: user(text),
             truncated,
+            origin: None,
+            turn: None,
+            caught_up: false,
         };
         let two = row(
             "look\n[image: png 1280x720 412 KB]\n[image: gif 1x1 1 KB]",

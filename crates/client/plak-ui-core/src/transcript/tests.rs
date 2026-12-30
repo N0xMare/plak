@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use plakd_wire_types::v14::RowOrigin;
 use plakd_wire_types::views::presentation::ActivityKind;
 use plakd_wire_types::views::transcript::{
     AgentMilestone, AutoContinue, Lane, MilestoneEvent, NoticeScope, ProcessNotice, ProcessOutcome,
@@ -99,6 +100,10 @@ struct Screen {
     transcript: Transcript,
     rows: Rows,
     drawn: Vec<Drawn>,
+    /// The replies that rows name, where the host tells.
+    origins: BTreeMap<RowKey, u32>,
+    /// Whether the host says that all before the live reply is stored.
+    caught_up: bool,
 }
 
 impl Screen {
@@ -109,6 +114,12 @@ impl Screen {
             key: *key,
             row: row.clone(),
             truncated: *truncated,
+            turn: None,
+            origin: self
+                .origins
+                .get(key)
+                .map(|n| RowOrigin::Reply(n.to_string())),
+            caught_up: self.caught_up && key.anchor == 1 << 63,
         });
         let changed = self.rows.iter();
         let changed = changed.filter(|(key, held)| before.get(key) != Some(held));
@@ -399,15 +410,46 @@ fn script() -> Vec<Step> {
     ]
 }
 
+/// A screen on a host that names the replies of [`script`], and one on a host
+/// that does not.
+fn screens() -> [fn() -> Screen; 2] {
+    let naming = || {
+        let above = |anchor, slot| RowKey::new(anchor, Lane::Runtime, (1_u32 << 31) + slot);
+        let stored = [
+            (key(3), 1),
+            (above(2, 0), 1),
+            (key(5), 2),
+            (above(4, 1), 2),
+            (key(7), 3),
+            (key(11), 5),
+            (key(15), 6),
+            (above(14, 0), 6),
+            (key(17), 7),
+            (above(16, 0), 7),
+            (key(18), 8),
+        ];
+        let live = (1..=8).map(|n| (live_key(n), n));
+        Screen {
+            origins: stored.into_iter().chain(live).collect(),
+            ..Screen::default()
+        }
+    };
+    [Screen::default, naming]
+}
+
 /// What an uninterrupted UI shows after each step.
 fn uninterrupted(script: &[Step]) -> Vec<Vec<(Option<RowId>, String)>> {
-    let (mut host, mut screen) = (Host::default(), Screen::default());
-    host.attach(&mut screen);
-    let steps = script.iter().map(|step| {
-        host.run(step, Some(&mut screen));
-        screen.shown()
+    let [plain, naming] = screens().map(|screen| {
+        let (mut host, mut screen) = (Host::default(), screen());
+        host.attach(&mut screen);
+        let steps = script.iter().map(|step| {
+            host.run(step, Some(&mut screen));
+            screen.shown()
+        });
+        steps.collect::<Vec<_>>()
     });
-    steps.collect()
+    assert_eq!(plain, naming);
+    plain
 }
 
 #[test]
@@ -467,15 +509,17 @@ fn a_reply_keeps_its_identity_and_its_place_from_its_first_text_to_its_stored_ro
 fn a_reconnect_after_any_message_shows_what_an_uninterrupted_run_shows() {
     let script = script();
     let expected = uninterrupted(&script);
-    for cut in 0..script.len() {
-        let (mut host, mut screen) = (Host::default(), Screen::default());
-        host.attach(&mut screen);
-        for (at, step) in script.iter().enumerate() {
-            host.run(step, Some(&mut screen));
-            if at == cut {
-                host.attach(&mut screen);
+    for screen in screens() {
+        for cut in 0..script.len() {
+            let (mut host, mut screen) = (Host::default(), screen());
+            host.attach(&mut screen);
+            for (at, step) in script.iter().enumerate() {
+                host.run(step, Some(&mut screen));
+                if at == cut {
+                    host.attach(&mut screen);
+                }
+                assert_eq!(screen.shown(), expected[at], "cut {cut}, step {at}");
             }
-            assert_eq!(screen.shown(), expected[at], "cut {cut}, step {at}");
         }
     }
 }
@@ -485,25 +529,27 @@ fn a_reconnect_that_missed_messages_keeps_every_identity_already_shown() {
     let script = script();
     let expected = uninterrupted(&script);
     let last = expected.last().unwrap();
-    for cut in 0..script.len() {
-        for back in cut + 1..script.len() {
-            let (mut host, mut screen) = (Host::default(), Screen::default());
-            let mut seen = HashSet::new();
-            host.attach(&mut screen);
-            for (at, step) in script.iter().enumerate() {
-                let attached = at <= cut || at > back;
-                host.run(step, attached.then_some(&mut screen));
-                if at == back {
-                    host.attach(&mut screen);
+    for screen in screens() {
+        for cut in 0..script.len() {
+            for back in cut + 1..script.len() {
+                let (mut host, mut screen) = (Host::default(), screen());
+                let mut seen = HashSet::new();
+                host.attach(&mut screen);
+                for (at, step) in script.iter().enumerate() {
+                    let attached = at <= cut || at > back;
+                    host.run(step, attached.then_some(&mut screen));
+                    if at == back {
+                        host.attach(&mut screen);
+                    }
+                    seen.extend(screen.shown().into_iter().filter_map(|(id, _)| id));
                 }
-                seen.extend(screen.shown().into_iter().filter_map(|(id, _)| id));
-            }
-            let shown = screen.shown();
-            assert_eq!(shown.len(), last.len(), "cut {cut}, back {back}");
-            for ((id, text), (wanted, same)) in shown.iter().zip(last) {
-                assert_eq!(text, same, "cut {cut}, back {back}");
-                if wanted.is_some_and(|wanted| seen.contains(&wanted)) {
-                    assert_eq!(id, wanted, "cut {cut}, back {back}: {text}");
+                let shown = screen.shown();
+                assert_eq!(shown.len(), last.len(), "cut {cut}, back {back}");
+                for ((id, text), (wanted, same)) in shown.iter().zip(last) {
+                    assert_eq!(text, same, "cut {cut}, back {back}");
+                    if wanted.is_some_and(|wanted| seen.contains(&wanted)) {
+                        assert_eq!(id, wanted, "cut {cut}, back {back}: {text}");
+                    }
                 }
             }
         }
@@ -514,15 +560,17 @@ fn a_reconnect_that_missed_messages_keeps_every_identity_already_shown() {
 fn a_resync_after_any_message_shows_what_an_uninterrupted_run_shows() {
     let script = script();
     let expected = uninterrupted(&script);
-    for cut in 0..script.len() {
-        let (mut host, mut screen) = (Host::default(), Screen::default());
-        host.attach(&mut screen);
-        for (at, step) in script.iter().enumerate() {
-            host.run(step, Some(&mut screen));
-            if at == cut {
-                host.resync(&mut screen, true);
+    for screen in screens() {
+        for cut in 0..script.len() {
+            let (mut host, mut screen) = (Host::default(), screen());
+            host.attach(&mut screen);
+            for (at, step) in script.iter().enumerate() {
+                host.run(step, Some(&mut screen));
+                if at == cut {
+                    host.resync(&mut screen, true);
+                }
+                assert_eq!(screen.shown(), expected[at], "cut {cut}, step {at}");
             }
-            assert_eq!(screen.shown(), expected[at], "cut {cut}, step {at}");
         }
     }
 }
@@ -531,26 +579,28 @@ fn a_resync_after_any_message_shows_what_an_uninterrupted_run_shows() {
 fn a_resync_with_an_older_host_takes_no_text_back_and_ends_the_same() {
     let script = script();
     let expected = uninterrupted(&script);
-    for cut in 0..script.len() {
-        let (mut host, mut screen) = (Host::default(), Screen::default());
-        let mut read: HashMap<RowId, String> = HashMap::new();
-        host.attach(&mut screen);
-        for (at, step) in script.iter().enumerate() {
-            host.run(step, Some(&mut screen));
-            if at == cut {
-                host.resync(&mut screen, false);
+    for screen in screens() {
+        for cut in 0..script.len() {
+            let (mut host, mut screen) = (Host::default(), screen());
+            let mut read: HashMap<RowId, String> = HashMap::new();
+            host.attach(&mut screen);
+            for (at, step) in script.iter().enumerate() {
+                host.run(step, Some(&mut screen));
+                if at == cut {
+                    host.resync(&mut screen, false);
+                }
+                let shown = screen.shown();
+                assert_eq!(shown.len(), expected[at].len(), "cut {cut}, step {at}");
+                for ((id, text), (same, whole)) in shown.into_iter().zip(&expected[at]) {
+                    assert_eq!(id, *same, "cut {cut}, step {at}");
+                    assert!(whole.starts_with(&text), "cut {cut}, step {at}: {text}");
+                    let before = id.and_then(|id| read.insert(id, text.clone()));
+                    let before = before.unwrap_or_default();
+                    assert!(text.starts_with(&before), "cut {cut}, step {at}: {text}");
+                }
             }
-            let shown = screen.shown();
-            assert_eq!(shown.len(), expected[at].len(), "cut {cut}, step {at}");
-            for ((id, text), (same, whole)) in shown.into_iter().zip(&expected[at]) {
-                assert_eq!(id, *same, "cut {cut}, step {at}");
-                assert!(whole.starts_with(&text), "cut {cut}, step {at}: {text}");
-                let before = id.and_then(|id| read.insert(id, text.clone()));
-                let before = before.unwrap_or_default();
-                assert!(text.starts_with(&before), "cut {cut}, step {at}: {text}");
-            }
+            assert_eq!(&screen.shown(), expected.last().unwrap(), "cut {cut}");
         }
-        assert_eq!(&screen.shown(), expected.last().unwrap(), "cut {cut}");
     }
 }
 
@@ -1503,4 +1553,116 @@ fn a_cut_row_that_changes_keeps_only_text_it_still_starts() {
     let shown = screen.show(key(1)).unwrap();
     assert_eq!(shown.row, &page(&row).0);
     assert_eq!(shown.cut.unwrap().missing, 6 << 10);
+}
+
+/// Two rounds of one turn, where the rows of `first` and `second` name their
+/// replies: the live ones, the stored ones and the tool each called.
+fn rounds() -> Screen {
+    let origins = [
+        (live_key(1), 1),
+        (key(12), 1),
+        (key(13), 1),
+        (live_key(2), 2),
+        (key(14), 2),
+        (key(15), 2),
+    ];
+    Screen {
+        origins: origins.into(),
+        ..Screen::default()
+    }
+}
+
+/// Where rows name their reply, it shows once and in its place from its first
+/// text on, whatever its text and whenever its tool shows.
+#[test]
+fn a_reply_goes_by_the_rows_that_name_it() {
+    let user = (key(10), TranscriptRow::user("go"));
+    let [read, grep] = [
+        (key(13), tool("read", "running")),
+        (key(15), tool("grep", "running")),
+    ];
+    let texts = [
+        // The host stored the first one with other text.
+        ("raw", "edited", "next"),
+        // Both say the same.
+        ("same", "same", "same"),
+        ("First", "First of all", "First"),
+    ];
+    for (live, first, second) in texts {
+        let stored = [(key(12), assistant(first)), (key(14), assistant(second))];
+        // Replies are stored in their order; their tools can come first.
+        let place = |order: &[usize], part| order.iter().position(|at| *at == part);
+        let possible = |order: &Vec<usize>| place(order, 0) < place(order, 2);
+        for order in orders(4).into_iter().filter(possible) {
+            let mut screen = rounds();
+            screen.set(&[user.clone(), (live_key(1), assistant(live))], Some("t"));
+            // The next reply streams before anything of the first is stored.
+            let next = [user.clone(), (live_key(2), assistant(second))];
+            screen.set(&next, Some("t"));
+            assert_eq!(screen.texts(), ["go", live, second]);
+            let ids = [streaming(1), streaming(2)];
+
+            let parts = [&stored[0], &read, &stored[1], &grep];
+            let mut rows = vec![user.clone()];
+            for at in &order {
+                rows.push(parts[*at].clone());
+                rows.sort_by_key(|(key, _)| *key);
+                screen.set(&rows, Some("t"));
+                let has = |part| {
+                    order
+                        .iter()
+                        .take_while(|n| *n != at)
+                        .chain([at])
+                        .any(|n| *n == part)
+                };
+                let mut wanted = vec!["go", if has(0) { first } else { live }];
+                wanted.extend(has(1).then_some("read running"));
+                wanted.push(second);
+                wanted.extend(has(3).then_some("grep running"));
+                assert_eq!(screen.texts(), wanted, "{live}: {order:?} at {at}");
+                let shown = screen.shown().into_iter().filter_map(|(id, _)| id);
+                assert_eq!(shown.skip(1).collect::<Vec<_>>(), ids, "{order:?} at {at}");
+            }
+            screen.set(&rows, None);
+            assert_eq!(
+                screen.texts(),
+                ["go", first, "read running", second, "grep running"]
+            );
+        }
+    }
+}
+
+/// A reply that was given up goes once the host says that all before the next
+/// one is stored. Until then it can be only late.
+#[test]
+fn a_reply_that_is_only_late_is_not_taken_for_one_given_up() {
+    let user = (key(10), TranscriptRow::user("go"));
+    let next = (live_key(2), assistant("Again"));
+    for late in [true, false] {
+        let mut screen = rounds();
+        screen.set(&[user.clone(), (live_key(1), assistant("Once"))], Some("t"));
+        screen.set(&[user.clone(), next.clone()], Some("t"));
+        // Another commit, still from before the next reply started.
+        let note = (key(11), TranscriptRow::info(NoticeScope::Host, "note"));
+        screen.set(&[user.clone(), note.clone(), next.clone()], Some("t"));
+        assert_eq!(screen.texts(), ["go", "Once", "note", "Again"]);
+        let mut rows = vec![user.clone(), note];
+        if late {
+            rows.extend([
+                (key(12), assistant("Once")),
+                (key(13), tool("read", "done")),
+            ]);
+        }
+        rows.push(next.clone());
+        screen.caught_up = true;
+        screen.set(&rows, Some("t"));
+        let shown = screen.texts();
+        if late {
+            assert_eq!(shown, ["go", "note", "Once", "read done", "Again"]);
+            assert_eq!(screen.id_of("Once"), streaming(1));
+        } else {
+            assert_eq!(shown, ["go", "note", "Again"]);
+        }
+        assert_eq!(screen.id_of("Again"), streaming(2));
+    }
 }

@@ -13,7 +13,7 @@ use plak_ui_core::{
     RootAccount, RowId, SendState, Standing, Status,
 };
 use plakd_wire_types::intent::{DraftImage, SessionIntent};
-use plakd_wire_types::v14::{HostFrame, HostFrameV14};
+use plakd_wire_types::v14::{HostFrame, HostFrameV14, RowOrigin};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
@@ -704,7 +704,7 @@ async fn held(stack: &E2eStack) {
 async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     let stack = E2eStack::start().await;
     let hold = &stack.gateway.state.hold;
-    let (_control, id, _) = session(&stack).await;
+    let (_control, id, node) = session(&stack).await;
     let mut apps = two(&stack, &id).await;
 
     // A prompt shows at once on its own device, and once on both.
@@ -821,6 +821,15 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     // A steer joins the turn that runs.
     apps[0].send("follow steered", false);
     both(&mut apps, "tool", tool_runs).await;
+    let mut wire = Connection::open_with(&stack.client_host, "wire", plak_ui_core::CAPS)
+        .await
+        .unwrap();
+    let running = wire
+        .attach(&node)
+        .await
+        .unwrap()
+        .running_turn()
+        .map(str::to_owned);
     let taken = apps[1].answers_taken;
     apps[1].send("left", true);
     apps[1].once.push("left".to_owned());
@@ -840,6 +849,33 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
         assert!(rows.any(|row| *row == TranscriptRow::steer("left")));
     }
     assert!(apps[0].failed.len() == 2 && apps[1].failed.is_empty());
+
+    // Each row of a message names the turn that it started, or joined.
+    let view = wire.attach(&node).await.unwrap();
+    let mut turns = Vec::new();
+    for row in view.rows() {
+        let said = match &row.row {
+            TranscriptRow::User { text, .. } | TranscriptRow::Steer { text, .. } => text.as_str(),
+            _ => {
+                assert_eq!(row.turn, None, "{row:?}");
+                continue;
+            }
+        };
+        assert!(matches!(row.origin, Some(RowOrigin::Message(_))), "{row:?}");
+        turns.push((said, row.turn.as_deref()));
+    }
+    let said: Vec<_> = turns.iter().map(|(said, _)| *said).collect();
+    assert_eq!(
+        said,
+        ["hello", "work", "two", "three", "follow steered", "left"]
+    );
+    assert!(running.is_some());
+    assert_eq!(
+        turns[4..].iter().map(|(_, turn)| *turn).collect::<Vec<_>>(),
+        [running.as_deref(); 2]
+    );
+    let different: HashSet<_> = turns.iter().map(|(_, turn)| *turn).collect();
+    assert_eq!(different.len(), 5, "{turns:?}");
     stack.shutdown().await;
 }
 
@@ -945,6 +981,44 @@ async fn e2e_ui_core_shows_the_same_text_from_two_devices_as_what_it_is() {
     stack.shutdown().await;
 }
 
+/// Another device's message has the same words, and this one was refused while
+/// its device was away. It comes back with its reason, whatever ran since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_gives_a_refused_message_back_that_another_device_sent_too() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(&stack).await;
+    let [mut app, mut other] = two(&stack, &id).await;
+    for app in [&mut app, &mut other] {
+        while app.step().await {}
+    }
+    hold.arm();
+    other.send("same", false);
+    held(&stack).await;
+    // This device was not told yet that the root works.
+    app.send_and_drop("same", false, true).await;
+    let message = app.unsure();
+    hold.release_now();
+    other.until("reply", |app| app.replied("echo same")).await;
+    other.send("later", false);
+    other.until("reply", |app| app.replied("echo later")).await;
+
+    app.connect().await;
+    while app.step().await {}
+    assert_eq!(app.said(), ["same", "later"]);
+    let mine: Vec<_> = app.client.messages(&id).collect();
+    let [mine] = mine[..] else {
+        panic!("{mine:?}");
+    };
+    assert_eq!((mine.id, &*mine.text), (message, "same"));
+    let SendState::Refused { reason } = &mine.state else {
+        panic!("{mine:?}");
+    };
+    assert!(reason.contains("another turn is running"), "{reason}");
+    assert_eq!(other.messages().count(), 0);
+    stack.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost() {
     let stack = E2eStack::start().await;
@@ -971,15 +1045,12 @@ async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost()
         (vec!["arrived", "lost"], 0)
     );
 
-    // Another prompt followed, so the host no longer names this one.
+    // The host names it also when another prompt followed.
     app.send_and_drop("early", false, true).await;
     other.until("reply", |app| app.replied("echo early")).await;
     other.send("late", false);
     other.until("reply", |app| app.replied("echo late")).await;
     app.connect().await;
-    while app.step().await {}
-    let message = app.unsure();
-    app.act(Action::SendAgain(message));
     app.until("proof", |app| app.messages().next().is_none())
         .await;
 
@@ -998,7 +1069,7 @@ async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost()
     hold.release_now();
     app.until("reply", |app| app.replied("echo queued")).await;
 
-    // A steer is never named, and is sent again as a prompt.
+    // A steer is named by its row.
     app.send("follow dropped", false);
     app.until("tool", tool_runs).await;
     app.send_and_drop("steer", true, true).await;
@@ -1006,15 +1077,6 @@ async fn e2e_ui_core_neither_loses_nor_repeats_a_message_whose_answer_was_lost()
     app.connect().await;
     app.until("reply", |app| app.replied("echo steer") && !app.running())
         .await;
-    let message = app.unsure();
-    app.act(Action::SendAgain(message));
-    // The host only says that it knows it, so the user has to let it go.
-    let reason = "the host has it, but does not say what became of it".to_owned();
-    let bound = SendState::Unsure { reason };
-    app.until("answer", |app| app.messages().eq([("steer", &bound)]))
-        .await;
-    while app.step().await {}
-    app.act(Action::Discard(message));
     assert_eq!(app.messages().count(), 0);
 
     let said = [
