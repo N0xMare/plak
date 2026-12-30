@@ -263,7 +263,7 @@ pub async fn until_idle(
         return Err(Failure::new(
             Exit::Timeout,
             format!(
-                "{control} sent; session {session} is still busy after {}s",
+                "{control} sent; timed out after {}s waiting for session {session} to be idle",
                 INTERRUPT_WAIT.as_secs()
             ),
         )
