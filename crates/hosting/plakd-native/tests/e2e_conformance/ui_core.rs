@@ -754,6 +754,8 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     // An edit whose answer is lost is done all the same, and what the host
     // says of it is not taken for that on the next change.
     apps[0].failed.clear();
+    // The refusal can come before the edit it lost to.
+    apps[0].until("edit", |app| app.queue()[0] == "uno").await;
     let (one, revision) = apps[0].queued("uno");
     let text = "eins".to_owned();
     let changes = [
