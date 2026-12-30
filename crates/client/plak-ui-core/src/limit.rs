@@ -6,7 +6,7 @@ use plak_client::{Answer, Refusal};
 use plakd_wire_types::v14::{self, OpV14, RequestRefusalV14, RootAccountView, RootLimit};
 use plakd_wire_types::{AccountChoiceRefusal, wire};
 
-use crate::{Account, Accounts, Limit, NoAnswer, Out, Reset, Ticket, UNEXPECTED};
+use crate::{Account, Accounts, Limit, NoAnswer, Out, Reset, Ticket};
 
 /// What the user decides about the account of the open session. Plak decides
 /// none of it by itself.
@@ -50,13 +50,22 @@ pub enum Standing<'a> {
     },
 }
 
-/// A step that did not happen.
+/// A step that did not happen, or may not have.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Problem {
     pub step: AccountStep,
-    /// `None` when only the transcript says why: the host took a move and gave
-    /// it up later.
-    pub reason: Option<String>,
+    pub cause: Cause,
+}
+
+/// What came of a step that is a [`Problem`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Cause {
+    /// It did not happen, because of this.
+    Refused(String),
+    /// The host did not answer, so it may have happened.
+    Unanswered,
+    /// The host took a move and gave it up later. The transcript says why.
+    GivenUp,
 }
 
 /// A step that is not over.
@@ -120,7 +129,7 @@ impl RootAccount {
         self.asked.is_some() || matches!(self.standing(), Standing::Moves { .. })
     }
 
-    /// Why the last step did not happen, until something changes.
+    /// What went wrong with the last step, until something changes.
     pub const fn problem(&self) -> Option<&Problem> {
         self.problem.as_ref()
     }
@@ -172,7 +181,7 @@ impl RootAccount {
         {
             self.problem = Some(Problem {
                 step: AccountStep::Move(to),
-                reason: None,
+                cause: Cause::GivenUp,
             });
         }
     }
@@ -205,7 +214,8 @@ impl RootAccount {
         let waits = matches!(self.standing(), Standing::Waits { .. });
         let Some(attachment) = view.map(|view| view.attachment) else {
             self.version += 1;
-            self.refuse(step, "the session is not loaded".into());
+            let cause = Cause::Refused("the session is not loaded".into());
+            self.problem = Some(Problem { step, cause });
             return;
         };
         let op = match (&step, seen.turn) {
@@ -235,28 +245,23 @@ impl RootAccount {
         });
     }
 
-    fn refuse(&mut self, step: AccountStep, reason: String) {
-        let reason = Some(reason);
-        self.problem = Some(Problem { step, reason });
-    }
-
     /// Takes the answer to a step; whether `ticket` was for one.
     pub(crate) fn answered(&mut self, ticket: Ticket, answer: &Result<Answer, NoAnswer>) -> bool {
         let Some(asked) = self.asked.as_mut().filter(|asked| asked.ticket == ticket) else {
             return false;
         };
         self.version += 1;
-        let reason = match answer {
+        let cause = match answer {
             Ok(Answer::Wire(wire::Answer::Accepted { .. })) => {
                 asked.taken = true;
                 self.settle();
                 return true;
             }
-            Ok(_) => UNEXPECTED.to_owned(),
-            Err(reason) => reason.to_string(),
+            Ok(_) | Err(NoAnswer::Unknown(_)) => Cause::Unanswered,
+            Err(reason) => Cause::Refused(reason.to_string()),
         };
-        if let Some(asked) = self.asked.take() {
-            self.refuse(asked.step, reason);
+        if let Some(Asked { step, .. }) = self.asked.take() {
+            self.problem = Some(Problem { step, cause });
         }
         true
     }
@@ -267,8 +272,10 @@ impl RootAccount {
         if let Some(asked) = self.asked.take() {
             self.version += 1;
             if !asked.taken {
-                let reason = "the connection ended before the host answered";
-                self.refuse(asked.step, reason.into());
+                self.problem = Some(Problem {
+                    step: asked.step,
+                    cause: Cause::Unanswered,
+                });
             }
         }
     }

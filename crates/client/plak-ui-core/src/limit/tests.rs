@@ -5,6 +5,7 @@ use plakd_wire_types::v14::{AnswerV14, AttachTranscript, HostFrame};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::open::tests::attached;
 use crate::tests::{NOW, directory, row};
 use crate::{Action, Change, Client, GroupBy, GroupKey, LinkEvent, Need, Session, Status};
 
@@ -136,9 +137,9 @@ impl App {
         self.client.open().unwrap().account().unwrap()
     }
 
-    fn problem(&self) -> Option<(AccountStep, Option<&str>)> {
+    fn problem(&self) -> Option<(AccountStep, Cause)> {
         let problem = self.account().problem()?;
-        Some((problem.step.clone(), problem.reason.as_deref()))
+        Some((problem.step.clone(), problem.cause.clone()))
     }
 
     fn session(&self) -> &Session {
@@ -348,7 +349,7 @@ fn a_decision_about_what_no_longer_stands_is_not_asked_for() {
 
 #[test]
 fn a_move_that_the_host_gives_up_is_told_and_can_be_tried_again() {
-    let failed = Some((move_to("claude/two"), None));
+    let failed = Some((move_to("claude/two"), Cause::GivenUp));
     let mut app = App::limited(json!({}));
     let (ticket, _) = app.step(move_to("claude/two"));
     app.answer(ticket, Ok(accepted()));
@@ -408,7 +409,10 @@ fn a_refused_step_says_why_in_words_and_another_can_follow() {
         let answer = refusal(reason);
         assert_eq!(answer, NoAnswer::Refused(said.into()));
         assert_eq!(app.answer(ticket, Err(answer)), [Change::Account]);
-        assert_eq!(app.problem(), Some((move_to("claude/two"), Some(said))));
+        assert_eq!(
+            app.problem(),
+            Some((move_to("claude/two"), Cause::Refused(said.into())))
+        );
         assert!(!app.account().busy());
     }
     let mut dismiss = || app.choose(AccountStep::Dismiss);
@@ -423,22 +427,47 @@ fn a_refused_step_says_why_in_words_and_another_can_follow() {
 }
 
 #[test]
+fn a_cancel_without_an_answer_may_be_done_and_a_refused_one_is_not() {
+    let late = NoAnswer::Unknown("timed out waiting for the answer".into());
+    let refused = NoAnswer::Refused("no".into());
+    for (answer, cause) in [
+        (Some(Err(late)), Cause::Unanswered),
+        (Some(Ok(attached(1))), Cause::Unanswered),
+        (None, Cause::Unanswered),
+        (Some(Err(refused)), Cause::Refused("no".into())),
+    ] {
+        let mut app = App::limited(json!({"continue_at": RESET}));
+        let (ticket, _) = app.step(AccountStep::Cancel);
+        match answer {
+            Some(answer) => app.answer(ticket, answer),
+            None => app.act(Action::Link(LinkEvent::Lost("cut".into()))),
+        };
+        assert_eq!(app.problem(), Some((AccountStep::Cancel, cause)));
+        // The host's word that the wait is over settles it.
+        if app.client.open().unwrap().live().is_some() {
+            app.tell(limit(json!({})));
+            assert_eq!(app.problem(), None);
+        }
+    }
+}
+
+#[test]
 fn a_step_that_was_asked_when_the_connection_ended_is_settled_by_the_next_one() {
     let lost = || Action::Link(LinkEvent::Lost("cut".into()));
-    let ended = "the connection ended before the host answered";
+    let unanswered = Some((AccountStep::Wait, Cause::Unanswered));
     for (told, problem) in [
-        (limit(json!({})), Some((AccountStep::Wait, Some(ended)))),
+        (limit(json!({})), unanswered.clone()),
         (limit(json!({"continue_at": RESET})), None),
     ] {
         let mut app = App::limited(json!({}));
         let (ticket, _) = app.step(AccountStep::Wait);
         let changes = app.act(lost());
         assert!(changes.contains(&Change::Account));
-        assert_eq!(app.problem(), Some((AccountStep::Wait, Some(ended))));
+        assert_eq!(app.problem(), unanswered);
         // How it stood stays in sight, and nothing can be asked.
         assert_eq!(app.account().name(), "claude/one");
         app.choose(move_to("claude/two"));
-        let unloaded = Some("the session is not loaded");
+        let unloaded = Cause::Refused("the session is not loaded".into());
         assert_eq!(app.problem(), Some((move_to("claude/two"), unloaded)));
         assert_eq!(app.asked.len(), 0);
         // The late answer is for nobody.

@@ -55,7 +55,9 @@ pub use folder::{
     ChangeKind, Content, Diff, File, Folder, FolderAction, FolderPart, Listing, ROOT, Text,
     file_named,
 };
-pub use limit::{AccountStep, Choice, Left, Problem, RootAccount, Seen, Standing, step_refusal};
+pub use limit::{
+    AccountStep, Cause, Choice, Left, Problem, RootAccount, Seen, Standing, step_refusal,
+};
 pub use link::{Link, LinkEvent};
 pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
 pub use messages::{Message, SendState};
