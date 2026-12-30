@@ -303,6 +303,7 @@ impl Tracker {
         // Turns run one at a time and are told of after their rows, so any
         // later one says that this one is over.
         let over = view.last_prompt() > Some(row)
+            || view.idle_since(row)
             || match observed {
                 Some(SessionObservation::SetBusy(busy)) => !busy,
                 Some(SessionObservation::TurnLifecycle(other)) => {
@@ -314,6 +315,17 @@ impl Tracker {
             Some(_) => Outcome::read(view, self.row),
             None => Outcome::Unknown("the host does not say which turn it was part of".into()),
         })
+    }
+
+    /// Whether `view` holds the prompt's row, or every row since it was sent.
+    fn reaches(&self, view: &View) -> bool {
+        let Some(sent) = self.sent.as_ref().filter(|_| self.row.is_none()) else {
+            return true;
+        };
+        let origin = Some(RowOrigin::Message(sent.client_id));
+        let first = view.rows.keys().next();
+        (sent.end.as_ref()).is_some_and(|end| first.is_some_and(|key| key <= end))
+            || view.rows().any(|row| row.origin == origin)
     }
 
     /// The session went idle. An idle wait goes on while the queue drains: the
@@ -641,8 +653,8 @@ impl Connection {
         Ok(sent)
     }
 
-    /// Reads frames into `view` until `tracker` finishes or `deadline`
-    /// passes. `progress` sees the view after each frame.
+    /// Judges `view`, then reads frames into it until `tracker` finishes or
+    /// `deadline` passes. `progress` sees the view after each frame.
     async fn track(
         &mut self,
         view: &mut View,
@@ -651,24 +663,27 @@ impl Connection {
         deadline: Option<Instant>,
         progress: &mut dyn FnMut(&View),
     ) -> Result<Finished> {
+        let mut frame: Option<HostFrame> = None;
         loop {
-            let lost = tracker.lost(view);
-            let end = deadline.into_iter().chain(lost).min();
-            let frame = match self.read_into(view, end, "the turn").await {
-                Err(Error::Timeout(_)) if lost.is_some() && end == lost => {
-                    let why = "the host does not show which message is this one, \
-                        and it may have run, been refused or been deleted";
-                    return Ok(tracker.finished(Outcome::Unknown(why.into())));
+            let observed = frame.as_ref().map(|frame| observed(frame, view.attachment));
+            // The page can start behind the prompt's row: read back to it
+            // before a turn that may be its own is judged.
+            let over = match observed {
+                None => true,
+                Some(Some(SessionObservation::SetBusy(busy))) => !busy,
+                Some(Some(SessionObservation::TurnLifecycle(turn))) => {
+                    turn.phase != TurnPhase::Admitted
                 }
-                Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
-                other => match other? {
-                    Some(frame) => frame,
-                    None => continue,
-                },
+                Some(_) => false,
             };
-            progress(view);
-            let observed = observed(&frame, view.attachment);
-            if let Some(mut finished) = tracker.step(view, observed, until) {
+            if over && let Err(error) = self.older(view, &|v| tracker.reaches(v)).await {
+                // More is to come of a turn that runs or a queued prompt.
+                let queued = (tracker.sent.as_ref()).is_some_and(|it| in_queue(view, it.client_id));
+                if error.disconnected() || view.busy == Some(false) && !queued {
+                    return Err(error);
+                }
+            }
+            if let Some(mut finished) = tracker.step(view, observed.flatten(), until) {
                 if let Outcome::Ended { seen, .. } = finished.outcome {
                     // The turn can be too long for the page.
                     let whole = |v: &View| match finished.start {
@@ -687,6 +702,18 @@ impl Connection {
                 }
                 return Ok(finished);
             }
+            let lost = tracker.lost(view);
+            let end = deadline.into_iter().chain(lost).min();
+            frame = match self.read_into(view, end, "the turn").await {
+                Err(Error::Timeout(_)) if lost.is_some() && end == lost => {
+                    let why = "the host does not show which message is this one, \
+                        and it may have run, been refused or been deleted";
+                    return Ok(tracker.finished(Outcome::Unknown(why.into())));
+                }
+                Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
+                other => other?,
+            };
+            progress(view);
         }
     }
 

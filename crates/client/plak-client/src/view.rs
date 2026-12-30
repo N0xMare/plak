@@ -369,6 +369,9 @@ pub struct View {
     outdated: bool,
     /// The latest `set_busy`.
     pub busy: Option<bool>,
+    /// The newest committed row held when the host last said that the session
+    /// is idle or that a turn ended.
+    rested: Option<RowKey>,
     pub(crate) turn: Option<String>,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
@@ -405,6 +408,7 @@ impl View {
             resync: Resync::Idle,
             outdated: false,
             busy: None,
+            rested: None,
             turn: None,
             queue: None,
             session_usage: None,
@@ -796,6 +800,7 @@ impl View {
             SessionObservation::SetBusy(busy) => {
                 self.busy = Some(*busy);
                 if !busy {
+                    self.rested = self.committed_end();
                     // Of turns that ended close together the host names only
                     // the last.
                     self.turn = None;
@@ -809,9 +814,12 @@ impl View {
             SessionObservation::TurnLifecycle(lifecycle) => {
                 if lifecycle.phase == TurnPhase::Admitted {
                     self.turn = Some(lifecycle.turn_id.clone());
-                } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {
-                    self.turn = None;
-                    self.queued = None;
+                } else {
+                    self.rested = self.committed_end();
+                    if self.turn.as_ref() == Some(&lifecycle.turn_id) {
+                        self.turn = None;
+                        self.queued = None;
+                    }
                 }
             }
             SessionObservation::QueueSnapshot { items, drain } => {
@@ -952,6 +960,12 @@ impl View {
     /// Whether the session is idle with nothing it will start on its own.
     pub fn idle(&self) -> bool {
         self.busy == Some(false) && !self.draining()
+    }
+
+    /// Whether the session is idle and was so after its row `key`. The host
+    /// sends a turn's first rows before it says that the session is busy.
+    pub fn idle_since(&self, key: RowKey) -> bool {
+        self.busy == Some(false) && self.rested >= Some(key)
     }
 
     /// The key of the latest prompt or automatic wake.
