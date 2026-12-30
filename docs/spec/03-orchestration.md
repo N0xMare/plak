@@ -933,10 +933,11 @@ can outlive first deploys a build whose trees do not send it (`SENDS_RECOVER`
 in `plakd-core`, `hosted/cloud/tree/coordinator.rs`); those start the message
 at once on the head the tree knows. A later build sends it. A line refuses a
 start on a head it has left, and that start never runs: the tree records the
-refusal, so the next message opens an attempt again. A start without an answer,
-or one the line accepted, holds its attempt. A tree that opens a store without
-that record takes it from the line's receipt and delivers the user's messages
-that waited behind it.
+refusal, so the next message opens an attempt again. One that the user sent
+while the start was on its way does so at once, or, under a tree that does not
+send the recovery, with the next delivery to it or once a later build opens it.
+A start without an answer, or one the line accepted, holds its attempt. A tree
+that opens a store without that record takes it from the line's receipt.
 
 ### 14.3 Intents, views, and the tree projector
 
