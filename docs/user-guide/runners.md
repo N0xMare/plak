@@ -289,10 +289,10 @@ such as `macos` or `nvidia-gpu`. Save one with
 
 `GET /api/runners/<name>/clones` suggests folders: the clones inside the
 runner's roots, at most four levels down, with their remotes, worktrees and jj
-workspaces. The machine must be online when you save a folder, because the
-runner confirms that it is the main folder of a clone of that repository.
-Later changes send the project's current `revision` in `If-Match`. Deleting a
-project deletes no files.
+workspaces. It leaves out a clone the runner refuses (see below). The machine
+must be online when you save a folder, because the runner confirms that it is
+the main folder of a clone of that repository. Later changes send the project's
+current `revision` in `If-Match`. Deleting a project deletes no files.
 
 `POST /api/runners/<name>/folder` with `{"path": "..."}` answers the folder's
 branch, its number of uncommitted files and how far it is behind its remote
@@ -303,15 +303,16 @@ git data leads elsewhere, and says why:
 
 | Reason | What to look for |
 | --- | --- |
-| `linked_git` | A link inside `.git` other than a hook, a `.git` kept in another folder, as a submodule has, or objects shared with another clone. |
+| `linked_git` | `.git` or `.jj` is a link, or has one inside other than a hook; `.git` is kept in another folder, as a submodule has, or names one that is gone or outside the roots; or objects are shared with another clone. |
 | `redirected_git` | `.git/config` includes another file, or sets `core.worktree`, `core.excludesFile` or `core.attributesFile`. Your global git configuration may set them. |
 | `unchecked_git` | The git data is too large to check, or the runner cannot read it. |
 | `no_checkout` | The repository is bare, or belongs to a user git does not trust. |
 
 Git worktrees and jj workspaces of an ordinary clone are fine. A session can
 still start in a refused folder when you name the folder itself. A repository
-inside the folder, such as a submodule, is not counted among its uncommitted
-files.
+inside the folder that git does not ignore, such as a submodule that is checked
+out, leaves the number of uncommitted files unknown: git would follow it
+wherever it leads. In a jj workspace it is not counted.
 
 `GET /api/runners/<name>/repositories` lists the GitHub repositories of the
 machine's own `gh` login. The login stays on the machine.

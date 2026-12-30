@@ -177,7 +177,8 @@ pub enum WorkspaceRefusal {
     ProductHome,
     /// Filesystem permissions prevent validation.
     PermissionDenied,
-    /// The checkout's git data is, or holds, a link or a pointer elsewhere.
+    /// The checkout's git data is, or holds, a link or a pointer elsewhere,
+    /// or its pointer leads nowhere.
     LinkedGit,
     /// Its git configuration names other files or another working folder.
     RedirectedGit,

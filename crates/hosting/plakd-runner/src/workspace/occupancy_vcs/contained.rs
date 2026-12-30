@@ -3,6 +3,7 @@
 //! configuration that names files. One with any of them is neither cloned
 //! nor described.
 
+use std::fs::FileType;
 use std::io::{ErrorKind, Read as _};
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use rustix::fs::{Mode, OFlags};
 use super::git::git_query;
 use crate::catalog::WorkspaceRefusal;
 
-/// Entries below one folder that a search for links examines.
+/// Entries below one folder that [`walk`] examines.
 const ENTRIES: usize = 1_000_000;
 
 /// Longest file [`text`] reads, in bytes.
@@ -94,6 +95,23 @@ pub fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> 
 
 /// Refuses `directory` if there is a link below it, other than in `except`.
 pub fn links(directory: &Path, except: &Path) -> Result<(), WorkspaceRefusal> {
+    walk(directory, |path, kind| {
+        if path == except {
+            Ok(false)
+        } else if kind.is_symlink() {
+            Err(WorkspaceRefusal::LinkedGit)
+        } else {
+            Ok(kind.is_dir())
+        }
+    })
+}
+
+/// Shows `enter` every entry below `directory`, and goes into the folders it
+/// accepts. No link is followed.
+pub fn walk(
+    directory: &Path,
+    mut enter: impl FnMut(&Path, FileType) -> Result<bool, WorkspaceRefusal>,
+) -> Result<(), WorkspaceRefusal> {
     let mut left = ENTRIES;
     let mut pending = vec![directory.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -110,13 +128,7 @@ pub fn links(directory: &Path, except: &Path) -> Result<(), WorkspaceRefusal> {
                 .map_err(|_| WorkspaceRefusal::UncheckedGit)?;
             left = left.checked_sub(1).ok_or(WorkspaceRefusal::UncheckedGit)?;
             let path = entry.path();
-            if path == except {
-                continue;
-            }
-            if kind.is_symlink() {
-                return Err(WorkspaceRefusal::LinkedGit);
-            }
-            if kind.is_dir() {
+            if enter(&path, kind)? {
                 pending.push(path);
             }
         }

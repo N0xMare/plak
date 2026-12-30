@@ -56,7 +56,7 @@ pub fn clone_repository(repository: &Repository, path: &Path) -> Result<(), VcsE
         .map_err(|error| failed(&error))?;
     let inner = staging.path().join(name);
     let output = capture_output(
-        command(repository, parent, &inner),
+        command(repository, &inner),
         CLONE_TIMEOUT,
         None,
         OUTPUT_LIMIT,
@@ -150,9 +150,9 @@ pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
     };
     let git = path.join(".git");
     own(&git)
+        && contained::git_directory(&git, &git).is_ok()
         && git.join(MARKER).is_file()
         && contained::is_git_directory(&git)
-        && contained::git_directory(&git, &git).is_ok()
         && contained::checkout(&path, &git).is_ok()
         && folder::remotes(&git.join("config"))
             .iter()
@@ -190,11 +190,12 @@ impl Drop for Turn {
 /// `git clone` with the machine's own configuration and credential helpers,
 /// but no prompt, no hook and no transport the address does not need. HTTPS
 /// and SSH go together: a machine's configuration may turn one into the
-/// other.
-fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
+/// other. git starts in `/`: a root may be a checkout itself, and git reads
+/// the one it starts in.
+fn command(repository: &Repository, into: &Path) -> Command {
     let mut command = Command::new("git");
     strip_git_environment(&mut command);
-    command.current_dir(cwd);
+    command.current_dir("/");
     let allowed: &[_] = if repository.local_path().is_some() {
         &["protocol.file.allow=always"]
     } else {
@@ -223,7 +224,7 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
         // A source on this machine that lacks objects fetches none.
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ASKPASS", "")
-        .env("GIT_SSH_COMMAND", ssh_command(cwd))
+        .env("GIT_SSH_COMMAND", ssh_command())
         .env("GH_PROMPT_DISABLED", "1")
         .args(["clone", "--quiet", "--no-recurse-submodules", "--"])
         .arg(repository.as_str())
@@ -232,9 +233,9 @@ fn command(repository: &Repository, cwd: &Path, into: &PathBuf) -> Command {
 }
 
 /// The ssh the machine's git configuration names, unable to ask anything.
-fn ssh_command(cwd: &Path) -> String {
+fn ssh_command() -> String {
     let configured = git_query(
-        cwd,
+        Path::new("/"),
         &[
             "config",
             "--global",
