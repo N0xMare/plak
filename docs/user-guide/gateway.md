@@ -108,6 +108,10 @@ ends the sign-ins that are open, and so do `caller rm`, `caller rotate` and
 shows each sign-in with its account, its caller and how it ended, never its link
 or code.
 
+To start a sign-in accepts the account's compatibility notice, and that stays
+when the sign-in is then given up or fails. A login that only waited for a new
+notice can be used again from then on.
+
 Everyone with a device token of that host can then sign in to those accounts
 while they are empty, and an agent that can read such a token can too. Every
 connected device gets a notice that names the account; if it was not you, run

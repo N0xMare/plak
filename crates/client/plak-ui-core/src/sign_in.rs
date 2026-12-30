@@ -279,7 +279,8 @@ impl SignIns {
     }
 
     /// Takes the answer when it is to one of its calls, and tells whether it
-    /// was. The account that somebody may be signed in to now is read again.
+    /// was. However a sign-in ended, its account is read again: to start it
+    /// accepted the notice, which may be all that the account lacked.
     pub fn answered(
         &mut self,
         ticket: Ticket,
@@ -309,7 +310,7 @@ impl SignIns {
         if let Some(next) = next {
             held.state = next;
             held.wait = matches!(held.state, SignIn::Open(_)).then(|| out.wait(LOOK));
-            if let SignIn::Over(Over::Told(State::SignedIn | State::Unknown)) = held.state {
+            if let SignIn::Over(_) = held.state {
                 accounts.refresh(Some(name), now, out);
             }
         }

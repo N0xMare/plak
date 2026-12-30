@@ -64,7 +64,9 @@ pub struct Notice {
     pub revision: String,
 }
 
-/// `start`: opens a sign-in to `account`.
+/// `start`: opens a sign-in to `account`. The gateway keeps that the user
+/// accepted the notice also when the sign-in then fails or is given up, and a
+/// login that waited for nothing else can be used again.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {
@@ -125,7 +127,8 @@ pub struct Progress {
     pub state: State,
 }
 
-/// Where a sign-in is. Every one after [`State::Finishing`] is its end.
+/// Where a sign-in is. Every one after [`State::Finishing`] is its end. One
+/// that did not work changed no login, but see [`StartRequest`].
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -138,13 +141,13 @@ pub enum State {
     /// The user approved another provider account than the one signed in, which
     /// stays. Only the gateway's own machine may replace it.
     OtherAccount,
-    /// The provider refused it, and nothing changed.
+    /// The provider refused it.
     Refused,
-    /// The provider or the gateway's store did not answer, and nothing changed.
+    /// The provider or the gateway's store did not answer.
     Unavailable,
-    /// It was cancelled, and nothing changed.
+    /// It was cancelled.
     Cancelled,
-    /// Its time was over, and nothing changed.
+    /// Its time was over.
     Expired,
     /// Nobody can tell how it ended, or this host does not know it. The
     /// account may be signed in.
