@@ -452,7 +452,7 @@ fn a_kind_without_a_ready_account_is_named() {
             .map(|account| json!({"account": account, "ready": ready}))
             .collect();
         let (mut client, _) = offered(options);
-        pick(&mut client, Pick::Profile(profile.into()));
+        pick(&mut client, Pick::Profile(Some(profile.into())));
         client.new_session().plan().unready.clone()
     };
     assert_eq!(unready(false, &["codex/a", "codex/b"], "team"), ["codex"]);
