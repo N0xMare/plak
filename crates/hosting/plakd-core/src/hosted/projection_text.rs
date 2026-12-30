@@ -365,70 +365,36 @@ pub(crate) fn child_message_block(
     )
 }
 
-const MAIL_PURPOSES: &[&str] = &[
-    "result",
-    "followup",
-    "coordinate",
-    "finding",
-    "question",
-    "reply",
-];
-
-/// Collapses one delivered mail envelope into a single transcript row.
-///
-/// A `result` push lands in the parent's session as an ordinary
-/// entry whose text is the whole envelope — sender, attempt, candidate, and the
-/// child's `output_json`. Printed line by line that is a raw mail dump that
-/// buries the transcript; the operator needs *who, which attempt, which
-/// candidate, and what it said*, which is one row. Every other purpose renders
-/// the same way with its own name, so a `followup` reads as mail and not as a
-/// user turn the root typed.
-///
-/// Returns `None` for anything that is not an envelope, which is every ordinary
-/// entry: a body the host did not author is never reshaped.
-pub(crate) fn mail_row(text: &str) -> Option<String> {
-    let envelope: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-    let object = envelope.as_object()?;
-    let purpose = object.get("purpose")?.as_str()?;
-    if !MAIL_PURPOSES.contains(&purpose) {
-        return None;
+/// The row of a sub-agent's result, from the envelope the host wrote as its
+/// `body`. What the host knows comes first, and what the agent said last and
+/// marked as such, so that no answer reads as a status.
+fn result_row(from: &str, body: &str) -> Option<String> {
+    let envelope: serde_json::Value = serde_json::from_str(body).ok()?;
+    let told = |name: &str| envelope[name].as_str();
+    let status = told("status")?;
+    let mut row = format!("result · {}", short_agent(from));
+    if let Some((_, attempt)) = told("attempt_id").and_then(|id| id.rsplit_once("-a")) {
+        let _ = write!(row, " · a{attempt}");
     }
-    let from = object.get("from")?.as_str()?;
-    let mut row = format!("{purpose} · {}", short_agent(from));
-    if let Some(seq) = object
-        .get("attempt_id")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|attempt| attempt.rsplit_once("-a").map(|(_, seq)| seq.to_owned()))
-    {
-        let _ = write!(row, " · a{seq}");
-    }
-    if let Some(candidate) = object
-        .get("candidate")
-        .and_then(serde_json::Value::as_str)
-        .filter(|candidate| !candidate.is_empty())
-    {
+    if let Some(candidate) = told("candidate") {
         let _ = write!(row, " · {}", short_agent(candidate));
     }
-    if let Some(status) = object
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-        .filter(|status| *status != "completed")
-    {
-        let _ = write!(row, " · {}", status.replace('_', " "));
+    let _ = write!(row, " · {}", status.replace('_', " "));
+    if let Some(quota) = envelope["blocked"]["quota"].as_str() {
+        let _ = write!(row, " · {}", quota.replace('_', " "));
     }
-    let body = ["output", "output_json", "body", "reason"]
-        .iter()
-        .find_map(|name| object.get(*name)?.as_str())
-        .unwrap_or_default();
-    if let Some(body) = bounded_text(body, 2048) {
-        let _ = write!(row, " · {body}");
+    if let Some(reason) = told("reason").and_then(|reason| bounded_text(reason, 2048)) {
+        let _ = write!(row, " · {reason}");
+    }
+    if let Some(output) = told("output").and_then(|output| bounded_text(output, 2048)) {
+        let _ = write!(row, " · said: {output}");
     }
     Some(row)
 }
 
 /// Splits a root command that carries a child-mail batch back into the
-/// operator's own text and one row per `<child_message>` block, each read like
-/// [`mail_row`]: purpose, sender and the bounded body (the client folds its presentation).
+/// operator's own text and one row per `<child_message>` block: purpose, sender
+/// and the bounded body (the client folds its presentation), or a [`result_row`].
 /// The notice of a message from the user has none: its line was written when
 /// the message was saved.
 ///
@@ -464,11 +430,11 @@ fn child_mail_rows(mut rest: &str) -> Option<Vec<Option<String>>> {
         let (purpose, block) = block.split_once("\">\n")?;
         // Bodies are escaped, so the first closing tag ends this block.
         let (body, after) = block.split_once("\n</child_message>")?;
-        let body = unescape_mail(body);
-        // Only the host sends a result, as an envelope.
-        let result = (purpose == "result").then(|| mail_row(&body)).flatten();
-        rows.push(Some(result.unwrap_or_else(|| {
-            let mut row = format!("{purpose} · {}", short_agent(&unescape_mail(from)));
+        let (from, body) = (unescape_mail(from), unescape_mail(body));
+        // Only the host sends a result.
+        let result = (purpose == "result").then(|| result_row(&from, &body));
+        rows.push(Some(result.flatten().unwrap_or_else(|| {
+            let mut row = format!("{purpose} · {}", short_agent(&from));
             if let Some(body) = bounded_text(&body, 2048) {
                 let _ = write!(row, " · {body}");
             }

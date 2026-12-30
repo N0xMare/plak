@@ -1,6 +1,6 @@
 //! Emit wire rows in part order. Only adjacent text and image chips coalesce.
 
-use super::projection_text::{mail_row, split_child_mail};
+use super::projection_text::split_child_mail;
 use super::sessions::projector::{ReadActor, ReadItem, ReadPart};
 use super::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
 use crate::orchestration::tree::without_account_notice;
@@ -92,14 +92,7 @@ impl ReadItem {
     }
 
     fn prose(&self, text: String, sent_at_ms: Option<u64>, mut emit: impl FnMut(TranscriptRow)) {
-        if text.trim().is_empty() {
-            return;
-        }
-        if let Some(mail) = mail_row(&text) {
-            emit(TranscriptRow::info(NoticeScope::Tree, mail));
-            return;
-        }
-        if self.harness_authored {
+        if text.trim().is_empty() || self.harness_authored {
             return;
         }
         match self.actor {

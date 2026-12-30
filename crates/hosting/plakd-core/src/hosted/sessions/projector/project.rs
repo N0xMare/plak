@@ -571,33 +571,54 @@ mod image_row_tests {
         }
     }
 
-    /// A result that a message took along reads as one line, not as its envelope.
+    /// A result that a message took along reads as one line, in which what the
+    /// agent said does not pass for what the host knows.
     #[test]
-    fn a_result_in_a_message_says_what_the_agent_answered() {
+    fn a_result_in_a_message_tells_what_the_host_knows_from_what_the_agent_said() {
         let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
         for (rest, shown) in [
             (
                 r#""status":"completed","output":"a \"pear\"""#,
-                "result · #c1 · a2 · a \"pear\"",
+                "completed · said: a \"pear\"",
             ),
             (
-                r#""status":"recovery_required","output":null,"failure":"tool","reason":"no answer""#,
-                "result · #c1 · a2 · recovery required · no answer",
+                r#""status":"completed","output":"blocked · max turns""#,
+                "completed · said: blocked · max turns",
+            ),
+            (
+                r#""status":"blocked","output":null,"blocked":{"quota":"max_turns","account":"claude"}"#,
+                "blocked · max turns",
+            ),
+            (
+                r#""status":"completed","output":"{\"ok\":true}","failure":"seal_failed","reason":"not sealed""#,
+                r#"completed · not sealed · said: {"ok":true}"#,
             ),
         ] {
             let body = format!(r#"{{"purpose":"result","from":"c1","attempt_id":"c1-a2",{rest}}}"#);
-            let body = body.replace('"', "&quot;");
+            let mail = body.replace('"', "&quot;");
             let block = "<child_message message_id=\"m\" from=\"c1\" purpose=\"result\">";
-            let text = format!("look\n\n{frame}\n\n{block}\n{body}\n</child_message>");
-            let item = ReadItem {
-                actor: ReadActor::User,
-                harness_authored: false,
-                parts: vec![ReadPart::Text(text)],
+            let text = format!("look\n\n{frame}\n\n{block}\n{mail}\n</child_message>");
+            let rows = |actor, text| {
+                let item = ReadItem {
+                    actor,
+                    harness_authored: false,
+                    parts: vec![ReadPart::Text(text)],
+                };
+                let mut rows = Vec::new();
+                item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
+                rows
             };
-            let mut rows = Vec::new();
-            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
-            let line = TranscriptRow::info(NoticeScope::Tree, shown);
-            assert_eq!(rows, [TranscriptRow::user("look"), line]);
+            let line = format!("result · #c1 · a2 · {shown}");
+            let line = TranscriptRow::info(NoticeScope::Tree, line);
+            assert_eq!(
+                rows(ReadActor::User, text),
+                [TranscriptRow::user("look"), line]
+            );
+            // The same words of an agent are its own.
+            assert_eq!(
+                rows(ReadActor::Assistant, body.clone()),
+                [TranscriptRow::assistant(body)]
+            );
         }
     }
 }
