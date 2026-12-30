@@ -11,8 +11,10 @@ mod runners;
 mod sign_in;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::task::Waker;
 
 use futures_util::future::join_all;
 use futures_util::lock::Mutex;
@@ -106,6 +108,9 @@ pub struct HomeActor<P> {
     /// Keep publication out of the arm-to-reserve interval. While holding this
     /// lock, await only local storage, never a peer call.
     alarm_writer: Mutex<()>,
+    /// Creations that wait for their session's directory row, by its Tree and
+    /// an id of the wait.
+    unlisted: RefCell<BTreeMap<(String, String), Waker>>,
 }
 
 impl<H: HomeHost> HomeActor<H> {
@@ -121,6 +126,7 @@ impl<H: HomeHost> HomeActor<H> {
             owners: LineOwnerCache::default(),
             catalogs: RefCell::default(),
             alarm_writer: Mutex::new(()),
+            unlisted: RefCell::default(),
         })
     }
 

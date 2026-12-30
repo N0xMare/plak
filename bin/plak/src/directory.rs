@@ -85,7 +85,7 @@ pub struct HostAdd {
 
 /// The fields of a directory row a listing shows.
 pub fn row_object(row: &SessionRow) -> Value {
-    json!({"session": row.session, "title": row.title,
+    json!({"session": row.session, "tree_id": row.node.tree_id, "title": row.title,
         "activity": row.activity, "residency": row.residency, "machine": row.runner.name,
         "workspace": row.workspace, "profile": row.profile, "archived": row.archived,
         "attention": row.attention, "preview": row.preview.as_ref().map(plakd_wire_types::v14::SessionPreview::as_str),

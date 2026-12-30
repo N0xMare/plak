@@ -1,6 +1,7 @@
 //! A host newer than the command sends what it cannot read: the command says
 //! so while it waits, and never prints older text as the answer. A host older
-//! than the command cannot tell how a prompt ended: the command says that.
+//! than the command cannot tell how a prompt ended: the command says that. A
+//! host that has not finished a new session is not one that refused it.
 #![allow(clippy::unwrap_used, reason = "integration tests")]
 use std::process::Stdio;
 
@@ -195,4 +196,158 @@ async fn an_older_host_is_named_as_the_reason_that_an_outcome_is_unknown() {
             assert_eq!(stdout, "");
         }
     }
+}
+
+/// Runs `plak` with `args` against `host`, the listener's one connection, and
+/// returns its exit code, stdout and stderr.
+async fn plak(
+    listener: &TcpListener,
+    args: &[&str],
+    host: impl Future<Output = ()>,
+) -> (Option<i32>, String, String) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let config = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
+    let owner = config.with_extension("owner");
+    let mut file = std::fs::OpenOptions::new();
+    let mut file = file.write(true).create_new(true).mode(0o600).open(&owner);
+    std::io::Write::write_all(file.as_mut().unwrap(), b"owner-fixture").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let text = format!(
+        "default='h'\n[hosts.h]\nurl='{url}'\nadmin_file='{}'\n",
+        owner.display()
+    );
+    std::fs::write(&config, text).unwrap();
+    let mut plak = tokio::process::Command::new(env!("CARGO_BIN_EXE_plak"));
+    plak.env("PLAK_CONFIG", &config)
+        .args(args)
+        .kill_on_drop(true);
+    let mut output = std::pin::pin!(plak.output());
+    // A command that ends early leaves the host waiting.
+    let output = tokio::select! {
+        output = &mut output => output,
+        () = host => output.await,
+    };
+    let output = output.unwrap();
+    std::fs::remove_file(&config).unwrap();
+    std::fs::remove_file(&owner).unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+#[tokio::test]
+async fn an_unfinished_fork_warns_against_another() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = async {
+        let mut host = Host::attach(&listener, true, json!([])).await;
+        let message = host.0.next().await.unwrap().unwrap();
+        let request: Value = serde_json::from_slice(&message.into_data()).unwrap();
+        assert_eq!(request["op"]["intent"]["kind"], "fork_session", "{request}");
+        let detail = plakd_wire_types::wire::OUTCOME_UNKNOWN;
+        host.send(
+            json!({"frame": "response", "id": request["id"], "outcome": {
+            "refused": {"refusal": "session_unavailable", "detail": detail}}}),
+        )
+        .await;
+        while let Some(Ok(_)) = host.0.next().await {}
+    };
+    let (exit, stdout, stderr) = plak(&listener, &["fork", SESSION], host).await;
+    assert_eq!((exit, stdout.as_str()), (Some(7), ""), "{stderr}");
+    assert!(stderr.contains("another fork would make a second session"));
+}
+
+const DOCUMENT: &str = r#"{"format":"plak-session-export","version":16,"kind":"portable_session"}"#;
+
+/// Takes one import of [`DOCUMENT`] and answers it.
+async fn answer_import(listener: &TcpListener, status: u16, answer: &str) {
+    use tokio::io::AsyncWriteExt as _;
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(DOCUMENT.as_bytes()) {
+        assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+    }
+    assert!(request.starts_with(b"POST /admin/import "));
+    let length = answer.len();
+    let head = format!("HTTP/1.1 {status} -\r\nConnection: close\r\nContent-Length: {length}");
+    let answer = format!("{head}\r\n\r\n{answer}");
+    socket.write_all(answer.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pending_import_may_exist_already_and_is_not_to_be_sent_again() {
+    let document = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(&document, DOCUMENT).unwrap();
+    for json in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = answer_import(&listener, 202, r#"{"kind":"pending","tree_id":"tree-1"}"#);
+        let mut args = vec!["import", document.to_str().unwrap()];
+        args.extend(json.then_some("--json"));
+        let (exit, stdout, stderr) = plak(&listener, &args, host).await;
+        assert_eq!(exit, Some(7), "{stderr}");
+        let pending = json!({"type": "pending", "tree_id": "tree-1"});
+        let object = json.then(|| format!("{pending}\n"));
+        assert_eq!(stdout, object.unwrap_or_default());
+        assert!(
+            stderr.contains("may exist already (tree tree-1)"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("do not import it again"), "{stderr}");
+    }
+    std::fs::remove_file(&document).unwrap();
+}
+
+/// Of three sessions one is pending, with a title and archived; the last is
+/// created, or refused after the pending one was sent.
+#[tokio::test]
+async fn a_batch_with_a_pending_import_reports_every_session_and_is_not_to_be_run_again() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    let entry = |id: &str, title: Option<&str>| {
+        std::fs::write(root.join(format!("sessions/{id}.json")), DOCUMENT).unwrap();
+        json!({"id": id, "archived": title.is_some(), "title": title,
+            "sha256": "4899ca7147f0e6d9011790d1583a6932561cd1fa3518434c2409fe852a5995cc"})
+    };
+    let sessions = [entry("a", None), entry("b", Some("mine")), entry("c", None)];
+    let manifest = json!({"version": 1, "exported_at": 1, "host_url": "https://source.invalid",
+        "settings_present": false, "settings_etag": "\"1\"",
+        "settings_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "sessions": sessions, "skipped_busy": []});
+    std::fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(root.join("settings.json"), "null").unwrap();
+    let created = r#"{"kind":"created","session":"new","tree_id":"tree"}"#;
+    for (last, json) in [(200, false), (200, true), (409, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = async {
+            answer_import(&listener, 200, created).await;
+            answer_import(&listener, 202, r#"{"kind":"pending","tree_id":"tree-b"}"#).await;
+            answer_import(&listener, last, created).await;
+        };
+        let mut args = vec!["import-all", root.to_str().unwrap()];
+        args.extend(json.then_some("--json"));
+        let (exit, stdout, stderr) = plak(&listener, &args, host).await;
+        assert_eq!(exit, Some(7), "{stderr}");
+        for said in [
+            "b: the session may exist already (tree tree-b)",
+            "do not run import-all again",
+            "plak ls --json shows its tree_id",
+            "its title and archived state were not restored",
+        ] {
+            assert_eq!(stderr.matches(said).count(), 1, "{said}: {stderr}");
+        }
+        if json {
+            let report: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+            let results = report["results"].as_array().unwrap();
+            let kinds: Vec<_> = results.iter().map(|result| &result["kind"]).collect();
+            let all = ["created", "pending", "created"];
+            assert_eq!(kinds, all[..if last == 200 { 3 } else { 2 }]);
+            assert_eq!(results[1]["tree_id"], "tree-b");
+            assert_eq!(results[1]["metadata_pending"], true);
+        } else {
+            assert_eq!(stdout.lines().count(), 4, "{stdout}");
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }

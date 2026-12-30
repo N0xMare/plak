@@ -288,10 +288,13 @@ pub async fn compact(out: &Out, host: Option<&str>, target: Target) -> Result<Ex
 
 pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
     let (mut connection, row, view) = attached(host, &target).await?;
-    let node = connection
-        .fork(&view)
-        .await
-        .map_err(|error| Failure::after_send("fork the session", &error))?;
+    let node = connection.fork(&view).await.map_err(|error| {
+        let failure = Failure::after_send("fork the session", &error);
+        if failure.exit == Exit::Unknown {
+            return failure.hint("plak ls, as another fork would make a second session");
+        }
+        failure
+    })?;
     // The fork answers its node; the directory names its session.
     let fork = connection
         .sessions(true)

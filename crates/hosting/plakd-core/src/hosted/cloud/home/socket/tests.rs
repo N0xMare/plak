@@ -452,9 +452,11 @@ impl HomeBinding for HomeSockets<Host> {
 
     fn new_session<'a>(
         &'a self,
+        conn: Option<&'a str>,
         _: &'a IngressIdentity,
         request: &'a NewSession,
     ) -> LocalFuture<'a, Result<SessionCreation>> {
+        assert_eq!(conn, Some("c"));
         Box::pin(async move { self.host.tree_request("new_session", request) })
     }
 
@@ -514,10 +516,12 @@ impl HomeBinding for HomeSockets<Host> {
 
     fn fork<'a>(
         &'a self,
+        conn: Option<&'a str>,
         identity: &'a IngressIdentity,
         request: &'a ForkRequest,
     ) -> LocalFuture<'a, Result<SessionCreation>> {
         Box::pin(async move {
+            assert_eq!(conn, Some("c"));
             assert_eq!(identity.principal, "ada");
             let created = self
                 .host

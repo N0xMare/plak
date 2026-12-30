@@ -92,6 +92,7 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
             .map_err(|e| Failure::after_send("push fleet settings", &e))?;
     }
     let mut connection = None;
+    let mut exit = Exit::Completed;
     let mut results: Vec<Value> = Vec::new();
     for entry in &manifest.sessions {
         let id = &entry.id;
@@ -99,13 +100,17 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
             if out.json && !results.is_empty() {
                 out.object(&json!({"type":"partial_import","results":results}));
             }
-            Failure::after_send(
+            let mut failure = Failure::after_send(
                 &format!(
                     "import {id} after {} imports; do not replay completed imports",
                     results.len()
                 ),
                 &e,
-            )
+            );
+            if exit == Exit::Unknown {
+                failure.exit = exit;
+            }
+            failure
         })?;
         let mut metadata_pending = entry.has_metadata();
         if metadata_pending && let Some(session) = result.session.as_deref() {
@@ -126,9 +131,17 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
                 result.tree_id,
                 result.session.as_deref().unwrap_or("pending")
             ));
-            if metadata_pending {
+            if metadata_pending && result.session.is_some() {
                 out.warn(&format!("{id}: directory metadata not confirmed; check title and archive state against manifest.json"));
             }
+        }
+        if result.session.is_none() {
+            exit = Exit::Unknown;
+            let mut warning = crate::admin::may_exist(&result.tree_id, "run import-all again");
+            if metadata_pending {
+                warning.push_str("; its title and archived state were not restored");
+            }
+            out.warn(&format!("{id}: {warning}"));
         }
         results.push(json!({"id":id,"tree_id":result.tree_id,"session":result.session,"kind":result.kind,"metadata_pending":metadata_pending}));
     }
@@ -137,5 +150,5 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
     } else {
         out.line(&format!("submitted {count} sessions"));
     }
-    Ok(Exit::Completed)
+    Ok(exit)
 }

@@ -189,10 +189,12 @@ impl<P: HomePlatform> HomeActor<P> {
                 current && tx.settle_clone(frame, self.host().now_ms())?,
             ))
         })?;
+        let tree = &frame.stream.src;
+        let id = tree.strip_prefix("tree:").unwrap_or_default();
+        self.wake_creations(id);
         if project {
             self.projects_changed()?;
         }
-        let tree = &frame.stream.src;
         publication(
             result,
             || {
@@ -208,7 +210,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 }
                 Ok(())
             },
-            || self.tree_changed(tree.strip_prefix("tree:").unwrap_or_default()),
+            || self.tree_changed(id),
         )
     }
 

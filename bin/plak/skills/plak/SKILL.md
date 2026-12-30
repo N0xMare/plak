@@ -42,8 +42,10 @@ Only the answer goes to stdout; add `--json` for one JSON object per line.
 its turn may be running or done: read `plak wait SESSION` or
 `plak log SESSION` instead. Exit 6 means the connection failed before the
 prompt was delivered; check `plak status`, and `plak ls` when in doubt,
-before trying again. A plain `send` to a busy session exits 3 without
-sending: wait, or use `--queue` or `--steer`.
+before trying again. When exit 7 names a `--request-id`, no prompt was sent:
+repeat the command with that ID, and it uses the session it may have made. A
+plain `send` to a busy session exits 3 without sending: wait, or use `--queue`
+or `--steer`.
 
 ## Transcripts
 

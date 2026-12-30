@@ -716,6 +716,20 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .is_some())
     }
 
+    /// Whether the directory has had `tree_id`'s row. A deleted session keeps
+    /// one, its tombstone.
+    pub(super) fn listed(&self, tree_id: &str) -> Result<bool> {
+        Ok(self
+            .object
+            .sql()
+            .optional(
+                "SELECT tree FROM home_directory WHERE tree=?1",
+                &[Text(&format!("tree:{tree_id}"))],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
     /// Prunes aged rows that writes would otherwise prune only when they
     /// happen: settled control requests past their replay window and staged
     /// image blobs past their retention.
