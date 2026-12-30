@@ -142,7 +142,7 @@ fn node_view(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> O
             .map(|ended_at| ended_at / 1_000)
             .filter(|seconds| *seconds > 0),
         recovery_abandoned: false,
-        fault: None,
+        fault: tree.hosted_line_fault(id).map(str::to_owned),
         waiting_on: None,
         dormancy: plakd_wire_types::views::NodeDormancy {
             closed: node.parent_agent_id.is_some() && node.status == NodeStatus::Closed,

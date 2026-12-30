@@ -921,10 +921,17 @@ first has the line recover: the line sends every record the tree lacks,
 reopens its session, which closes the turn, and then names the attempt it
 serves. Only then does the attempt's Start go out, bound to that attempt and
 to the head the tree has by then. A line that cannot recover, or whose feed no
-longer keeps those records, stops the child with a reason. A child line refused
-before its first turn fails its attempt `line_refused` instead, and its
-Result reaches the parent. A root line the operator reopens takes commands
-again.
+longer keeps those records, stops the child with a reason. Once a turn of the
+child ran again, later messages start it like any other child. A child line
+refused before the first turn of an attempt fails that attempt `line_refused`
+instead, and its Result reaches the parent; a message to it refuses in the same
+way if the child has a session. The topology shows the reason as the node's
+fault. A root line the operator reopens takes commands again.
+
+A line from before the recover control refuses it. A rollout that such lines
+can outlive first deploys a build whose trees do not send it (`SENDS_RECOVER`
+in `plakd-core`, `hosted/cloud/tree/coordinator.rs`); those start the message
+at once on the head the tree knows. A later build sends it.
 
 ### 14.3 Intents, views, and the tree projector
 
