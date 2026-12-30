@@ -562,8 +562,7 @@ impl Draft {
         let newly = |path| {
             let had: Vec<_> = texts(was.and_then(|was| at(was, path))).collect();
             let chosen = texts(at(now, path)).filter(|name| !had.contains(name));
-            let said = unable(next, chosen).into_iter().next();
-            said.map(|said| (path, said))
+            unable(next, chosen).map(|said| (path, said))
         };
         let mut all: Vec<_> = self.name_problem(document).into_iter().collect();
         for field in self.part.fields() {
@@ -953,19 +952,17 @@ fn missing(name: &str) -> String {
     format!("There is no agent template “{name}”.")
 }
 
-/// What keeps the templates `names`, and all that their agents can start, from
-/// starting as helpers.
-fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let all = reached(document, names, |_| true).into_iter();
-    all.flat_map(|(name, template)| match template {
-        None => vec![missing(name)],
-        Some(template) => {
-            let all = unfit(document, template).into_iter();
-            all.map(|(_, said)| format!("{name} cannot start. {said}"))
-                .collect()
-        }
+/// What keeps one of the templates `names`, or one that their agents can start,
+/// from starting as a helper.
+fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut all = reached(document, names, |_| true).into_iter();
+    all.find_map(|(name, template)| {
+        let Some(template) = template else {
+            return Some(missing(name));
+        };
+        let (_, said) = unfit(document, template).into_iter().next()?;
+        Some(format!("{name} cannot start. {said}"))
     })
-    .collect()
 }
 
 /// What names a template.
@@ -1006,6 +1003,8 @@ pub struct Settings {
     drafts: Vec<Draft>,
     /// The save that runs, and the edit that it is for.
     saving: Option<(Ticket, Option<Part>)>,
+    /// Whether a read is put off until that save ends.
+    late: bool,
     /// What was to be deleted, until the host tells whether it still has it, or
     /// the user goes on with its edit.
     deleted: Option<Part>,
@@ -1040,6 +1039,12 @@ impl Settings {
     /// Whether a save runs. Another one has to wait for it.
     pub const fn saving(&self) -> bool {
         self.saving.is_some()
+    }
+
+    /// Whether a read waits for the save that runs. Until then the settings can
+    /// be older than what the host has.
+    pub const fn late(&self) -> bool {
+        self.late
     }
 
     /// Why [`SettingsAction::SetDefault`] or [`SettingsAction::Delete`] did
@@ -1104,8 +1109,7 @@ impl Settings {
 
     pub(crate) fn act(&mut self, action: SettingsAction, out: &mut Out) {
         match action {
-            // The end of a save tells what the host has, or reads it.
-            SettingsAction::Load if self.saving() => {}
+            SettingsAction::Load if self.saving() => self.late = true,
             SettingsAction::Load => {
                 self.saved.read(Call::get(ROUTE), out);
             }
@@ -1216,7 +1220,8 @@ impl Settings {
         self.failed = None;
         let call = Call::put(ROUTE, saved.revision.clone(), next);
         self.saving = Some((out.call(call), part));
-        // It can be older than the save.
+        // A read that still runs can tell what was before the save.
+        self.late = self.saved.loading();
         self.saved.forget();
         true
     }
@@ -1238,6 +1243,7 @@ impl Settings {
         let Some((_, part)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
             return false;
         };
+        let late = std::mem::take(&mut self.late);
         let failed = match answer {
             Ok(body) => match parse(body) {
                 Some(saved) => {
@@ -1246,6 +1252,9 @@ impl Settings {
                         self.finish(&part);
                     }
                     self.received();
+                    if late {
+                        self.saved.read(Call::get(ROUTE), out);
+                    }
                     return true;
                 }
                 None => NotSaved::Unsure(UNREADABLE.into()),
