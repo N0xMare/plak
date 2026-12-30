@@ -163,16 +163,27 @@ impl Row {
         own == text || text.is_empty() && before_images(own) == Some(0)
     }
 
-    /// Why the host dropped a message it had accepted, when this is its notice
-    /// for one that can have been sent as `mode`. The notice names no message.
+    /// The text of a notice that starts with `lead`.
+    pub(crate) fn notice(&self, lead: &str) -> Option<&str> {
+        match &self.row {
+            TranscriptRow::Notice(notice) => Some(&*notice.text).filter(|it| it.starts_with(lead)),
+            _ => None,
+        }
+    }
+
+    /// Why the host dropped a message it had accepted, when this is its notice.
+    /// Such a message started no turn: the notice is not about the turn whose
+    /// rows it stands in.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        self.notice(NOT_ADMITTED).or_else(|| self.notice(WITHDRAWN))
+    }
+
+    /// [`Row::refusal`] of a message that can have been sent as `mode`. The
+    /// notice names no message.
     pub fn refuses(&self, mode: Mode) -> Option<&str> {
-        let TranscriptRow::Notice(notice) = &self.row else {
-            return None;
-        };
-        let text = notice.text.as_str();
-        let refusal = text.starts_with(NOT_ADMITTED) || text.starts_with(WITHDRAWN);
+        let text = self.refusal()?;
         let of = REFUSED_MODES.iter().find(|(why, _)| text.contains(why));
-        (refusal && of.is_none_or(|(_, of)| *of == mode)).then_some(text)
+        of.is_none_or(|(_, of)| *of == mode).then_some(text)
     }
 
     /// The row with `text` as its body.
