@@ -115,7 +115,9 @@ pub enum AgentWork {
     Applied,
     /// The last try to apply it met a conflict and changed nothing.
     Conflicts,
-    /// Its copy was given up, or is about to be.
+    /// Its copy is being removed, or could not be: it may still be there.
+    Discarding,
+    /// Its copy was given up and is gone.
     Discarded,
     /// It was not applied. An older host does not say whether it conflicts.
     NotApplied,
@@ -133,11 +135,14 @@ impl AgentWork {
         };
         match (copy, node.result) {
             (Some(WorkspaceStatus::Adopting), _) => Self::Applying,
-            (_, Some(ResultState::Waiting)) => Self::Waiting,
             (_, Some(ResultState::Applied)) => Self::Applied,
+            // Before its result, which an older host calls discarded by then.
+            (Some(WorkspaceStatus::Discarding), _) => Self::Discarding,
+            (_, Some(ResultState::Waiting)) => Self::Waiting,
             (_, Some(ResultState::Conflicts)) => Self::Conflicts,
-            (Some(WorkspaceStatus::Discarding | WorkspaceStatus::Discarded), _)
-            | (_, Some(ResultState::Discarded)) => Self::Discarded,
+            (Some(WorkspaceStatus::Discarded), _) | (_, Some(ResultState::Discarded)) => {
+                Self::Discarded
+            }
             _ if node.candidate_id.is_none() => Self::OwnCopy,
             (Some(WorkspaceStatus::Active), None) => Self::NotApplied,
             // The copy stays adopted when its agent gets another task.

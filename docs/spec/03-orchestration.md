@@ -676,9 +676,11 @@ The tree remembers that refusal in one operation row until another adoption of
 the copy starts, its discard starts, or its agent gets another task. The row
 names the candidate and only informs: no decision reads it, and the adoption is
 admitted as if it were not there. A node's `result` tells what became of the
-candidate of its current attempt: `applied` once adopted, else `discarded` with
-its copy, else `conflicts` while that row names it, else `waiting`. Home sends
-it only to a client that named `agent_results`.
+candidate of its current attempt: `applied` once adopted, else `discarded` once
+the removal of its copy is acknowledged, else `conflicts` while that row names
+it, else `waiting`. While the copy is `discarding` its result is not
+`discarded`, and nothing can adopt it. Home sends `result` only to a client that
+named `agent_results`.
 
 ### 7.1 Base identity and expectations
 
