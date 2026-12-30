@@ -12,7 +12,7 @@ use plak_ui_core::{
     AccountStep, Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RootAccount,
     RowId, SendState, Standing,
 };
-use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::v14::{HostFrame, HostFrameV14};
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
@@ -572,10 +572,10 @@ async fn cut_turn(
         file: stack.workspace.join(tag),
         opened: 0,
     };
-    let view = control.attach(&node).await.unwrap();
+    let mut view = control.attach(&node).await.unwrap();
     let prompt = format!("follow {tag}");
     control
-        .submit(&view, Mode::Prompt, prompt.clone(), Vec::new())
+        .submit(&mut view, Mode::Prompt, prompt.clone(), Vec::new())
         .await
         .unwrap();
 
@@ -1227,5 +1227,44 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     })
     .await;
     assert_eq!(app.account().problem(), None);
+    stack.shutdown().await;
+}
+
+/// [`Connection::edit_queue`] says what became of an edit, whether the host
+/// answers that or tells it after its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_queue_edit_over_the_wire_client_says_whether_it_was_done() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, node) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    hold.arm();
+    app.send("work", false);
+    held(&stack).await;
+    app.until("the turn", App::running).await;
+    app.send("one", false);
+    app.until("the queue", |app| app.queue() == ["one"]).await;
+    for (caps, old, new) in [
+        (&[][..], "one", "two"),
+        (plak_ui_core::CAPS, "two", "three"),
+    ] {
+        let mut conn = Connection::open_with(&stack.client_host, "edit", caps)
+            .await
+            .unwrap();
+        let mut view = conn.attach(&node).await.unwrap();
+        let (id, revision) = app.queued(old);
+        for done in [true, false] {
+            // The second time the message has another revision.
+            let edit = SessionIntent::EditQueued {
+                id: id.clone(),
+                revision,
+                text: new.to_owned(),
+            };
+            let told = timeout(QUIET * 100, conn.edit_queue(&mut view, edit, &id)).await;
+            assert_eq!(told.unwrap().unwrap(), done, "{caps:?}");
+        }
+        app.until("the edit", |app| app.queue() == [new]).await;
+    }
+    hold.release_now();
     stack.shutdown().await;
 }

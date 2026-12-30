@@ -369,7 +369,7 @@ async fn e2e_a_limited_session_goes_on_once_at_the_reset_across_a_restart() {
         .await
         .unwrap();
     let node = session(&stack, &mut conn).await;
-    let view = conn.attach(&node).await.unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
     let mut wire = Wire::open(&stack).await;
     let attachment = wire.attach(&node.tree_id).await;
     let first = wire.account("the account", |_| true).await;
@@ -380,7 +380,7 @@ async fn e2e_a_limited_session_goes_on_once_at_the_reset_across_a_restart() {
     old.watch().await;
 
     let resets_at = gateway.accounts.limit(GATEWAY_ACCOUNT, 12);
-    conn.submit(&view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
+    conn.submit(&mut view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
         .await
         .unwrap();
     let limited = wire
@@ -485,7 +485,7 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
     assert_eq!(wire.listed_on().await, GATEWAY_ACCOUNT);
     let attachment = wire.attach(&node.tree_id).await;
     let resets_at = gateway.accounts.limit(GATEWAY_ACCOUNT, 6);
-    conn.submit(&view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
+    conn.submit(&mut view, Mode::Prompt, "sum it up".to_owned(), Vec::new())
         .await
         .unwrap();
     let limited = wire
@@ -496,7 +496,7 @@ async fn e2e_a_limited_session_moves_to_another_account_while_a_sub_agent_runs()
     assert_eq!(wire.ask(ask).await["ok"]["answer"], "accepted");
     // It is held in the queue, and must survive the move there.
     conn.submit(
-        &view,
+        &mut view,
         Mode::FollowUp,
         "then this".to_owned(),
         vec![picture()],
@@ -646,9 +646,14 @@ async fn e2e_a_session_with_a_background_process_moves_once_that_is_stopped() {
     // attaches during it what it streamed so far, behind everything the
     // session already held.
     gateway.hold.arm();
-    conn.submit(&view, Mode::Prompt, "carry on".to_owned(), vec![picture()])
-        .await
-        .unwrap();
+    conn.submit(
+        &mut view,
+        Mode::Prompt,
+        "carry on".to_owned(),
+        vec![picture()],
+    )
+    .await
+    .unwrap();
     gateway.hold.wait_entered().await;
     while live_reply(&mut conn).await.as_deref() != Some("went ") {}
     let deadline = Instant::now() + Duration::from_secs(20);

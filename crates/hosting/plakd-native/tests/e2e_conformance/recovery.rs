@@ -123,8 +123,16 @@ async fn e2e_a_recovery_closes_a_turn_cut_short_by_its_runner() {
         .unwrap();
     let node = session(&stack, &mut conn).await;
     let mut view = conn.attach(&node).await.unwrap();
-    let (phase, ()) = tokio::join!(turn(&mut conn, &mut view, PROMPT), cut_short(&mut stack));
-    assert_eq!(phase, TurnPhase::RecoveryRequired);
+    // Nobody waits for this turn: the next wait must not take it for its own.
+    conn.submit(&mut view, Mode::Prompt, PROMPT.to_owned(), Vec::new())
+        .await
+        .unwrap();
+    cut_short(&mut stack).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !needs_recovery(&mut conn).await {
+        assert!(Instant::now() < deadline, "the turn did not end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     conn.control(&view, SessionIntent::Recover).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

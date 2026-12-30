@@ -322,6 +322,36 @@ fn the_list_is_arranged_again_only_when_a_session_turns_inactive() {
 }
 
 #[test]
+fn a_directory_update_that_changes_nothing_does_not_arrange_the_list_again() {
+    let mut client = Client::default();
+    let place = |client: &Client| client.sessions().groups().unwrap().as_ptr();
+    let rows = || ["a", "b"].map(|session| row(session, json!({})));
+    let archived = || row("c", json!({"archived": true}));
+    client.apply(directory(true, rows().into()), NOW);
+    let was = place(&client);
+    for (snapshot, told) in [
+        (false, vec![row("b", json!({}))]),
+        (false, vec![archived()]),
+        (false, vec![]),
+        (true, rows().into()),
+    ] {
+        assert_eq!(client.apply(directory(snapshot, told), NOW), []);
+        assert_eq!(place(&client), was, "snapshot: {snapshot}");
+    }
+    // Each of these changes it: a session is gone, back, or inactive by now.
+    let [a, b] = rows();
+    for (snapshot, told, now, listed_as) in [
+        (true, vec![a.clone()], NOW, GroupKey::Folder("plak".into())),
+        (false, vec![b], NOW, GroupKey::Folder("plak".into())),
+        (false, vec![a], NOW + INACTIVE_AFTER, GroupKey::Inactive),
+    ] {
+        let told = client.apply(directory(snapshot, told), now);
+        assert_eq!(told, [Change::Sessions], "{now}");
+        assert_eq!(listed(&client)[0].0, listed_as);
+    }
+}
+
+#[test]
 fn sessions_are_known_by_the_account_they_run_on() {
     let on = |id, account: Value, status: &str, quiet: u64| {
         let changes = json!({"account": account, "activity": status, "updated_at": NOW - quiet});

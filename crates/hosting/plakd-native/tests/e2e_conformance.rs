@@ -2108,7 +2108,7 @@ async fn e2e_real_client_runner_gateway_streaming_tools_workspace_reads_usage_an
     stack.gateway.state.hold.arm();
     let sent = conn
         .submit(
-            &view,
+            &mut view,
             Mode::Prompt,
             "hello alpha-beacon-99".to_owned(),
             Vec::new(),
@@ -2249,7 +2249,7 @@ async fn e2e_real_client_runner_gateway_streaming_tools_workspace_reads_usage_an
     //     the session healthy for subsequent turns.
     let sleep_flag = stack.workspace.join("sleep-started.flag");
     let cancel_sent = conn
-        .submit(&view, Mode::Prompt, "sleepbash".to_owned(), Vec::new())
+        .submit(&mut view, Mode::Prompt, "sleepbash".to_owned(), Vec::new())
         .await
         .expect("submit sleepbash");
     wait_until(Duration::from_secs(15), "runner bash child started", || {
@@ -2507,7 +2507,12 @@ async fn e2e_mid_turn_graceful_drain_1012_wal_checkpoint_and_cold_restart() {
     // Arm the gateway mid-stream hold gate and submit Turn 2 so it is genuinely mid-flight!
     stack.gateway.state.hold.arm();
     let _sent = conn
-        .submit(&view, Mode::Prompt, "during-drain".to_owned(), Vec::new())
+        .submit(
+            &mut view,
+            Mode::Prompt,
+            "during-drain".to_owned(),
+            Vec::new(),
+        )
         .await
         .unwrap();
 
@@ -3628,14 +3633,14 @@ async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_
         })
         .await
         .unwrap();
-    let view = conn.attach(&node).await.unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
     let mut list = Connection::open(&stack.client_host, "e2e-list")
         .await
         .unwrap();
     list.watch(false).await.unwrap();
 
     let asked = gw_now_ms() / 1000;
-    conn.submit(&view, Mode::Prompt, "quota".to_owned(), Vec::new())
+    conn.submit(&mut view, Mode::Prompt, "quota".to_owned(), Vec::new())
         .await
         .unwrap();
     let limited = watched(&mut list, "the usage limit", |row| {
@@ -3654,7 +3659,7 @@ async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_
 
     // The next reply stops after its first text; the prompt alone ended the limit.
     stack.gateway.state.hold.arm();
-    conn.submit(&view, Mode::Prompt, "again".to_owned(), Vec::new())
+    conn.submit(&mut view, Mode::Prompt, "again".to_owned(), Vec::new())
         .await
         .unwrap();
     let row = watched(&mut list, "the running turn", |row| {

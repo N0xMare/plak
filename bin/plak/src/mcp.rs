@@ -496,7 +496,7 @@ async fn run(
     *phase = format!("session {session}: submission outcome unknown; do not resend; use plak_read");
     let sent = turn::submit(
         &mut connection,
-        &view,
+        &mut view,
         &session,
         Mode::Prompt,
         prompt,
@@ -532,7 +532,7 @@ async fn send_prompt(
     );
     let sent = turn::submit(
         &mut connection,
-        &view,
+        &mut view,
         &row.session,
         mode,
         prompt,
