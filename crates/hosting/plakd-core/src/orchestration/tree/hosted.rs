@@ -1157,6 +1157,14 @@ impl ProductAgentTree {
         })
     }
 
+    /// Its line refused command `id` and will never run it.
+    pub(crate) fn hosted_command_refused(&mut self, id: &str) {
+        if let Some(command) = self.commands.get(id) {
+            let node = command.recipient.clone();
+            self.hosted_command_fact(&node, id, CommandFact::Rejected, None, 0);
+        }
+    }
+
     pub(crate) fn hosted_command_fact(
         &mut self,
         node: &str,

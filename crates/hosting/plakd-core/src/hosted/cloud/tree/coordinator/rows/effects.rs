@@ -4,7 +4,7 @@ use super::{
 use crate::hosted::cloud::{Error, Expectations, Receipt, Settlement};
 use crate::hosted::product::{CommandEffect, EffectOutcome, RootCommandSubmission, line_object};
 use crate::hosted::sessions::digest_parts;
-use crate::orchestration::tree::AgentCommandKind;
+use crate::orchestration::tree::{AgentCommandKind, hosted::starts_attempt_turn};
 
 impl From<Error> for TreeStoreError {
     fn from(error: Error) -> Self {
@@ -152,6 +152,34 @@ fn prior(tx: &impl Sql, tree: &ProductAgentTree, command: &str) -> Result<Option
         &[Text(&format!("plak:effect-receipt:{command}")), Text(&tree.tree_id)],
         |row| Ok(row.text(0)?.to_owned()),
     )?)
+}
+
+/// The withdrawn starts of children that no fact settled although their line
+/// refused them. One that is still on its way has no such receipt.
+pub(in super::super) fn refused_starts(
+    tx: &impl Sql,
+    tree: &ProductAgentTree,
+) -> Result<Vec<String>> {
+    let mut refused = Vec::new();
+    for command in tree.commands().values() {
+        if command.withdrawn
+            && command.fact.is_none()
+            && starts_attempt_turn(command.kind)
+            && tx
+                .optional(
+                    "SELECT identity FROM identity_bindings WHERE identity=?1 AND kind='delivery' AND owner_session_id=?2 AND terminal_disposition='rejected'",
+                    &[
+                        Text(&format!("plak:effect-receipt:{}", command.command_id)),
+                        Text(&tree.tree_id),
+                    ],
+                    |_| Ok(()),
+                )?
+                .is_some()
+        {
+            refused.push(command.command_id.clone());
+        }
+    }
+    Ok(refused)
 }
 
 pub(in super::super) fn reject_unready_root(

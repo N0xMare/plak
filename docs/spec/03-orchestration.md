@@ -931,7 +931,12 @@ fault. A root line the operator reopens takes commands again.
 A line from before the recover control refuses it. A rollout that such lines
 can outlive first deploys a build whose trees do not send it (`SENDS_RECOVER`
 in `plakd-core`, `hosted/cloud/tree/coordinator.rs`); those start the message
-at once on the head the tree knows. A later build sends it.
+at once on the head the tree knows. A later build sends it. A line refuses a
+start on a head it has left, and that start never runs: the tree records the
+refusal, so the next message opens an attempt again. A start without an answer,
+or one the line accepted, holds its attempt. A tree that opens a store without
+that record takes it from the line's receipt and delivers the user's messages
+that waited behind it.
 
 ### 14.3 Intents, views, and the tree projector
 
@@ -942,7 +947,8 @@ and payload inventories (`plakd-core`, `orchestration/store/schema.rs`).
 In particular:
 - Genesis/epochs, spawn identity, grants, attempts, mail and prepared
   commands are intents. A command intent never changes; what became of it
-  (accepted, rejected, its turn) is a view of the recipient's feed, and
+  (accepted, rejected, its turn) is a view of the recipient's feed, or of
+  its line's receipt when the line refused it, and
   withdrawal is the tree's own decision for a command that has no fact.
 - Workspaces, candidates and VCS stages are external-effect records
   (section 14.4). Their outcomes are recorded from the runner's answer,
