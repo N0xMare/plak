@@ -413,7 +413,7 @@ async fn a_sub_agent_cut_short_by_its_runner_goes_on_with_the_next_message() {
     let mut view = conn.attach(&node).await.unwrap();
     run_prompt_and_settle(&mut conn, &mut view, "pair up").await;
     let mut screen = Screen::open(&stack, &node, &["agent_updates"]).await;
-    recovery::cut_short(&mut stack).await;
+    recovery::cut_short(&mut stack, 1).await;
     screen
         .until("the end of its turn", |screen| {
             screen

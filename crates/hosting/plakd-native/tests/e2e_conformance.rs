@@ -822,7 +822,7 @@ fn script_step(body: &Value) -> ScriptStep {
     if let Some(step) = subagents::script(&all_user_text, &prompt, turn_calls.len()) {
         return step;
     }
-    if let Some(step) = recovery::script(&prompt, turn_calls.len()) {
+    if let Some(step) = recovery::script(&all_user_text, &prompt, turn_calls.len()) {
         return step;
     }
     let task = ["survey the machines", prompt.as_str()]

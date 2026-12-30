@@ -18,13 +18,16 @@ const PATIENCE: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Recovery {
     /// [`Action::Recover`](crate::Action::Recover) starts it. `problem` is why
-    /// the last one did not, or may not have.
+    /// the last one did not.
     Needed { problem: Option<String> },
+    /// It was asked for, and because of `reason` nobody can tell whether it was
+    /// done. It can be asked for again: that repeats nothing.
+    Unsure { reason: String },
     /// It was asked for, and the session list does not show its end yet.
     UnderWay,
     /// The host took the request a while ago, and the list still shows none. It
-    /// may be trying, or have nothing left to do, which the next message
-    /// shows. It can be asked for again: that repeats nothing.
+    /// may be trying, or be done: the list can show the need of a turn that is
+    /// closed until the next message. It can be asked for again as well.
     Unfinished,
 }
 
@@ -38,7 +41,7 @@ pub(crate) fn needed(row: &SessionRow) -> Option<u64> {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Asked {
     /// The host did not answer yet.
     Sent(Ticket),
@@ -46,25 +49,32 @@ enum Asked {
     Taken(Ticket),
     /// That wait is over.
     Unfinished,
+    /// It did not happen.
+    Failed(String),
+    /// It may have happened.
+    Unsure(String),
 }
 
 /// What was asked of the host for the open session.
 #[derive(Debug, Default)]
 pub(crate) struct Repair {
     asked: Option<Asked>,
-    problem: Option<String>,
     /// [`needed`] of the session, when it last changed.
     since: Option<u64>,
 }
 
 impl Repair {
     pub(crate) fn standing(&self) -> Recovery {
-        match self.asked {
+        match &self.asked {
             Some(Asked::Sent(_) | Asked::Taken(_)) => Recovery::UnderWay,
             Some(Asked::Unfinished) => Recovery::Unfinished,
-            None => Recovery::Needed {
-                problem: self.problem.clone(),
+            Some(Asked::Unsure(reason)) => Recovery::Unsure {
+                reason: reason.clone(),
             },
+            Some(Asked::Failed(problem)) => Recovery::Needed {
+                problem: Some(problem.clone()),
+            },
+            None => Recovery::Needed { problem: None },
         }
     }
 
@@ -77,21 +87,18 @@ impl Repair {
         else {
             return;
         };
-        (self.asked, self.problem) = (None, None);
-        match intent_op(view.attachment, SessionIntent::Recover) {
-            Ok(op) => self.asked = Some(Asked::Sent(out.request(op))),
-            Err(reason) => self.problem = Some(reason),
-        }
+        self.asked = Some(match intent_op(view.attachment, SessionIntent::Recover) {
+            Ok(op) => Asked::Sent(out.request(op)),
+            Err(reason) => Asked::Failed(reason),
+        });
     }
 
-    /// Takes since when the session needs a recovery. What was said of the last
-    /// one is not about another.
+    /// Takes since when the session needs a recovery. What was asked for the
+    /// last one is not about another, nor is what still comes of it.
     pub(crate) fn follow(&mut self, since: Option<u64>) {
         if self.since != since {
             self.since = since;
-            self.problem = None;
-            self.asked
-                .take_if(|asked| matches!(asked, Asked::Unfinished));
+            self.asked = None;
         }
     }
 
@@ -102,36 +109,31 @@ impl Repair {
         answer: &Result<Answer, NoAnswer>,
         out: &mut Out,
     ) -> bool {
-        if !matches!(self.asked, Some(Asked::Sent(asked)) if asked == ticket) {
+        if !matches!(&self.asked, Some(Asked::Sent(asked)) if *asked == ticket) {
             return false;
         }
-        self.asked = None;
-        self.problem = match answer {
-            Ok(Answer::Wire(wire::Answer::Accepted { .. })) => {
-                self.asked = Some(Asked::Taken(out.wait(PATIENCE)));
-                None
-            }
-            Ok(_) => Some(UNEXPECTED.into()),
+        self.asked = Some(match answer {
+            Ok(Answer::Wire(wire::Answer::Accepted { .. })) => Asked::Taken(out.wait(PATIENCE)),
+            Ok(_) => Asked::Unsure(UNEXPECTED.into()),
             // The host does not say why.
-            Err(NoAnswer::Refused(_)) => Some("the host refused".into()),
-            Err(reason) => Some(format!("{reason}; it may be done")),
-        };
+            Err(NoAnswer::Refused(_)) => Asked::Failed("the host refused".into()),
+            Err(reason) => Asked::Unsure(reason.to_string()),
+        });
         true
     }
 
     /// The time for the session list is over.
     pub(crate) fn waited(&mut self, ticket: Ticket) {
-        if matches!(self.asked, Some(Asked::Taken(wait)) if wait == ticket) {
-            self.asked = self.since.map(|_| Asked::Unfinished);
+        if matches!(&self.asked, Some(Asked::Taken(wait)) if *wait == ticket) {
+            self.asked = Some(Asked::Unfinished);
         }
     }
 
     /// The connection is over, and with it an answer that did not come.
     pub(crate) fn detach(&mut self) {
         if matches!(self.asked, Some(Asked::Sent(_))) {
-            self.asked = None;
-            let ended = "the connection ended before the host answered; it may be done";
-            self.problem = Some(ended.into());
+            let ended = "the connection ended before the host answered";
+            self.asked = Some(Asked::Unsure(ended.into()));
         }
     }
 }
