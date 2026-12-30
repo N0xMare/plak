@@ -3,14 +3,16 @@
 //! lists of files, and configuration that names files. One that is led
 //! elsewhere is neither cloned nor described.
 
+use std::collections::BTreeMap;
 use std::fs::{File, FileType};
 use std::io::{ErrorKind, Read as _};
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 
-use plakd_wire_types::projects::CheckoutKind;
+use plakd_wire_types::projects::{CheckoutKind, CloneRemote};
 use rustix::fs::{Mode, OFlags};
 
+use super::folder;
 use super::git::git_query;
 use crate::catalog::WorkspaceRefusal;
 
@@ -38,14 +40,52 @@ pub struct Checkout {
     own: PathBuf,
     /// Whether jj describes it.
     pub jj: bool,
+    pub remotes: Vec<CloneRemote>,
+}
+
+/// Git directories that checkouts share, by their path and whether jj's files
+/// were checked too: what each is set to, or `None` if it is none.
+type Seen = BTreeMap<(PathBuf, bool), Result<Option<Settings>, WorkspaceRefusal>>;
+
+/// What the configuration of a git directory that keeps to itself says.
+#[derive(Clone)]
+struct Settings {
+    remotes: Vec<CloneRemote>,
+    /// It is not bare and uses nothing an old git could not read.
+    ordinary: bool,
+}
+
+/// One listing of checkouts. It reads what those of a clone share once, which
+/// does for a folder that nothing else is read of.
+#[derive(Default)]
+pub struct Listing(Seen);
+
+impl Listing {
+    /// As [`checkout`], for a folder that is only listed.
+    pub fn checkout(
+        &mut self,
+        roots: &[PathBuf],
+        top: &Path,
+    ) -> Result<Option<Checkout>, WorkspaceRefusal> {
+        look(roots, top, &mut self.0, true)
+    }
 }
 
 /// The checkout whose top folder is `top`, a resolved path below one of
 /// `roots`, if there is one. No other function makes a [`Checkout`], and
 /// nothing starts `git` or `jj` in a folder without one: it is refused
 /// unless its git directory lies where they put it and neither is led
-/// elsewhere from there.
+/// elsewhere from there. All of that is read anew.
 pub fn checkout(roots: &[PathBuf], top: &Path) -> Result<Option<Checkout>, WorkspaceRefusal> {
+    look(roots, top, &mut Seen::default(), false)
+}
+
+fn look(
+    roots: &[PathBuf],
+    top: &Path,
+    seen: &mut Seen,
+    listing: bool,
+) -> Result<Option<Checkout>, WorkspaceRefusal> {
     let kind = |name| top.join(name).symlink_metadata().ok();
     let (git, jj) = (kind(".git"), kind(".jj"));
     if [&git, &jj]
@@ -62,7 +102,7 @@ pub fn checkout(roots: &[PathBuf], top: &Path) -> Result<Option<Checkout>, Works
     let own = git
         .map(|_| own_git(roots, top).ok_or(elsewhere.clone()))
         .transpose()?;
-    let checkout = match own {
+    let mut checkout = match own {
         own if jj => workspace(roots, top, own),
         Some(own) => clone_or_worktree(roots, top, own),
         None => return Ok(None),
@@ -79,23 +119,44 @@ pub fn checkout(roots: &[PathBuf], top: &Path) -> Result<Option<Checkout>, Works
     {
         return Err(WorkspaceRefusal::LinkedGit);
     }
-    if jj {
-        links(&admin, &common.join("hooks"))?;
-        if top != main {
-            links(&top.join(".jj"), &common.join("hooks"))?;
+    let shared = || {
+        if jj {
+            links(&admin, &common.join("hooks"))?;
+            for table in files(&admin.join("repo/store/extra"))? {
+                beside(&table, parent_table)?;
+            }
         }
-        for table in files(&admin.join("repo/store/extra"))? {
-            beside(&table, parent_table)?;
-        }
-    }
-    git_directory(common, own)?;
-    if !is_git_directory(common) {
+        let settings = git_directory(common)?;
+        Ok(is_git_directory(common).then_some(settings))
+    };
+    let shared = seen.entry((common.clone(), jj)).or_insert_with(shared);
+    let Some(settings) = shared.clone()? else {
         return Ok(None);
+    };
+    if own != common {
+        own_files(own)?;
     }
-    if !jj {
+    if jj && top != main {
+        links(&top.join(".jj"), &common.join("hooks"))?;
+    }
+    // A listing can tell what git would say of an ordinary clone. It leaves
+    // out what belongs to a main folder git does not accept.
+    let told = listing && (settings.ordinary || own != common) && usable(top, own);
+    if !jj && !told {
         found_by_git(top, common)?;
     }
+    checkout.remotes = settings.remotes;
     Ok(Some(checkout))
+}
+
+/// Whether git would trust `top` with the git directory `own`, because both
+/// are this user's, and finds a commit or branch checked out there.
+fn usable(top: &Path, own: &Path) -> bool {
+    let user = rustix::process::geteuid().as_raw();
+    [top, &top.join(".git"), own]
+        .iter()
+        .all(|path| path.metadata().is_ok_and(|kind| kind.uid() == user))
+        && is_head(&own.join("HEAD"))
 }
 
 /// The git directory the `.git` in `top` is or names.
@@ -131,6 +192,7 @@ fn workspace(roots: &[PathBuf], top: &Path, own: Option<PathBuf>) -> Option<Chec
         own: own.unwrap_or_else(|| common.clone()),
         common,
         jj: true,
+        remotes: Vec::new(),
     })
 }
 
@@ -148,6 +210,7 @@ fn clone_or_worktree(roots: &[PathBuf], top: &Path, own: PathBuf) -> Option<Chec
         common,
         own,
         jj: false,
+        remotes: Vec::new(),
     })
 }
 
@@ -205,13 +268,18 @@ pub fn text(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Whether the file `head` names a branch or a commit.
+fn is_head(head: &Path) -> bool {
+    let head = text(head).unwrap_or_default();
+    let commit = head.trim_end();
+    head.starts_with("ref: refs/")
+        || commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Whether `git` holds what git asks of a git directory: a `HEAD`, objects
 /// and refs. No link is followed.
 fn is_git_directory(git: &Path) -> bool {
-    let head = text(&git.join("HEAD")).unwrap_or_default();
-    let commit = head.trim_end();
-    (head.starts_with("ref: refs/")
-        || commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    is_head(&git.join("HEAD"))
         && ["objects", "refs"].iter().all(|name| {
             git.join(name)
                 .symlink_metadata()
@@ -232,7 +300,7 @@ pub fn source(source: &Path) -> Result<(), WorkspaceRefusal> {
         Ok(_) => return Err(WorkspaceRefusal::LinkedGit),
         Err(_) => source,
     };
-    git_directory(&git, &git)?;
+    git_directory(&git)?;
     let found = git
         .to_str()
         .and_then(|git| git_query(Path::new("/"), &["rev-parse", "--resolve-git-dir", git]).ok());
@@ -242,10 +310,10 @@ pub fn source(source: &Path) -> Result<(), WorkspaceRefusal> {
     }
 }
 
-/// Refuses the git directory `common`, and `own` of the checkout git runs
-/// for, if a link, a pointer or a setting there leads git elsewhere. No
-/// ordinary clone has one, so none is followed to see where it goes.
-fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> {
+/// The settings of the git directory `common`, which is refused if a link, a
+/// pointer or a setting there leads git elsewhere. No ordinary clone has
+/// one, so none is followed to see where it goes.
+fn git_directory(common: &Path) -> Result<Settings, WorkspaceRefusal> {
     let exists = |path: &Path| path.symlink_metadata().is_ok();
     if ["commondir", "objects/info/alternates"]
         .iter()
@@ -255,30 +323,42 @@ fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> {
     }
     // Plak's git steps run no hook, and a linked one is common.
     links(common, &common.join("hooks"))?;
-    let mut configs = vec![common.join("config"), common.join("config.worktree")];
-    if own != common {
-        configs.push(own.join("config.worktree"));
-    }
-    configs
-        .iter()
-        .filter(|config| exists(config))
-        .try_for_each(|config| configuration(config))?;
-    for directory in [common, own] {
-        let tables = directory.join("reftable/tables.list");
-        if exists(&tables) {
-            beside(&tables, |file| {
-                let mut names = Vec::new();
-                file.take(NAMES_BYTES).read_to_end(&mut names).ok()?;
-                Some(names)
-            })?;
+    let config = common.join("config");
+    let settings = if exists(&config) {
+        configuration(&config)?
+    } else {
+        Settings {
+            remotes: Vec::new(),
+            ordinary: false,
         }
-    }
+    };
+    own_files(common)?;
     let objects = common.join("objects/pack");
     let list = objects.join("multi-pack-index");
     let mut lists = files(&objects.join("multi-pack-index.d"))?;
     lists.retain(|list| list.extension().is_some_and(|kind| kind == "midx"));
     lists.extend(exists(&list).then_some(list));
-    lists.iter().try_for_each(|list| beside(list, packs))
+    lists.iter().try_for_each(|list| beside(list, packs))?;
+    Ok(settings)
+}
+
+/// Refuses the git directory `own` if a file git reads there for one
+/// checkout, not for all of a clone, leads it elsewhere.
+fn own_files(own: &Path) -> Result<(), WorkspaceRefusal> {
+    let exists = |path: &Path| path.symlink_metadata().is_ok();
+    let config = own.join("config.worktree");
+    if exists(&config) {
+        configuration(&config)?;
+    }
+    let tables = own.join("reftable/tables.list");
+    if exists(&tables) {
+        beside(&tables, |file| {
+            let mut names = Vec::new();
+            file.take(NAMES_BYTES).read_to_end(&mut names).ok()?;
+            Some(names)
+        })?;
+    }
+    Ok(())
 }
 
 /// The files in `directory`, if there is one.
@@ -385,15 +465,16 @@ pub fn walk(
     Ok(())
 }
 
-/// Refuses the configuration file `config` if it names more configuration,
-/// a working folder, a list of patterns or a store of branches.
-fn configuration(config: &Path) -> Result<(), WorkspaceRefusal> {
+/// The settings in the file `config`. It is refused if it names more
+/// configuration, a working folder, a list of patterns or a store of
+/// branches.
+fn configuration(config: &Path) -> Result<Settings, WorkspaceRefusal> {
     let output = config
         .to_str()
         .and_then(|config| {
             let names = concat!(
-                r"^(include(if\..*)?\.path|core\.(worktree|excludesfile|attributesfile)",
-                r"|extensions\.refstorage)$"
+                r"^(include(if\..*)?\.path|core\.(worktree|excludesfile|attributesfile",
+                r"|bare|repositoryformatversion)|extensions\..*|remote\..*\.url)$"
             );
             let args = ["config", "--file", config, "--no-includes", "--null"];
             git_query(
@@ -403,24 +484,34 @@ fn configuration(config: &Path) -> Result<(), WorkspaceRefusal> {
             .ok()
         })
         .ok_or(WorkspaceRefusal::UncheckedGit)?;
-    let plain = |entry: &[u8]| {
-        // `files` or `reftable`; with an address the branches are elsewhere.
-        entry.starts_with(b"extensions.refstorage\n") && !entry.contains(&b':')
-    };
-    match output.status.code() {
-        // It names none.
-        Some(1) => Ok(()),
-        Some(0)
-            if output
-                .stdout
-                .split(|byte| *byte == 0)
-                .all(|entry| entry.is_empty() || plain(entry)) =>
-        {
-            Ok(())
-        }
-        Some(0) => Err(WorkspaceRefusal::RedirectedGit),
-        _ => Err(WorkspaceRefusal::UncheckedGit),
+    // 1 when it has none of them.
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(WorkspaceRefusal::UncheckedGit);
     }
+    let mut remotes = Vec::new();
+    let mut ordinary = true;
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        let (name, value) = entry
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or((entry, &b""[..]), |end| (&entry[..end], &entry[end + 1..]));
+        match name {
+            b"" => {}
+            b"core.bare" => ordinary &= value == b"false",
+            b"core.repositoryformatversion" => ordinary &= value == b"0",
+            // With an address the branches are elsewhere.
+            b"extensions.refstorage" if value.contains(&b':') => {
+                return Err(WorkspaceRefusal::RedirectedGit);
+            }
+            _ if name.starts_with(b"extensions.") => ordinary = false,
+            _ if name.starts_with(b"remote.") => remotes.push((name, value)),
+            _ => return Err(WorkspaceRefusal::RedirectedGit),
+        }
+    }
+    Ok(Settings {
+        remotes: folder::remotes(&remotes),
+        ordinary,
+    })
 }
 
 /// Refuses `top` unless git, run there, finds a checkout whose top folder it

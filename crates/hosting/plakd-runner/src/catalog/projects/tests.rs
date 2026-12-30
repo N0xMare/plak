@@ -1356,6 +1356,19 @@ fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     );
 }
 
+/// A listing goes by what an ordinary clone's settings say. git itself is
+/// asked before anything else is read of a folder.
+#[test]
+fn a_folder_git_cannot_read_is_listed_but_not_used() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    git(&main, &["config", "core.compression", "none"]);
+    let clones = machine.catalog().clones().clones;
+    assert_eq!(clones[0].path, text(&main));
+    let refused = Err(WorkspaceRefusal::NoCheckout);
+    assert_eq!(main_folder(&machine, &main), refused);
+}
+
 /// A folder that only looks like a clone is none.
 #[test]
 fn a_configuration_alone_is_no_clone() {

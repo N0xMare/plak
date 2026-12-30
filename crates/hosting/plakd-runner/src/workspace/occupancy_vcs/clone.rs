@@ -12,7 +12,7 @@ use std::time::Duration;
 use plakd_wire_types::projects::Repository;
 
 use super::git::{capture_output, git_query, strip_git_environment};
-use super::{VcsError, contained, folder, mint_error};
+use super::{VcsError, contained, mint_error};
 
 /// How long one clone may take.
 const CLONE_TIMEOUT: Duration = Duration::from_secs(45 * 60);
@@ -155,7 +155,8 @@ pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
     };
     checkout.main == path
         && checkout.common.join(MARKER).is_file()
-        && folder::remotes(&checkout.common.join("config"))
+        && checkout
+            .remotes
             .iter()
             .any(|remote| remote.repository.key() == repository.key())
 }

@@ -20,29 +20,13 @@ pub struct Observed {
     pub remote: Option<RemoteDistance>,
 }
 
-/// The remotes the git configuration file `config` names. It is read
-/// without includes, so no other file is opened. A remote whose address Plak
-/// would not pass to `git` is left out.
-pub fn remotes(config: &Path) -> Vec<CloneRemote> {
-    let Some(config) = config.to_str() else {
-        return Vec::new();
-    };
-    let Some(listed) = query(
-        Path::new("/"),
-        &[
-            "config",
-            "--file",
-            config,
-            "--null",
-            "--get-regexp",
-            r"^remote\..*\.url$",
-        ],
-    ) else {
-        return Vec::new();
-    };
+/// The remotes that `entries` of a git configuration name, each a key and an
+/// address. One whose address Plak would not pass to `git` is left out.
+pub fn remotes(entries: &[(&[u8], &[u8])]) -> Vec<CloneRemote> {
     let mut remotes: Vec<CloneRemote> = Vec::new();
-    for entry in listed.split('\0') {
-        let Some((key, address)) = entry.split_once('\n') else {
+    for (key, address) in entries {
+        let (Ok(key), Ok(address)) = (std::str::from_utf8(key), std::str::from_utf8(address))
+        else {
             continue;
         };
         let Some(name) = key

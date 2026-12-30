@@ -35,7 +35,9 @@ fn a_clone_arrives_whole_and_a_repeated_one_finds_it() {
     clone_repository(&repository, &path).unwrap();
     assert_eq!(names(root.path()), ["plak", "plak.git"]);
     assert_eq!(std::fs::read(path.join("SEED.txt")).unwrap(), b"seed\n");
-    let remotes = folder::remotes(&path.join(".git/config"));
+    let roots = [root.path().canonicalize().unwrap()];
+    let checkout = contained::checkout(&roots, &roots[0].join("plak"));
+    let remotes = checkout.unwrap().unwrap().remotes;
     assert_eq!(
         (remotes[0].name.as_str(), &remotes[0].repository),
         ("origin", &repository)

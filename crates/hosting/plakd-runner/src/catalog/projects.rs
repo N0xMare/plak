@@ -13,7 +13,7 @@ use plakd_wire_types::projects::{
 };
 
 use super::{NOISY_DIRECTORIES, WorkspaceCatalog, WorkspaceRefusal, utf8};
-use crate::workspace::occupancy_vcs::contained::{self, Checkout};
+use crate::workspace::occupancy_vcs::contained::{self, Checkout, Listing};
 use crate::workspace::occupancy_vcs::{clone, folder};
 
 #[cfg(test)]
@@ -51,6 +51,7 @@ impl WorkspaceCatalog {
         let started = Instant::now();
         let mut visits = CLONE_VISITS;
         let mut truncated = false;
+        let mut listing = Listing::default();
         let mut mains = BTreeMap::new();
         let mut linked = BTreeMap::<PathBuf, BTreeMap<PathBuf, CheckoutKind>>::new();
         let mut level = self.roots.clone();
@@ -68,7 +69,7 @@ impl WorkspaceCatalog {
                 else {
                     continue;
                 };
-                match contained::checkout(&self.roots, &directory) {
+                match listing.checkout(&self.roots, &directory) {
                     Err(_) => continue,
                     Ok(Some(Checkout {
                         main,
@@ -116,11 +117,11 @@ impl WorkspaceCatalog {
                 continue;
             };
             let mut checkouts = linked.remove(&path).unwrap_or_default();
-            truncated |= !self.recorded(&path, &checkout, &mut checkouts, started);
+            truncated |= !self.recorded(&path, &checkout, &mut checkouts, &mut listing, started);
             truncated |= checkouts.len() > MAX_CHECKOUTS;
             clones.push(FoundClone {
                 path: text,
-                remotes: folder::remotes(&checkout.common.join("config")),
+                remotes: checkout.remotes,
                 checkouts: checkouts
                     .into_iter()
                     .filter_map(|(path, kind)| {
@@ -145,6 +146,7 @@ impl WorkspaceCatalog {
         main: &Path,
         checkout: &Checkout,
         found: &mut BTreeMap<PathBuf, CheckoutKind>,
+        listing: &mut Listing,
         started: Instant,
     ) -> bool {
         let list = |directory: PathBuf| {
@@ -170,7 +172,7 @@ impl WorkspaceCatalog {
             }
             if let Some(path) = self.metadata_path(&path)
                 && !found.contains_key(&path)
-                && let Ok(Some(linked)) = contained::checkout(&self.roots, &path)
+                && let Ok(Some(linked)) = listing.checkout(&self.roots, &path)
                 && linked.main == main
                 && let Some(kind) = linked.kind
             {
@@ -217,7 +219,7 @@ impl WorkspaceCatalog {
         };
         Ok(FolderState {
             main: Some(utf8(&checkout.main)?),
-            remotes: folder::remotes(&checkout.common.join("config")),
+            remotes: checkout.remotes,
             branch: observed.branch,
             uncommitted: observed.uncommitted,
             remote: observed.remote,
