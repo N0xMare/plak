@@ -586,6 +586,7 @@ pub fn verdict(outcome: &Outcome) -> (&'static str, Exit) {
         },
         Outcome::Rejected(_) => ("rejected", Exit::Refused),
         Outcome::Withdrawn => ("withdrawn", Exit::Interrupted),
+        Outcome::Unknown(_) => ("unknown", Exit::Unknown),
         Outcome::Deadline => ("timeout", Exit::Timeout),
     }
 }
@@ -604,6 +605,9 @@ pub fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> F
         }
         Outcome::Rejected(notice) => format!("the session refused the prompt: {notice}"),
         Outcome::Withdrawn => "the prompt was withdrawn before it started".to_owned(),
+        Outcome::Unknown(why) => {
+            format!("the prompt was delivered, but its outcome is unknown: {why}; do not resend it")
+        }
         Outcome::Ended {
             phase,
             model_error_kind,

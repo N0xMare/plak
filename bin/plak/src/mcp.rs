@@ -617,7 +617,7 @@ async fn wait(
     report(&mut connection, &mut view, &row.session, finished).await
 }
 
-/// A turn's result: still running, or ended with its outcome and answer. A prompt refused or withdrawn before it started is a failure.
+/// A turn's result: still running, or ended with its outcome and answer. A prompt refused or withdrawn before it started is a failure, and so is one whose outcome is unknown.
 async fn report(
     connection: &mut Connection,
     view: &mut View,
@@ -628,7 +628,7 @@ async fn report(
         Outcome::Admitted | Outcome::Deadline => {
             return Ok(json!({"session": session, "state": "running"}));
         }
-        Outcome::Rejected(_) | Outcome::Withdrawn => {
+        Outcome::Rejected(_) | Outcome::Withdrawn | Outcome::Unknown(_) => {
             let failure = turn::failure(&finished.outcome, session, None);
             return Err(located(failure, session, Some(view)));
         }

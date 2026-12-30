@@ -323,3 +323,5 @@ manual backups. Copy any snapshot you need to keep outside that directory.
    Check [runner version changes](runners.md#upgrade-a-runner) before
    stopping any daemon. Verify `plak-host runner list` and `plak status` before
    resuming submissions. Reconnect clients; don't resubmit uncertain work.
+7. Update `plak` on each client last: a new `plak` needs
+   [the new host](cli.md#install) to tell how a prompt ended.
