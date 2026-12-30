@@ -1,6 +1,9 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::poll_fn;
+use std::task::{Poll, Waker};
 
-use futures_util::future::join;
+use futures_util::future::{Either, join, select};
 use serde_json::json;
 
 use super::super::socket::{ForkRequest, HomeBinding, NodeRequest, ProcessStop, Submitted};
@@ -45,6 +48,23 @@ impl Reservation for SessionStop {
     }
 }
 
+/// How long a creation's answer waits for the session's directory row. A
+/// Tree whose first publication failed has tried again by then.
+const LISTED_WAIT_MS: u32 = 5_000;
+
+/// One creation's place in [`HomeActor::unlisted`], left when its wait ends
+/// or is dropped.
+struct Unlisted<'a> {
+    waits: &'a RefCell<BTreeMap<(String, String), Waker>>,
+    key: (String, String),
+}
+
+impl Drop for Unlisted<'_> {
+    fn drop(&mut self) {
+        self.waits.borrow_mut().remove(&self.key);
+    }
+}
+
 impl<P: HomePlatform> HomeActor<P> {
     /// Arm before commit. No guard or transaction spans a peer call. The
     /// second reservation is the idempotent lookup of the durable result.
@@ -78,21 +98,89 @@ impl<P: HomePlatform> HomeActor<P> {
         (answer, false)
     }
 
+    /// [`Self::send_tree_request`] for a creation. The Tree's receipt can
+    /// overtake its directory row, and a client may name the session as soon
+    /// as it is told of it, so `Created` waits for that row. A row that does
+    /// not come leaves the creation pending, and the same request asks again.
+    ///
+    /// A connection answers its requests in order, so one that waited in vain
+    /// does not wait for another row until that one has come. A session that is
+    /// listed says nothing about it: a replay asks for an old one.
+    async fn create_tree(
+        &self,
+        conn: Option<&str>,
+        admits: impl Fn() -> bool,
+        reserve: impl Fn() -> Result<SessionCreation>,
+    ) -> SessionCreation {
+        let (result, _) = self.send_tree_request("", admits, reserve).await;
+        let SessionCreation::Created { tree_id, .. } = &result else {
+            return result;
+        };
+        if self.is_listed(tree_id) {
+            return result;
+        }
+        let overdue = conn.and_then(|conn| self.wire.overdue.borrow().get(conn).cloned());
+        let stalled = overdue.is_some_and(|tree| !self.is_listed(&tree));
+        if !stalled {
+            if self.wait_listed(tree_id).await {
+                return result;
+            }
+            if let Some(conn) = conn {
+                let mut overdue = self.wire.overdue.borrow_mut();
+                overdue.insert(conn.to_owned(), tree_id.clone());
+            }
+        }
+        SessionCreation::Pending {
+            tree_id: tree_id.clone(),
+        }
+    }
+
+    fn is_listed(&self, tree: &str) -> bool {
+        self.run(|tx| tx.listed(tree)).unwrap_or(false)
+    }
+
+    /// Whether `tree`'s directory row came within [`LISTED_WAIT_MS`].
+    async fn wait_listed(&self, tree: &str) -> bool {
+        let wait = Unlisted {
+            waits: &self.unlisted,
+            key: (tree.to_owned(), self.host().random_id()),
+        };
+        let listed = poll_fn(|cx| {
+            if self.is_listed(tree) {
+                return Poll::Ready(());
+            }
+            let mut waits = self.unlisted.borrow_mut();
+            waits.insert(wait.key.clone(), cx.waker().clone());
+            Poll::Pending
+        });
+        let sleep = self.host().sleep(LISTED_WAIT_MS);
+        matches!(select(listed, sleep).await, Either::Left(_))
+    }
+
+    /// Has the creations that wait for `tree`'s directory row look again.
+    pub(super) fn wake_creations(&self, tree: &str) {
+        let waits = self.unlisted.borrow();
+        let from = (tree.to_owned(), String::new());
+        for (_, waiting) in waits.range(from..).take_while(|((of, _), _)| of == tree) {
+            waiting.wake_by_ref();
+        }
+    }
+
     /// Reserve a fork from a verified Tree source and Line commitment.
     pub async fn reserve_fork(
         &self,
+        conn: Option<&str>,
         identity: &IngressIdentity,
         request: &ForkSession,
     ) -> SessionCreation {
         let tree = self.host().random_id();
         let session = self.host().random_id();
-        self.send_tree_request(
-            "",
+        self.create_tree(
+            conn,
             || request.valid() && self.allowed(identity).unwrap_or(false),
             || self.run(|tx| tx.fork(identity, request, &tree, &session, self.now())),
         )
         .await
-        .0
     }
 
     /// Return the staged history only for the exact imported seed.
@@ -172,9 +260,9 @@ impl<P: HomePlatform> HomeActor<P> {
         let tree = self.host().random_id();
         let session = self.host().random_id();
         let request = self.host().random_id();
-        let (result, _) = self
-            .send_tree_request(
-                "",
+        let result = self
+            .create_tree(
+                None,
                 || self.owner(identity),
                 || {
                     self.run(|tx| {
@@ -271,6 +359,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
 
     fn new_session<'a>(
         &'a self,
+        conn: Option<&'a str>,
         identity: &'a IngressIdentity,
         request: &'a NewSession,
     ) -> LocalFuture<'a, Result<SessionCreation>> {
@@ -282,8 +371,8 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
             let tree = self.host().random_id();
             let session = self.host().random_id();
             Ok(self
-                .send_tree_request(
-                    "",
+                .create_tree(
+                    conn,
                     || self.allowed(identity).unwrap_or(false),
                     || {
                         self.run(|tx| {
@@ -291,8 +380,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
                         })
                     },
                 )
-                .await
-                .0)
+                .await)
         })
     }
 
@@ -398,6 +486,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
 
     fn fork<'a>(
         &'a self,
+        conn: Option<&'a str>,
         identity: &'a IngressIdentity,
         request: &'a ForkRequest,
     ) -> LocalFuture<'a, Result<SessionCreation>> {
@@ -406,7 +495,7 @@ impl<P: HomePlatform> HomeBinding for HomeActor<P> {
             else {
                 return Ok(SessionCreation::REFUSED);
             };
-            Ok(self.reserve_fork(identity, &request).await)
+            Ok(self.reserve_fork(conn, identity, &request).await)
         })
     }
 

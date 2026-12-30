@@ -702,12 +702,12 @@ impl HomeActivation {
         match kind.as_str() {
             "new" => encode(
                 &actor
-                    .new_session(&id, &serde_json::from_str(&request)?)
+                    .new_session(None, &id, &serde_json::from_str(&request)?)
                     .await?,
             ),
             "fork" => encode(
                 &actor
-                    .reserve_fork(&id, &serde_json::from_str(&request)?)
+                    .reserve_fork(None, &id, &serde_json::from_str(&request)?)
                     .await,
             ),
             "stop" => encode(

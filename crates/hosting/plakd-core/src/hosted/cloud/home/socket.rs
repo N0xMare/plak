@@ -191,9 +191,11 @@ pub trait HomeBinding {
     ) -> LocalFuture<'a, Result<Submitted>>;
 
     /// Reserves and delivers a new session, after reading the runner's
-    /// verdict on its workspace.
+    /// verdict on its workspace. Over connection `conn` it does not hold up
+    /// what follows for one stalled creation after another.
     fn new_session<'a>(
         &'a self,
+        conn: Option<&'a str>,
         identity: &'a IngressIdentity,
         request: &'a NewSession,
     ) -> LocalFuture<'a, Result<SessionCreation>>;
@@ -238,9 +240,11 @@ pub trait HomeBinding {
         stop: &'a ProcessStop,
     ) -> LocalFuture<'a, Result<String>>;
 
-    /// Reserves and delivers a fork of an idle root.
+    /// Reserves and delivers a fork of an idle root, which waits over `conn`
+    /// as a new session does.
     fn fork<'a>(
         &'a self,
+        conn: Option<&'a str>,
         identity: &'a IngressIdentity,
         request: &'a ForkRequest,
     ) -> LocalFuture<'a, Result<SessionCreation>>;
@@ -538,6 +542,9 @@ pub(super) struct SocketState {
     /// Each connection's pending messages and changes, by connection id,
     /// while it drains.
     work: RefCell<HashMap<String, intake::Work>>,
+    /// The Tree whose directory row a connection's creation last waited for
+    /// in vain, by connection id. The row may have come since.
+    pub(super) overdue: RefCell<HashMap<String, String>>,
 }
 
 impl<H: HomeHost> HomeSockets<H>
@@ -614,6 +621,7 @@ where
         let Some(conn) = saved.get("conn").and_then(Value::as_str) else {
             return Ok(());
         };
+        self.wire.overdue.borrow_mut().remove(conn);
         self.run(|home| home.forget_uploads(conn))
     }
 
@@ -857,7 +865,8 @@ where
             }
             Request::Create(request) => {
                 let identity = self.identity();
-                let result = self.sockets.new_session(&identity, &request).await?;
+                let conn = Some(self.connection.conn.as_str());
+                let result = self.sockets.new_session(conn, &identity, &request).await?;
                 self.answer(frames::creation(
                     self.request_id()?,
                     result,
@@ -1288,7 +1297,8 @@ where
             history_digest: export.history_digest,
         };
         let identity = self.identity();
-        match sockets.fork(&identity, &request).await? {
+        let conn = Some(self.connection.conn.as_str());
+        match sockets.fork(conn, &identity, &request).await? {
             SessionCreation::Created { tree_id, .. } => {
                 let node_address = wire::NodeAddress {
                     tree_id: tree_id.clone(),

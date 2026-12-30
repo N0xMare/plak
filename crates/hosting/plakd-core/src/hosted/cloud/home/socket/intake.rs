@@ -574,6 +574,10 @@ where
         let conn = connection.conn.clone();
         let drained = self.drain_work(socket, &conn, connection).await;
         self.wire.work.borrow_mut().remove(&conn);
+        // One that closed while its creation waited was forgotten before.
+        if !matches!(self.host.buffered(socket), Ok(Some(_))) {
+            self.wire.overdue.borrow_mut().remove(&conn);
+        }
         if drained.is_err() {
             self.failed(socket);
         }

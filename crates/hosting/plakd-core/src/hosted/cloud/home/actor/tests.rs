@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use futures_util::FutureExt as _;
 use plakd_wire_types::workspace_view::WorkspaceReadError;
 
+use super::super::lifecycle::LifecycleResult;
 use super::super::socket::{HomeBinding, ProcessStop};
 use super::super::tests::{pin, settings};
 use super::super::{
-    DirectoryProjection, NewSession, PairingChange, PairingProof, ProjectionResult,
+    DirectoryProjection, ForkSession, NewSession, PairingChange, PairingProof, ProjectionResult,
     SessionCreation, SessionExport,
 };
 use super::*;
@@ -41,6 +42,9 @@ struct Mock {
     asked: Cell<u32>,
     routes: Cell<u32>,
     gateway: std::cell::OnceCell<Script>,
+    /// What happens elsewhere while a sleep goes on, and whether it ends.
+    /// Without it none does.
+    meanwhile: RefCell<Option<Box<dyn FnMut() -> bool>>>,
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
     /// The connection of the one socket, if there is one.
     device: RefCell<Option<String>>,
@@ -70,6 +74,7 @@ fn actor() -> Rc<HomeActor<Mock>> {
         asked: Cell::new(0),
         routes: Cell::new(0),
         gateway: std::cell::OnceCell::new(),
+        meanwhile: RefCell::default(),
         tasks: RefCell::default(),
         device: RefCell::default(),
         sent: RefCell::default(),
@@ -139,8 +144,14 @@ impl HomeHost for Mock {
             Ok(self.export.borrow().clone())
         })
     }
-    fn sleep(&self, _: u32) -> LocalFuture<'_, ()> {
-        Box::pin(std::future::pending())
+    fn sleep(&self, ms: u32) -> LocalFuture<'_, ()> {
+        Box::pin(async move {
+            let ends = (self.meanwhile.borrow_mut().as_mut()).is_some_and(|meanwhile| meanwhile());
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            self.now.set(self.now.get() + i64::from(ms));
+        })
     }
     fn attachment(&self, _: &usize) -> Result<Option<String>> {
         Ok(self.device.borrow().clone())
@@ -358,6 +369,38 @@ fn projection(tree: &str, body: Option<Value>) -> DirectoryProjection {
         body,
     }
 }
+/// The Tree and session of the last creation sent.
+fn last_created(actor: &HomeActor<Mock>) -> (String, String) {
+    let body = actor
+        .host()
+        .deliveries
+        .borrow()
+        .last()
+        .unwrap()
+        .body
+        .clone();
+    let TreeRequest::CreateTree(seed) = serde_json::from_value(body).unwrap() else {
+        panic!("not a creation")
+    };
+    (seed.tree_id, seed.session_id)
+}
+/// Publishes the directory row of the last creation sent.
+fn list_last(actor: &HomeActor<Mock>) {
+    let (tree, session) = last_created(actor);
+    let row = json!({"session":session,"title":"saved"});
+    actor
+        .project_directory(&projection(&tree, Some(row)), &[])
+        .unwrap();
+}
+/// From now on each creation's row arrives while its answer waits for it.
+fn list_late(actor: &Rc<HomeActor<Mock>>) {
+    let weak = Rc::downgrade(actor);
+    let meanwhile = move || {
+        list_last(&weak.upgrade().unwrap());
+        false
+    };
+    *actor.host().meanwhile.borrow_mut() = Some(Box::new(meanwhile));
+}
 fn response(answer: HomeResponse, expected: u16) -> Option<String> {
     let HomeResponse::Http { status, body, .. } = answer else {
         panic!("not HTTP: {answer:?}")
@@ -429,14 +472,15 @@ async fn arm_precedes_commit_and_alarm_retries_the_same_head_and_sweeps() {
     let request = request();
     host.fail_arm.set(true);
     assert!(matches!(
-        actor.new_session(&browser, &request).await.unwrap(),
+        actor.new_session(None, &browser, &request).await.unwrap(),
         SessionCreation::Refused { .. }
     ));
     assert!(host.deliveries.borrow().is_empty());
     assert_eq!(actor.socket_alarm().unwrap(), None);
     host.fail_arm.set(false);
     host.failures.set(2);
-    let SessionCreation::Pending { tree_id } = actor.new_session(&browser, &request).await.unwrap()
+    let SessionCreation::Pending { tree_id } =
+        actor.new_session(None, &browser, &request).await.unwrap()
     else {
         panic!("not pending")
     };
@@ -480,7 +524,7 @@ async fn arm_precedes_commit_and_alarm_retries_the_same_head_and_sweeps() {
             .is_empty()
     );
     assert!(
-        matches!(actor.new_session(&browser,&request).await.unwrap(),SessionCreation::Created{tree_id:t,..} if t==tree_id)
+        matches!(actor.new_session(None, &browser,&request).await.unwrap(),SessionCreation::Created{tree_id:t,..} if t==tree_id)
     );
     let deliveries = host.deliveries.borrow();
     assert_eq!(deliveries.len(), 3);
@@ -775,57 +819,284 @@ async fn settings_cas_revokes_only_after_owner_commit() {
     ));
 }
 
-#[tokio::test]
-async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
-    let actor = actor();
-    let owner = identity("owner");
+const HEAD: &str = "fixture-head";
+const DIGEST: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+/// Lets the created `tree` be forked and exported, at rest on [`HEAD`].
+fn settle(actor: &HomeActor<Mock>, tree: &str) {
     let host = actor.host();
-    let SessionCreation::Created {
-        tree_id,
-        session_id,
-    } = actor
-        .new_session(&identity("browser"), &request())
-        .await
-        .unwrap()
-    else {
-        panic!("not created")
-    };
-    actor
-        .project_directory(
-            &projection(
-                &tree_id,
-                Some(json!({"session":session_id,"title":"saved"})),
-            ),
-            &[],
-        )
-        .unwrap();
-    let op = json!({"kind":"exportSession","session":session_id});
-    response(actor.admin(&owner, &op, None).await.unwrap(), 409);
-    let TreeRequest::CreateTree(seed) =
-        serde_json::from_value(host.deliveries.borrow()[0].body.clone()).unwrap()
-    else {
+    let body = host.deliveries.borrow()[0].body.clone();
+    let TreeRequest::CreateTree(seed) = serde_json::from_value(body).unwrap() else {
         panic!("not genesis")
     };
-    let line = line_for_node(&tree_id, &tree_id).unwrap();
-    let head = "fixture-head";
+    let line = line_for_node(tree, tree).unwrap();
     host.source.replace(Some(ForkSource {
         source_line: line.clone(),
-        source_head: head.into(),
+        source_head: HEAD.into(),
         settings_revision: seed.settings_revision,
         profile: seed.profile,
         runner: seed.runner,
         imported_rows: vec![],
     }));
     let (history, _, _) = seed_fixture().unwrap();
-    let digest = "cd".repeat(32);
     let export = LineExport {
-        line: line.clone(),
-        head: head.into(),
+        line,
+        head: HEAD.into(),
         history: LineHistory::from_portable(&history).unwrap(),
-        history_digest: digest.clone(),
+        history_digest: DIGEST.into(),
     };
     host.export
         .replace(serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Creates {
+    New,
+    Fork,
+    Import,
+}
+
+/// A Home that lists one session, which can be forked or imported again.
+async fn with_source() -> (Rc<HomeActor<Mock>>, ForkSession, String) {
+    let actor = actor();
+    list_late(&actor);
+    let mut first = request();
+    first.request_id = "00000000-0000-4000-8000-000000000102".into();
+    let created = actor.new_session(None, &identity("browser"), &first).await;
+    let SessionCreation::Created {
+        tree_id,
+        session_id,
+    } = created.unwrap()
+    else {
+        panic!("not created")
+    };
+    list_last(&actor);
+    settle(&actor, &tree_id);
+    let export = json!({"kind":"exportSession","session":session_id});
+    let export = actor.admin(&identity("owner"), &export, None).await;
+    let document = response(export.unwrap(), 200).unwrap();
+    let fork = ForkSession {
+        request_id: "00000000-0000-4000-8000-000000000103".into(),
+        tree_id,
+        account: None,
+        source: actor.host().source.borrow().clone().unwrap(),
+        history_digest: DIGEST.into(),
+    };
+    (actor, fork, document)
+}
+
+/// The answer to one creation: the status an import has, its kind, and its
+/// Tree.
+async fn create(
+    actor: &HomeActor<Mock>,
+    how: Creates,
+    fork: &ForkSession,
+    document: &str,
+) -> (Option<u16>, String, String) {
+    let browser = identity("browser");
+    let (status, answer) = match how {
+        Creates::New => {
+            let answer = actor.new_session(None, &browser, &request()).await.unwrap();
+            (None, serde_json::to_value(answer).unwrap())
+        }
+        Creates::Fork => {
+            let answer = actor.reserve_fork(None, &browser, fork).await;
+            (None, serde_json::to_value(answer).unwrap())
+        }
+        Creates::Import => {
+            let (owner, import) = (identity("owner"), json!({"kind":"importSession"}));
+            let answer = actor.admin(&owner, &import, Some(document.into())).await;
+            let HomeResponse::Http { status, body, .. } = answer.unwrap() else {
+                panic!("not HTTP")
+            };
+            (Some(status), serde_json::from_str(&body.unwrap()).unwrap())
+        }
+    };
+    let text = |key: &str| answer[key].as_str().unwrap().to_owned();
+    (status, text("kind"), text("tree_id"))
+}
+
+#[tokio::test]
+async fn a_session_is_told_created_only_once_home_lists_it() {
+    for how in [Creates::New, Creates::Fork, Creates::Import] {
+        let (actor, fork, document) = with_source().await;
+        let (status, kind, tree) = create(&actor, how, &fork, &document).await;
+        assert_eq!(kind, "created", "{how:?}");
+        assert!(status.is_none_or(|status| status == 200));
+        let (sent, session) = last_created(&actor);
+        assert_eq!(sent, tree);
+        let found = actor.run(|tx| tx.find_session(&session)).unwrap();
+        assert!(found.is_some(), "{how:?} was told created before its row");
+    }
+}
+
+#[tokio::test]
+async fn a_created_session_home_does_not_list_yet_stays_pending_under_its_request() {
+    for how in [Creates::New, Creates::Fork, Creates::Import] {
+        let (actor, fork, document) = with_source().await;
+        *actor.host().meanwhile.borrow_mut() = Some(Box::new(|| true));
+        let (status, kind, tree) = create(&actor, how, &fork, &document).await;
+        assert_eq!(kind, "pending", "{how:?}");
+        assert!(status.is_none_or(|status| status == 202));
+        assert_eq!(last_created(&actor).0, tree);
+        // An import names itself anew each time.
+        if matches!(how, Creates::Import) {
+            continue;
+        }
+        let sent = actor.host().deliveries.borrow().len();
+        let again = create(&actor, how, &fork, &document).await;
+        assert_eq!(again, (None, "pending".into(), tree.clone()), "{how:?}");
+        list_last(&actor);
+        let again = create(&actor, how, &fork, &document).await;
+        assert_eq!(again, (None, "created".into(), tree), "{how:?}");
+        assert_eq!(actor.host().deliveries.borrow().len(), sent);
+    }
+}
+
+/// A new session's kind, asked under request `n` over `conn`.
+async fn new_over(actor: &HomeActor<Mock>, conn: &str, n: u32) -> String {
+    let mut new = request();
+    new.request_id = format!("00000000-0000-4000-8000-{:012}", 900 + n);
+    let browser = identity("browser");
+    let answer = actor.new_session(Some(conn), &browser, &new).await;
+    let answer = serde_json::to_value(answer.unwrap()).unwrap();
+    answer["kind"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_connection_waits_for_one_stalled_creation_and_again_once_its_row_has_come() {
+    let (actor, fork, _) = with_source().await;
+    let host = actor.host();
+    let stalled = || *host.meanwhile.borrow_mut() = Some(Box::new(|| true));
+    list_late(&actor);
+    assert_eq!(new_over(&actor, "a", 0).await, "created");
+    stalled();
+    assert_eq!(new_over(&actor, "a", 1).await, "pending");
+    assert_eq!(host.now.get(), 5_000);
+    let first = last_created(&actor);
+    // Neither other creations nor the same one hold up what follows, also
+    // behind the replay of one that was listed long before.
+    for (n, kind) in [
+        (2, "pending"),
+        (1, "pending"),
+        (0, "created"),
+        (3, "pending"),
+    ] {
+        assert_eq!(new_over(&actor, "a", n).await, kind);
+    }
+    let browser = identity("browser");
+    let forked = actor.reserve_fork(Some("a"), &browser, &fork).await;
+    assert!(matches!(forked, SessionCreation::Pending { .. }));
+    assert_eq!(host.now.get(), 5_000);
+    // Another connection waits for its own.
+    assert_eq!(new_over(&actor, "b", 4).await, "pending");
+    assert_eq!(host.now.get(), 10_000);
+
+    // The first row comes, and the next one is late but in time.
+    let row = json!({"session": first.1, "title": "saved"});
+    let row = projection(&first.0, Some(row));
+    actor.project_directory(&row, &[]).unwrap();
+    list_late(&actor);
+    assert_eq!(new_over(&actor, "a", 5).await, "created");
+    // So a new stall is waited for again.
+    stalled();
+    assert_eq!(new_over(&actor, "a", 6).await, "pending");
+    assert_eq!(host.now.get(), 15_000);
+    assert_eq!(new_over(&actor, "a", 7).await, "pending");
+    assert_eq!(host.now.get(), 15_000);
+
+    // A connection that is gone leaves nothing behind.
+    *host.device.borrow_mut() = Some(json!({"conn": "a"}).to_string());
+    actor.closed(&0).unwrap();
+    let overdue = actor.wire.overdue.borrow();
+    assert_eq!(overdue.keys().collect::<Vec<_>>(), ["b"]);
+}
+
+/// Counts how often a task is woken.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn a_creation_that_waits_is_woken_by_its_own_row_and_forgotten_after() {
+    let (actor, _, _) = with_source().await;
+    let waits = || actor.unlisted.borrow().len();
+    *actor.host().meanwhile.borrow_mut() = Some(Box::new(|| true));
+    for (n, conn) in ["a", "b", "c"].into_iter().enumerate() {
+        let kind = new_over(&actor, conn, u32::try_from(n).unwrap()).await;
+        assert_eq!(kind, "pending");
+    }
+    assert_eq!(waits(), 0, "a wait that ran out stays");
+
+    *actor.host().meanwhile.borrow_mut() = None;
+    let count = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&count));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut dropped = Box::pin(new_over(&actor, "d", 10));
+    assert!(dropped.as_mut().poll(&mut cx).is_pending());
+    let mut waiting = Box::pin(new_over(&actor, "e", 11));
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(waits(), 2);
+    drop(dropped);
+    assert_eq!(waits(), 1, "a dropped wait stays");
+
+    let before = count.0.load(std::sync::atomic::Ordering::Relaxed);
+    let other = projection("another", Some(json!({"session": "s", "title": "other"})));
+    actor.project_directory(&other, &[]).unwrap();
+    let woken = || count.0.load(std::sync::atomic::Ordering::Relaxed) - before;
+    assert_eq!(woken(), 0, "another session's row woke it");
+    list_last(&actor);
+    assert_eq!(woken(), 1);
+    assert_eq!(waiting.await, "created");
+    assert_eq!(waits(), 0);
+}
+
+#[tokio::test]
+async fn a_session_deleted_before_its_creation_is_answered_was_created() {
+    let (actor, fork, document) = with_source().await;
+    let weak = Rc::downgrade(&actor);
+    *actor.host().meanwhile.borrow_mut() = Some(Box::new(move || {
+        let actor = weak.upgrade().unwrap();
+        list_last(&actor);
+        let (tree, session) = last_created(&actor);
+        let deleted = actor.run(|tx| {
+            assert!(tx.reserve_delete(&tree, 0)?);
+            tx.delete_session(&session, 0)
+        });
+        assert!(matches!(deleted, Ok(LifecycleResult::Deleted { .. })));
+        false
+    }));
+    let (_, kind, _) = create(&actor, Creates::New, &fork, &document).await;
+    assert_eq!(kind, "created");
+}
+
+#[tokio::test]
+async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
+    let actor = actor();
+    let owner = identity("owner");
+    let host = actor.host();
+    list_late(&actor);
+    let SessionCreation::Created {
+        tree_id,
+        session_id,
+    } = actor
+        .new_session(None, &identity("browser"), &request())
+        .await
+        .unwrap()
+    else {
+        panic!("not created")
+    };
+    list_last(&actor);
+    let op = json!({"kind":"exportSession","session":session_id});
+    response(actor.admin(&owner, &op, None).await.unwrap(), 409);
+    settle(&actor, &tree_id);
+    let source = host.source.borrow().clone().unwrap();
+    let (line, head, digest) = (source.source_line, HEAD, DIGEST);
     // The listed title is the tree's own, not one the user gave.
     let export = actor.admin(&owner, &op, None).await.unwrap();
     let text = response(export, 200).unwrap();
@@ -852,14 +1123,12 @@ async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
     let result: Value = serde_json::from_str(&created).unwrap();
     assert_ne!(result["session"], session_id);
     assert_eq!(
-        actor
-            .staged_export(line.as_str(), "wrong", &digest)
-            .unwrap(),
+        actor.staged_export(line.as_str(), "wrong", digest).unwrap(),
         None
     );
     assert_eq!(
         actor
-            .staged_export(line.as_str(), head, &digest)
+            .staged_export(line.as_str(), head, digest)
             .unwrap()
             .as_ref(),
         Some(&*host.export.borrow())
@@ -869,7 +1138,7 @@ async fn export_and_restore_stage_only_the_exact_committed_line_and_head() {
         .await
         .unwrap();
     assert_eq!(
-        actor.staged_export(line.as_str(), head, &digest).unwrap(),
+        actor.staged_export(line.as_str(), head, digest).unwrap(),
         None
     );
 }

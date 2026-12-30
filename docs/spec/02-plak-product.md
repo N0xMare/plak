@@ -693,8 +693,9 @@ change that read a request body. The routes are owned by
 - `POST /admin/import` restores an export document as a new session
   (section 2.5.1). It answers `200 {kind: "created", session, tree_id}`, `202
   {kind: "pending", tree_id}` while the new tree has not acknowledged its
-  genesis, `409` with the refusal, `413` for an empty or oversized body and
-  `422` for a document this home cannot read.
+  genesis or Home does not list the session yet (section 4.4), `409` with
+  the refusal, `413` for an empty or oversized body and `422` for a document
+  this home cannot read.
 - `PUT /admin/test/runner-pins/<name>` stages a runner pin without pairing
   proof. It exists only when the deployment enables `HOME_TEST_HOOKS`;
   `check-config.py` refuses that variable outside the `preview` environment.
@@ -1041,8 +1042,17 @@ attachment loss accounting.
   changes.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
-  and answers `created` only after the new tree's committed genesis receipt;
-  a replay returns the same result, and differing input cannot reuse the id.
+  and answers `created` only once it holds the new tree's committed genesis
+  receipt and the session's directory row, so the next request can name the
+  session. The row can come after the receipt: Home waits for it briefly
+  without holding up other connections, then answers that the creation is
+  pending and keeps the receipt. That is no refusal: the session may exist. A
+  connection's requests are answered in order, so after one such answer Home
+  MUST NOT hold up that connection for another creation until the overdue row
+  has come. A replay returns the same result under the same rule, and
+  differing input cannot reuse the id. One whose session is listed is answered
+  `created` meanwhile and does not end the stall. A fork's `moved` and an
+  import's `created` (section 3.1) wait the same way.
   A creation may carry an inline root template, model and account choices
   instead of a profile ([§4.4.1](#441-session-account-choice)). Every hosted
   session names a paired runner; there is no `local` placement. Before
