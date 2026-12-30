@@ -680,7 +680,7 @@ fn what_is_typed_after_a_delete_was_confirmed_is_kept() {
 #[test]
 fn what_no_session_can_start_with_is_not_made_default() {
     type Break = fn(&mut Value);
-    let cases: [(Break, &str); 4] = [
+    let cases: [(Break, &str); 5] = [
         (
             |all| all["profiles"]["solo"]["root"] = json!(null),
             "Choose one",
@@ -693,9 +693,15 @@ fn what_no_session_can_start_with_is_not_made_default() {
             |all| all["profiles"]["solo"]["working_set"] = json!(["gone"]),
             "“gone”",
         ),
-        // The lead starts this one.
         (
-            |all| all["templates"]["scout"]["protocol"] = json!("chat"),
+            |all| all["templates"]["lead"]["spawns"] = json!(["gone"]),
+            "“gone”",
+        ),
+        (
+            |all| {
+                all["templates"]["scout"]["protocol"] = json!("chat");
+                all["profiles"]["solo"]["working_set"] = json!(["scout"]);
+            },
             "scout cannot start",
         ),
     ];
@@ -1122,11 +1128,41 @@ fn what_was_wrong_before_does_not_keep_an_edit_from_being_saved() {
             &[("/root", &["scout"])],
             Some(("/root", "scout")),
         ),
+        // A lead agent has the helpers of its profile, not those of its template.
         (
             helper,
             &new,
             &[(NAME, &["new"]), ("/root", &["lead"])],
-            Some(("/root", "scout")),
+            None,
+        ),
+        (
+            helper,
+            &new,
+            &[
+                (NAME, &["new"]),
+                ("/root", &["lead"]),
+                ("/working_set", &["scout"]),
+            ],
+            Some(("/working_set", "scout")),
+        ),
+        (
+            |all| {
+                compat(all, "scout");
+                all["default_profile"]["working_set"] = json!([]);
+                all["profiles"]["main"]["working_set"] = json!([]);
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        (
+            |all| {
+                compat(all, "lead");
+                all["templates"]["lead"]["spawns"] = json!(["gone"]);
+            },
+            &host,
+            NO_SERVER,
+            None,
         ),
         (
             helper,
@@ -1258,6 +1294,132 @@ fn what_was_wrong_before_does_not_keep_an_edit_from_being_saved() {
             None,
         ),
     ]);
+}
+
+/// As `resolve_line` has it: a profile's choice stands in for its lead agent's
+/// own, and a helper always has its own.
+#[test]
+fn a_lead_agent_is_judged_by_the_composition_it_gets() {
+    /// It could not run its own, and every profile chooses another.
+    fn replaced(all: &mut Value) {
+        compat(all, "lead");
+        all["templates"]["lead"]["composition"] = json!("code-mode-js");
+        all["templates"]["lead"]["description"] = json!("Leads");
+        composed(all, "direct");
+    }
+    const OWN: Sets = &[("/root_composition", &[""])];
+    const CELLS: Sets = &[("/composition", &["code-mode-py"])];
+    let (lead, scout, spare) = (template("lead"), template("scout"), template("spare"));
+    let (main, solo, new) = (profile("main"), profile("solo"), Part::Profile(None));
+    let profile = Some(("/root_composition", "Code Mode"));
+    let own = Some(("/composition", "Code Mode"));
+    try_all(&[
+        (replaced, &main, OWN, profile),
+        (replaced, &solo, OWN, profile),
+        (
+            replaced,
+            &main,
+            &[("/root_composition", &["plakous-default"])],
+            None,
+        ),
+        (replaced, &main, &[("/summary", &["Main"])], None),
+        (
+            replaced,
+            &new,
+            &[(NAME, &["new"]), ("/root", &["lead"])],
+            profile,
+        ),
+        (
+            replaced,
+            &new,
+            &[
+                (NAME, &["new"]),
+                ("/root", &["lead"]),
+                ("/root_composition", &["direct"]),
+            ],
+            None,
+        ),
+        (replaced, &lead, &[("/max_turns", &["9"])], None),
+        (replaced, &lead, CELLS, None),
+        // As a helper it has its own.
+        (
+            replaced,
+            &solo,
+            &[("/root", &["spare"]), ("/working_set", &["lead"])],
+            Some(("/working_set", "lead cannot start")),
+        ),
+        (
+            replaced,
+            &scout,
+            &[("/spawns", &["lead"])],
+            Some(("/spawns", "lead cannot start")),
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["composition"] = json!("direct");
+                all["templates"]["scout"]["spawns"] = json!(["lead"]);
+            },
+            &lead,
+            CELLS,
+            own,
+        ),
+        (|all| compat(all, "lead"), &lead, CELLS, own),
+        (
+            |all| {
+                compat(all, "lead");
+                all["default_profile"]["root_composition"] = json!("direct");
+                all["profiles"]["main"]["root_composition"] = json!("direct");
+            },
+            &lead,
+            CELLS,
+            own,
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["scout"]["spawns"] = json!(["lead"]);
+                all["default_profile"]["working_set"] = json!([]);
+                all["profiles"]["main"]["working_set"] = json!([]);
+                all["templates"]["lead"]["composition"] = json!("direct");
+            },
+            &lead,
+            CELLS,
+            None,
+        ),
+        // No profile has it yet, so nothing stands in for its own.
+        (|all| compat(all, "spare"), &spare, CELLS, own),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["account"] = json!("claude");
+            },
+            &lead,
+            &[("/account", &["openai-compat"])],
+            None,
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["account"] = json!("claude");
+                all["profiles"]["solo"]["root_composition"] = json!(null);
+            },
+            &lead,
+            &[("/account", &["openai-compat"])],
+            own,
+        ),
+    ]);
+
+    let mut host = Host::new();
+    replaced(&mut host.document);
+    let asked = host.act(SettingsAction::Load);
+    host.tell(asked);
+    host.act(SettingsAction::Duplicate(main));
+    let saved = host.act(SettingsAction::Save(new));
+    host.take(saved);
+    assert_eq!(host.document["profiles"]["main-copy"]["root"], "lead");
+    let saved = host.act(SettingsAction::SetDefault("solo".into()));
+    host.take(saved);
 }
 
 #[test]

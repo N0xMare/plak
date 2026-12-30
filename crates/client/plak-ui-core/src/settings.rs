@@ -296,14 +296,6 @@ fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
     all.filter_map(Value::as_str)
 }
 
-/// The one name in `value`, or those in its list.
-fn each(value: Option<&Value>) -> impl Iterator<Item = &str> {
-    value
-        .and_then(Value::as_str)
-        .into_iter()
-        .chain(texts(value))
-}
-
 fn entries<'a>(document: &'a Value, table: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
     let table = document.pointer(table).and_then(Value::as_object);
     table.into_iter().flatten()
@@ -566,9 +558,12 @@ impl Draft {
         let before = before.as_ref().unwrap_or(document);
         let was = self.base.as_ref().and(self.part.of(before, &self.name));
         let now = self.part.of(next, &self.name).unwrap_or(&self.value);
+        // A helper that stays is not chosen here, whatever is wrong with it.
         let newly = |path| {
-            let was = was.and_then(|was| at(was, path));
-            newly_unable(before, was, next, at(now, path))
+            let had: Vec<_> = texts(was.and_then(|was| at(was, path))).collect();
+            let chosen = texts(at(now, path)).filter(|name| !had.contains(name));
+            let said = unable(next, chosen).into_iter().next();
+            said.map(|said| (path, said))
         };
         let mut all: Vec<_> = self.name_problem(document).into_iter().collect();
         for field in self.part.fields() {
@@ -583,11 +578,11 @@ impl Draft {
             Part::Template(_) => {
                 // Another provider is chosen here, with all that is wrong with it.
                 let was = was.filter(|was| at(was, "/account") == at(now, "/account"));
-                let known = was.map_or_default(|was| unfit(before, was));
-                let new = unfit(next, now).into_iter();
+                let known = was.map_or_default(|was| wrong(before, &self.name, was));
+                let new = wrong(next, &self.name, now).into_iter();
                 all.extend(new.filter(|problem| !known.contains(problem)));
                 if all.is_empty() {
-                    all.extend(newly("/spawns").map(|said| ("/spawns", said)));
+                    all.extend(newly("/spawns"));
                 }
                 // One that could not start before does not keep this from it.
                 let was = |name| {
@@ -605,16 +600,12 @@ impl Draft {
                 }
             }
             Part::Profile(_) => {
-                let same = was.filter(|was| at(was, "/root") == at(now, "/root"));
-                if at(now, "/root").is_none() && same.is_none() {
-                    let said = "Choose one: no session can start without it.";
-                    all.push(("/root", said.into()));
-                }
-                all.extend(newly("/root").map(|said| ("/root", said)));
-                all.extend(newly("/working_set").map(|said| ("/working_set", said)));
-                if no_cells(next, now) && !same.is_some_and(|was| no_cells(before, was)) {
-                    all.push(("/root_composition", NO_CELLS.into()));
-                }
+                // Another lead agent is chosen here, with all that is wrong with it.
+                let was = was.filter(|was| at(was, "/root") == at(now, "/root"));
+                let known = was.map_or_default(|was| not_led(before, was));
+                let new = not_led(next, now).into_iter();
+                all.extend(new.filter(|problem| !known.contains(problem)));
+                all.extend(newly("/working_set"));
             }
         }
         if let Some(name) = undescribed(next) {
@@ -737,11 +728,62 @@ fn unfit(document: &Value, template: &Value) -> Vec<(&'static str, String)> {
 
 const NO_CELLS: &str = "A local model server cannot run Code Mode.";
 
-/// Whether the lead agent of `profile` gets Code Mode and cannot run it.
+/// The lead agent of `profile` as it starts: the profile can choose how it gets
+/// its tools, in place of its template.
+fn lead(document: &Value, profile: &Value) -> Option<Value> {
+    let root = text(profile, "/root");
+    let mut lead = Part::Template(None).of(document, root)?.clone();
+    if let Some(chosen) = at(profile, "/root_composition") {
+        put(&mut lead, "/composition", Some(chosen.clone()));
+    }
+    Some(lead)
+}
+
+/// What keeps the lead agent of `profile` from starting.
+fn not_led(document: &Value, profile: &Value) -> Vec<(&'static str, String)> {
+    let root = text(profile, "/root");
+    if root.is_empty() {
+        let said = "Choose one: no session can start without it.";
+        return vec![("/root", said.into())];
+    }
+    let Some(lead) = lead(document, profile) else {
+        return vec![("/root", missing(root))];
+    };
+    let own = unfit(document, &lead).into_iter().map(|problem| {
+        // The profile has a field of its own for this.
+        if problem.0 == "/composition" {
+            return ("/root_composition", problem.1);
+        }
+        ("/root", format!("{root} cannot start. {}", problem.1))
+    });
+    // Its helpers are those of the profile. The host only looks for its own.
+    let all = reached(document, [root], |_| true).into_iter();
+    let gone = all.filter(|(_, template)| template.is_none());
+    own.chain(gone.map(|(name, _)| ("/root", missing(name))))
+        .collect()
+}
+
+/// What keeps agents of the template `name` from starting where `document`
+/// starts them. Its own composition does not count when it is only ever a lead
+/// agent whose profile chooses another.
+fn wrong(document: &Value, name: &str, template: &Value) -> Vec<(&'static str, String)> {
+    let leads = || profiles(document).filter(|(_, profile)| text(profile, "/root") == name);
+    let chosen = |profile| at(profile, "/root_composition").is_some();
+    let helpers = profiles(document).flat_map(|(_, profile)| texts(at(profile, "/working_set")));
+    let replaced = leads().next().is_some()
+        && leads().all(|(_, profile)| chosen(profile))
+        && !reached(document, helpers, |_| true).contains_key(name);
+    let mut all = unfit(document, template);
+    all.retain(|(path, _)| *path != "/composition" || !replaced);
+    all
+}
+
+/// Whether `profile` chooses Code Mode for a lead agent that cannot run it.
 fn no_cells(document: &Value, profile: &Value) -> bool {
-    let root = Part::Template(None).of(document, text(profile, "/root"));
-    text(profile, "/root_composition").starts_with("code-mode")
-        && root.is_some_and(|root| text(root, "/account") == COMPAT)
+    at(profile, "/root_composition").is_some()
+        && not_led(document, profile)
+            .iter()
+            .any(|(path, _)| *path == "/root_composition")
 }
 
 /// Which of the host's own settings keeps an agent of this template from
@@ -779,29 +821,24 @@ fn against(
 /// The host's setting in `next` that keeps an agent of a profile from starting
 /// which could start with `document`.
 fn newly_against(document: &Value, next: &Value) -> Option<(&'static str, String)> {
-    let started = |template: &Value| unfit(document, template).is_empty();
+    let starts = |template: &Value| unfit(document, template).is_empty();
     profiles(next).find_map(|(_, profile)| {
+        let lead = lead(next, profile).filter(starts)?;
         let root = text(profile, "/root");
         let helpers = || texts(at(profile, "/working_set"));
-        let template = |name| Part::Template(None).of(next, name);
-        // The profile can choose how its lead runs tools, in place of that one.
-        let own = at(profile, "/root_composition").is_none();
-        let wrong = unfit(document, template(root)?);
-        let led = wrong
-            .iter()
-            .all(|(path, _)| *path == "/composition" && !own);
-        if !led || no_cells(document, profile) || helpers().any(|name| template(name).is_none()) {
+        // The host starts nothing for a profile that names an agent it lacks.
+        let named = reached(next, helpers().chain([root]), |_| true);
+        if named.values().any(Option::is_none) {
             return None;
         }
-        let names = std::iter::once(root).chain(helpers());
-        let could = |name: &str, template: &Value| name == root || started(template);
-        reached(next, names, could)
-            .into_iter()
-            .find_map(|(name, template)| {
-                let template = template.filter(|template| could(name, template))?;
-                let (path, _, said) = against(next, template)?;
-                Some((path, format!("{name} could no longer start. {said}")))
-            })
+        let stopped = |name, template| {
+            let (path, _, said) = against(next, template)?;
+            Some((path, format!("{name} could no longer start. {said}")))
+        };
+        stopped(root, &lead).or_else(|| {
+            let mut all = reached(next, helpers(), starts).into_iter();
+            all.find_map(|(name, template)| stopped(name, template.filter(|it| starts(it))?))
+        })
     })
 }
 
@@ -889,14 +926,14 @@ fn has_line_tools(document: &Value, template: &str) -> bool {
 fn reached<'a>(
     document: &'a Value,
     names: impl IntoIterator<Item = &'a str>,
-    starts: impl Fn(&str, &Value) -> bool,
+    starts: impl Fn(&Value) -> bool,
 ) -> BTreeMap<&'a str, Option<&'a Value>> {
     let mut pending: Vec<_> = names.into_iter().collect();
     let mut all = BTreeMap::new();
     while let Some(name) = pending.pop() {
         let template = Part::Template(None).of(document, name);
         if all.insert(name, template).is_none() {
-            let template = template.filter(|template| starts(name, template));
+            let template = template.filter(|template| starts(template));
             pending.extend(texts(template.and_then(|template| at(template, "/spawns"))));
         }
     }
@@ -907,17 +944,21 @@ fn reached<'a>(
 /// description.
 fn undescribed(document: &Value) -> Option<&str> {
     let helpers = profiles(document).flat_map(|(_, profile)| texts(at(profile, "/working_set")));
-    let mut all = reached(document, helpers, |_, _| true).into_iter();
+    let mut all = reached(document, helpers, |_| true).into_iter();
     let empty = |template| text(template, "/description").trim().is_empty();
     all.find_map(|(name, template)| template.is_some_and(empty).then_some(name))
 }
 
-/// What keeps the template `name`, and all that its agents can start, from
-/// starting.
-fn unable(document: &Value, name: &str) -> Vec<String> {
-    let all = reached(document, [name], |_, _| true).into_iter();
+fn missing(name: &str) -> String {
+    format!("There is no agent template “{name}”.")
+}
+
+/// What keeps the templates `names`, and all that their agents can start, from
+/// starting as helpers.
+fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let all = reached(document, names, |_| true).into_iter();
     all.flat_map(|(name, template)| match template {
-        None => vec![format!("There is no agent template “{name}”.")],
+        None => vec![missing(name)],
         Some(template) => {
             let all = unfit(document, template).into_iter();
             all.map(|(_, said)| format!("{name} cannot start. {said}"))
@@ -925,26 +966,6 @@ fn unable(document: &Value, name: &str) -> Vec<String> {
         }
     })
     .collect()
-}
-
-/// Why an agent of the templates `names` could not start: one that is chosen
-/// now, or one that was not wrong in this way `before`, where `was` had it.
-fn newly_unable(
-    before: &Value,
-    was: Option<&Value>,
-    next: &Value,
-    names: Option<&Value>,
-) -> Option<String> {
-    each(names).find_map(|name| {
-        let known = if each(was).any(|was| was == name) {
-            unable(before, name)
-        } else {
-            Vec::new()
-        };
-        unable(next, name)
-            .into_iter()
-            .find(|said| !known.contains(said))
-    })
 }
 
 /// What names a template.
