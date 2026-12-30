@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::workspace::occupancy_vcs::contained::{GIT_ENDS, pointer, text};
+
 mod github;
 mod projects;
 #[cfg(test)]
@@ -530,18 +532,12 @@ impl WorkspaceCatalog {
             return repo;
         };
         let git = if git.is_file() {
-            let Some(text) = self.read_metadata(&git) else {
+            let Some(git) = pointer(&self.roots, &path.join(".git"), "gitdir: ", GIT_ENDS) else {
                 return repo;
             };
-            let Some(target) = text.trim().strip_prefix("gitdir: ") else {
-                return repo;
-            };
-            path.join(target)
+            git
         } else {
             git
-        };
-        let Some(git) = self.metadata_path(&git) else {
-            return repo;
         };
         let Some(head) = self.read_metadata(&git.join("HEAD")) else {
             return repo;
@@ -553,10 +549,8 @@ impl WorkspaceCatalog {
             }
             let full = format!("refs/heads/{reference}");
             let common = if git.join("commondir").symlink_metadata().is_ok() {
-                let Some(common) = self.read_metadata(&git.join("commondir")) else {
-                    return repo;
-                };
-                let Some(common) = self.metadata_path(&git.join(common.trim())) else {
+                let Some(common) = pointer(&self.roots, &git.join("commondir"), "", GIT_ENDS)
+                else {
                     return repo;
                 };
                 common
@@ -623,7 +617,7 @@ impl WorkspaceCatalog {
 
     fn read_metadata(&self, path: &Path) -> Option<String> {
         let path = self.metadata_path(path)?;
-        crate::workspace::occupancy_vcs::contained::text(&path)
+        text(&path)
     }
 }
 
