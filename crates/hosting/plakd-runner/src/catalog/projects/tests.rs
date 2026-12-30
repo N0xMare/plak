@@ -968,6 +968,12 @@ fn a_list_that_names_a_file_elsewhere_is_refused() {
         let own = std::fs::read_to_string(&list).unwrap();
         std::fs::write(&list, format!("{own}../../../table.ref\n")).unwrap();
     });
+    // git reads all of a list, so one too long to check is refused as well.
+    let list = tables.join(".git/reftable/tables.list");
+    let padding = "\n".repeat(16 << 20);
+    std::fs::write(&list, format!("{padding}../../../table.ref\n")).unwrap();
+    let state = main_folder(&machine, &tables);
+    assert_eq!(state, Err(WorkspaceRefusal::UncheckedGit));
 
     let packed = machine.clone_to("packed");
     git(&packed, &["repack", "-a", "-d", "-q"]);

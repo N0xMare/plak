@@ -352,11 +352,7 @@ fn own_files(own: &Path) -> Result<(), WorkspaceRefusal> {
     }
     let tables = own.join("reftable/tables.list");
     if exists(&tables) {
-        beside(&tables, |file| {
-            let mut names = Vec::new();
-            file.take(NAMES_BYTES).read_to_end(&mut names).ok()?;
-            Some(names)
-        })?;
+        beside(&tables, |file| piece(file, 0, file.metadata().ok()?.len()))?;
     }
     Ok(())
 }
