@@ -528,3 +528,90 @@ fn load_optional_secret(
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+
+    use futures_util::future::join;
+
+    use super::*;
+    use crate::alarms::ActorTarget;
+
+    fn tree(id: &str) -> ActorTarget {
+        ActorTarget::Tree(id.to_owned())
+    }
+
+    fn line(id: &str) -> ActorTarget {
+        ActorTarget::Line(id.to_owned())
+    }
+
+    #[tokio::test]
+    async fn an_alarm_wakes_only_an_actor_that_has_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let log = root.join("log");
+        tracing_subscriber::fmt()
+            .with_writer(Arc::new(File::create(&log).unwrap()))
+            .with_ansi(false)
+            .init();
+        let mut config = HostConfig::parse(&format!(
+            "state_dir = \"{0}/state\"\nconfig_dir = \"{0}/config\"\n\
+             web_origin = \"http://127.0.0.1:1\"\n",
+            root.display()
+        ))
+        .unwrap();
+        config.listen.set_port(0);
+        crate::io_file::ensure_private_dir(&config.config_dir).unwrap();
+        let host = NativeHost::start(config).await.unwrap();
+        let (bus, stores) = (host.bus(), &host.stores);
+        let on_disk = |target: &ActorTarget| match target {
+            ActorTarget::Home => unreachable!(),
+            ActorTarget::Tree(id) => stores.tree_db_path(id).unwrap().exists(),
+            ActorTarget::Line(id) => stores.line_dir_path(id).unwrap().exists(),
+        };
+
+        drop(stores.open_tree("erased").unwrap());
+        stores.forget_tree("erased").unwrap();
+        drop(stores.open_line_state("erased").unwrap());
+        stores.forget_line("erased").unwrap();
+        drop(stores.open_tree("closed").unwrap());
+        stores.close_tree("closed").unwrap();
+        for target in [
+            tree("erased"),
+            line("erased"),
+            tree("lost"),
+            line("lost"),
+            tree("closed"),
+        ] {
+            assert!(bus.fire_alarm(target));
+        }
+        // The alarm of a new tree comes right behind what creates it.
+        let alarm = async { bus.fire_alarm(tree("new")) };
+        let (created, fired) = join(bus.tree_root_turn("new"), alarm).await;
+        assert!(created.is_ok() && fired);
+        while !bus.all_shards_quiescent().await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        for target in [tree("erased"), line("erased"), tree("lost"), line("lost")] {
+            assert!(!on_disk(&target), "an alarm made a store for {target:?}");
+        }
+        assert!(on_disk(&tree("closed")) && on_disk(&tree("new")));
+        assert_eq!(
+            (bus.counters().open_trees(), bus.counters().open_lines()),
+            (2, 0)
+        );
+        // Only the stores this host did not erase are reported.
+        let log = fs::read_to_string(&log).unwrap();
+        let reported: Vec<&str> = log
+            .lines()
+            .filter(|row| row.contains("alarm ignored"))
+            .collect();
+        assert_eq!(reported.len(), 2, "{log}");
+        for lost in [r#"Tree("lost")"#, r#"Line("lost")"#] {
+            assert!(reported.iter().any(|row| row.contains(lost)), "{log}");
+        }
+        host.drain(Duration::from_secs(3), true).await.unwrap();
+    }
+}

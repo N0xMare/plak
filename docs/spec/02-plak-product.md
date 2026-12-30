@@ -416,6 +416,11 @@ ask too, and a refusal then keeps the time already set: only a wait that ran
 out lengthens the next one. That time lives in the activation, so the first
 refusal after the tree starts again also counts.
 
+An erased tree or line leaves no store behind. On native, an alarm that was
+on its way during the erase finds neither an open actor nor a store file and
+does nothing, instead of opening an empty store. When the host did not erase
+the missing file itself, it logs a warning that names the actor.
+
 ### 2.6 Intents, views, and the projector
 
 Plakous alone decides what ran (chapter 01 section 5.11). The session

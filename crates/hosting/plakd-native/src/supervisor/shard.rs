@@ -21,8 +21,9 @@ use plakous::sessions::AgentSessions;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
-use crate::alarms::now_unix_ms;
+use crate::alarms::{ActorTarget, now_unix_ms};
 use crate::line_host::{LineRuntimeContext, NativeLineHost, SharedDatabase, spawn_history_server};
+use crate::storage::StoreFile;
 
 use super::line::{LineMsg, LineSlot, LineSlotState, handle_line_msg, line_slot_evictable};
 use super::tree::{ActiveTreeCall, NativeTreePlatform, TreeMsg, TreeSlot, handle_tree_msg};
@@ -132,6 +133,32 @@ impl ShardState {
         self.counters.open_trees.fetch_add(1, Ordering::AcqRel);
         self.counters.mark_tree_open(tree_id);
         Ok(slot)
+    }
+
+    /// Whether an alarm has no actor to wake: `target` is neither open nor on
+    /// disk. Opening it would leave an empty store that nothing erases. An
+    /// alarm can be on its way while its actor is erased; a store that is gone
+    /// for any other reason is reported.
+    pub(super) fn alarm_is_void(&self, target: &ActorTarget) -> bool {
+        let open = match target {
+            ActorTarget::Home => true,
+            ActorTarget::Tree(tree_id) => self.trees.borrow().contains_key(tree_id),
+            ActorTarget::Line(line_id) => self.lines.borrow().contains_key(line_id),
+        };
+        if open {
+            return false;
+        }
+        match self.ctx.stores.store_file(target) {
+            StoreFile::Present => false,
+            StoreFile::Erased => true,
+            StoreFile::Missing => {
+                tracing::warn!(
+                    target: "plakd_native::shard",
+                    "alarm ignored: the store file of {target:?} is missing, and this host did not erase it"
+                );
+                true
+            }
+        }
     }
 
     pub(super) async fn ensure_tree(
