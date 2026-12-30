@@ -109,10 +109,7 @@ impl ProductAgentTree {
         let refused = self.operations.get(&adopt_conflict_id(copy));
         Some(if candidate.adopted_by.is_some() {
             ResultState::Applied
-        } else if matches!(
-            status,
-            Some(WorkspaceStatus::Discarding | WorkspaceStatus::Discarded)
-        ) {
+        } else if status == Some(WorkspaceStatus::Discarded) {
             ResultState::Discarded
         } else if refused.is_some_and(|row| row.canonical_request == id.as_str()) {
             ResultState::Conflicts

@@ -409,12 +409,17 @@ fn an_agent_says_where_it_works_and_what_became_of_its_result() {
         // Applied before its copy was given up.
         (own("discarded", json!("applied")), AgentWork::Applied),
         (own("discarded", json!("discarded")), AgentWork::Discarded),
+        // The copy is still there, also after a removal that failed.
+        (own("discarding", json!("waiting")), AgentWork::Discarding),
+        (own("discarding", json!("discarded")), AgentWork::Discarding),
+        (own("discarding", json!("applied")), AgentWork::Applied),
+        (copy("discarding"), AgentWork::Discarding),
         // An older host tells only the state of the copy.
         (own("active", Value::Null), AgentWork::NotApplied),
         (own("adopted", Value::Null), AgentWork::Applied),
         (again(own("adopted", Value::Null)), AgentWork::ResultUnknown),
         (own("clean_removed", Value::Null), AgentWork::ResultUnknown),
-        (own("discarding", Value::Null), AgentWork::Discarded),
+        (own("discarding", Value::Null), AgentWork::Discarding),
     ] {
         let node = serde_json::from_value(node("c1", Some("a"), changes.clone())).unwrap();
         assert_eq!(AgentWork::of(&node), work, "{changes}");

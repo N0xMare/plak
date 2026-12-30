@@ -681,8 +681,16 @@ fn two_forked_children_seal_and_only_one_lands() {
         );
         assert_eq!(results(), [applied, Some(ResultState::Conflicts)]);
 
-        fixture.call(&tree, "discard-two", discard(&two));
+        // A copy that the runner did not remove is not told as gone.
+        fixture.runner.script("unmint", Scripted::Refuse);
+        fixture.call(&tree, "discard-refused", discard(&two));
         assert_eq!(refusals(&tree), 0, "forgotten once the discard starts");
+        settle_stages(&tree, &host).await;
+        assert_eq!(copy(&tree, &two).1, WorkspaceStatus::Discarding);
+        assert_eq!(results(), [applied, waiting]);
+        assert!(two_path.is_dir());
+
+        fixture.call(&tree, "discard-two", discard(&two));
         settle_stages(&tree, &host).await;
         let discarded = fixture.call(&tree, "discard-two", discard(&two));
         assert_eq!(discarded["result"]["status"], "discarded", "{discarded}");
