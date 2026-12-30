@@ -187,7 +187,11 @@ impl Driver {
                 self.retention_due = Some(command.turn_id);
                 return Ok(());
             }
-            Ok(Err(_)) | Err(_) if command.shared.has_published_result() => return Ok(()),
+            Ok(Err(_)) if command.shared.has_published_result() => return Ok(()),
+            // The panic came before the event that ends the turn's events.
+            Err(_) if command.shared.has_published_result() => {
+                return command.shared.announce_terminal().map(drop);
+            }
             Ok(Err(error)) => {
                 return self.publish_terminal_fallback(command, &error).await;
             }
@@ -343,7 +347,10 @@ impl Driver {
             self.publish_terminal_reply(command, result, terminal)
         })) {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) | Err(_) if command.shared.has_published_result() => Ok(()),
+            Ok(Err(_)) if command.shared.has_published_result() => Ok(()),
+            Err(_) if command.shared.has_published_result() => {
+                command.shared.announce_terminal().map(drop)
+            }
             Ok(Err(error)) => {
                 command.shared.publish_terminal_failure(error.clone());
                 Err(error)

@@ -5,6 +5,8 @@ use super::{
     ViewError, lock,
 };
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use crate::{AgentError, AgentErrorKind};
 
 /// Bounded best-effort process-local observation publication.
@@ -44,14 +46,22 @@ impl EventPipeline {
         self.publish_prepared_locked(prepared, false)
     }
 
-    /// A missing structural event ends observation, not the authoritative turn.
+    /// A missing structural event ends observation, not the authoritative turn,
+    /// also when the embedder's clock or identity source panics for it.
     pub(crate) fn observe(&self, context: EventContext, kind: AgentEventKind) {
         let terminal = matches!(
             kind,
             AgentEventKind::TurnCompleted { .. } | AgentEventKind::TurnFailed { .. }
         );
         let publication = lock(&self.publication);
-        if let Err(error) = self.publish_locked(context, kind)
+        let published = catch_unwind(AssertUnwindSafe(|| self.publish_locked(context, kind)));
+        let published = published.unwrap_or_else(|_| {
+            Err(AgentError::new(
+                AgentErrorKind::Internal,
+                "the source of an event's identity panicked",
+            ))
+        });
+        if let Err(error) = published
             && let Some(turn) = context.turn_id
         {
             let mut state = lock(&self.hub.inner.state);

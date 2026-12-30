@@ -478,6 +478,12 @@ impl TurnShared {
             terminal_fault != 3,
             "injected failure after atomic terminal installation"
         );
+        self.announce_terminal()
+    }
+
+    /// Publishes the turn event of the installed result, which ends the
+    /// turn's event streams.
+    pub(super) fn announce_terminal(&self) -> Result<TurnTerminalOutcome, AgentError> {
         let installed = self.result.borrow();
         let installed = installed.as_ref().ok_or_else(|| {
             AgentError::new(

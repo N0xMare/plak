@@ -88,6 +88,13 @@ fn queue_cancel(turn: &crate::Turn) -> tokio::task::JoinHandle<ExitAnswer> {
 async fn agent_with_a_held_turn(
     seed: u128,
 ) -> TestResult<(tempfile::TempDir, DurableSessionRuntime, Agent, crate::Turn)> {
+    agent_with_a_held_turn_and(seed, |builder| builder).await
+}
+
+async fn agent_with_a_held_turn_and(
+    seed: u128,
+    change: impl FnOnce(AgentBuilder) -> AgentBuilder,
+) -> TestResult<(tempfile::TempDir, DurableSessionRuntime, Agent, crate::Turn)> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = DurableSessionRuntime::current(
@@ -105,13 +112,9 @@ async fn agent_with_a_held_turn(
         )
         .with_joined_cancellation(Arc::new(AtomicBool::new(false))),
     );
-    let agent = sessions
-        .create(
-            "create:exit-ack",
-            durable_artifact_test_builder(workspace, Arc::clone(&model))
-                .config(AgentConfig::default().with_prompt_queue_capacity(3)),
-        )
-        .await?;
+    let builder = durable_artifact_test_builder(workspace, Arc::clone(&model))
+        .config(AgentConfig::default().with_prompt_queue_capacity(3));
+    let agent = sessions.create("create:exit-ack", change(builder)).await?;
     let first = agent.prompt("held until cancelled").await?;
     // Liveness bounds only: generous, so load never trips them.
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -121,6 +124,62 @@ async fn agent_with_a_held_turn(
     })
     .await?;
     Ok((directory, sessions, agent, first))
+}
+
+/// The runtime panics between a turn's result and its last event. The agent
+/// lives on, and whoever reads the turn's events still learns that it ended.
+#[tokio::test]
+async fn a_panic_after_the_result_still_ends_the_turns_events() -> TestResult {
+    let (_directory, _sessions, _agent, mut turn) = agent_with_a_held_turn(9_840).await?;
+    let mut events = turn.take_events()?;
+    turn.control.shared.inject_terminal_fault(3);
+    turn.control().cancel().await?;
+    let result = turn.result().await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
+    let end = async { while events.recv().await.is_ok() {} };
+    tokio::time::timeout(Duration::from_secs(10), end).await?;
+    Ok(())
+}
+
+/// The embedder's identity source panics for the event that ends a turn. The
+/// result stands, whoever reads the turn's events learns that they ended, and
+/// the agent runs the next prompt.
+#[tokio::test]
+async fn a_panic_for_a_turns_last_event_ends_neither_its_readers_nor_the_agent() -> TestResult {
+    struct Panics(Arc<AtomicBool>);
+    impl plakous_model::IdGenerator for Panics {
+        fn next_uuid(&self, now: Timestamp) -> Result<uuid::Uuid, plakous_model::IdentityError> {
+            assert!(!self.0.load(Ordering::Acquire), "injected identity panic");
+            SystemIdGenerator.next_uuid(now)
+        }
+    }
+    let panics = Arc::new(AtomicBool::new(false));
+    let source = Arc::new(Panics(Arc::clone(&panics)));
+    let (_directory, _sessions, agent, mut turn) =
+        agent_with_a_held_turn_and(9_841, |builder| builder.event_identity_source(source)).await?;
+    let mut events = turn.take_events()?;
+    panics.store(true, Ordering::Release);
+    turn.control().cancel().await?;
+    let result = turn.result().await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
+    let end = async {
+        loop {
+            if let Err(error) = events.recv().await {
+                return error;
+            }
+        }
+    };
+    let end = tokio::time::timeout(Duration::from_secs(10), end).await?;
+    assert!(
+        matches!(end, crate::TurnEventError::TerminalFailure { .. }),
+        "{end:?}"
+    );
+    panics.store(false, Ordering::Release);
+    let next = agent.prompt("after the panic").await?;
+    next.control().cancel().await?;
+    let next = next.result().await?;
+    assert!(matches!(next.outcome(), TurnResultOutcome::Cancelled(_)));
+    Ok(())
 }
 
 /// Ends the actor's loop with `fault` while one root is active and one is
