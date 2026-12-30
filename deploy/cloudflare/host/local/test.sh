@@ -16,7 +16,16 @@ host=$(CDPATH="" cd -- "$local_dir/.." && pwd)
 root=$(CDPATH="" cd -- "$host/../../.." && pwd)
 node=${PLAK_WASM_NODE:-node}
 
+# Resolve to a physical path (macOS /var -> /private/var causes plak-gateway to
+# refuse secrets below a symlink), falling back to /tmp when the physical path
+# is too long for Darwin's 104-byte Unix socket limit on gateway.sock.
 work=$(mktemp -d)
+work=$(CDPATH="" cd -- "$work" && pwd -P)
+if [ "${#work}" -gt 65 ] && [ -d /tmp ]; then
+    rmdir "$work"
+    work=$(mktemp -d /tmp/plak-local.XXXXXX)
+    work=$(CDPATH="" cd -- "$work" && pwd -P)
+fi
 host_pid=''
 gateway_pid=''
 cleanup() {
