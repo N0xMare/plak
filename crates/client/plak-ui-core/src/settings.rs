@@ -498,12 +498,12 @@ impl Draft {
             // What the field had here before: a change is what differs from any.
             let sent = sent.iter().map(|(_, value)| at(value, path));
             let base = self.base.as_ref().and_then(|base| at(base, path));
-            let had: Vec<_> = sent.chain([base]).collect();
+            let mut had = sent.chain([base]);
             let mine = at(&self.value, path);
-            if had.iter().all(|had| *had == mine) {
+            if had.clone().all(|had| had == mine) {
                 continue;
             }
-            if !had.contains(&at(theirs, path)) && !self.both.contains(path) {
+            if had.all(|had| had != at(theirs, path)) && !self.both.contains(path) {
                 self.both.push(path);
             }
             put(&mut value, path, mine.cloned());
@@ -979,6 +979,9 @@ fn parse(body: &Body) -> Option<Saved> {
 #[derive(Debug, Default)]
 pub struct Settings {
     saved: Fetched<Saved>,
+    /// Each is on top of what `saved` has: what is read moves them all, and
+    /// nothing is read while a save runs. So a save sends the revision that its
+    /// edit was made for.
     drafts: Vec<Draft>,
     /// The save that runs, and the edit that it is for.
     saving: Option<(Ticket, Option<Part>)>,
@@ -1080,6 +1083,8 @@ impl Settings {
 
     pub(crate) fn act(&mut self, action: SettingsAction, out: &mut Out) {
         match action {
+            // The end of a save tells what the host has, or reads it.
+            SettingsAction::Load if self.saving() => {}
             SettingsAction::Load => {
                 self.saved.read(Call::get(ROUTE), out);
             }
@@ -1190,6 +1195,8 @@ impl Settings {
         self.failed = None;
         let call = Call::put(ROUTE, saved.revision.clone(), next);
         self.saving = Some((out.call(call), part));
+        // It can be older than the save.
+        self.saved.forget();
         true
     }
 
@@ -1202,7 +1209,7 @@ impl Settings {
         out: &mut Out,
     ) -> bool {
         if self.saved.answered(ticket, answer, parse) {
-            if answer.is_ok() {
+            if self.saved.error().is_none() {
                 self.received();
             }
             return true;
@@ -1231,24 +1238,12 @@ impl Settings {
         if !matches!(failed, NotSaved::Unsure(_)) {
             self.deleted = None;
         }
-        let document = self.saved.value().and_then(|saved| saved.document.as_ref());
-        let mut drafts = self.drafts.iter_mut();
-        let mut draft = part.and_then(|part| drafts.find(|draft| draft.part == part));
-        // It did not follow what was read meanwhile, or an older save is open.
-        let mut behind = false;
-        if let Some(draft) = &mut draft {
-            if !matches!(failed, NotSaved::Unsure(_)) {
-                draft.sent.pop();
-            }
-            let name = draft.part.name().unwrap_or_default();
-            let now = document.and_then(|document| draft.part.of(document, name));
-            behind = !draft.sent.is_empty() || (draft.base.is_some() && draft.base.as_ref() != now);
-        }
-        if behind || !matches!(failed, NotSaved::Refused(_)) {
-            self.saved.read(Call::get(ROUTE), out);
-        }
-        match draft {
+        self.saved.read(Call::get(ROUTE), out);
+        match part.and_then(|part| self.draft_mut(&part)) {
             Some(draft) => {
+                if !matches!(failed, NotSaved::Unsure(_)) {
+                    draft.sent.pop();
+                }
                 if let NotSaved::Refused(reason) = &failed
                     && let Some(path) = refused_field(draft, reason)
                 {
@@ -1286,18 +1281,12 @@ impl Settings {
         let Some(document) = saved.and_then(|saved| saved.document.as_ref()) else {
             return;
         };
-        if self.saving.is_none()
-            && let Some(part) = self.deleted.take()
+        if let Some(part) = self.deleted.take()
             && (part.name()).is_some_and(|name| part.of(document, name).is_none())
         {
             self.drafts.retain(|draft| draft.part != part);
         }
-        // The answer of a save that runs tells more of its edit than a read.
-        let saving = self.saving.as_ref().and_then(|(_, part)| part.as_ref());
         self.drafts.retain_mut(|draft| {
-            if saving == Some(&draft.part) {
-                return true;
-            }
             let sent = !draft.sent.is_empty();
             draft.rebase(document);
             !sent || draft.changed()

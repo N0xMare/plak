@@ -408,7 +408,7 @@ fn a_save_without_an_answer_stays_open_until_a_read_works() {
 }
 
 #[test]
-fn a_correction_outlives_a_second_save_and_a_read_before_the_answer() {
+fn a_correction_outlives_a_second_save() {
     let outdated = || Err(NoAnswer::Outdated("changed".into()));
     let refused = || Err(NoAnswer::Refused("no".into()));
     // The first save landed without an answer, and the second did not land.
@@ -425,34 +425,83 @@ fn a_correction_outlives_a_second_save_and_a_read_before_the_answer() {
         assert!(draft.changed() && draft.both().count() == 0);
         assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
     }
-    // The host tells what it has while the save still runs.
-    for (lands, answer) in [
-        (true, None),
-        (true, Some(no_answer())),
-        (false, Some(refused())),
-    ] {
-        let mut host = Host::new();
-        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
-        host.set(&Part::Host, ROUNDS, "100");
-        if lands {
-            host.document = call.body.unwrap();
-        } else {
-            host.document["subagents"] = json!(false);
+}
+
+#[test]
+fn a_save_that_is_tried_again_undoes_nothing_of_another_device() {
+    let scout = template("scout");
+    let cases: [(&Part, &'static str, &str, Sets); 2] = [
+        (&Part::Host, ROUNDS, "100", &[(ROUNDS, &["250"])]),
+        (&scout, "/max_turns", "", &[("/max_turns", &["9"])]),
+    ];
+    // When the client asks for the settings: before the save, or while it runs.
+    for (part, path, was, sets) in cases {
+        for (before, answer) in [
+            (true, no_answer()),
+            (false, no_answer()),
+            (false, Err(NoAnswer::Refused("no".into()))),
+        ] {
+            let refused = matches!(answer, Err(NoAnswer::Refused(_)));
+            let mut host = Host::new();
+            let early = before.then(|| host.act(SettingsAction::Load)).flatten();
+            let (ticket, call) = host.saves(part, sets).unwrap();
+            host.set(part, path, was);
+            if !refused {
+                host.document = call.body.unwrap();
+                host.revision += 1;
+            }
+            host.document["templates"]["lead"]["description"] = json!("Theirs");
+            host.document["later"] = json!([3]);
+            host.revision += 1;
+            let late = host.act(SettingsAction::Load);
+            for (ticket, _) in early.into_iter().chain(late) {
+                let body = host.body();
+                host.answer(ticket, Ok(body));
+            }
+            assert!(host.draft(part).changed(), "it is not known yet");
+            let (read, _) = host.answer(ticket, answer).unwrap();
+            host.answer(read, Err(NoAnswer::Refused("busy".into())));
+            // It was made for what the client knew then, and the host says so.
+            if let Some((ticket, call)) = host.act(SettingsAction::Save(part.clone())) {
+                assert_eq!(call.revision.as_deref(), Some("7"));
+                let again = host.answer(ticket, Err(NoAnswer::Outdated("changed".into())));
+                host.tell(again);
+            }
+            if !refused {
+                assert!(host.draft(part).changed());
+                let saved = host.act(SettingsAction::Save(part.clone()));
+                host.take(saved);
+            }
+            let has = part.of(&host.document, "scout").unwrap();
+            assert_eq!(at(has, path).map_or(String::new(), Value::to_string), was);
+            let theirs = &host.document["templates"]["lead"]["description"];
+            assert_eq!(
+                (theirs, &host.document["later"]),
+                (&json!("Theirs"), &json!([3]))
+            );
         }
-        host.revision += 1;
-        let asked = host.act(SettingsAction::Load);
-        host.tell(asked);
-        assert!(host.draft(&Part::Host).changed(), "it is not known yet");
-        let body = host.body();
-        let again = host.answer(ticket, answer.unwrap_or(Ok(body)));
-        if again.is_some() {
-            host.tell(again);
-        }
-        let draft = host.draft(&Part::Host);
-        assert_eq!(draft.changed(), lands);
-        assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
-        assert_eq!(draft.value("/subagents"), Some(&json!(lands)));
     }
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_tells_nothing_of_a_save() {
+    let mut host = Host::new();
+    let unreadable = || Body {
+        value: json!({"revision": "8"}),
+        revision: None,
+    };
+    let (ticket, _) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+    let (read, _) = host.answer(ticket, no_answer()).unwrap();
+    host.set(&Part::Host, ROUNDS, "100");
+    host.answer(read, Ok(unreadable()));
+    let draft = host.draft(&Part::Host);
+    assert!(draft.changed() && matches!(draft.failed(), Some(NotSaved::Unsure(_))));
+    // Nor of what is saved without an edit.
+    let (ticket, _) = host.act(SettingsAction::Delete(profile("solo"))).unwrap();
+    let (read, _) = host.answer(ticket, no_answer()).unwrap();
+    host.answer(read, Ok(unreadable()));
+    let failed = host.client.settings().failed();
+    assert!(matches!(failed, Some(NotSaved::Unsure(_))));
 }
 
 #[test]
@@ -1257,7 +1306,8 @@ fn the_hosts_own_reason_is_told_at_the_field_it_names() {
         host.act(SettingsAction::Edit(part.clone()));
         let (ticket, _) = host.act(SettingsAction::Save(part.clone())).unwrap();
         let said = format!("HTTP 400 from /api/settings: {reason}");
-        assert!(host.answer(ticket, Err(NoAnswer::Refused(said))).is_none());
+        let again = host.answer(ticket, Err(NoAnswer::Refused(said)));
+        host.tell(again);
         let draft = host.draft(part);
         if let Some(path) = path {
             assert_eq!(draft.problem(path), Some(reason));

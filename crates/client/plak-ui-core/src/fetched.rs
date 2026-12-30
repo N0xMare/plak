@@ -70,6 +70,11 @@ impl<T> Fetched<T> {
         self.asked = Some(ticket);
     }
 
+    /// Takes no answer of a read that still runs.
+    pub(crate) const fn forget(&mut self) {
+        self.asked = None;
+    }
+
     /// Takes what a save answered, which is newer than a read that still runs.
     pub(crate) fn set(&mut self, value: T) {
         *self = Self {
