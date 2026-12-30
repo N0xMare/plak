@@ -3,6 +3,7 @@
 //! deduplicates on or by a product-local identity, and never moved forward by
 //! a runtime outcome.
 
+use plakd_wire_types::v14::RowOrigin;
 use serde::{Deserialize, Serialize};
 
 use super::views::{Lane, RowKey, SessionViews};
@@ -112,6 +113,9 @@ pub struct OperatorNotice {
     pub ordinal: u32,
     /// The row.
     pub row: TranscriptRow,
+    /// The message it is about, if one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RowOrigin>,
 }
 
 /// The identity prefix of a carried session's imported rows.
@@ -129,6 +133,7 @@ impl OperatorNotice {
             anchor: 0,
             ordinal,
             row,
+            origin: None,
         }
     }
 

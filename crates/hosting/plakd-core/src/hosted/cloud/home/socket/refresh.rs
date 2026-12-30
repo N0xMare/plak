@@ -188,6 +188,7 @@ struct Prefix {
     settled: bool,
     /// The feed position its response started from.
     after: Option<u64>,
+    reply: Option<String>,
     frozen: bool,
     text: String,
 }
@@ -306,6 +307,8 @@ struct Chunk {
     first: Option<bool>,
     settled: Option<Value>,
     after: Option<u64>,
+    /// The id of its response; none from a Line that does not say.
+    reply: Option<String>,
     slots: Option<Value>,
 }
 
@@ -550,6 +553,7 @@ where
                         segment,
                         settled,
                         after: chunk.after,
+                        reply: chunk.reply.clone(),
                         frozen: false,
                         text: String::new(),
                     })
@@ -1402,6 +1406,7 @@ where
         AttachmentRead {
             extensions: self.connection.extended(),
             root_account: self.connection.takes_root_account(),
+            row_origins: self.connection.takes_row_origins(),
             attachment: node.attachment,
             generation: self.connection.generation.clone().unwrap_or_default(),
             id: None,
@@ -1856,6 +1861,7 @@ fn seed(prefix: &Prefix, text: &str) -> LineDelta {
         turn: prefix.turn.clone(),
         text: text.to_owned(),
         after: prefix.after,
+        reply: prefix.reply.clone(),
     })
 }
 

@@ -69,6 +69,8 @@ fn items(rows: &[(u64, TranscriptRow)]) -> Vec<PageItem> {
         key: key(*at),
         row: FramedTranscriptRow(row.clone()),
         truncated_bytes: None,
+        origin: None,
+        turn: None,
     };
     rows.iter().map(item).collect()
 }

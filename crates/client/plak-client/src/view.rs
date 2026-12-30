@@ -987,6 +987,8 @@ pub(crate) mod tests {
                         text: (*text).into(),
                     }),
                     truncated_bytes: None,
+                    origin: None,
+                    turn: None,
                 })
                 .collect(),
             has_older: false,
@@ -1368,6 +1370,7 @@ pub(crate) mod tests {
         page.live_rows = vec![v14::LiveRowLength {
             row: key(1 << 63),
             len: 10,
+            caught_up: false,
         }];
         view.apply(&sent(page));
         assert_eq!(view.apply(&stream(1 << 63, 3, "d")), Effect::Ignored);

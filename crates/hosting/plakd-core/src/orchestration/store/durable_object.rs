@@ -14,12 +14,12 @@ use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStoreError
 
 use super::cells::CHUNK_SCHEMA;
 use super::rows::{load_tree, write_tree};
-use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS, at_revision};
+use super::schema::{ORIGIN_TABLES, PRODUCT_OBJECTS, TREE_OBJECTS, at_revision};
 
 const APP: &str = "plakd.tree";
 /// The format cut. Revision 4 adds the origin of transcript rows and notices.
 const OLDEST_REVISION: u64 = 3;
-const WRITE_REVISION: u64 = 3;
+const WRITE_REVISION: u64 = 4;
 const READABLE_REVISION: u64 = 4;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
 const PUBLICATION_OWED: &str = "CREATE TABLE tree_publication_owed(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision BLOB NOT NULL, due_at INTEGER NOT NULL)";
@@ -352,6 +352,11 @@ fn admit_tree(
             }
             if identity(tx)?.0 != tree_id {
                 return Err(TreeStoreError::not_in_custody("different coordinator tree"));
+            }
+        }
+        SchemaStep::MigrateTo(4) => {
+            for table in ORIGIN_TABLES {
+                tx.run(&format!("ALTER TABLE {table} ADD COLUMN origin TEXT"), &[])?;
             }
         }
         _ => return Err(bad_schema()),

@@ -3660,6 +3660,10 @@
     "LiveRowLength": {
       "additionalProperties": false,
       "properties": {
+        "caught_up": {
+          "description": "The stored rows hold all that came before this reply: an earlier one\nthat is not among them was given up. Sent only when both sides named\n[`ROW_ORIGINS`](super::ROW_ORIGINS).",
+          "type": "boolean"
+        },
         "len": {
           "format": "uint64",
           "minimum": 0,
@@ -5745,6 +5749,17 @@
         "key": {
           "$ref": "#/$defs/RowKey"
         },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RowOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the row came from. Sent only when both sides named\n[`ROW_ORIGINS`](super::ROW_ORIGINS); a row without one tells nothing."
+        },
         "row": {
           "$ref": "#/$defs/WireTranscriptRow"
         },
@@ -5754,6 +5769,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "turn": {
+          "description": "On a `user` or `steer` row whose origin is a message: the turn that the\nmessage started or joined, as `turn_lifecycle` names it. None where the\nhost did not know it.",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -7389,6 +7411,37 @@
         "ordinal"
       ],
       "type": "object"
+    },
+    "RowOrigin": {
+      "description": "What a transcript row came from.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The message of this `client_id`: its user or steer row, or the notice\nthat says it was not taken.",
+          "properties": {
+            "message": {
+              "$ref": "#/$defs/ClientDraftId"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The model reply of this id: its live row, the rows it was stored as and\nthose of the tools it called itself.",
+          "properties": {
+            "reply": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "RunnerLabel": {
       "additionalProperties": false,

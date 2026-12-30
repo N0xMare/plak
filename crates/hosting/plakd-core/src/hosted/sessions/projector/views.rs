@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use plakd_wire_types::v14::AttentionReason;
+use plakd_wire_types::v14::{AttentionReason, RowOrigin};
 use plakous::sessions::feed::{FeedLocator, FeedSeq};
 use serde::{Deserialize, Serialize};
 
@@ -161,8 +161,9 @@ pub struct OpenTurn {
     /// work it left in flight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel_requested: bool,
-    /// The provider attempt of the current model round. None for a turn that
-    /// a build which only reads store revision 4 went on with.
+    /// The provider attempt of the current model round, which names its reply.
+    /// None for a turn that a build which only reads store revision 4 went on
+    /// with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<String>,
     /// The commands of the accepted steers not applied yet, in the order the
@@ -170,6 +171,24 @@ pub struct OpenTurn {
     /// build that only reads store revision 4 went on with the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steers: Option<Vec<String>>,
+}
+
+/// What a row came from, as it is stored.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The message or the reply.
+    #[serde(flatten)]
+    pub of: RowOrigin,
+    /// The turn that the message started or joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
+impl Origin {
+    /// Of a row that names no turn.
+    pub const fn of(of: RowOrigin) -> Self {
+        Self { of, turn: None }
+    }
 }
 
 /// The bookkeeping of one tool row, by call id.
@@ -564,6 +583,8 @@ pub struct SessionViews {
     pub state: SessionViewState,
     /// The projector's rows (lane 0) by key.
     pub rows: BTreeMap<RowKey, TranscriptRow>,
+    /// Where those that name it came from.
+    pub origins: BTreeMap<RowKey, Origin>,
 }
 
 impl SessionViews {
@@ -580,6 +601,7 @@ impl SessionViews {
             cursor: FeedSeq::ZERO,
             state: SessionViewState::default(),
             rows: BTreeMap::new(),
+            origins: BTreeMap::new(),
         }
     }
 
@@ -606,7 +628,13 @@ impl SessionViews {
             .copied();
         for notice in notices {
             if !self.state.truncated || Some(notice.key()) >= floor {
-                self.rows.insert(notice.key(), notice.row);
+                let key = notice.key();
+                // It covers a row under its key, and what that came from.
+                match notice.origin {
+                    Some(of) => self.origins.insert(key, Origin::of(of)),
+                    None => self.origins.remove(&key),
+                };
+                self.rows.insert(key, notice.row);
             }
         }
         if self.state.truncated {

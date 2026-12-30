@@ -35,6 +35,8 @@ pub(crate) fn item(anchor: u64, row: TranscriptRow) -> PageItem {
         key: key(anchor),
         row: FramedTranscriptRow(row),
         truncated_bytes: None,
+        origin: None,
+        turn: None,
     }
 }
 
@@ -920,6 +922,8 @@ fn an_answer_for_an_earlier_session_or_connection_changes_nothing() {
 fn a_cut_row_is_read_from_its_attachment_and_shown_whole() {
     let cut = PageItem {
         truncated_bytes: Some(6),
+        origin: None,
+        turn: None,
         ..reply(2, "All")
     };
     let mut app = App::live(0, &[user(1, "go"), cut]);
@@ -971,6 +975,8 @@ fn a_cut_row_is_read_only_from_an_attachment_the_host_sends_to() {
     let rows = |text: &str| {
         let cut = PageItem {
             truncated_bytes: Some(6),
+            origin: None,
+            turn: None,
             ..reply(2, text)
         };
         [user(1, "go"), cut]

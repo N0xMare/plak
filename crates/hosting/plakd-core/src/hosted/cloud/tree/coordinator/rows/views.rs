@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use super::{
     Bind, Result, SessionViews, Shape, Sql, Text, TreeStoreError, cells, decode, encode, integer,
-    intents::ordinal, optional, sql_i64, unsigned,
+    intents::{ordinal, origin},
+    optional, sql_i64, unsigned,
 };
 use crate::hosted::sessions::TranscriptRow;
-use crate::hosted::sessions::projector::{Lane, RowKey, SessionViewState, ViewWrites};
+use crate::hosted::sessions::projector::{Lane, Origin, RowKey, SessionViewState, ViewWrites};
 use crate::orchestration::tree::NodeRecord;
 use plakous::sessions::{SessionLocator, feed::FeedSeq};
 
@@ -121,8 +122,8 @@ pub(in super::super) fn transcript_row(
 pub(in super::super) fn transcript(
     tx: &impl Sql,
     id: &str,
-) -> Result<BTreeMap<RowKey, TranscriptRow>> {
-    let mut rows = BTreeMap::new();
+) -> Result<(BTreeMap<RowKey, TranscriptRow>, BTreeMap<RowKey, Origin>)> {
+    let (mut rows, mut origins) = (BTreeMap::new(), BTreeMap::new());
     for row in cells::scan(
         tx,
         concat!(
@@ -132,7 +133,7 @@ pub(in super::super) fn transcript(
             sql_i64!("lane"),
             ",",
             sql_i64!("ordinal"),
-            ",row FROM transcript_rows WHERE session_id=?1"
+            ",row,origin FROM transcript_rows WHERE session_id=?1"
         ),
         &[Text(id)],
     )? {
@@ -142,8 +143,11 @@ pub(in super::super) fn transcript(
             .ok_or(Shape)?;
         let key = RowKey::new(unsigned(&row, 0)?, lane, ordinal(&row, 2)?);
         rows.insert(key, decode(&cells::text(tx, &row, 3)?)?);
+        if let Some(origin) = origin(&row, 4)? {
+            origins.insert(key, origin);
+        }
     }
-    Ok(rows)
+    Ok((rows, origins))
 }
 
 pub(in super::super) fn views(tx: &impl Sql, id: &str) -> Result<Option<SessionViews>> {
@@ -182,10 +186,12 @@ pub(in super::super) fn views(tx: &impl Sql, id: &str) -> Result<Option<SessionV
             .processes
             .insert(unsigned(&row, 0)?, decode(&cells::text(tx, &row, 1)?)?);
     }
+    let (rows, origins) = transcript(tx, id)?;
     Ok(Some(SessionViews {
         cursor,
         state,
-        rows: transcript(tx, id)?,
+        rows,
+        origins,
     }))
 }
 
@@ -282,6 +288,7 @@ pub(in super::super) fn save_views(
         let Some(row) = views.rows.get(key) else {
             continue;
         };
+        let origin = views.origins.get(key).map(encode).transpose()?;
         let anchor = integer(key.anchor)?;
         let lane = Bind::I64(key.lane.number().into());
         let ordinal = Bind::I64(key.ordinal.into());
@@ -295,7 +302,7 @@ pub(in super::super) fn save_views(
             "transcript_rows",
             Text(&owner(id, key)),
             4,
-            "INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row,call_id) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,anchor,lane,ordinal) DO UPDATE SET row=excluded.row,call_id=excluded.call_id",
+            "INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row,call_id,origin) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,anchor,lane,ordinal) DO UPDATE SET row=excluded.row,call_id=excluded.call_id,origin=excluded.origin",
             &[
                 session,
                 anchor,
@@ -303,6 +310,7 @@ pub(in super::super) fn save_views(
                 ordinal,
                 Text(&encode(row)?),
                 optional(row.call_id()),
+                optional(origin.as_deref()),
             ],
         )?;
     }

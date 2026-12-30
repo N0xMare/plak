@@ -465,6 +465,15 @@ edit creates a new drainable revision. Only an unresolved submission locks
 an item. Decisions use the join; writes use raw state. Permanently bind a
 submission id to kind, exact bytes, time, revision and target.
 
+**Row origins.** The projector notes what a transcript row came from: the
+message whose command it shows, with the turn that message started or joined,
+or the model reply that its text and direct tool calls belong to. The notice
+of a refused message names that message, and no turn. A steer names no command
+in the feed; accepted steers of a turn apply in the order they were accepted,
+and once that order is lost no later steer of the turn is named. An unnamed row
+means that its origin is not known. Neither position nor text ever decides it:
+two devices can send the same words.
+
 **Successors.** The source cursor transaction joins a rebind or fork's
 branch fact and publishes binding, notices and successor intents together.
 Seed exact target views at the branch unless retention or a refused seed
@@ -1053,6 +1062,10 @@ attachment loss accounting.
   child's snapshot and then patches and live text scoped to the agent on the
   same attachment (chapter 03 section 16), re-baselining when a patch cannot
   apply, and leaves the root's own view unchanged. Older history and exact row slices are separate reads.
+  A client that names `row_origins` in `hello.caps` is told the origin of each
+  row of the attached node's own transcript (section 2.6), in snapshots and in
+  older history, and whether the rows hold all that came before a live reply.
+  It then gets no `transcript_admission`. Any other client sees no change.
   `attachment_status` reports delivery counters.
 - **Quit, release and stop.** `quit` detaches the attachment and never ends
   the session. `release_session` only unloads the connection's interest; it

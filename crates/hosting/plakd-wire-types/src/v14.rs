@@ -38,6 +38,10 @@ pub const AGENT_UPDATES: &str = "agent_updates";
 /// or left the queue. Without it the answer comes first and says nothing yet;
 /// `queue_edit_applied` or `queue_edit_refused` follows, naming the message.
 pub const QUEUE_ANSWERS: &str = "queue_answers";
+/// The name in `caps` for [`PageItem::origin`] and [`LiveRowLength::caught_up`]
+/// in the attached node's own transcript. They replace
+/// [`ObservationV14::TranscriptAdmission`], which the host then does not send.
+pub const ROW_ORIGINS: &str = "row_origins";
 /// The reviewed schema served by `plak wire schema` without the generator.
 pub const PINNED_SCHEMA: &str = include_str!("../tests/fixtures/protocol-14-wire-schema.json");
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;

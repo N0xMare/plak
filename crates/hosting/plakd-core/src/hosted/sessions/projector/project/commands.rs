@@ -1,7 +1,8 @@
+use plakd_wire_types::v14::RowOrigin;
 use plakous::model::HistorySegmentKind as Kind;
 
 use super::{
-    Anchored, Delivery, FeedCommandKind, Lane, NoticeScope, OpenTurn, PauseCause,
+    Anchored, Delivery, FeedCommandKind, Lane, NoticeScope, OpenTurn, Origin, PauseCause,
     ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey, TranscriptProjector, TranscriptRow,
     control_error_label, host_owns_subject, session_wide, tool_row,
 };
@@ -26,14 +27,15 @@ impl TranscriptProjector<'_> {
             },
         );
         if matches!(kind, FeedCommandKind::Root { .. } | FeedCommandKind::Steer) {
-            self.push(TranscriptRow::warning(
+            let row = TranscriptRow::warning(
                 NoticeScope::Queue,
                 format!(
                     "{}: {}",
                     crate::hosted::projection_text::PROMPT_NOT_ADMITTED,
                     error.replace('_', " ")
                 ),
-            ));
+            );
+            self.push_from(RowOrigin::message(command_id).map(Origin::of), row);
             if session_wide(&error) {
                 self.views.state.pause = Some(Anchored {
                     anchor: self.seq(),
@@ -85,7 +87,7 @@ impl TranscriptProjector<'_> {
                             round_anchor: None,
                             cancel_requested: false,
                             attempt: None,
-                            steers: None,
+                            steers: Some(Vec::new()),
                         },
                     );
                 }
@@ -147,6 +149,15 @@ impl TranscriptProjector<'_> {
                     });
                 }
             }
+            FeedCommandKind::Steer => {
+                let turn = turn_id.map(|turn| turn.to_string()).unwrap_or_default();
+                if let Some(open) = self.views.state.open_turns.get_mut(&turn)
+                    && let Some(steers) = &mut open.steers
+                {
+                    steers.push(command_id.to_owned());
+                    self.writes.open_turns.insert(turn);
+                }
+            }
             FeedCommandKind::Cancel => {
                 let open = turn_id.map(|turn| turn.to_string());
                 let host_wake = open.is_some_and(|id| {
@@ -190,6 +201,18 @@ impl TranscriptProjector<'_> {
             .and_then(|turn| self.views.state.open_turns.get(turn))
             .and_then(|turn| self.intents.submission(&turn.command_id))
             .map(|submission| submission.submitted_at_ms);
+        // The turn's first segment is its prompt.
+        let message = self
+            .views
+            .state
+            .last_root_turn
+            .as_ref()
+            .filter(|_| first && segment == Kind::RecentIntent)
+            .and_then(|last| message(&last.command_id, &last.turn_id));
+        let reply = self.reply(turn_id);
+        if chunks.is_none() && segment == Kind::Steering {
+            self.next_steer(turn_id, false);
+        }
         let mut round_anchor = None;
         let mut prose = ROUND_PROSE_ORDINAL;
         for (index, item) in chunks.unwrap_or_default().into_iter().flatten().enumerate() {
@@ -209,6 +232,13 @@ impl TranscriptProjector<'_> {
                     self.writes.open_turns.insert(turn.to_owned());
                 }
             }
+            let origin = match segment {
+                Kind::Steering if item.actor == ReadActor::User && !item.harness_authored => {
+                    self.next_steer(turn_id, true)
+                }
+                _ if assistant => reply.clone(),
+                _ => message.clone().filter(|_| index == 0),
+            };
             // The user's words alone, not the host's brief around them; the
             // mail the command also carried keeps its rows.
             if let Some(message) = item
@@ -235,17 +265,23 @@ impl TranscriptProjector<'_> {
                 sent_at_ms,
                 first && segment == Kind::RecentIntent && index == 0,
                 |this, row| match (row, round_anchor) {
+                    // Of a reply's other rows none streamed.
                     (TranscriptRow::User { text, .. }, _) if segment == Kind::Steering => {
-                        // Application does not identify an identically worded submission.
-                        this.push(TranscriptRow::Steer {
+                        let row = TranscriptRow::Steer {
                             text,
                             sent_at_ms: None,
-                        });
+                        };
+                        this.push_from(origin.clone(), row);
                     }
                     (row, Some(anchor)) if assistant => {
                         let key = RowKey::new(anchor, Lane::Runtime, prose);
                         prose = prose.saturating_add(1);
+                        let named = matches!(row, TranscriptRow::Assistant { .. });
                         this.replace(key, row);
+                        this.name(key, origin.clone().filter(|_| named));
+                    }
+                    (row @ (TranscriptRow::User { .. } | TranscriptRow::Assistant { .. }), _) => {
+                        this.push_from(origin.clone(), row);
                     }
                     (row, _) => this.push(row),
                 },
@@ -264,6 +300,21 @@ impl TranscriptProjector<'_> {
         }
     }
 
+    /// Takes the steer that turn `turn` applies next: they apply in the order
+    /// they were accepted. Unless its item was `read` the order is lost, and so
+    /// it is when none was noted.
+    fn next_steer(&mut self, turn: Option<&str>, read: bool) -> Option<Origin> {
+        let turn = turn?;
+        let open = self.views.state.open_turns.get_mut(turn)?;
+        let steers = open.steers.as_mut()?;
+        self.writes.open_turns.insert(turn.to_owned());
+        if !read || steers.is_empty() {
+            open.steers = None;
+            return None;
+        }
+        message(&steers.remove(0), turn)
+    }
+
     fn history_tool(&mut self, turn_id: Option<&str>, part: &ReadPart) {
         match part {
             ReadPart::Call {
@@ -275,7 +326,8 @@ impl TranscriptProjector<'_> {
                 cell_id,
                 subject,
             } => {
-                self.call_key(call_id, turn_id.map(str::to_owned), || {
+                let direct = cell_id.is_none();
+                self.call_key(call_id, turn_id.map(str::to_owned), direct, || {
                     let mut tool = tool_row(call_id, canonical, exposed, arguments.as_deref());
                     tool.parent_call_id.clone_from(parent_call_id);
                     tool.cell_id.clone_from(cell_id);
@@ -291,4 +343,10 @@ impl TranscriptProjector<'_> {
             _ => {}
         }
     }
+}
+
+/// The message that command `id` carries, which started or joined `turn`.
+fn message(id: &str, turn: &str) -> Option<Origin> {
+    let turn = Some(turn.to_owned());
+    RowOrigin::message(id).map(|of| Origin { of, turn })
 }

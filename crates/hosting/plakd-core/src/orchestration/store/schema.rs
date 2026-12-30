@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 
 /// The tables that gain the column `origin` at revision 4.
-const ORIGIN_TABLES: [&str; 2] = ["operator_notices", "transcript_rows"];
+pub(super) const ORIGIN_TABLES: [&str; 2] = ["operator_notices", "transcript_rows"];
 
 /// The DDL of `object` in a store at `revision`. SQLite keeps an added column
 /// ahead of the table's constraints.

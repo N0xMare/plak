@@ -8,6 +8,8 @@ use crate::hosted::sessions::projector::{
     Submission, SubmissionKind, submission_identity_prefix,
 };
 
+use plakd_wire_types::v14::RowOrigin;
+
 const SUBMISSIONS: &str = concat!(
     "SELECT s.command_id,s.kind,s.queue_item_id,", sql_i64!("s.queue_revision"),
     ",s.target_turn_id,s.canonical_command,", sql_i64!("s.submitted_at_ms"), ",", sql_i64!("s.anchor"),
@@ -143,6 +145,13 @@ fn slot(tx: &impl Sql, id: &str, table: &str) -> Result<(u64, u32)> {
     Ok((unsigned(&row, 0)?, ordinal))
 }
 
+pub(super) fn origin<T: serde::de::DeserializeOwned>(row: &Row, index: usize) -> Result<Option<T>> {
+    if row.is_null(index)? {
+        return Ok(None);
+    }
+    Ok(Some(decode(row.text(index)?)?))
+}
+
 pub(super) fn ordinal(row: &Row, index: usize) -> Result<u32> {
     Ok(u32::try_from(row.i64(index)?).map_err(|_| Shape)?)
 }
@@ -186,18 +195,20 @@ fn host_intent(tx: &impl Sql, id: &str, kind: &str, value: &str) -> Result<()> {
 }
 
 pub(in super::super) fn notice(tx: &impl Sql, id: &str, notice: &OperatorNotice) -> Result<()> {
+    let origin = notice.origin.as_ref().map(encode).transpose()?;
     cells::write(
         tx,
         "operator_notices",
         Text(&encode(&(id, &notice.notice_id))?),
         4,
-        "INSERT INTO operator_notices(session_id,notice_id,anchor,ordinal,row) VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO operator_notices(session_id,notice_id,anchor,ordinal,row,origin) VALUES(?1,?2,?3,?4,?5,?6)",
         &[
             Text(id),
             Text(&notice.notice_id),
             integer(notice.anchor)?,
             Bind::I64(notice.ordinal.into()),
             Text(&encode(&notice.row)?),
+            optional(origin.as_deref()),
         ],
     )?;
     Ok(())
@@ -209,6 +220,31 @@ pub(in super::super) fn post_notice(
     name: Option<String>,
     row: TranscriptRow,
 ) -> Result<()> {
+    post(tx, id, name, row, None)
+}
+
+/// Says in `row` why the messages that the root `commands` carry were not
+/// taken. It names one alone: a row has one origin.
+pub(in super::super) fn refuse_messages<T: AsRef<str>>(
+    tx: &impl Sql,
+    id: &str,
+    commands: &[T],
+    row: TranscriptRow,
+) -> Result<()> {
+    let origin = match commands {
+        [command] => RowOrigin::message(command.as_ref()),
+        _ => None,
+    };
+    post(tx, id, None, row, origin)
+}
+
+fn post(
+    tx: &impl Sql,
+    id: &str,
+    name: Option<String>,
+    row: TranscriptRow,
+    origin: Option<RowOrigin>,
+) -> Result<()> {
     let (anchor, ordinal) = slot(tx, id, "operator_notices")?;
     notice(
         tx,
@@ -218,6 +254,7 @@ pub(in super::super) fn post_notice(
             anchor,
             ordinal,
             row,
+            origin,
         },
     )
 }
@@ -326,7 +363,7 @@ pub(in super::super) fn notices(tx: &impl Sql, id: &str) -> Result<Vec<OperatorN
             sql_i64!("anchor"),
             ",",
             sql_i64!("ordinal"),
-            ",row FROM operator_notices WHERE session_id=?1 ORDER BY anchor,ordinal"
+            ",row,origin FROM operator_notices WHERE session_id=?1 ORDER BY anchor,ordinal"
         ),
         &[Text(id)],
     )?
@@ -337,6 +374,7 @@ pub(in super::super) fn notices(tx: &impl Sql, id: &str) -> Result<Vec<OperatorN
             anchor: unsigned(&row, 1)?,
             ordinal: ordinal(&row, 2)?,
             row: decode(&cells::text(tx, &row, 3)?)?,
+            origin: origin(&row, 4)?,
         })
     })
     .collect()

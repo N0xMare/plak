@@ -20,8 +20,8 @@ use super::reads::{
     ResultRead, TerminalRead, derives_rows, item_reads, operation_read, record_checkpoint,
 };
 use super::views::{
-    Anchored, CallView, Delivery, Lane, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey,
-    SessionViews, WorkflowCompletion, WorkflowSettlement,
+    Anchored, CallView, Delivery, Lane, LineageStep, OpenTurn, Origin, PauseCause, ProcessTrack,
+    RowKey, SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 use crate::hosted::projection_text::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,
@@ -282,7 +282,6 @@ impl<'a> TranscriptProjector<'a> {
                 } => history.push(*turn),
                 _ => {}
             }
-            self.forget_origins(fact);
             self.apply_fact(fact)?;
         }
         // A fenced turn's closure appends history after its terminal, with
@@ -298,37 +297,6 @@ impl<'a> TranscriptProjector<'a> {
             self.end_recovery_pause();
         }
         Ok(())
-    }
-
-    /// This build keeps no origins. A turn whose steers or attempt move under
-    /// it loses what a build that does had noted, which would name another
-    /// message or reply once that build goes on.
-    fn forget_origins(&mut self, fact: &FeedFact) {
-        let (FeedFact::CommandAccepted {
-            kind: FeedCommandKind::Steer,
-            turn_id: Some(turn),
-            ..
-        }
-        | FeedFact::HistoryAppended {
-            segment: plakous::model::HistorySegmentKind::Steering,
-            turn_id: Some(turn),
-            ..
-        }
-        | FeedFact::OperationAdvanced {
-            kind: FeedOperationKind::ProviderAttempt { .. },
-            turn_id: Some(turn),
-            ..
-        }) = fact
-        else {
-            return;
-        };
-        let turn = turn.to_string();
-        if let Some(open) = self.views.state.open_turns.get_mut(&turn)
-            && (open.attempt.is_some() || open.steers.is_some())
-        {
-            (open.attempt, open.steers) = (None, None);
-            self.writes.open_turns.insert(turn);
-        }
     }
 
     fn read(&self, request: ReadRequest) -> Result<&'a ReadValue, ProjectError> {
