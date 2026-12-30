@@ -16,8 +16,8 @@ use plakous::gateway::protocol::admin::{
     LogoutMode,
 };
 use plakous::gateway::protocol::facts::{
-    AccountFacts, CredentialFacts, CredentialStatus, KeyFacts, KeySource, RefreshMode,
-    RefreshRequest, WireIdentity,
+    AccountFacts, Consent, CredentialFacts, CredentialStatus, KeyFacts, KeySource, ProfileFacts,
+    RefreshMode, RefreshRequest, WireIdentity,
 };
 use plakous::gateway::protocol::refusal::GatewayRefusal;
 use plakous::gateway::protocol::scope::{Capability, ScopeSet};
@@ -558,11 +558,13 @@ impl GatewayAccounts {
         };
         // An API-key account has no login state: it is ready exactly when a
         // key resolves.
+        let mut profile = None;
         let (status, key) =
             if let Some(parsed) = parsed.filter(|parsed| !parsed.vertical().is_api()) {
                 let status = self
                     .offline_status(&parsed)
                     .map_err(|_| GatewayRefusal::Internal {})?;
+                profile = Some(profile_facts(&parsed, status.compatibility)?);
                 (credential_status(status.credential), None)
             } else {
                 let key = key_facts(account.as_str(), &self.home)?;
@@ -589,7 +591,7 @@ impl GatewayAccounts {
             },
             identity: None,
             wire_identity: WireIdentity::default(),
-            profile: None,
+            profile,
             key,
         })
     }
@@ -1322,6 +1324,26 @@ fn account_ref(account: &GatewayAccount) -> Result<AccountRef, AdminRefusal> {
         .map_err(|_| AdminRefusal::WrongAccountClass {})
 }
 
+/// What a login of `account` accepted, or has to accept again.
+fn profile_facts(
+    account: &AccountRef,
+    compatibility: CompatibilityStatus,
+) -> Result<ProfileFacts, GatewayRefusal> {
+    let internal = || GatewayRefusal::Internal {};
+    let provider = subscription_provider(account.vertical()).ok_or_else(internal)?;
+    let notice = NativeSubscriptions::notice(provider).map_err(|_| internal())?;
+    Ok(ProfileFacts {
+        id: BoundedText::new(notice.profile_id()).map_err(|_| internal())?,
+        contract_revision: BoundedText::new(notice.notice_revision()).map_err(|_| internal())?,
+        consent: match compatibility {
+            CompatibilityStatus::Current => Consent::Current,
+            CompatibilityStatus::Required => Consent::Required,
+            _ => Consent::Inactive,
+        },
+        review_expires_at_unix_ms: None,
+    })
+}
+
 /// Whether `account` is a service's one key account: a [`ServiceKey`] or an
 /// MCP server's bearer, with no login and no named accounts.
 fn is_service_key(account: &GatewayAccount) -> bool {
@@ -1923,6 +1945,31 @@ mod tests {
             ),
         ));
         (accounts, path)
+    }
+
+    /// Its record stays usable, so without this it would look ready.
+    #[test]
+    fn a_login_whose_notice_changed_is_told_and_offered_to_a_caller() {
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        let consent = |accounts: &mut GatewayAccounts| {
+            let facts = accounts.facts_for(&account("claude")).unwrap();
+            assert_eq!(facts.credential.status, CredentialStatus::Ready);
+            facts.profile.unwrap().consent
+        };
+        assert_eq!(consent(&mut accounts), Consent::Current);
+
+        let subscriptions = path.parent().unwrap().parent().unwrap();
+        let receipt = subscriptions.join("compatibility/claude.json");
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+        let stored = std::fs::read_to_string(&receipt).unwrap();
+        let before = stored.replace(notice.notice_revision(), "the one before");
+        std::fs::write(&receipt, before).unwrap();
+        assert_eq!(consent(&mut accounts), Consent::Required);
+        let id = plakous::gateway::protocol::scope::CallerId::new("remote").unwrap();
+        let scopes = ScopeSet::parse("login:claude").unwrap();
+        let offer = accounts.login_offer(&Principal::Caller(id), Some(&scopes), account("claude"));
+        assert!(matches!(offer, Ok(AdminResponse::LoginOffer { .. })));
     }
 
     #[test]
