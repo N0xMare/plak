@@ -319,10 +319,12 @@ fn a_file_that_changed_stays_until_as_much_of_it_was_read_again() {
     // One byte tells that it is the same.
     let (parts, calls) = machine.act(&mut client, FolderAction::Again);
     assert_eq!((parts, read(&calls)), (vec![], 1));
+    let version = |client: &Client| client.folder().file().unwrap().version();
+    assert_eq!(version(&client), 0);
 
     machine.write("a.txt", "5\n6\n7\n8\n");
     let mut changes = VecDeque::from(client.apply(Action::Folder(FolderAction::Again), NOW));
-    let mut seen = vec![text(&client).to_owned()];
+    let mut seen = vec![(0, text(&client).to_owned())];
     while let Some(change) = changes.pop_front() {
         if let Change::Call { ticket, call } = change {
             let value = machine.answer(&call).unwrap();
@@ -331,23 +333,25 @@ fn a_file_that_changed_stays_until_as_much_of_it_was_read_again() {
                 revision: None,
             });
             changes.extend(client.apply(Action::Called { ticket, answer }, NOW));
-            seen.push(text(&client).to_owned());
+            seen.push((version(&client), text(&client).to_owned()));
         }
     }
     seen.dedup();
-    assert_eq!(seen, ["1\n2\n3\n", "5\n6\n7\n"]);
+    // That it is another is known before that is shown.
+    let shown = [(0, "1\n2\n3\n"), (1, "1\n2\n3\n"), (2, "5\n6\n7\n")];
+    assert_eq!(seen, shown.map(|(version, text)| (version, text.into())));
 
-    // Changed again before the reader goes on.
-    machine.write("a.txt", "a\nb\nc\nd\n");
+    // Changed again before the reader goes on, which only adds to it.
+    machine.write("a.txt", "5\n6\n7\nd\n");
     machine.act(&mut client, FolderAction::ReadTo(4));
-    assert_eq!(text(&client), "a\nb\nc\nd\n");
+    assert_eq!((version(&client), text(&client)), (4, "5\n6\n7\nd\n"));
 
     machine.files.remove("a.txt");
     machine.act(&mut client, FolderAction::Again);
-    assert_eq!(text(&client), "a\nb\nc\nd\n");
+    assert_eq!(text(&client), "5\n6\n7\nd\n");
     let file = client.folder().file().unwrap();
-    assert_eq!(file.error(), Some("it is not there"));
-    machine.write("a.txt", "a\nb\nc\nd\n");
+    assert_eq!((file.error(), file.version()), (Some("it is not there"), 5));
+    machine.write("a.txt", "5\n6\n7\nd\n");
     let (parts, _) = machine.act(&mut client, FolderAction::Again);
     assert!(parts.contains(&FolderPart::File));
     assert_eq!(client.folder().file().unwrap().error(), None);
