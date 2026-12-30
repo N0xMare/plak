@@ -109,6 +109,9 @@ pub struct Plan {
     pub bound: Option<String>,
     /// One for each kind the profile uses and an account is ready for.
     pub accounts: Vec<AccountChoice>,
+    /// The kinds the profile uses of which the host has an account but none is
+    /// ready.
+    pub unready: Vec<String>,
     /// The other sessions in the same folder, the last used one first and
     /// archived ones left out.
     pub sharing: Vec<Arc<Session>>,
@@ -891,6 +894,14 @@ impl NewSession {
         let lost = self.picks.profile.clone().filter(|_| profile.is_none());
         gone.extend(lost.map(Gone::Profile));
         let accounts = self.accounts(accounts, now, &mut gone);
+        let has = |kind: &str| {
+            let mut kinds = self.options.iter().flat_map(|options| &options.accounts);
+            kinds.any(|row| row.kind == kind && !row.rows.is_empty())
+        };
+        let unready = self
+            .ready()
+            .filter(|(kind, rows)| rows.is_empty() && has(kind));
+        let unready = unready.map(|(kind, _)| kind.to_owned()).collect();
         let mut plan = Plan {
             runner: chosen.map(|row| row.runner.clone()),
             project: project.cloned(),
@@ -903,6 +914,7 @@ impl NewSession {
             profile: self.picks.profile.clone().or(profile),
             bound: bound.map(str::to_owned),
             accounts,
+            unready,
             saving: matches!(&base, Some(Base::Project { id, .. }) if self.projects.saves(id)),
             gone,
             ..Plan::default()

@@ -1,12 +1,17 @@
 //! Calls of the host's JSON routes, without the HTTP: a window's go through
 //! [`Call::send`], and a page brings the browser's own.
 
+use std::fmt;
+
 use serde_json::Value;
 
 use crate::{Error, Result};
 
+/// The routes to sign in to a provider account.
+const SIGN_IN: &str = "/api/gateway/sign-in/";
+
 /// One request to a JSON route. It needs `Origin` and the host's credentials.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Call {
     pub method: &'static str,
     pub path: String,
@@ -16,7 +21,7 @@ pub struct Call {
 }
 
 /// One request's answer: its status, `ETag` and body.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Reply {
     pub status: u16,
     pub etag: Option<String>,
@@ -24,11 +29,40 @@ pub struct Reply {
 }
 
 /// What a route answered.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Body {
     /// Null when the route answered without one.
     pub value: Value,
     pub revision: Option<String>,
+}
+
+/// `body`, unless it is of one sign-in: that has the link, the short code or
+/// what the user pasted, which nobody may find in a log.
+fn shown(body: &Value) -> &dyn fmt::Debug {
+    match body.get("attempt") {
+        Some(_) => &"[a sign-in]",
+        None => body,
+    }
+}
+
+impl fmt::Debug for Call {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut call = formatter.debug_struct("Call");
+        call.field("method", &self.method)
+            .field("path", &self.path)
+            .field("revision", &self.revision)
+            .field("body", &self.body.as_ref().map(shown))
+            .finish()
+    }
+}
+
+impl fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut body = formatter.debug_struct("Body");
+        body.field("value", shown(&self.value))
+            .field("revision", &self.revision)
+            .finish()
+    }
 }
 
 impl Call {
@@ -66,7 +100,7 @@ impl Call {
     }
 
     /// Reads the answer to this call. Only the gateway routes tell something
-    /// with a `503`.
+    /// with a `503`, and only a sign-in's why it was refused with a `422`.
     pub fn read(&self, reply: &Reply) -> Result<Body> {
         let etag = reply.etag.as_deref();
         let revision = etag.map(|etag| etag.trim_matches('"').to_owned());
@@ -77,6 +111,7 @@ impl Call {
                 });
             }
             204 if self.method != "GET" => Value::Null,
+            422 if self.path.starts_with(SIGN_IN) => json(&self.path, reply, &[422])?,
             200 | 503 => json(&self.path, reply, &[200, 503])?,
             412 => {
                 return Err(Error::Http {
@@ -197,6 +232,28 @@ mod tests {
         let down = json!({"state": "down"});
         assert_eq!(read(accounts(), 503, &down.to_string()).unwrap(), down);
         http(read(accounts(), 503, "<html>"), 503);
+        let refused = json!({"error": "not_permitted", "message": "no", "caller": "home"});
+        let start = || Call::post("/api/gateway/sign-in/start", json!({}));
+        assert_eq!(read(start(), 422, &refused.to_string()).unwrap(), refused);
+        http(read(accounts(), 422, &refused.to_string()), 422);
         http(read(Call::get("/api/machines"), 503, "{}"), 503);
+    }
+
+    #[test]
+    fn nothing_of_a_sign_in_can_get_into_a_log() {
+        let asked = json!({"attempt": "ATTEMPT", "pasted": "PASTED"});
+        let told = json!({"attempt": "ATTEMPT", "url": "LINK", "user_code": "CODE"});
+        let call = Call::post("/api/gateway/sign-in/complete", asked);
+        let body = Body {
+            value: told,
+            revision: None,
+        };
+        let logged = format!("{call:?} {body:?}");
+        for secret in ["ATTEMPT", "PASTED", "LINK", "CODE"] {
+            assert!(!logged.contains(secret), "{logged}");
+        }
+        assert!(logged.contains("sign-in/complete"));
+        let other = Call::post("/api/settings", json!({"a": 1}));
+        assert!(format!("{other:?}").contains("Number(1)"));
     }
 }

@@ -326,7 +326,8 @@ pub enum AccountStatus {
 pub enum Fix {
     /// [`crate::Action::RefreshAccounts`].
     Refresh,
-    /// This command, on the machine that runs the gateway.
+    /// This command, on the machine that runs the gateway, unless
+    /// [`crate::Client::sign_in`] does it from here.
     Run(String),
 }
 
@@ -363,6 +364,12 @@ impl Account {
             }
             _ => Some(Fix::Run(format!("plak-gateway key set {}", self.name))),
         }
+    }
+
+    /// Whether a login at its provider makes it ready.
+    pub(crate) fn needs_login(&self) -> bool {
+        let logs_in = matches!(self.family, Family::Claude | Family::Codex | Family::Grok);
+        logs_in && matches!(self.fix(), Some(Fix::Run(_)))
     }
 
     fn take(&mut self, row: Row) {
