@@ -462,7 +462,7 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
-    use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
+    use plakd_wire_types::views::transcript::{Lane, NoticeScope, RowKey, TranscriptRow};
     use plakd_wire_types::wire::NodeAddress;
     use serde_json::{Value, json};
     use std::pin::Pin;
@@ -1890,6 +1890,151 @@ mod tests {
         .await;
         assert!(matches!(outcome, Err(Error::Refused(_))), "{outcome:?}");
         assert_eq!(waited, Duration::ZERO);
+    }
+
+    /// What becomes of a prompt that another device queued behind the turn
+    /// `t0`, as an idle wait is told of it.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Told {
+        /// The queue is empty before the prompt's turn shows.
+        Before,
+        /// Only once that turn is over.
+        After,
+        /// So too, and the host never says that the session was busy.
+        Unseen,
+        /// The prompt's row is behind the page.
+        Behind,
+        /// The host names no row.
+        Unnamed,
+        /// The prompt cannot start for a while, and says so.
+        Waits,
+        Refused,
+        /// Deleted once `t0` was over, or long before.
+        Deleted,
+        DeletedBefore,
+        /// `t0` failed, and the host holds the queue.
+        Held,
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_follows_a_queued_prompt_as_far_as_the_host_tells() {
+        use Told::*;
+        let its = "00000000-0000-4000-8000-000000000002";
+        for (told, at, answer) in [
+            (Before, 2, "new"),
+            (After, 1, "new"),
+            (Unseen, 1, "new"),
+            (Behind, 1, "new"),
+            (Unnamed, 1, "new"),
+            (Waits, 21, "new"),
+            (Refused, 0, "old"),
+            (Deleted, 5, "old"),
+            (DeletedBefore, 9, "old"),
+            (Held, 0, "old"),
+        ] {
+            let (mut connection, mut peer) = connect().await;
+            let mut first = newest(1, 0, &[(1, "first"), (2, "old")]);
+            first.items[0].row.0 = TranscriptRow::user("first");
+            let rows = first.items.clone();
+            let mut view = attach(&mut connection, &mut peer, sent(first)).await;
+            let page = |revision, more: &[(u64, &str)]| {
+                let mut page = newest(revision, 0, more);
+                page.items.splice(0..0, rows.clone());
+                page
+            };
+            let host = async {
+                peer.frame(&queue(2, Some(its))).await;
+                if told == DeletedBefore {
+                    peer.frame(&queue(3, None)).await;
+                    tokio::time::sleep(9 * SECOND).await;
+                }
+                peer.frame(&turn(3, "t0", TurnPhase::Completed)).await;
+                peer.frame(&busy(4, false)).await;
+                match told {
+                    Before | Deleted => peer.frame(&queue(5, None)).await,
+                    Refused => {
+                        let mut page = page(2, &[(3, "")]);
+                        let why = "prompt was not admitted: busy";
+                        page.items[2].row.0 = TranscriptRow::error(NoticeScope::Turn, why);
+                        page.items[2].origin = v14::RowOrigin::message(its);
+                        peer.frame(&sent(page)).await;
+                        peer.frame(&queue(5, None)).await;
+                    }
+                    Waits => {
+                        peer.frame(&queue(5, None)).await;
+                        let mut page = page(2, &[(3, "")]);
+                        let why = "prompt has not started: the runner is offline";
+                        page.items[2].row.0 = TranscriptRow::warning(NoticeScope::Retry, why);
+                        peer.frame(&sent(page)).await;
+                        tokio::time::sleep(20 * SECOND).await;
+                    }
+                    Held => {
+                        let queue = json!({"kind":"queue_snapshot",
+                            "body":{"items":[],"drain":"restored_paused"}});
+                        let queue = serde_json::from_value(queue).unwrap();
+                        peer.frame(&event(5, v14::Observation::Draft(queue))).await;
+                    }
+                    _ => {}
+                }
+                if !matches!(told, Refused | Deleted | DeletedBefore | Held) {
+                    if told == Before {
+                        tokio::time::sleep(SECOND).await;
+                    }
+                    let mut page = page(3, &[(5, "go on"), (6, "new")]);
+                    prompt(&mut page.items, 2, its);
+                    if told == Unnamed {
+                        page.items[2].origin = None;
+                        page.items[2].turn = None;
+                    }
+                    if told == Behind {
+                        page = newest(3, 5, &[(6, "new")]);
+                    }
+                    peer.frame(&sent(page)).await;
+                    if told != Unseen {
+                        peer.frame(&turn(5, "t1", TurnPhase::Admitted)).await;
+                        peer.frame(&busy(6, true)).await;
+                    }
+                    tokio::time::sleep(SECOND).await;
+                    peer.frame(&turn(7, "t1", TurnPhase::Completed)).await;
+                    if told != Unseen {
+                        peer.frame(&busy(8, false)).await;
+                    }
+                    peer.frame(&queue(9, None)).await;
+                }
+                if told == Behind {
+                    let request = asked(&mut peer, "older_history").await;
+                    let started = json!({"answer":"history_started"});
+                    peer.answer(&request, started).await;
+                    let id = request["id"].as_u64().unwrap();
+                    let mut older = history(id, 0, true, 0, &[(1, "first"), (5, "go on")]);
+                    if let HostFrame::Draft(frame) = &mut older
+                        && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
+                    {
+                        prompt(items, 1, its);
+                    }
+                    peer.frame(&older).await;
+                }
+                loop {
+                    let ping = asked(&mut peer, "ping").await;
+                    peer.answer(&ping, json!({"answer":"pong"})).await;
+                }
+            };
+            let client = async {
+                let start = Instant::now();
+                let end = Some(start + 100 * SECOND);
+                let last = connection.wait(&mut view, None, end, &mut |_| {}).await;
+                let last = last.unwrap();
+                let waited = start.elapsed().as_secs();
+                let text = connection.settle(&mut view, &last).await.text;
+                (last.outcome, waited, text)
+            };
+            let ended_wait = tokio::select! {
+                ended = client => ended,
+                () = host => unreachable!("the host serves until the wait ends"),
+            };
+            let done = ended(TurnPhase::Completed, true);
+            assert_eq!(ended_wait, (done, at, Some(answer.to_owned())), "{told:?}");
+        }
     }
 
     /// The host does not say that another device deleted a queued prompt.

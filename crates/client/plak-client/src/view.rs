@@ -386,9 +386,6 @@ pub struct View {
     /// The turn ends the host told of on this attachment, in order. Of turns
     /// that ended close together it tells only of the last.
     pub ends: Vec<TurnEnd>,
-    /// The queue let go of a prompt while the session was idle: its turn
-    /// starts next.
-    starting: bool,
     pub(crate) turn: Option<String>,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
@@ -427,7 +424,6 @@ impl View {
             busy: None,
             rested: None,
             ends: Vec::new(),
-            starting: false,
             turn: None,
             queue: None,
             session_usage: None,
@@ -809,7 +805,8 @@ impl View {
                 return Effect::Applied(Change::State);
             }
             v14::Observation::Draft(ObservationV14::QueueSnapshot { items, drain }) => {
-                return self.queue_is(items.clone(), *drain);
+                self.queue = Some((items.clone(), *drain));
+                return Effect::Applied(Change::Queue);
             }
             v14::Observation::Draft(_) => return Effect::Ignored,
         };
@@ -817,7 +814,6 @@ impl View {
             SessionObservation::TranscriptPatch(patch) => return self.patch(patch),
             SessionObservation::SetBusy(busy) => {
                 self.busy = Some(*busy);
-                self.starting = false;
                 if !busy {
                     self.rested = self.committed_end();
                     // Of turns that ended close together the host names only
@@ -839,7 +835,6 @@ impl View {
                         turn: lifecycle.clone(),
                         row: self.rested,
                     });
-                    self.starting = false;
                     if self.turn.as_ref() == Some(&lifecycle.turn_id) {
                         self.turn = None;
                         self.queued = None;
@@ -856,21 +851,12 @@ impl View {
                     images: item.images,
                     truncated: false,
                 });
-                return self.queue_is(items.collect(), *drain);
+                self.queue = Some((items.collect(), *drain));
+                return Effect::Applied(Change::Queue);
             }
             _ => return Effect::Ignored,
         }
         Effect::Applied(Change::State)
-    }
-
-    fn queue_is(&mut self, items: Vec<QueueItem>, drain: QueueDrainState) -> Effect {
-        let drained = self.draining();
-        self.queue = Some((items, drain));
-        self.starting |= drained
-            && !self.draining()
-            && self.busy == Some(false)
-            && drain == QueueDrainState::LiveAutoDrain;
-        Effect::Applied(Change::Queue)
     }
 
     fn patch(&mut self, patch: &TranscriptPatch) -> Effect {
@@ -990,9 +976,14 @@ impl View {
         })
     }
 
-    /// Whether the session is idle with nothing it will start on its own.
+    /// Whether the session is idle: no turn runs, no prompt came since the host
+    /// last said so, and the queue holds none it will start on its own. It can
+    /// have taken one off the queue whose turn does not show yet.
     pub fn idle(&self) -> bool {
-        self.busy == Some(false) && self.turn.is_none() && !self.starting && !self.draining()
+        self.busy == Some(false)
+            && self.turn.is_none()
+            && self.last_prompt() <= self.rested
+            && !self.draining()
     }
 
     /// The key of the latest prompt or automatic wake.
@@ -1539,52 +1530,10 @@ pub(crate) mod tests {
         view.apply(&turn("b", TurnPhase::Completed));
         assert_eq!(view.running_turn(), Some("a"));
         view.apply(&event(2, idle));
-        assert_eq!(view.running_turn(), None);
-    }
-
-    /// The host empties the queue before it says that the turn runs, and may
-    /// say only that it ended.
-    #[test]
-    fn a_session_that_took_a_prompt_off_its_queue_is_not_idle_before_its_turn_ran() {
-        use serde_json::json;
-
-        let shared = |observed| event(1, v14::Observation::unchanged(observed).unwrap());
-        let busy = |busy| shared(SessionObservation::SetBusy(busy));
-        let turn = |phase| {
-            shared(SessionObservation::TurnLifecycle(TurnLifecycle {
-                turn_id: "a".into(),
-                phase,
-                model_error_kind: None,
-                http_status: None,
-                usage_limit: None,
-            }))
-        };
-        let queue = |ids: &[&str]| {
-            let item = |id| json!({"id":id,"revision":1,"rejected":false,"text":"go","images":[]});
-            let items: Vec<_> = ids.iter().map(item).collect();
-            let body = json!({"items":items,"drain":"live_auto_drain"});
-            let queue = json!({"kind":"queue_snapshot","body":body});
-            event(
-                1,
-                v14::Observation::Draft(serde_json::from_value(queue).unwrap()),
-            )
-        };
-        for ran in [vec![busy(true), busy(false)], vec![turn(TurnPhase::Failed)]] {
-            let mut view = root();
-            view.apply(&busy(false));
-            view.apply(&queue(&[]));
-            assert!(view.idle());
-            for ids in [&["one"][..], &[]] {
-                view.apply(&queue(ids));
-                assert!(!view.idle(), "{ids:?}");
-            }
-            for frame in ran {
-                view.apply(&frame);
-            }
-            assert!(view.idle());
-            view.apply(&turn(TurnPhase::Admitted));
-            assert!(!view.idle());
-        }
+        assert_eq!((view.running_turn(), view.idle()), (None, true));
+        // The host says that a turn runs before it says that the session does.
+        view.apply(&turn("c", TurnPhase::Admitted));
+        assert_eq!((view.busy, view.idle()), (Some(false), false));
     }
 
     #[test]

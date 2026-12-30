@@ -6,7 +6,7 @@ use std::time::Duration;
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
 use plakd_wire_types::notice_remedy::NoticeRemedy;
-use plakd_wire_types::observation::{TurnLifecycle, TurnPhase};
+use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, RowOrigin, SessionRow};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::views::transcript::{
@@ -30,6 +30,9 @@ const RECONNECT_ATTEMPTS: u32 = 8;
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
 /// How long the session has to show a prompt that it seems to have dropped.
 const SHOWN_WITHIN: Duration = Duration::from_secs(30);
+/// How long the turn of a prompt that left the queue has to show. The host
+/// does not say that a prompt was deleted.
+const STARTS_WITHIN: Duration = Duration::from_secs(5);
 /// Why a host without [`v14::ROW_ORIGINS`] leaves every outcome unknown.
 const OLDER_HOST: &str =
     "this host is too old to tell what became of it, and updating the host fixes that";
@@ -180,6 +183,16 @@ pub struct Sent {
     end: Option<RowKey>,
 }
 
+/// A prompt that a wait saw in the queue.
+#[derive(Debug)]
+struct Queued {
+    id: String,
+    /// The newest committed row held then: what comes of it is after that.
+    end: Option<RowKey>,
+    /// When the queue no longer held it.
+    gone: Option<Instant>,
+}
+
 /// The state of one wait: which turn is the prompt's, and when it ended.
 /// A prompt never starts more than one turn and is never sent again. It judges
 /// only what the view holds, never a frame: the view takes some frames while an
@@ -199,8 +212,8 @@ pub(crate) struct Tracker {
     ends: usize,
     /// An idle wait has seen the session busy.
     busy_seen: bool,
-    /// The prompt was in the queue.
-    queued: bool,
+    /// What the queue held: the prompt waited on, or any for an idle wait.
+    queued: Vec<Queued>,
     /// When the session stopped showing the prompt.
     lost_at: Option<Instant>,
 }
@@ -214,7 +227,7 @@ impl Tracker {
             end: None,
             ends: view.ends.len(),
             busy_seen: !view.idle(),
-            queued: false,
+            queued: Vec::new(),
             lost_at: None,
         }
     }
@@ -230,6 +243,7 @@ impl Tracker {
 
     /// Whether the wait is over, as far as `view` tells by now.
     pub(crate) fn step(&mut self, view: &View, until: Until) -> Option<Finished> {
+        self.watch_queue(view);
         let outcome = match self.sent.as_ref().map(|sent| sent.client_id) {
             Some(id) => self.prompt(view, id, until),
             None => self.idle(view),
@@ -262,9 +276,8 @@ impl Tracker {
                     Outcome::Rejected(text)
                 });
             }
-            let queued = in_queue(view, id);
-            self.queued |= queued;
-            return (queued && until == Until::Admitted).then_some(Outcome::Admitted);
+            let admitted = self.waits_in_queue(view) && until == Until::Admitted;
+            return admitted.then_some(Outcome::Admitted);
         };
         if until == Until::Admitted {
             return Some(Outcome::Admitted);
@@ -285,26 +298,79 @@ impl Tracker {
         })
     }
 
-    /// Whether `view` holds the prompt's row, or every row since it was sent.
-    fn reaches(&self, view: &View) -> bool {
-        let Some(sent) = self.sent.as_ref().filter(|_| self.row.is_none()) else {
-            return true;
-        };
-        let origin = Some(RowOrigin::Message(sent.client_id));
-        let first = view.rows.keys().next();
-        (sent.end.as_ref()).is_some_and(|end| first.is_some_and(|key| key <= end))
-            || view.rows().any(|row| row.origin == origin)
+    /// Notes which prompts entered and left the queue.
+    fn watch_queue(&mut self, view: &View) {
+        let own = self.sent.as_ref().map(|sent| sent.client_id.to_string());
+        let items = view.queue.iter().flat_map(|(items, _)| items);
+        for item in items.filter(|item| !item.rejected) {
+            if own.as_ref().is_none_or(|own| *own == item.id)
+                && self.queued.iter().all(|queued| queued.id != item.id)
+            {
+                self.queued.push(Queued {
+                    id: item.id.clone(),
+                    end: view.committed_end(),
+                    gone: None,
+                });
+            }
+        }
+        for queued in &mut self.queued {
+            let gone = !queues(view, &queued.id);
+            queued.gone = gone.then(|| queued.gone.unwrap_or_else(Instant::now));
+        }
     }
 
-    /// The session went idle. An idle wait goes on while the queue drains: the
-    /// next turn is about to start.
-    fn idle(&mut self, view: &View) -> Option<Outcome> {
-        let ends = view.ends.get(self.ends..).unwrap_or_default();
-        self.busy_seen |= !view.idle() || !ends.is_empty();
-        if !self.busy_seen || !view.idle() {
+    /// Whether what is waited for is still in the queue.
+    fn waits_in_queue(&self, view: &View) -> bool {
+        match &self.sent {
+            Some(sent) => queues(view, &sent.client_id.to_string()),
+            None => view.draining(),
+        }
+    }
+
+    /// Until when a prompt that left the queue can still show what became of
+    /// it, unless each has: a row is of that prompt, or names none. A paused
+    /// queue starts nothing.
+    fn starting(&self, view: &View) -> Option<Instant> {
+        if matches!(view.queue, Some((_, QueueDrainState::RestoredPaused))) {
             return None;
         }
-        self.row = view.prompt_by(view.rested);
+        let waits = view.rows().any(|row| row.notice(PROMPT_WAITING).is_some());
+        let gone: Vec<(&Queued, Instant)> = (self.queued.iter())
+            .filter_map(|queued| Some((queued, queued.gone? + STARTS_WITHIN)))
+            .filter(|(_, by)| waits || *by > Instant::now())
+            .filter(|(queued, _)| !view.rows().any(|row| of(row, &queued.id)))
+            .collect();
+        let (first, by) = gone.first()?;
+        let unnamed = view.after(first.end).filter(|row| unnamed(row)).count();
+        (gone.len() > unnamed).then_some(*by)
+    }
+
+    /// Whether `view` holds the prompt's row, or every row since it was sent;
+    /// for an idle wait, the same of each prompt that left the queue.
+    fn reaches(&self, view: &View) -> bool {
+        let first = view.rows.keys().next();
+        let reached = |id: &str, end: Option<RowKey>| {
+            end.is_some_and(|end| first.is_some_and(|key| *key <= end))
+                || view.rows().any(|row| of(row, id))
+        };
+        match &self.sent {
+            Some(sent) => self.row.is_some() || reached(&sent.client_id.to_string(), sent.end),
+            None => (self.queued.iter())
+                .filter(|queued| !queues(view, &queued.id))
+                .all(|queued| reached(&queued.id, queued.end)),
+        }
+    }
+
+    /// The session went idle, and no prompt that left its queue is about to
+    /// start.
+    fn idle(&mut self, view: &View) -> Option<Outcome> {
+        let ends = view.ends.get(self.ends..).unwrap_or_default();
+        let idle = view.idle() && self.starting(view).is_none();
+        self.busy_seen |= !idle || !ends.is_empty();
+        if !self.busy_seen || !idle {
+            return None;
+        }
+        self.row = view.last_prompt();
         let Some(last) = ends.last() else {
             return Some(Outcome::read(view, self.row));
         };
@@ -316,20 +382,19 @@ impl Tracker {
     /// one, unless it does by then. Another device may have deleted it from the
     /// queue, which the host does not say and which only a follow-up can be in,
     /// or a message or a refusal that the host could not name may be its own. A
-    /// notice that a prompt waits says that it need not be lost.
+    /// notice that a prompt waits says that it need not be lost. An idle wait
+    /// stops waiting for a turn that is about to start.
     fn lost(&mut self, view: &View) -> Option<Instant> {
-        let sent = self.sent.as_ref()?;
-        let idle = view.busy == Some(false);
-        let unnamed = |row: &Row| {
-            let message = matches!(
-                row.row,
-                TranscriptRow::User { .. } | TranscriptRow::Steer { .. }
-            );
-            row.origin.is_none() && (message || row.refusal().is_some())
+        let Some(sent) = &self.sent else {
+            let by = self.starting(view)?;
+            return (view.idle() && by > Instant::now()).then_some(by);
         };
+        let idle = view.busy == Some(false);
+        let gone = self.queued.iter().any(|queued| queued.gone.is_some());
         let lost = self.row.is_none()
-            && !in_queue(view, sent.client_id)
-            && (view.queue.is_some() && (self.queued || idle && sent.mode == Mode::FollowUp)
+            && !self.waits_in_queue(view)
+            && (gone
+                || idle && view.queue.is_some() && sent.mode == Mode::FollowUp
                 || idle && view.after(sent.end).any(unnamed))
             && !view.rows().any(|row| row.notice(PROMPT_WAITING).is_some());
         self.lost_at = lost.then(|| {
@@ -357,11 +422,26 @@ impl Tracker {
     }
 }
 
-/// Whether the queue, as far as the host told of it, holds the message `id`.
-fn in_queue(view: &View, id: ClientDraftId) -> bool {
-    let id = id.to_string();
+/// Whether the queue, as far as the host told of it, holds the prompt `id`
+/// and will start it.
+fn queues(view: &View, id: &str) -> bool {
     let queue = view.queue.as_ref();
     queue.is_some_and(|(items, _)| items.iter().any(|item| !item.rejected && item.id == id))
+}
+
+/// Whether `row` came from the message `id`.
+fn of(row: &Row, id: &str) -> bool {
+    matches!(&row.origin, Some(RowOrigin::Message(from)) if from.to_string() == id)
+}
+
+/// Whether `row` came from a message or a wake, or refuses one, and does not
+/// name it.
+fn unnamed(row: &Row) -> bool {
+    let message = matches!(
+        row.row,
+        TranscriptRow::User { .. } | TranscriptRow::Steer { .. } | TranscriptRow::AutoContinue(_)
+    );
+    row.origin.is_none() && (message || row.refusal().is_some())
 }
 
 /// The settings of a new session.
@@ -618,12 +698,10 @@ impl Connection {
         // The page can start behind the prompt's row: it is read back to that
         // row before a turn that may be the prompt's is judged, except while
         // the prompt is queued and has none.
-        let id = tracker.sent.as_ref().map(|sent| sent.client_id);
-        let queued = |view: &View| id.is_some_and(|id| in_queue(view, id));
         let mut unread = true;
         loop {
             let mut read = Ok(());
-            if unread && !queued(view) {
+            if unread && !tracker.waits_in_queue(view) {
                 unread = false;
                 read = self.older(view, &|v| tracker.reaches(v)).await;
             }
@@ -652,9 +730,12 @@ impl Connection {
                 return Ok(finished);
             }
             if let Err(error) = read {
-                // More is to come of a queued prompt and of a turn that runs or
-                // whose row came meanwhile.
-                let over = view.idle() && !queued(view) && !tracker.reaches(view);
+                // More is to come of a queued prompt and of a turn that runs, is
+                // about to, or whose row came meanwhile.
+                let over = view.idle()
+                    && !tracker.waits_in_queue(view)
+                    && !tracker.reaches(view)
+                    && tracker.starting(view).is_none();
                 if error.disconnected() || over {
                     return Err(error);
                 }
@@ -662,6 +743,8 @@ impl Connection {
             let lost = tracker.lost(view);
             let end = deadline.into_iter().chain(lost).min();
             let frame = match self.read_into(view, end, "the turn").await {
+                // No turn started: the session is idle.
+                Err(Error::Timeout(_)) if end == lost && tracker.sent.is_none() => continue,
                 Err(Error::Timeout(_)) if lost.is_some() && end == lost => {
                     let why = "the host does not show which message is this one, \
                         and it may have run, been refused or been deleted";
@@ -797,13 +880,7 @@ impl Connection {
             }
             reconnected = true;
             let mut fresh = self.reattach(&view.node).await?;
-            if let Some(sent) = &tracker.sent {
-                self.older(&mut fresh, &|v| {
-                    sent.end
-                        .is_some_and(|end| v.rows.keys().next().is_some_and(|key| *key <= end))
-                })
-                .await?;
-            } else {
+            if tracker.sent.is_none() {
                 self.older(&mut fresh, &|v| v.last_prompt().is_some())
                     .await?;
             }
@@ -1638,12 +1715,9 @@ mod tests {
                 push_from(&mut fresh, row, None, turn);
             }
             tell(&mut fresh, &IDLE);
-            let last = fresh.last_prompt();
-            // The next turn begins before the wait goes on.
-            push(&mut fresh, user("c"));
             tracker.resume(&mut view, &mut fresh);
             let finished = tracker.step(&fresh, Until::Ended).unwrap();
-            assert_eq!(finished.start, last);
+            assert_eq!(finished.start, fresh.last_prompt());
             assert_eq!(finished.outcome, outcome);
         }
     }
@@ -1669,12 +1743,38 @@ mod tests {
         tracker.resume(&mut fresh, &mut view);
         tell(&mut view, &IDLE);
         assert!(tracker.step(&view, Until::Ended).is_some());
+        // Unless one was queued: the new attachment has not told of it yet.
+        let item = QueueItem {
+            rejected: false,
+            id: ClientDraftId::new().to_string(),
+            revision: 1,
+            text: "next".into(),
+            images: Vec::new(),
+            truncated: false,
+            image_count: 0,
+        };
+        view.queue = Some((vec![item], QueueDrainState::LiveAutoDrain));
+        assert!(tracker.step(&view, Until::Ended).is_none());
+        let mut fresh = view_of(vec![user("old")]);
+        tell(&mut fresh, &IDLE);
+        tracker.resume(&mut view, &mut fresh);
+        assert!(tracker.step(&fresh, Until::Ended).is_none());
     }
 
     /// The host that a dropped connection comes back to can be an older one,
-    /// which names no rows. The turn is known by then.
+    /// which names no rows, once the turn is known. One that names them can
+    /// show the prompt first there, and refuse to show what came before it.
     #[tokio::test]
-    async fn a_known_turn_is_followed_to_an_older_host() {
+    async fn a_turn_is_followed_to_the_host_a_dropped_connection_comes_back_to() {
+        for known in [true, false] {
+            let ended_wait = followed(known).await;
+            assert!(ended_wait.reconnected);
+            let failed = ended(TurnPhase::Failed, true);
+            assert_eq!(ended_wait.outcome, failed, "{known}");
+        }
+    }
+
+    async fn followed(known: bool) -> Finished {
         use crate::view::tests::{event, newest, sent};
         use futures_util::{SinkExt as _, StreamExt as _};
         use serde_json::{Value, json};
@@ -1686,7 +1786,13 @@ mod tests {
         let host = crate::Host::new("test".into(), config).unwrap();
         let tell = |seq, observed| event(seq, v14::Observation::unchanged(observed).unwrap());
         let server = async {
-            for caps in [&[v14::ROW_ORIGINS][..], &[]] {
+            let mut prompt: Option<String> = None;
+            for first in [true, false] {
+                let caps: &[&str] = if first || !known {
+                    &[v14::ROW_ORIGINS]
+                } else {
+                    &[]
+                };
                 let stream = listener.accept().await.unwrap().0;
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 socket.next().await.unwrap().unwrap();
@@ -1707,28 +1813,40 @@ mod tests {
                 let mode = json!({"mode":"first_page"});
                 let attached = json!({"answer":"attached","attachment":1,"transcript":mode});
                 said.push(answer(&attach, attached));
-                let mut page = newest(1, 0, &[(1, "hello")]);
-                if caps.is_empty() {
-                    said.push(frame(sent(newest(2, 0, &[(1, "hello"), (2, "go on")]))));
+                let named = |mut page: v14::Baseline, id: &str| {
+                    let item = page.items.last_mut().unwrap();
+                    item.row.0 = user("go on");
+                    item.origin = RowOrigin::message(id);
+                    item.turn = Some("t1".into());
+                    frame(sent(page))
+                };
+                if let Some(id) = &prompt {
+                    if known {
+                        said.push(frame(sent(newest(2, 0, &[(1, "hello"), (2, "go on")]))));
+                    } else {
+                        said.push(named(newest(2, 8, &[(9, "go on")]), id));
+                    }
                     said.push(frame(tell(1, BUSY)));
                     said.push(frame(tell(2, lifecycle("t1", TurnPhase::Failed))));
+                    let read = asked(&mut said).await;
+                    let refused = json!({"refused":{"refusal":"cursor_expired"}});
+                    said.push(json!({"frame":"response","id":read["id"],"outcome":refused}));
                     // Until the client is done.
                     asked(&mut said).await;
                     return;
                 }
-                said.push(frame(sent(page.clone())));
+                said.push(frame(sent(newest(1, 0, &[(1, "hello")]))));
                 said.push(frame(tell(1, IDLE)));
-                let prompt = asked(&mut said).await;
-                let id = prompt["op"]["client_id"].as_str().unwrap();
+                let submitted = asked(&mut said).await;
+                let id = submitted["op"]["client_id"].as_str().unwrap();
                 said.push(answer(
-                    &prompt,
+                    &submitted,
                     json!({"answer":"accepted","duplicate":false}),
                 ));
-                page = newest(2, 0, &[(1, "hello"), (2, "go on")]);
-                page.items[1].row.0 = user("go on");
-                page.items[1].origin = RowOrigin::message(id);
-                page.items[1].turn = Some("t1".into());
-                said.push(frame(sent(page)));
+                if known {
+                    said.push(named(newest(2, 0, &[(1, "hello"), (2, "go on")]), id));
+                }
+                prompt = Some(id.to_owned());
                 for frame in said.drain(..) {
                     let frame = Message::text(frame.to_string());
                     socket.send(frame).await.unwrap();
@@ -1743,12 +1861,10 @@ mod tests {
             let sent = Some((sent.await.unwrap(), Until::Ended));
             connection.wait(&mut view, sent, None, &mut |_| {}).await
         };
-        let ended_wait = tokio::select! {
+        tokio::select! {
             ended = client => ended.unwrap(),
             () = server => unreachable!("the client is done first"),
-        };
-        assert!(ended_wait.reconnected);
-        assert_eq!(ended_wait.outcome, ended(TurnPhase::Failed, true));
+        }
     }
 
     #[test]
