@@ -4,9 +4,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plakous::gateway::protocol::TextError;
 use plakous::gateway::protocol::admin::CallerRow;
-use plakous::gateway::protocol::scope::{AccountGlob, CallerId, CallerKey, ScopeSet, SourceNet};
+use plakous::gateway::protocol::scope::{
+    AccountGlob, CallerId, CallerKey, Capability, ScopeSet, SourceNet,
+};
+use plakous::gateway::protocol::{GatewayAccount, TextError};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
@@ -21,6 +23,9 @@ pub(crate) struct CallerRecord {
     pub issued_at_unix_ms: u64,
     secret_sha256: [u8; 32],
     pub revoked_at_unix_ms: Option<u64>,
+    /// The accounts it could sign in to and was stopped from, one after the
+    /// other, since the gateway started. Not stored: no call outlives that.
+    withdrawn: Vec<AccountGlob>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +127,7 @@ impl Callers {
             issued_at_unix_ms: now_ms(),
             secret_sha256: hash_secret(key.secret()),
             revoked_at_unix_ms: None,
+            withdrawn: Vec::new(),
         });
         self.store(next)?;
         Ok(key)
@@ -147,14 +153,19 @@ impl Callers {
         accounts: Vec<AccountGlob>,
     ) -> Result<ScopeSet, CallerError> {
         let index = self.live_index(caller)?;
-        let held = &self.records[index].scopes;
-        let scopes = if accounts.is_empty() {
-            held.without_login()
-        } else {
-            held.with_login(accounts).ok_or(CallerError::ScopeLimit)?
-        };
         let mut next = self.records.clone();
-        next[index].scopes = scopes.clone();
+        let record = &mut next[index];
+        record.scopes = if accounts.is_empty() {
+            let held = record.scopes.scopes().iter();
+            let logins = held.filter(|scope| scope.capability == Capability::Login);
+            let gone = logins.map(|scope| scope.accounts.clone());
+            record.withdrawn.extend(gone);
+            record.scopes.without_login()
+        } else {
+            let more = record.scopes.with_login(accounts);
+            more.ok_or(CallerError::ScopeLimit)?
+        };
+        let scopes = record.scopes.clone();
         self.store(next)?;
         Ok(scopes)
     }
@@ -165,11 +176,27 @@ impl Callers {
         Some(&self.records[index].scopes)
     }
 
-    /// The scopes that go now with the key `read` was authenticated by.
-    pub(crate) fn scopes_now(&self, read: &CallerRecord) -> Option<&ScopeSet> {
-        let index = self.live_index(&read.caller).ok()?;
-        let now = &self.records[index];
-        (now.secret_sha256 == read.secret_sha256).then_some(&now.scopes)
+    /// Notes that the kill switch stopped `accounts` for `caller`, or for all.
+    pub(crate) fn note_stopped(&mut self, caller: Option<&CallerId>, accounts: &AccountGlob) {
+        for record in &mut self.records {
+            if caller.is_none_or(|caller| record.caller == *caller) {
+                record.withdrawn.push(accounts.clone());
+            }
+        }
+    }
+
+    /// What the caller of a call may do now, when the key it came with, as
+    /// `read` then, is still its key. A call that `starts` a login of an
+    /// account may not outlive any withdrawal of it, though it was given back.
+    pub(crate) fn scopes_now(
+        &self,
+        read: &CallerRecord,
+        starts: Option<&GatewayAccount>,
+    ) -> Option<&ScopeSet> {
+        let now = &self.records[self.live_index(&read.caller).ok()?];
+        let since = now.withdrawn.get(read.withdrawn.len()..)?;
+        let crossed = starts.is_some_and(|account| since.iter().any(|gone| gone.matches(account)));
+        (now.secret_sha256 == read.secret_sha256 && !crossed).then_some(&now.scopes)
     }
 
     pub(crate) fn remove(&mut self, caller: &CallerId) -> Result<(), CallerError> {
@@ -263,6 +290,7 @@ fn decode_stored(stored: Stored) -> Result<CallerRecord, CallerError> {
         issued_at_unix_ms: stored.issued_at_unix_ms,
         secret_sha256,
         revoked_at_unix_ms: stored.revoked_at_unix_ms,
+        withdrawn: Vec::new(),
     })
 }
 
