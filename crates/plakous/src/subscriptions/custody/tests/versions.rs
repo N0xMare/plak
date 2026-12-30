@@ -46,7 +46,7 @@ impl CredentialCustodian for ReadySlot {
 }
 
 #[tokio::test]
-async fn native_custody_accepts_v2_and_v3_but_refuses_v1() -> TestResult {
+async fn native_custody_accepts_v3_and_v4_but_refuses_v2() -> TestResult {
     let slot = ReadySlot;
     let accounts = [
         "claude",
@@ -58,7 +58,7 @@ async fn native_custody_accepts_v2_and_v3_but_refuses_v1() -> TestResult {
         "codex/work",
         "grok",
     ];
-    for version in [1, 2, 3] {
+    for version in [2, 3, 4] {
         let mut local = LocalCustody::new(new_instance().ok_or("gateway instance")?);
         for kind in accounts.into_iter().filter(|name| !name.contains('/')) {
             local = local.with_kind(kind, Arc::new(ReadySlot), &[]);
@@ -77,9 +77,9 @@ async fn native_custody_accepts_v2_and_v3_but_refuses_v1() -> TestResult {
                 remote.facts(&slot_id).await,
                 remote.refresh(&slot_id, request).await,
             ] {
-                if version == 1 {
+                if version == 2 {
                     assert!(
-                        matches!(answer, Err(CustodyError::VersionMismatch { supported }) if supported == [1])
+                        matches!(answer, Err(CustodyError::VersionMismatch { supported }) if supported == [2])
                     );
                 } else {
                     assert_eq!(answer?, wanted);

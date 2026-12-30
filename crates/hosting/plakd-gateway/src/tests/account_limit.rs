@@ -117,7 +117,7 @@ async fn relay(server: &Server, account: &GatewayAccount) -> tokio::io::DuplexSt
         let _ = serving.serve(io, LOCAL).await;
     });
     let head = format!(
-        "POST /v2/relay HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\nContent-Type: {RELAY_REQUEST_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
+        "POST /v3/relay HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\nContent-Type: {RELAY_REQUEST_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
         request.len(),
     );
     caller.write_all(head.as_bytes()).await.unwrap();

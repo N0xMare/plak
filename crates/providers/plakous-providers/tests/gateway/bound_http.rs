@@ -44,7 +44,7 @@ struct Script {
 
 impl HttpTransport for Script {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
-        if request.url().ends_with("/v3/relay")
+        if request.url().ends_with("/v4/relay")
             && let Some(token) = self.cancel_on_relay.lock().unwrap().take()
         {
             token.cancel();
@@ -227,7 +227,7 @@ async fn live_reattach_discards_partial_frames_and_never_resends_the_relay() -> 
             .collect();
         assert_eq!(
             suffixes,
-            ["/versions", "/v3/reserve", "/v3/relay", "/v3/attach"]
+            ["/versions", "/v4/reserve", "/v4/relay", "/v4/attach"]
         );
         let attach: Attach = call::decode(requests[3].body_bytes())?;
         assert_eq!(attach.cursor, head.len() as u64);
@@ -296,7 +296,7 @@ async fn new_bound_client_attaches_only_to_the_recorded_transmission() -> TestRe
         return Err("expected one attach only".into());
     };
     assert!(key_matches(request));
-    assert!(request.url().ends_with("/v3/attach"));
+    assert!(request.url().ends_with("/v4/attach"));
     let attach: Attach = call::decode(request.body_bytes())?;
     assert_eq!(attach.cursor, 0);
     assert!(attach.transmission == locator.transmission);
@@ -417,11 +417,11 @@ async fn attach_hop_errors_back_off_without_repeating_the_relay() -> TestResult 
     assert!(exchange.await?.into_body().next_chunk().await.is_none());
     let requests = port.requests.lock().unwrap();
     assert_eq!(requests.len(), 5);
-    assert!(requests[2].url().ends_with("/v3/relay"));
+    assert!(requests[2].url().ends_with("/v4/relay"));
     assert!(
         requests[3..]
             .iter()
-            .all(|req| req.url().ends_with("/v3/attach"))
+            .all(|req| req.url().ends_with("/v4/attach"))
     );
     Ok(())
 }
@@ -457,7 +457,7 @@ async fn only_delivered_unclaimed_cancel_proof_marks_ambiguous_submission_unsent
         assert_eq!(error.transmission(), expected);
         let requests = port.requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
-        assert!(requests[3].url().ends_with("/v3/cancel"));
+        assert!(requests[3].url().ends_with("/v4/cancel"));
     }
     Ok(())
 }
@@ -838,7 +838,7 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|request| request.url().ends_with("/v3/relay"))
+                .filter(|request| request.url().ends_with("/v4/relay"))
                 .count(),
             2
         );
@@ -890,7 +890,7 @@ async fn a_failed_reservation_has_its_own_cause_and_cannot_send_a_relay() -> Tes
         assert_eq!(failure.cause(), Some(cause));
         let requests = port.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].url().ends_with("/v3/reserve"));
+        assert!(requests[1].url().ends_with("/v4/reserve"));
     }
     Ok(())
 }

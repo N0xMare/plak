@@ -28,8 +28,9 @@ Run every verb with the same `PLAK_HOME` and `XDG_STATE_HOME` as the service.
 | `status [--dry-run]` | The running service's instance, served protocol versions, address and flags, plus the count of audit lines that failed to append. `--dry-run` prints the `gateway.toml` path, `state_root` and socket without contacting the service. |
 | `check [--json]` | Negotiates a version and lists the accounts. `--json` prints one object with the address, instance, versions and each account's credential status and generation. |
 | `doctor` | The service's address and instance, or why it does not answer. |
-| `caller add <id> --source <cidr> [--relay <accounts>] [--admin <accounts>] [--key-out FILE]` | Issues a caller key. See below. |
+| `caller add <id> --source <cidr> [--relay <accounts>] [--admin <accounts>] [--login <accounts>] [--key-out FILE]` | Issues a caller key. See below. |
 | `caller list`, `caller rm <id>`, `caller rotate <id>` | Lists callers and their scopes, revokes one, or issues a replacement key. |
+| `caller login <id> <accounts>...`, `caller login <id> --off` | Lets a caller sign in to these accounts too, or to none any more. See [Signing in from an app](#signing-in-from-an-app). |
 | `disable [--account A \| --caller C] [--cut]` | Engages the kill switch. |
 | `enable [--account A \| --caller C]` | Clears it. Local administrator only. |
 | `drain` | Stops accepting work, waits for in-flight work, then exits. Local administrator only. |
@@ -76,14 +77,44 @@ kind (`claude/*`) or every account (`*`):
 - `--admin <accounts>` (repeatable) also lets it log in, log out, refresh,
   set and clear keys and remove those accounts. A Plak host needs no admin
   scope.
+- `--login <accounts>` (repeatable) lets it sign in to those accounts and
+  nothing else. Without it the key signs in to none.
 
-A remote admin login may sign in an empty account or the same provider
+A remote login may sign in an empty account or the same provider
 account again. A login as a different provider account is refused
 (`local_admin_required`) before anything is stored; run it on the gateway
 machine.
 
 `rotate` replaces a caller's key and prints the new one. `rm` revokes the
 caller.
+
+### Signing in from an app
+
+An app of a Plak host can sign in to `claude`, `codex` and `grok` once you
+allow it, on the gateway machine:
+
+```bash
+plak-gateway caller list                         # find the host's id
+plak-gateway caller login my-host claude codex   # or claude/work, 'claude/*', '*'
+plak-gateway caller login my-host --off          # take it away again
+```
+
+The host keeps its key and what else it may do. It still cannot sign out,
+refresh by force, set keys, or add or remove accounts, and a signed-in account
+can only be renewed as the same provider account. Taking the permission away
+ends the sign-ins that are open. `audit` shows each sign-in with its account,
+its caller and how it ended, never its link or code.
+
+Everyone with a device token of that host can then sign in to those accounts
+while they are empty, and an agent that can read such a token can too. Every
+connected device gets a notice that names the account; if it was not you, run
+`plak-gateway logout <account>`. A host that somebody else controls could show
+you a sign-in of its own and keep the login, so allow it only for a host you
+trust.
+
+Before you go back to a gateway older than this permission (protocol 4), run
+`caller login <id> --off` for each caller that has it. An older gateway does not
+start with it.
 
 ## Kill switch and drain
 
@@ -172,8 +203,8 @@ start while the two differ.
 
 ## Protocol versions and recovery
 
-Hosted lines require gateway protocol v3; `GET /api/gateway/status` on the
-host reports `incompatible` for a gateway without it. On v3 an ordinary model
+Hosted lines require gateway protocol v3 or v4; `GET /api/gateway/status` on
+the host reports `incompatible` for a gateway without either. An ordinary model
 round can resume delivery after a broken connection while the gateway still
 holds the response, and a restarted line reattaches to the original response
 from the beginning. Reattachment never resends the upstream request. Completed

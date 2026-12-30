@@ -2741,6 +2741,29 @@
             "seconds_remaining"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Somebody signed in to a provider account through this host, sent when\nboth sides named [`sign_in::CAPABILITY`](crate::sign_in::CAPABILITY).",
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "frame": {
+              "const": "sign_in",
+              "type": "string"
+            },
+            "known": {
+              "description": "Whether it is certain; otherwise the account may be signed in.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame",
+            "account",
+            "known"
+          ],
+          "type": "object"
         }
       ]
     },

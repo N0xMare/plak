@@ -11,7 +11,9 @@ use plak_client::view::Row;
 use plak_client::{Answer, Body, Call, Event, Skipped};
 use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::projects::{CAPABILITY, Repository};
+use plakd_wire_types::sign_in::CAPABILITY as SIGN_INS;
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14};
+use plakd_wire_types::valid_account;
 use plakd_wire_types::views::transcript::RowKey;
 use plakd_wire_types::wire::{self, BlobChunk, ClientDraftId};
 use plakd_wire_types::workspace_view::{WorkspaceReadError, WorkspaceRefusal};
@@ -34,6 +36,7 @@ mod projects;
 mod recovery;
 mod sessions;
 pub mod settings;
+pub mod sign_in;
 mod transcript;
 
 use archive::Archive;
@@ -43,6 +46,7 @@ use notices::Notices;
 use processes::Processes;
 use recovery::Repair;
 use settings::{Settings, SettingsAction};
+use sign_in::{SignIn, SignInAction, SignIns};
 
 pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
@@ -86,6 +90,7 @@ pub const CAPS: &[&str] = &[
     v14::AGENT_UPDATES,
     v14::AGENT_RESULTS,
     CAPABILITY,
+    SIGN_INS,
 ];
 
 /// Something the user did, the connection reported, or time passing.
@@ -174,6 +179,8 @@ pub enum Action {
     /// Read this account again now, or all of them, and renew logins that are
     /// due.
     RefreshAccounts(Option<String>),
+    /// Sign in to an account, as [`Client::sign_in`] offers.
+    SignIn(SignInAction),
     /// Whether the user has the open session in sight: the app is in front and
     /// shows it. Nothing is told of a session they look at.
     Look(bool),
@@ -300,6 +307,15 @@ pub enum Change {
     Accounts,
     /// What was read of one of them.
     Allowance,
+    /// [`Client::sign_in`] of any account.
+    SignIn,
+    /// Somebody signed in to this account through the host, on any device.
+    /// Tell the user, who may not know of it.
+    SignedIn {
+        account: String,
+        /// False when nobody can tell whether it worked.
+        known: bool,
+    },
     /// There is this to tell. When the user wants to hear of it and the system
     /// allows it, which can take as long as they like, pass it to
     /// [`Action::Tell`]. Otherwise it counts as never told.
@@ -514,6 +530,7 @@ pub struct Client {
     repair: Repair,
     archive: Archive,
     accounts: Accounts,
+    sign_ins: SignIns,
     notices: Notices,
     monitor: Monitor,
     settings: Settings,
@@ -642,6 +659,13 @@ impl Client {
             let projects = self.caps.iter().any(|cap| cap == CAPABILITY);
             self.new.send(projects, out);
         }
+        let stands = |change: &Change| {
+            let accounts = matches!(change, Change::Accounts | Change::Allowance);
+            accounts || matches!(change, Change::Link | Change::SignIn)
+        };
+        if self.caps.iter().any(|cap| cap == SIGN_INS) && out.changes.iter().any(stands) {
+            self.sign_ins.follow(&self.accounts, out);
+        }
         let moved = (out.changes.iter()).any(|change| {
             matches!(
                 change,
@@ -729,6 +753,7 @@ impl Client {
                 let mut changed = false;
                 if let LinkEvent::Connected(caps) = &event {
                     self.notices.connected();
+                    self.sign_ins.reconnected();
                     changed = self.caps != *caps;
                     self.caps.clone_from(caps);
                     if let Some(open) = &mut self.open
@@ -762,6 +787,15 @@ impl Client {
                 let news = self.sessions.changed();
                 self.notices.listed(news, &self.sessions, out);
                 changed.then_some(Change::Sessions)
+            }
+            Action::Frame(HostFrame::Draft(frame))
+                if matches!(*frame, HostFrameV14::SignIn { .. }) =>
+            {
+                let HostFrameV14::SignIn { account, known } = *frame else {
+                    return;
+                };
+                self.accounts.refresh(Some(&account), now, out);
+                valid_account(&account).then_some(Change::SignedIn { account, known })
             }
             Action::Frame(frame) => {
                 if let HostFrame::Draft(draft) = &frame
@@ -821,6 +855,7 @@ impl Client {
                     return;
                 }
                 self.monitor.waited(ticket);
+                self.sign_ins.waited(ticket, out);
                 self.controls.waited(ticket, self.open.as_mut(), out);
                 self.repair.waited(ticket);
                 if !self.notices.waited(ticket, &self.sessions, now, out)
@@ -956,6 +991,10 @@ impl Client {
                     return;
                 }
                 self.new.called(ticket, &answer, out);
+                if (self.sign_ins).answered(ticket, &answer, &mut self.accounts, now, out) {
+                    out.changes.push(Change::SignIn);
+                    return;
+                }
                 let change = self.accounts.answered(ticket, &answer, now, out);
                 change
                     .or_else(|| {
@@ -986,8 +1025,10 @@ impl Client {
             Action::LoadAccounts => self.accounts.load(now, out).then_some(Change::Accounts),
             Action::RefreshAccounts(name) => {
                 self.accounts.refresh(name.as_deref(), now, out);
+                self.sign_ins.refresh(name.as_deref(), out);
                 Some(Change::Accounts)
             }
+            Action::SignIn(action) => self.sign_ins.act(action, out).then_some(Change::SignIn),
             Action::Tell(notice) => {
                 self.notices.tell(&notice, &self.sessions, now, out);
                 None
@@ -1137,6 +1178,12 @@ impl Client {
     /// [`Action::RefreshAccounts`].
     pub const fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    /// Where the sign-in to `account` from here is. `None` when it needs none,
+    /// or while the host is too old for one: then [`Account::fix`] tells.
+    pub fn sign_in(&self, account: &str) -> Option<&SignIn> {
+        self.sign_ins.get(account)
     }
 
     /// What is left of the account `name`, as of the last

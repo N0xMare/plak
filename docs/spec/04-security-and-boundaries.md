@@ -421,11 +421,16 @@ socket. The distinct hosted caller key is the sole caller authority on
 that path. Scope it to the actual loopback peer and permitted operations
 and accounts. Loopback does not identify the connector; forwarded headers,
 tunnel access and the service binding confer no caller or local-admin authority.
-Remote admin may log in a vacant slot or re-login the same provider
-account only. Non-vacant unreadable state is not vacant. Pin the account
+Remote admin and `login` callers may log in a vacant slot or re-login the
+same provider account only. Non-vacant unreadable state is not vacant. Pin the account
 at start, compare under store lock and fence at completion; a replacement
-returns local_admin_required without writing. Pending attempts bind both
-principal and account. List/status are scope-filtered; self-disable
+returns local_admin_required without writing. The `login` scope permits only
+offering, starting, completing, polling, cancelling and reporting logins of
+the accounts it names; every other admin call refuses it, and it creates no
+named account. Local admin gives and takes it without changing the caller's
+key. Pending attempts bind both
+principal and account. Narrowed scopes, a removed caller and a kill switch end
+the pending attempts they no longer permit, unless their completion has begun. List/status are scope-filtered; self-disable
 requires matching scope.
 
 Each product host requires a reachable gateway; Unix must match the
@@ -699,8 +704,17 @@ promise against arbitrary data a shell writes.
 ### 3.6 Login surfaces
 
 Login/logout/refresh/key edits are explicit operator actions, never
-agent requests. The gateway owns a cancellable opaque pending authority; only the initiating
-connection gets the pinned challenge. Validate input without consuming
+agent requests. The gateway owns a cancellable opaque pending authority; only
+the initiating caller gets the pinned challenge. A product host relays logins
+for its users under the `login` scope alone (chapter 02 §4.7) and is one
+caller, so it answers only the initiating request with the challenge and
+authenticates the attempt it hands out for that user, under a key derived
+from its caller key and held in memory alone. An attempt survives its
+connection, not a change of that key. The host MUST NOT store or log the
+challenge, the attempt or pasted input. It tells every connected device which
+account was logged in, also when the outcome is unknown, and the gateway
+audits the account, the caller and the end. No agent tool or `plak` command
+reaches a login. Validate input without consuming
 or exchanging it; check consent, deadline and CAS again at completion.
 Classify failure at the real effect boundary, not by wording.
 
@@ -924,7 +938,12 @@ issuer first; deleting local state is not revocation.
 Explicitly document residual authority and qualify only the evidence
 actually tested. Same-user shell/native access is not contained. Fetch
 can disclose data via public URLs; no private-network guarantee applies
-to operator-configured MCP endpoint URLs. Model results and tool output
+to operator-configured MCP endpoint URLs. A client accepts a login link only
+at the provider's own pinned page, but a compromised host with the `login`
+scope can start its own login there, show that link and complete it with the
+code the user pastes: its tokens then belong to whoever controls the host.
+A stolen device token, or an agent that reads one, can log its own provider
+account into a vacant slot; the notice and the audit show it. Model results and tool output
 can carry sensitive data beyond the redactor's known patterns.
 
 ### Store ownership trust boundary

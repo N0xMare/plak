@@ -9,7 +9,6 @@ use super::{
     HeaderValue, Instant, MAX_RELAY_DURATION, Peer, Reply, ServerInner, StatusCode, UuidText,
     bytes_reply, call, cut_signal, frames_reply, mpsc, unix_ms,
 };
-use crate::gateway::protocol::PROTOCOL_VERSION;
 use crate::gateway::protocol::resume::{
     Attach, CURSOR_HEADER, Reserve, TRANSMISSION_HEADER, Transmission,
 };
@@ -19,15 +18,12 @@ pub(super) fn key_digest(key: Option<&HeaderValue>) -> journal::Key {
     key.map(|key| Sha256::digest(key.as_bytes()).into())
 }
 
-pub(super) fn transmission(
-    headers: &HeaderMap,
-    version: u16,
-) -> Result<Option<Transmission>, GatewayRefusal> {
+pub(super) fn transmission(headers: &HeaderMap) -> Result<Option<Transmission>, GatewayRefusal> {
     let mut values = headers.get_all(TRANSMISSION_HEADER).iter();
     let Some(value) = values.next() else {
         return Ok(None);
     };
-    if version != PROTOCOL_VERSION || values.next().is_some() {
+    if values.next().is_some() {
         return Err(journal::refused());
     }
     let (instance, id) = value

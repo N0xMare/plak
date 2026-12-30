@@ -144,6 +144,11 @@ async function serveApi(home, id, op, body, head) {
         case "refreshGatewayStatus": return jsonReply(await home.refreshGatewayStatus(id), head, 200, 503);
         case "gatewayAccounts": return jsonReply(await home.gatewayAccounts(id), head, 200, 503);
         case "gatewayAccount": return jsonReply(await home.gatewayAccount(id, op.account, op.refresh), head, 200, 404, 503);
+        case "signIn": {
+            const reply = await home.signIn(id, op.step, body);
+            if (reply instanceof Response && reply.status === 400) return refuse(400);
+            return jsonReply(reply, head, 200, 422);
+        }
         case "runnersStatus": return jsonReply(await home.runnersStatus(id), head, 200);
         case "machines": return jsonReply(await home.machines(id), head, 200);
         case "machine": return jsonReply(await home.machine(id, op.runner), head, 200, 404);

@@ -207,6 +207,7 @@ def cached_workspace(root: Path = ROOT) -> Workspace:
 
 
 REQUIRED_DEPENDENCY_FEATURE_EDGES = {
+    ("plakous", "test-support", "plakous-providers?/fault-injection"),
     ("plakous", "test-support", "plakous-providers?/openai-test-support"),
     ("plakous", "test-support", "plakous-providers?/openrouter-test-clock"),
     ("plakous", "test-support", "plakous-agent/test-hooks"),

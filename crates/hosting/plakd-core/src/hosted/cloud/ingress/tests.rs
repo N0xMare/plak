@@ -112,6 +112,13 @@ fn browser_operations_require_user_and_writes_require_origin() {
             );
         }
     }
+    for step in ["offer", "start", "complete", "poll", "cancel"] {
+        browser(
+            "POST",
+            &format!("/api/gateway/sign-in/{step}"),
+            Api::SignIn { step: step.into() },
+        );
+    }
     browser(
         "POST",
         "/api/runners/mac/dirs",
@@ -272,6 +279,7 @@ fn method_and_precondition_ordering() {
         ("POST", "/api/gateway/accounts", "GET, HEAD"),
         ("GET", "/api/runners/mac/folder", "POST"),
         ("POST", "/api/projects", "GET, HEAD"),
+        ("GET", "/api/gateway/sign-in/poll", "POST"),
         (
             "GET",
             "/api/projects/00000000-0000-4000-8000-0000000000a1",

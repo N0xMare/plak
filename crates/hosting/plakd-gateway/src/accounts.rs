@@ -12,12 +12,12 @@ use plakd_accounts::secrets::ApiKeyWriteError;
 use plakd_accounts::{AccountRef, ServiceKey, Vertical};
 use plakous::application::ApplicationExecutor;
 use plakous::gateway::protocol::admin::{
-    AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase,
+    AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase, LoginRow,
     LogoutMode,
 };
 use plakous::gateway::protocol::facts::{
-    AccountFacts, CredentialFacts, CredentialStatus, KeyFacts, KeySource, RefreshMode,
-    RefreshRequest, WireIdentity,
+    AccountFacts, Consent, CredentialFacts, CredentialStatus, KeyFacts, KeySource, ProfileFacts,
+    RefreshMode, RefreshRequest, WireIdentity,
 };
 use plakous::gateway::protocol::refusal::GatewayRefusal;
 use plakous::gateway::protocol::scope::{Capability, ScopeSet};
@@ -28,7 +28,9 @@ use plakous::subscriptions::{
 };
 use tokio::sync::oneshot;
 
+use crate::audit::Audit;
 use crate::auth::Principal;
+use crate::login_log::LoginLog;
 use crate::server_config::ServerConfig;
 
 /// The routes the account roster lists, in registry order. A configured
@@ -44,7 +46,9 @@ const ROSTER: [Vertical; 7] = [
 ];
 
 const MAX_PENDING_LOGINS: usize = 3;
-const LOGIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+pub(crate) const LOGIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// A paste login takes no code after this, so it ends with it.
+const PASTE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const PROVIDER_WAIT: Duration = Duration::from_secs(20);
 
@@ -133,6 +137,27 @@ impl Attempt {
         self.completing = Some(std::sync::Arc::downgrade(&reservation));
         reservation
     }
+
+    fn phase(&self) -> LoginPhase {
+        let publishing = |device: &DeviceLogin| device.effects.publication_started();
+        if self.completing.is_some() || self.device.as_ref().is_some_and(publishing) {
+            LoginPhase::Exchanging
+        } else {
+            LoginPhase::AwaitingInput
+        }
+    }
+
+    const fn lifetime(&self) -> Duration {
+        match self.method {
+            LoginMethod::Paste => PASTE_LIFETIME,
+            LoginMethod::DeviceCode => LOGIN_LIFETIME,
+        }
+    }
+
+    /// Notes `response` as its end, unless its task did.
+    fn end(&self, log: &LoginLog, response: &AdminResponse) {
+        log.settle(&self.id, &self.owner, &self.account, response);
+    }
 }
 
 #[derive(Debug)]
@@ -201,19 +226,30 @@ impl DeviceLogin {
 }
 
 /// The logins in flight, at most [`MAX_PENDING_LOGINS`] and one per account,
-/// each for [`LOGIN_LIFETIME`] or until an admitted completion settles.
-#[derive(Default)]
+/// each for its [`Attempt::lifetime`] or until an admitted completion settles.
 struct AttemptBook {
     entries: Vec<Attempt>,
+    log: std::sync::Arc<LoginLog>,
 }
 
 impl AttemptBook {
+    const fn new(log: std::sync::Arc<LoginLog>) -> Self {
+        Self {
+            entries: Vec::new(),
+            log,
+        }
+    }
+
     fn expire(&mut self) {
+        let log = &self.log;
         self.entries.retain(|attempt| {
             if let Some(work) = &attempt.completing {
+                if work.strong_count() == 0 {
+                    attempt.end(log, &refused(AdminRefusal::OutcomeUnknown {}));
+                }
                 return work.strong_count() != 0;
             }
-            if attempt.started.elapsed() < LOGIN_LIFETIME {
+            if attempt.started.elapsed() < attempt.lifetime() {
                 return true;
             }
             if let Some(device) = &attempt.device {
@@ -221,11 +257,57 @@ impl AttemptBook {
                 // if cancellation wins, dropping DeviceLogin aborts the
                 // polling task; if publication already won, keep the slot
                 // reserved until the publishing task settles.
-                return !device.effects.try_cancel_before_publication()
-                    && device.running.strong_count() != 0;
+                if !device.effects.try_cancel_before_publication() {
+                    return device.running.strong_count() != 0;
+                }
             }
+            attempt.end(log, &progress(attempt.id.clone(), LoginPhase::Expired));
             false
         });
+    }
+
+    /// Cancels every attempt `keep` refuses that has not reached the store.
+    fn retain(&mut self, keep: impl Fn(&Principal, &GatewayAccount) -> bool) {
+        let log = &self.log;
+        self.entries.retain(|attempt| {
+            if keep(&attempt.owner, &attempt.account) || attempt.completing.is_some() {
+                return true;
+            }
+            let device = attempt.device.as_ref();
+            if device.is_some_and(|device| !device.effects.try_cancel_before_publication()) {
+                return true;
+            }
+            attempt.end(log, &progress(attempt.id.clone(), LoginPhase::Cancelled));
+            false
+        });
+    }
+
+    /// `owner`'s logins that go on, then those that ended unseen.
+    fn report(&mut self, owner: &Principal, seen: &[UuidText]) -> Vec<LoginRow> {
+        self.expire();
+        // One nobody polled is over all the same, and its account free again.
+        let log = &self.log;
+        self.entries.retain(|attempt| {
+            let over = |device: &DeviceLogin| device.running.strong_count() == 0;
+            if attempt.owner != *owner || !attempt.device.as_ref().is_some_and(over) {
+                return true;
+            }
+            attempt.end(log, &refused(AdminRefusal::OutcomeUnknown {}));
+            false
+        });
+        let pending = self
+            .entries
+            .iter()
+            .filter(|attempt| attempt.owner == *owner);
+        let mut logins: Vec<_> = pending
+            .map(|attempt| LoginRow {
+                attempt: attempt.id.clone(),
+                account: attempt.account.clone(),
+                phase: attempt.phase(),
+            })
+            .collect();
+        logins.extend(self.log.report(owner, seen));
+        logins
     }
 
     fn check_start(&mut self, account: &GatewayAccount) -> Result<(), AdminRefusal> {
@@ -241,8 +323,10 @@ impl AttemptBook {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one call builds the attempt")]
     fn begin(
         &mut self,
+        id: UuidText,
         owner: Principal,
         account: GatewayAccount,
         method: LoginMethod,
@@ -251,9 +335,6 @@ impl AttemptBook {
         retired: bool,
     ) -> Result<UuidText, AdminRefusal> {
         self.check_start(&account)?;
-        let Ok(id) = UuidText::new(uuid::Uuid::new_v4().to_string()) else {
-            return Err(AdminRefusal::Unavailable {});
-        };
         self.entries.push(Attempt {
             id: id.clone(),
             owner,
@@ -275,6 +356,7 @@ impl AttemptBook {
             .iter()
             .find(|attempt| attempt.id == *id)
             .map(|attempt| (attempt.owner.clone(), attempt.account.clone()))
+            .or_else(|| self.log.info(id))
     }
 
     fn get_mut_for(
@@ -322,6 +404,7 @@ pub(crate) struct GatewayAccounts {
     login: Option<(AccountRef, NativeSubscriptions)>,
     home: AccountHome,
     attempts: AttemptBook,
+    log: std::sync::Arc<LoginLog>,
     instance: UuidText,
     /// Whether `gateway.toml` names a compatible Chat endpoint.
     openai_compat: bool,
@@ -339,17 +422,20 @@ impl GatewayAccounts {
         config: &ServerConfig,
         home: AccountHome,
         instance: UuidText,
+        audit: std::sync::Arc<Audit>,
     ) -> Result<Self, String> {
         let paths = crate::custody::subscription_paths(config.state_root.clone())
             .map_err(|error| format!("subscription store: {error}"))?;
         let executor = ApplicationExecutor::new()
             .map_err(|_| "application executor construction failed".to_owned())?;
+        let log = std::sync::Arc::new(LoginLog::new(audit, instance.clone()));
         Ok(Self {
             executor,
             subscriptions: NativeSubscriptions::new(paths),
             login: None,
             home,
-            attempts: AttemptBook::default(),
+            attempts: AttemptBook::new(std::sync::Arc::clone(&log)),
+            log,
             instance,
             openai_compat: config.openai_compat.is_some(),
             mcp: config.mcp.keys().cloned().collect(),
@@ -376,11 +462,22 @@ impl GatewayAccounts {
             AdminRequest::Logout { account, mode } => self.logout(&account, mode),
             AdminRequest::Refresh { account } => self.refresh_account(&account),
             AdminRequest::Remove { account } => self.remove(&account),
+            AdminRequest::LoginOffer { account } => self
+                .login_offer(caller, scopes, account)
+                .unwrap_or_else(refused),
+            AdminRequest::LoginReport { seen } => AdminResponse::LoginReport {
+                logins: self.attempts.report(caller, &seen),
+            },
             AdminRequest::LoginStart {
                 account,
                 notice_revision,
                 replace_newer,
-            } => self.login_start(caller, account, notice_revision.as_str(), replace_newer),
+            } => match self.opens_no_slot(caller, scopes, &account) {
+                Ok(()) => {
+                    self.login_start(caller, account, notice_revision.as_str(), replace_newer)
+                }
+                Err(refusal) => refused(refusal),
+            },
             AdminRequest::LoginComplete { attempt, pasted } => {
                 return self.login_complete(caller, &attempt, pasted);
             }
@@ -392,6 +489,7 @@ impl GatewayAccounts {
             | AdminRequest::CallerAdd { .. }
             | AdminRequest::CallerList {}
             | AdminRequest::CallerRotate { .. }
+            | AdminRequest::CallerScopes { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Drain {} => refused(AdminRefusal::Unavailable {}),
         })
@@ -460,11 +558,13 @@ impl GatewayAccounts {
         };
         // An API-key account has no login state: it is ready exactly when a
         // key resolves.
+        let mut profile = None;
         let (status, key) =
             if let Some(parsed) = parsed.filter(|parsed| !parsed.vertical().is_api()) {
                 let status = self
                     .offline_status(&parsed)
                     .map_err(|_| GatewayRefusal::Internal {})?;
+                profile = Some(profile_facts(&parsed, status.compatibility)?);
                 (credential_status(status.credential), None)
             } else {
                 let key = key_facts(account.as_str(), &self.home)?;
@@ -491,7 +591,7 @@ impl GatewayAccounts {
             },
             identity: None,
             wire_identity: WireIdentity::default(),
-            profile: None,
+            profile,
             key,
         })
     }
@@ -725,6 +825,57 @@ impl GatewayAccounts {
         removed.map_or_else(refused, |()| changed(account.clone(), None))
     }
 
+    /// Refuses a named account the store does not hold, unless `caller` may
+    /// add one: the permission to sign in is not one to add accounts.
+    fn opens_no_slot(
+        &self,
+        caller: &Principal,
+        scopes: Option<&ScopeSet>,
+        account: &GatewayAccount,
+    ) -> Result<(), AdminRefusal> {
+        let adds = |scopes: &ScopeSet| scopes.allows(Capability::Admin, account);
+        let parsed = account_ref(account)?;
+        if caller.is_local_admin() || !parsed.is_named() || scopes.is_some_and(adds) {
+            return Ok(());
+        }
+        let exists = self.call_store(&parsed, |subscriptions, provider| async move {
+            subscriptions.account_exists(provider).await
+        });
+        match exists {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(AdminRefusal::LocalAdminRequired {}),
+            Err(AccountError::NotSubscription) => Err(AdminRefusal::WrongAccountClass {}),
+            Err(_) => Err(AdminRefusal::Unavailable {}),
+        }
+    }
+
+    /// The notice a login of `account` accepts, when `caller` may start one.
+    fn login_offer(
+        &self,
+        caller: &Principal,
+        scopes: Option<&ScopeSet>,
+        account: GatewayAccount,
+    ) -> Result<AdminResponse, AdminRefusal> {
+        self.opens_no_slot(caller, scopes, &account)?;
+        let parsed = account_ref(&account)?;
+        let provider =
+            subscription_provider(parsed.vertical()).ok_or(AdminRefusal::WrongAccountClass {})?;
+        if !caller.is_local_admin() && matches!(self.stored(&parsed), Ok(Stored::Unusable) | Err(_))
+        {
+            return Err(AdminRefusal::LocalAdminRequired {});
+        }
+        let notice =
+            NativeSubscriptions::notice(provider).map_err(|_| AdminRefusal::ProviderRejected {})?;
+        let text = |text: &str| {
+            BoundedText::new(text.to_owned()).map_err(|_| AdminRefusal::Unavailable {})
+        };
+        Ok(AdminResponse::LoginOffer {
+            account,
+            profile: text(notice.profile_id())?,
+            notice_revision: text(notice.notice_revision())?,
+        })
+    }
+
     fn login_start(
         &mut self,
         caller: &Principal,
@@ -738,6 +889,9 @@ impl GatewayAccounts {
         if let Err(refusal) = self.attempts.check_start(&account) {
             return refused(refusal);
         }
+        let Ok(id) = UuidText::new(uuid::Uuid::new_v4().to_string()) else {
+            return refused(AdminRefusal::Unavailable {});
+        };
         let pending = self.prepare_login(caller, &parsed, notice_revision, replace_newer);
         // Forget the slot the login prepared.
         self.login = None;
@@ -777,18 +931,27 @@ impl GatewayAccounts {
         let user_code = device_code.and_then(|code| {
             SecretText::new(zeroize::Zeroizing::new(code.user_code().to_owned())).ok()
         });
-        let expires_in_ms = device_code.map_or(15 * 60 * 1000, |code| {
-            u64::try_from(code.expires_in().as_millis()).unwrap_or(0)
-        });
+        let expires_in = device_code.map_or(PASTE_LIFETIME, |code| code.expires_in());
+        let expires_in_ms = u64::try_from(expires_in.as_millis()).unwrap_or(0);
         let (pending, device) = if method == LoginMethod::DeviceCode {
             let (tx, result) = oneshot::channel();
             let effects = pending.effects();
             let task_effects = effects.clone();
             let reservation = std::sync::Arc::new(());
             let running = std::sync::Arc::downgrade(&reservation);
+            let log = std::sync::Arc::clone(&self.log);
+            let (attempt, owner, signed_in) = (id.clone(), caller.clone(), account.clone());
             let Ok(task) = self.executor.block_on(async move {
                 let task = tokio::spawn(async move {
                     let result = pending.complete().await;
+                    let response = completed(
+                        attempt.clone(),
+                        result.clone(),
+                        retired,
+                        task_effects.may_have_started(),
+                        task_effects.recovery_restored(),
+                    );
+                    log.settle(&attempt, &owner, &signed_in, &response);
                     drop(reservation);
                     let _ = tx.send(DeviceOutcome {
                         result,
@@ -813,10 +976,15 @@ impl GatewayAccounts {
         } else {
             (Some(pending), None)
         };
-        match self
-            .attempts
-            .begin(caller.clone(), account, method, pending, device, retired)
-        {
+        match self.attempts.begin(
+            id,
+            caller.clone(),
+            account,
+            method,
+            pending,
+            device,
+            retired,
+        ) {
             Ok(attempt) => AdminResponse::Challenge {
                 attempt,
                 method,
@@ -943,24 +1111,30 @@ impl GatewayAccounts {
         };
         let id = attempt.clone();
         let retired = found.retired;
+        let account = found.account.clone();
         let reservation = found.reserve_completion();
+        let log = std::sync::Arc::clone(&self.log);
+        let owner = caller.clone();
         self.provider_call(AdminRefusal::OutcomeUnknown {}, async move {
             let effects = pending.effects();
             let result = pending.complete_remote(pasted.expose()).await;
-            drop(reservation);
-            completed(
-                id,
+            let response = completed(
+                id.clone(),
                 result,
                 retired,
                 effects.may_have_started(),
                 effects.recovery_restored(),
-            )
+            );
+            log.settle(&id, &owner, &account, &response);
+            drop(reservation);
+            response
         })
     }
 
     fn login_poll(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
         if let Err(refusal) = self.attempts.poll_allowed_for(caller, attempt) {
-            return refused(refusal);
+            let ended = self.log.response(caller, attempt);
+            return ended.unwrap_or_else(|| refused(refusal));
         }
         let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
             return refused(AdminRefusal::AttemptUnknown {});
@@ -973,17 +1147,7 @@ impl GatewayAccounts {
             let _ = self.attempts.take_for(caller, attempt);
             return outcome;
         }
-        let phase = if found.completing.is_some()
-            || found
-                .device
-                .as_ref()
-                .is_some_and(|device| device.effects.publication_started())
-        {
-            LoginPhase::Exchanging
-        } else {
-            LoginPhase::AwaitingInput
-        };
-        progress(found.id.clone(), phase)
+        progress(found.id.clone(), found.phase())
     }
 
     fn login_cancel(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
@@ -1000,8 +1164,7 @@ impl GatewayAccounts {
             }
             if device.effects.try_cancel_before_publication() {
                 device.task.abort();
-                let _ = self.attempts.take_for(caller, attempt);
-                return progress(attempt.clone(), LoginPhase::Cancelled);
+                return self.cancelled(caller, attempt);
             }
             if let Some(outcome) = device.outcome(attempt) {
                 let _ = self.attempts.take_for(caller, attempt);
@@ -1013,10 +1176,21 @@ impl GatewayAccounts {
             found.device = None;
             return refused(AdminRefusal::OutcomeUnknown {});
         }
+        self.cancelled(caller, attempt)
+    }
+
+    fn cancelled(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
         let Ok(found) = self.attempts.take_for(caller, attempt) else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
-        progress(found.id, LoginPhase::Cancelled)
+        let response = progress(attempt.clone(), LoginPhase::Cancelled);
+        found.end(&self.log, &response);
+        response
+    }
+
+    /// Cancels every login `keep` refuses.
+    pub(crate) fn retain_logins(&mut self, keep: impl Fn(&Principal, &GatewayAccount) -> bool) {
+        self.attempts.retain(keep);
     }
 
     fn allowance(&self, account: GatewayAccount) -> AccountReply {
@@ -1148,6 +1322,26 @@ fn account_ref(account: &GatewayAccount) -> Result<AccountRef, AdminRefusal> {
         .as_str()
         .parse()
         .map_err(|_| AdminRefusal::WrongAccountClass {})
+}
+
+/// What a login of `account` accepted, or has to accept again.
+fn profile_facts(
+    account: &AccountRef,
+    compatibility: CompatibilityStatus,
+) -> Result<ProfileFacts, GatewayRefusal> {
+    let internal = || GatewayRefusal::Internal {};
+    let provider = subscription_provider(account.vertical()).ok_or_else(internal)?;
+    let notice = NativeSubscriptions::notice(provider).map_err(|_| internal())?;
+    Ok(ProfileFacts {
+        id: BoundedText::new(notice.profile_id()).map_err(|_| internal())?,
+        contract_revision: BoundedText::new(notice.notice_revision()).map_err(|_| internal())?,
+        consent: match compatibility {
+            CompatibilityStatus::Current => Consent::Current,
+            CompatibilityStatus::Required => Consent::Required,
+            _ => Consent::Inactive,
+        },
+        review_expires_at_unix_ms: None,
+    })
 }
 
 /// Whether `account` is a service's one key account: a [`ServiceKey`] or an
@@ -1298,9 +1492,21 @@ mod tests {
         /// provider exchange behind it.
         pub(crate) fn seed_login(&mut self, owner: Principal, account: GatewayAccount) -> UuidText {
             self.attempts
-                .begin(owner, account, LoginMethod::Paste, None, None, false)
+                .begin(
+                    attempt_id(),
+                    owner,
+                    account,
+                    LoginMethod::Paste,
+                    None,
+                    None,
+                    false,
+                )
                 .unwrap()
         }
+    }
+
+    fn attempt_id() -> UuidText {
+        UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap()
     }
 
     fn account(text: &str) -> GatewayAccount {
@@ -1436,6 +1642,7 @@ mod tests {
         let id = accounts
             .attempts
             .begin(
+                attempt_id(),
                 owner.clone(),
                 account("codex"),
                 LoginMethod::DeviceCode,
@@ -1525,6 +1732,7 @@ mod tests {
         let id = accounts
             .attempts
             .begin(
+                attempt_id(),
                 owner.clone(),
                 account("codex"),
                 LoginMethod::DeviceCode,
@@ -1543,7 +1751,28 @@ mod tests {
         dropped_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(
             accounts.login_poll(&owner, &id),
-            refused(AdminRefusal::AttemptUnknown {})
+            progress(id.clone(), LoginPhase::Expired)
+        );
+    }
+
+    /// Later the provider's attempt refuses every code, also the right one.
+    #[test]
+    fn a_paste_login_ends_when_its_code_is_no_longer_taken() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let owner = Principal::LocalAdmin;
+        let id = accounts.seed_login(owner.clone(), account("claude"));
+        let started = &mut accounts.attempts.get_mut_for(&owner, &id).unwrap().started;
+        *started -= Duration::from_secs(9 * 60);
+        assert_eq!(
+            accounts.login_poll(&owner, &id),
+            progress(id.clone(), LoginPhase::AwaitingInput)
+        );
+        let started = &mut accounts.attempts.get_mut_for(&owner, &id).unwrap().started;
+        *started -= Duration::from_secs(60);
+        assert_eq!(
+            accounts.login_poll(&owner, &id),
+            progress(id.clone(), LoginPhase::Expired)
         );
     }
 
@@ -1718,6 +1947,31 @@ mod tests {
         (accounts, path)
     }
 
+    /// Its record stays usable, so without this it would look ready.
+    #[test]
+    fn a_login_whose_notice_changed_is_told_and_offered_to_a_caller() {
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        let consent = |accounts: &mut GatewayAccounts| {
+            let facts = accounts.facts_for(&account("claude")).unwrap();
+            assert_eq!(facts.credential.status, CredentialStatus::Ready);
+            facts.profile.unwrap().consent
+        };
+        assert_eq!(consent(&mut accounts), Consent::Current);
+
+        let subscriptions = path.parent().unwrap().parent().unwrap();
+        let receipt = subscriptions.join("compatibility/claude.json");
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+        let stored = std::fs::read_to_string(&receipt).unwrap();
+        let before = stored.replace(notice.notice_revision(), "the one before");
+        std::fs::write(&receipt, before).unwrap();
+        assert_eq!(consent(&mut accounts), Consent::Required);
+        let id = plakous::gateway::protocol::scope::CallerId::new("remote").unwrap();
+        let scopes = ScopeSet::parse("login:claude").unwrap();
+        let offer = accounts.login_offer(&Principal::Caller(id), Some(&scopes), account("claude"));
+        assert!(matches!(offer, Ok(AdminResponse::LoginOffer { .. })));
+    }
+
     #[test]
     fn failed_preparation_after_retiring_a_newer_record_is_uncertain() {
         let (_dir, home) = crate::tests::home();
@@ -1829,6 +2083,7 @@ mod tests {
         let attempt = accounts
             .attempts
             .begin(
+                attempt_id(),
                 Principal::LocalAdmin,
                 account("codex"),
                 LoginMethod::DeviceCode,

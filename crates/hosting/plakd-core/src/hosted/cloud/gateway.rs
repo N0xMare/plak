@@ -15,10 +15,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 mod projection;
+pub(super) mod sign_in;
 use projection::{Allowance, Row, code, integer};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use tests::Script;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn sleep(duration: Duration) -> plakous::runtime::RuntimeSleep {
@@ -80,7 +83,12 @@ impl Gateway<'_> {
             }
             Some((status, serde_json::from_slice(&bytes).unwrap_or_default()))
         };
-        let timeout = sleep(Duration::from_secs(if path == REFRESH { 15 } else { 5 }));
+        // The gateway waits up to 28 seconds for the provider of a login.
+        let timeout = sleep(Duration::from_secs(match path {
+            REFRESH => 15,
+            sign_in::ADMIN => 35,
+            _ => 5,
+        }));
         match select(pin!(exchange), pin!(timeout)).await {
             Either::Left((result, _)) => result,
             Either::Right(_) => None,
@@ -199,7 +207,7 @@ impl Gateway<'_> {
 /// browser projection's field order.
 #[derive(Serialize)]
 pub struct GatewayStatus {
-    /// True for a reachable v3 gateway, even if it refused the status read.
+    /// True for a reachable gateway that serves v3, even if it refused the status read.
     pub ok: bool,
     body: StatusBody,
 }

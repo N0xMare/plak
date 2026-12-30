@@ -418,6 +418,26 @@ fn the_ready_account_with_the_most_left_of_its_tightest_limit_is_filled_in() {
 }
 
 #[test]
+fn a_kind_without_a_ready_account_is_named() {
+    const NOBODY: [&str; 0] = [];
+    let unready = |ready: bool, rows: &[&str], profile: &str| {
+        let mut options = options();
+        let rows = rows.iter();
+        options["accounts"][1]["rows"] = rows
+            .map(|account| json!({"account": account, "ready": ready}))
+            .collect();
+        let (mut client, _) = offered(options);
+        pick(&mut client, Pick::Profile(profile.into()));
+        client.new_session().plan().unready.clone()
+    };
+    assert_eq!(unready(false, &["codex/a", "codex/b"], "team"), ["codex"]);
+    assert_eq!(unready(true, &["codex/a"], "team"), NOBODY);
+    // The profile uses none, and the host has none to sign in to.
+    assert_eq!(unready(false, &["codex/a"], "alone"), NOBODY);
+    assert_eq!(unready(false, &[], "team"), NOBODY);
+}
+
+#[test]
 fn nothing_takes_the_place_of_a_pick_that_is_gone() {
     let runner = RunnerLabel {
         name: "tars1".into(),

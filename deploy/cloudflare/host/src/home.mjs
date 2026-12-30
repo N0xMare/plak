@@ -228,6 +228,7 @@ export class Home extends DurableObject {
     refreshGatewayStatus(id) { return this.#http(id, { kind: "refreshGatewayStatus" }); }
     gatewayAccounts(id) { return this.#http(id, { kind: "gatewayAccounts" }); }
     gatewayAccount(id, account, refresh = false) { return this.#http(id, { kind: "gatewayAccount", account, refresh }); }
+    signIn(id, step, body) { return this.#http(id, { kind: "signIn", step }, body); }
     runnersStatus(id) { return this.#http(id, { kind: "runnersStatus" }); }
     machines(id) { return this.#http(id, { kind: "machines" }); }
     machine(id, runner) { return this.#http(id, { kind: "machine", runner }); }

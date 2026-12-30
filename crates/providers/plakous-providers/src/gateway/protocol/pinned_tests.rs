@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::gateway::protocol::admin::{
     AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, CallerRow, DisableTarget,
-    LoginMethod, LoginPhase, LogoutMode, RefreshObservation, RefreshOutcome,
+    LoginMethod, LoginPhase, LoginRow, LogoutMode, RefreshObservation, RefreshOutcome,
 };
 use crate::gateway::protocol::envelope::{
     ExpectedFence, RelayEnvelope, RelayLimits, encode_request,
@@ -39,13 +39,13 @@ use crate::gateway::protocol::{
 
 /// Each version's JSON bodies, `label<TAB>json` per line.
 const PINNED_JSON: &[(u16, &str)] = &[
-    (2, include_str!("pinned/v2.jsonl")),
     (3, include_str!("pinned/v3.jsonl")),
+    (4, include_str!("pinned/v4.jsonl")),
 ];
 /// Each version's binary encodings, `label<TAB>hex` per line.
 const PINNED_BINARY: &[(u16, &str)] = &[
-    (2, include_str!("pinned/v2-binary.txt")),
-    (3, include_str!("pinned/v2-binary.txt")), // v3 retains relay and frame bytes.
+    (3, include_str!("pinned/v3-binary.txt")),
+    (4, include_str!("pinned/v3-binary.txt")), // v4 retains relay and frame bytes.
 ];
 
 const ATTEMPT: &str = "3f2e1d0c-9b8a-4766-a554-433221100fff";
@@ -212,6 +212,8 @@ const fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::Logout { .. } => "logout",
         AdminRequest::Refresh { .. } => "refresh",
         AdminRequest::Remove { .. } => "remove",
+        AdminRequest::LoginOffer { .. } => "login_offer",
+        AdminRequest::LoginReport { .. } => "login_report",
         AdminRequest::LoginStart { .. } => "login_start",
         AdminRequest::LoginComplete { .. } => "login_complete",
         AdminRequest::LoginPoll { .. } => "login_poll",
@@ -222,6 +224,7 @@ const fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::CallerAdd { .. } => "caller_add",
         AdminRequest::CallerList {} => "caller_list",
         AdminRequest::CallerRotate { .. } => "caller_rotate",
+        AdminRequest::CallerScopes { .. } => "caller_scopes",
         AdminRequest::CallerRemove { .. } => "caller_remove",
         AdminRequest::Drain {} => "drain",
     }
@@ -302,7 +305,25 @@ fn request_samples() -> Vec<AdminRequest> {
         AdminRequest::CallerRotate { caller: caller() },
         AdminRequest::CallerRemove { caller: caller() },
         AdminRequest::Drain {},
+        AdminRequest::LoginOffer {
+            account: account("claude"),
+        },
+        AdminRequest::LoginReport {
+            seen: vec![uuid(ATTEMPT)],
+        },
+        AdminRequest::CallerScopes {
+            caller: caller(),
+            scopes: ScopeSet::parse("relay:*,login:claude").unwrap(),
+        },
     ]
+}
+
+/// Whether version 3, which has no such call, refuses `name`.
+fn new_in_v4(name: &str) -> bool {
+    matches!(
+        name,
+        "login_offer" | "login_report" | "caller_scopes" | "caller_changed"
+    )
 }
 
 fn caller() -> CallerId {
@@ -315,6 +336,8 @@ const fn response_name(response: &AdminResponse) -> &'static str {
         AdminResponse::Status { .. } => "status",
         AdminResponse::Changed { .. } => "changed",
         AdminResponse::Refreshed { .. } => "refreshed",
+        AdminResponse::LoginOffer { .. } => "login_offer",
+        AdminResponse::LoginReport { .. } => "login_report",
         AdminResponse::Challenge { .. } => "challenge",
         AdminResponse::Progress { .. } => "progress",
         AdminResponse::Allowance { .. } => "allowance",
@@ -322,6 +345,7 @@ const fn response_name(response: &AdminResponse) -> &'static str {
         AdminResponse::Enabled {} => "enabled",
         AdminResponse::CallerKeyIssued { .. } => "caller_key_issued",
         AdminResponse::Callers { .. } => "callers",
+        AdminResponse::CallerChanged { .. } => "caller_changed",
         AdminResponse::CallerRemoved { .. } => "caller_removed",
         AdminResponse::Draining {} => "draining",
         AdminResponse::Refused { .. } => "refused",
@@ -519,6 +543,24 @@ fn response_samples() -> Vec<AdminResponse> {
             .into_iter()
             .map(|refusal| AdminResponse::Refused { refusal }),
     );
+    samples.extend([
+        AdminResponse::LoginOffer {
+            account: account("claude"),
+            profile: text("anthropic.claude.oauth.compat.2026-08-20.r1"),
+            notice_revision: text("claude-notice-r1"),
+        },
+        AdminResponse::LoginReport {
+            logins: vec![LoginRow {
+                attempt: uuid(ATTEMPT),
+                account: account("claude"),
+                phase: LoginPhase::Succeeded,
+            }],
+        },
+        AdminResponse::CallerChanged {
+            caller: caller(),
+            scopes: ScopeSet::parse("relay:*,login:claude").unwrap(),
+        },
+    ]);
     samples
 }
 
@@ -665,9 +707,6 @@ fn json_lines(version: u16) -> String {
         },
     );
     for mut refusal in refusal_samples() {
-        if version == 2 && matches!(refusal, GatewayRefusal::AlreadyClaimed {}) {
-            continue;
-        }
         if let GatewayRefusal::VersionUnsupported { supported } = &mut refusal {
             supported.clone_from(&versions);
         }
@@ -723,6 +762,9 @@ fn json_lines(version: u16) -> String {
         },
     );
     for request in request_samples() {
+        if version == 3 && new_in_v4(request_name(&request)) {
+            continue;
+        }
         pin(
             &mut lines,
             &format!("admin.request.{}", request_name(&request)),
@@ -730,6 +772,9 @@ fn json_lines(version: u16) -> String {
         );
     }
     for response in response_samples() {
+        if version == 3 && new_in_v4(response_name(&response)) {
+            continue;
+        }
         let mut label = format!("admin.response.{}", response_name(&response));
         if let AdminResponse::Progress { phase, .. } = &response {
             write!(label, ".{}", login_phase_name(*phase)).unwrap();
@@ -739,48 +784,46 @@ fn json_lines(version: u16) -> String {
         }
         pin(&mut lines, &label, &response);
     }
-    if version == 3 {
-        let transmission = Transmission {
-            instance: uuid(INSTANCE),
-            id: uuid(ATTEMPT),
-        };
-        pin(
-            &mut lines,
-            "reserve.request",
-            &Reserve {
-                account: account("claude/work"),
-                operation: uuid(OPERATION),
-                attempt: 1,
-                relay_scope: digest(0x03),
-                deadline_unix_ms: 1_800_000_120_000,
-            },
-        );
-        pin(&mut lines, "reserve.reply", &transmission);
-        pin(
-            &mut lines,
-            "attach.request",
-            &Attach {
-                transmission: transmission.clone(),
-                cursor: 42,
-            },
-        );
-        pin(&mut lines, "cancel.request", &transmission);
-        pin(&mut lines, "cancel.not_started", &Cancelled::NotStarted);
-        pin(&mut lines, "cancel.claimed", &Cancelled::Claimed);
-        pin(
-            &mut lines,
-            "relay.transmission_header",
-            &(
-                super::resume::TRANSMISSION_HEADER.to_owned(),
-                format!("{INSTANCE}.{ATTEMPT}"),
-            ),
-        );
-        pin(
-            &mut lines,
-            "attach.cursor_header",
-            &(super::resume::CURSOR_HEADER.to_owned(), "42".to_owned()),
-        );
-    }
+    let transmission = Transmission {
+        instance: uuid(INSTANCE),
+        id: uuid(ATTEMPT),
+    };
+    pin(
+        &mut lines,
+        "reserve.request",
+        &Reserve {
+            account: account("claude/work"),
+            operation: uuid(OPERATION),
+            attempt: 1,
+            relay_scope: digest(0x03),
+            deadline_unix_ms: 1_800_000_120_000,
+        },
+    );
+    pin(&mut lines, "reserve.reply", &transmission);
+    pin(
+        &mut lines,
+        "attach.request",
+        &Attach {
+            transmission: transmission.clone(),
+            cursor: 42,
+        },
+    );
+    pin(&mut lines, "cancel.request", &transmission);
+    pin(&mut lines, "cancel.not_started", &Cancelled::NotStarted);
+    pin(&mut lines, "cancel.claimed", &Cancelled::Claimed);
+    pin(
+        &mut lines,
+        "relay.transmission_header",
+        &(
+            super::resume::TRANSMISSION_HEADER.to_owned(),
+            format!("{INSTANCE}.{ATTEMPT}"),
+        ),
+    );
+    pin(
+        &mut lines,
+        "attach.cursor_header",
+        &(super::resume::CURSOR_HEADER.to_owned(), "42".to_owned()),
+    );
     lines
 }
 
@@ -826,7 +869,7 @@ fn the_current_version_json_bodies_are_pinned() {
         return;
     }
     assert_pinned("json", PINNED_JSON, &actual);
-    assert_eq!(PINNED_JSON[0].1, json_lines(2));
+    assert_eq!(PINNED_JSON[0].1, json_lines(3));
 }
 
 #[test]
@@ -839,9 +882,9 @@ fn every_variant_has_a_pinned_sample() {
     let refusals: BTreeSet<_> = refusal_samples().iter().map(refusal_name).collect();
     assert_eq!(refusals.len(), 17);
     let requests: BTreeSet<_> = request_samples().iter().map(request_name).collect();
-    assert_eq!(requests.len(), 19);
+    assert_eq!(requests.len(), 22);
     let responses: BTreeSet<_> = response_samples().iter().map(response_name).collect();
-    assert_eq!(responses.len(), 14);
+    assert_eq!(responses.len(), 17);
     let admin_refusals: BTreeSet<_> = admin_refusal_samples()
         .iter()
         .map(admin_refusal_name)

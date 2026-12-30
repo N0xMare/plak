@@ -635,9 +635,7 @@ impl<S: GatewayService> ServerInner<S> {
                 retry_after_ms: 500,
             });
         }
-        if !SUPPORTED_VERSIONS.contains(&version)
-            || (endpoint.resumable() && version != crate::gateway::protocol::PROTOCOL_VERSION)
-        {
+        if !SUPPORTED_VERSIONS.contains(&version) {
             return Err(GatewayRefusal::VersionUnsupported {
                 supported: SUPPORTED_VERSIONS.to_vec(),
             });
@@ -695,7 +693,7 @@ impl<S: GatewayService> ServerInner<S> {
             .headers()
             .get(crate::gateway::protocol::LABEL_HEADER)
             .and_then(|value| crate::gateway::protocol::audit_label(value.as_bytes()));
-        let claiming = resume::transmission(request.headers(), version)?
+        let claiming = resume::transmission(request.headers())?
             .map(|id| {
                 let journal = self.journal(&id, &principal, key_digest)?;
                 journal.check_reserved()?;

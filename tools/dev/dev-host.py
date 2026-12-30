@@ -135,6 +135,8 @@ def sandbox(args, root, binaries, stack):
     log = stack.enter_context((root / 'services.log').open('ab'))
     processes = set()
     gateway, host, runner, client = [binaries / name for name in NAMES]
+    if args.provider_port:
+        env['PLAK_TEST_PROVIDER_PORT'] = str(args.provider_port)
 
     def run(*cmd):
         return subprocess.check_output(
@@ -206,6 +208,7 @@ def sandbox(args, root, binaries, stack):
     host_key = match[1]
     config = home / 'host'
     sock = config / 'state/admin.sock'
+    relays = ['openai-compat', *(['claude', 'codex', 'grok'] if args.provider_port else [])]
     run(
         gateway,
         'caller',
@@ -213,8 +216,7 @@ def sandbox(args, root, binaries, stack):
         'dev-host',
         '--source',
         '127.0.0.1/32',
-        '--relay',
-        'openai-compat',
+        *(f'--relay={account}' for account in relays),
         '--key-out',
         config / 'gateway.key',
     )
@@ -340,6 +342,11 @@ def main():
         '--gateway-url',
         help='OpenAI-compatible upstream base URL for the local gateway (default: loopback fake)',
     )
+    parser.add_argument(
+        '--provider-port',
+        type=int,
+        help='loopback port of a scripted provider for sign-ins (builds the gateway with test-support)',
+    )
     args = parser.parse_args()
     for name in ['workspace', 'assets_dir']:
         if path := getattr(args, name):
@@ -351,9 +358,14 @@ def main():
     )
     if args.build:
         cmd = ['cargo', 'build', '--locked'] + (['--release'] if args.release else [])
-        for name in NAMES:
+        scripted = args.provider_port is not None
+        for name in NAMES[scripted:]:
             cmd.extend(['--bin', name])
         subprocess.run(cmd, check=True)
+        if scripted:
+            # Alone, so that no other program gets the feature.
+            cmd = cmd[: cmd.index('--bin')] + ['-p', NAMES[0], '--features', 'test-support']
+            subprocess.run(cmd, check=True)
     elif not all(os.access(binaries / name, os.X_OK) for name in NAMES):
         parser.error(f'missing binaries in {binaries}; rerun without --no-build')
     os.umask(0o077)

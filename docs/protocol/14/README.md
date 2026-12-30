@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`ff74a66be30f4719b7e6e1127ddbede455d6f7b49a33916e35a99a5df68b1754`.
+`50197af46ef0570ec64c6dd805d6662b07eb724ed33df5c9abc51c84dbaec725`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -113,6 +113,11 @@ resets it; retained catch-up patches are still numbered from one.
   rows hold all that came before that reply, so an earlier live reply that is
   not among them was given up. With this function `transcript_admission` is not
   sent.
+- `sign_ins` in `hello.caps`: `frame: sign_in` says that somebody signed in to
+  a provider account through this host. Name the account to the user and read
+  the accounts again. With `known` false nobody can tell, so say that it may
+  have happened. The host sends it to every such socket, also to the one whose
+  user signed in, and doesn't repeat it to a socket that was closed.
 - Refusal `session_unavailable` with the detail `outcome unknown; read state
   before retrying`: the request may have been done.
 - `observation: agent_transcript_stream`: live text of the sub-agent whose

@@ -1,6 +1,6 @@
 //! In-place adoption: a session bound on the host state home's exact path
-//! reads the same native subscription authority through the gateway's v2 and
-//! v3 facts as through a separate local custody.
+//! reads the same native subscription authority through the gateway's v3 and
+//! v4 facts as through a separate local custody.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use crate::product::ProductGateway;
 use crate::tests::gateway_seed::seed;
 
 #[test]
-fn v2_and_v3_preserve_native_subscription_authority() {
+fn v3_and_v4_preserve_native_subscription_authority() {
     let (_temporary, paths) = crate::tests::home();
     let gateway_state = crate::tests::state_for(&paths);
     let state = gateway_state.config.state_root.clone();
@@ -42,8 +42,8 @@ fn v2_and_v3_preserve_native_subscription_authority() {
         .enable_all()
         .build()
         .unwrap();
-    let (codex_host, grok_host, v3, v2) = runtime.block_on(async {
-        let (v3, v2) = versioned_facts(server, paths.home().join("test.sock"), body).await;
+    let (codex_host, grok_host, v4, v3) = runtime.block_on(async {
+        let (v4, v3) = versioned_facts(server, paths.home().join("test.sock"), body).await;
         let subscriptions =
             NativeSubscriptions::new(crate::custody::subscription_paths(&state).unwrap());
         let codex = SubscriptionCustodian::new(subscriptions.clone(), NativeProvider::Codex);
@@ -56,11 +56,11 @@ fn v2_and_v3_preserve_native_subscription_authority() {
             .facts(&CustodySlot::new("grok").unwrap())
             .await
             .unwrap();
-        (codex_facts, grok_facts, v3.facts, v2.facts)
+        (codex_facts, grok_facts, v4.facts, v3.facts)
     });
+    assert_eq!(v4.len(), 2);
     assert_eq!(v3.len(), 2);
-    assert_eq!(v2.len(), 2);
-    for (current, direct) in v3.iter().zip([&codex_host, &grok_host]) {
+    for (current, direct) in v4.iter().zip([&codex_host, &grok_host]) {
         assert_eq!(current.credential.status, CredentialStatus::Ready);
         assert_eq!(
             current
@@ -73,15 +73,14 @@ fn v2_and_v3_preserve_native_subscription_authority() {
         );
     }
     assert_eq!(
-        v3[1].wire_identity.get("grok_authority_id"),
+        v4[1].wire_identity.get("grok_authority_id"),
         grok_host
             .wire_identity
             .get("grok_authority_id")
             .map(String::as_str),
     );
-    // V2 already used profile-and-slot authority. Only v1 used the store
-    // path; v3 changes relay delivery, not subscription authority.
-    for (current, previous) in v3.iter().zip(v2) {
+    // v4 adds login calls and changes no subscription authority.
+    for (current, previous) in v4.iter().zip(v3) {
         assert_eq!(current.account, previous.account);
         assert_eq!(current.identity, previous.identity);
         assert_eq!(current.credential, previous.credential);
@@ -104,8 +103,8 @@ async fn versioned_facts(
     }));
     let relay = RelayClient::new(endpoint, None).unwrap();
     let control = RelayClient::call_control();
-    assert_eq!(relay.version(&control).await.unwrap(), 3);
-    let v3: FactsReply = call::decode(
+    assert_eq!(relay.version(&control).await.unwrap(), 4);
+    let v4: FactsReply = call::decode(
         &relay
             .call(Endpoint::Facts, body.clone(), &control)
             .await
@@ -121,9 +120,9 @@ async fn versioned_facts(
             .await
             .unwrap();
     });
-    let v2 = tokio::task::spawn_blocking(move || {
+    let v3 = tokio::task::spawn_blocking(move || {
         let reply =
-            crate::client::exchange(&GatewayAddress::Unix(socket), "POST", "/v2/facts", &body)
+            crate::client::exchange(&GatewayAddress::Unix(socket), "POST", "/v3/facts", &body)
                 .unwrap();
         assert_eq!(reply.status, 200);
         call::decode::<FactsReply>(&reply.body).unwrap()
@@ -132,5 +131,5 @@ async fn versioned_facts(
     .unwrap();
     accepted.await.unwrap();
 
-    (v3, v2)
+    (v4, v3)
 }

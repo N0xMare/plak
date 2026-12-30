@@ -30,6 +30,11 @@ pub enum BrowserApiRoute {
         /// Explicit refresh rather than a cached read.
         refresh: bool,
     },
+    /// One step of signing in to a provider account.
+    SignIn {
+        /// `offer`, `start`, `complete`, `poll` or `cancel`.
+        step: String,
+    },
     /// Read paired runner availability.
     RunnersStatus,
     /// Read what every paired machine is doing.
@@ -167,6 +172,7 @@ pub(super) enum Endpoint<'a> {
     Status,
     Accounts,
     Account(&'a str),
+    SignIn(&'a str),
     Runners,
     Machines,
     Machine(&'a str),
@@ -188,6 +194,11 @@ pub(super) fn browser(path: &str) -> Endpoint<'_> {
         )
     {
         return Endpoint::Account(account);
+    }
+    if let Some(step) = path.strip_prefix("/api/gateway/sign-in/")
+        && ["offer", "start", "complete", "poll", "cancel"].contains(&step)
+    {
+        return Endpoint::SignIn(step);
     }
     if let Some((id, route)) = path
         .strip_prefix("/api/sessions/")
@@ -234,7 +245,7 @@ pub(super) fn browser(path: &str) -> Endpoint<'_> {
 impl Endpoint<'_> {
     pub(super) fn check_method(&self, verb: &str) -> Verdict<()> {
         let allow = match self {
-            Self::Directories(_) | Self::Folder(_) | Self::Read(..) => "POST",
+            Self::Directories(_) | Self::Folder(_) | Self::Read(..) | Self::SignIn(_) => "POST",
             Self::Project(_) => "PUT, DELETE",
             Self::Settings => "GET, HEAD, PUT",
             Self::Status | Self::Account(_) => "GET, HEAD, POST",
@@ -258,6 +269,7 @@ impl Endpoint<'_> {
                 account: account.into(),
                 refresh,
             },
+            Self::SignIn(step) => Api::SignIn { step: step.into() },
             Self::Runners => Api::RunnersStatus,
             Self::Machines => Api::Machines,
             Self::Machine(runner) => Api::Machine {

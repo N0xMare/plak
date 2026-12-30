@@ -20,6 +20,7 @@ class = "supported"
 # Test clocks, deadline overrides, scripted Code Mode enrolment, and store
 # test access. Never in `default` or `full`.
 test-support = [
+    "plakous-providers?/fault-injection",
     "plakous-providers?/openai-test-support",
     "plakous-providers?/openrouter-test-clock",
     "plakous-agent/test-hooks",

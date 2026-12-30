@@ -51,6 +51,9 @@ pub struct Noted {
     pub changed: Option<Changed>,
     /// Another socket released its attached tree.
     pub released: bool,
+    /// The provider accounts somebody signed in to, and whether that is
+    /// certain.
+    pub sign_ins: Vec<(String, bool)>,
 }
 
 /// Lines whose live text, and whose waits, Home keeps.
@@ -834,6 +837,10 @@ where
     HomeSockets<H>: HomeBinding,
 {
     async fn refresh(&mut self, noted: Noted, woke: bool, retry: bool) -> Result<bool> {
+        // First, as a retry does not send them again.
+        for (account, known) in &noted.sign_ins {
+            self.send(&[frames::signed_in(account, *known)?])?;
+        }
         if noted.released
             && let Some(node) = self.connection.node.take()
         {

@@ -322,8 +322,38 @@ impl NativeSubscriptions {
 
 pub(super) fn auth_client() -> Result<Client, NativeSubscriptionError> {
     // A claimed OAuth POST cannot safely retry after an HTTP/2 stream reset.
-    Client::new_http1(plakous_providers::transport::Limits::default())
-        .map_err(|_| NativeSubscriptionError::Internal)
+    let client = Client::new_http1(plakous_providers::transport::Limits::default())
+        .map_err(|_| NativeSubscriptionError::Internal)?;
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    let client = scripted_providers(client)?;
+    Ok(client)
+}
+
+/// Dials the providers' account services at the loopback port that the
+/// repository's scripted sign-ins name in `PLAK_TEST_PROVIDER_PORT`.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn scripted_providers(client: Client) -> Result<Client, NativeSubscriptionError> {
+    use plakous_providers::transport::Origin;
+    let Some(port) = std::env::var_os("PLAK_TEST_PROVIDER_PORT") else {
+        return Ok(client);
+    };
+    let port = port.to_str().and_then(|port| port.parse().ok());
+    let port = port.ok_or(NativeSubscriptionError::Internal)?;
+    let scripted = Origin::loopback_http(std::net::Ipv4Addr::LOCALHOST.into(), port);
+    let scripted = scripted.map_err(|_| NativeSubscriptionError::Internal)?;
+    [
+        "https://api.anthropic.com",
+        "https://auth.openai.com",
+        "https://auth.x.ai",
+        "https://chatgpt.com",
+        "https://cli-chat-proxy.grok.com",
+        "https://platform.claude.com",
+    ]
+    .into_iter()
+    .try_fold(client, |client, provider| {
+        let provider = Origin::parse(provider).map_err(|_| NativeSubscriptionError::Internal)?;
+        Ok(client.with_test_dial_override(provider, scripted.clone(), client.clone()))
+    })
 }
 
 #[allow(

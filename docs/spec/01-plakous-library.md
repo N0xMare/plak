@@ -2240,12 +2240,12 @@ refusal.
 
 Facts include bounded provider-keyed wire identities and exact account,
 credential and selection facts (Section 7.1), never custody location.
-V2 and v3 use profile/slot and Grok source scope for Codex and Grok
+V3 and v4 use profile/slot and Grok source scope for Codex and Grok
 credential authority, sharing the store and writer lock. A wrong
-selection digest returns current facts without claiming refresh. Native
-socket custody accepts v2; a custody over a bound HTTP carrier requires v3 or refuses with
-`gateway protocol too old; upgrade the gateway`. A custody never
-downgrades its negotiated version.
+selection digest returns current facts without claiming refresh. A custody
+never downgrades its negotiated version. V4 adds the `login` scope and the
+admin calls that offer and report logins and change a caller's scopes; its
+relays and facts are v3's.
 
 `transport::Client::execute` remains the sole send point. Relay retains its
 limits, policy and behavior identity over Unix, TCP, in-memory or bound HTTP
@@ -2259,7 +2259,7 @@ and sends each SSE event at its boundary, splitting only at the frame limit
 (other bodies stream chunkwise). Narrow gateway head, idle and body limits by
 caller bounds. Drop of the relay or its response cancels an ordinary relay.
 
-V3 resumable delivery applies only to ordinary model rounds, not paid
+Resumable delivery applies only to ordinary model rounds, not paid
 compaction or account calls. Reserve a short-lived, single-use identity
 before dispatch. Reserve binds the gateway instance, caller principal,
 exact caller-key generation, authorized account and relay scope, and

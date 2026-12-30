@@ -3552,6 +3552,7 @@ const LIVE: Noted = Noted {
     activity: false,
     changed: None,
     released: false,
+    sign_ins: Vec::new(),
 };
 
 #[tokio::test(flavor = "current_thread")]
@@ -5797,6 +5798,42 @@ async fn only_a_socket_that_asked_for_projects_is_sent_them() {
         json!({"id": id, "name": "Plak"}),
         "{named:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_socket_that_asked_is_told_which_account_was_signed_in() {
+    let sockets = sockets(json!({}));
+    let others = [("one", "ada"), ("two", "grace")]
+        .map(|(conn, principal)| peer(&sockets, conn, json!({"principal": principal})));
+    admit(&sockets, &["ada", "grace"]);
+    for (socket, caps) in [
+        (0, json!([])),
+        (others[0], json!(["sign_ins"])),
+        (others[1], json!(["sign_ins"])),
+    ] {
+        let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": caps});
+        sockets
+            .route(&socket, &hello.to_string(), true, false)
+            .await
+            .unwrap();
+    }
+    sent(&sockets);
+    for socket in others {
+        peer_sent(&sockets, socket);
+    }
+    sockets.signed_in("claude", true).unwrap();
+    sockets.signed_in("codex/work", false).unwrap();
+    settle(&sockets).await;
+    assert_eq!(sent(&sockets), NOTHING, "the other socket is left alone");
+    for socket in others {
+        assert_eq!(
+            peer_sent(&sockets, socket).concat(),
+            [
+                json!({"frame": "sign_in", "account": "claude", "known": true}),
+                json!({"frame": "sign_in", "account": "codex/work", "known": false}),
+            ]
+        );
+    }
 }
 
 /// The child transcript a client shows, by applying each frame as it came.

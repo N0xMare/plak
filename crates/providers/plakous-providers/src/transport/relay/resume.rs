@@ -2,11 +2,11 @@ use super::RelayCallError;
 use super::{
     Answer, Bytes, Carrier, Duration, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
     HeaderValue, HopResponse, Instant, Limits, Method, Origin, RelayClient, RelayEnvelope,
-    RelayResponse, Request, StatusCode, answer, call, call_failure, deadline_unix_ms,
-    framed_response, hop_limits, lost, read_all, refusal_cause, refusal_code, unsent,
+    RelayResponse, Request, SUPPORTED_VERSIONS, StatusCode, answer, call, call_failure,
+    deadline_unix_ms, framed_response, hop_limits, lost, read_all, refusal_cause, refusal_code,
+    unsent,
 };
 use crate::gateway::protocol::Endpoint;
-use crate::gateway::protocol::PROTOCOL_VERSION;
 use crate::gateway::protocol::resume::{
     Attach, CURSOR_HEADER, Cancelled, RelayTransmission, Reserve, TRANSMISSION_HEADER, Transmission,
 };
@@ -18,6 +18,9 @@ const ATTACH_BACKOFF: Duration = Duration::from_millis(25);
 
 pub(super) struct Live {
     id: Transmission,
+    /// The version the transmission was reserved at. Its later controls use
+    /// the same one, also after either end was updated.
+    version: u16,
     hop: Carrier,
     headers: HeaderMap,
     control: ExchangeControl,
@@ -85,7 +88,7 @@ impl RelayClient {
             return Err(expired());
         }
         let remaining = Duration::from_millis(remaining);
-        if locator.protocol != PROTOCOL_VERSION || remaining > LIVE_BOUND {
+        if !SUPPORTED_VERSIONS.contains(&locator.protocol) || remaining > LIVE_BOUND {
             return Err(lost(ErrorKind::Protocol));
         }
         let deadline = (Instant::now() + remaining).min(control.deadline());
@@ -101,6 +104,7 @@ impl RelayClient {
         );
         Ok(Live {
             id: locator.transmission.clone(),
+            version: locator.protocol,
             hop,
             headers,
             control,
@@ -113,6 +117,7 @@ impl RelayClient {
     pub(super) async fn reserve(
         &self,
         hop: &Carrier,
+        version: u16,
         envelope: &RelayEnvelope,
         control: &ExchangeControl,
     ) -> Result<(Live, RelayTransmission), Failure> {
@@ -134,7 +139,7 @@ impl RelayClient {
         let reply = self
             .send(
                 Method::POST,
-                &Endpoint::Reserve.path(PROTOCOL_VERSION),
+                &Endpoint::Reserve.path(version),
                 Some("application/json"),
                 body,
                 control,
@@ -156,7 +161,7 @@ impl RelayClient {
         let id: Transmission = call::decode(&reply)
             .map_err(|_| unsent(ErrorKind::InvalidResponse, "gateway_reservation"))?;
         let locator = RelayTransmission {
-            protocol: PROTOCOL_VERSION,
+            protocol: version,
             transmission: id.clone(),
             account: envelope.account.clone(),
             expected: envelope.expected.clone(),
@@ -167,6 +172,7 @@ impl RelayClient {
         Ok((
             Live {
                 id,
+                version,
                 hop: hop.clone(),
                 headers: self.headers(Some("application/json")),
                 control: control.clone(),
@@ -197,7 +203,7 @@ impl Live {
         Request::new(
             Origin::gateway(),
             Method::POST,
-            &endpoint.path(PROTOCOL_VERSION),
+            &endpoint.path(self.version),
             self.headers.clone(),
             Bytes::from(body),
             self.hop.limits(),

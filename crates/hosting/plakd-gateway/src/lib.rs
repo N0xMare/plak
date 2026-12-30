@@ -45,6 +45,7 @@ mod flags;
 pub mod holder;
 pub mod io_file;
 mod link;
+mod login_log;
 mod product;
 pub mod secret_line;
 pub mod server_config;
@@ -65,8 +66,8 @@ use std::net::SocketAddr;
 use plakd_accounts::home::SecretHome;
 
 use plakous::gateway::protocol::GatewayAccount;
-use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse, DisableTarget};
-use plakous::gateway::protocol::scope::{CallerId, ScopeSet, SourceNet};
+use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse, CallerRow, DisableTarget};
+use plakous::gateway::protocol::scope::{CallerId, Capability, ScopeSet, SourceNet};
 
 /// Names this process Plak to the providers: `plak/<version>`, the user agent
 /// every existing login was made and is refreshed under.
@@ -157,27 +158,31 @@ pub fn audit_text(
 }
 
 /// The scopes `caller add` grants: one `relay:<accounts>` per `--relay`
-/// (every account without one) and one `admin:<accounts>` per `--admin`.
+/// (every account without one), one `admin:<accounts>` per `--admin` and one
+/// `login:<accounts>` per `--login`.
 /// Each names `*`, `<kind>/*` or one exact account, as the gateway's own
 /// scope grammar does.
-fn caller_scopes(relay: &[String], admin: &[String]) -> Result<ScopeSet, String> {
+fn caller_scopes(relay: &[String], admin: &[String], login: &[String]) -> Result<ScopeSet, String> {
     let every = ["*".to_owned()];
     let relay = if relay.is_empty() { &every[..] } else { relay };
-    let mut scopes = Vec::with_capacity(relay.len() + admin.len());
-    for (capability, accounts) in relay
-        .iter()
-        .map(|accounts| ("relay", accounts))
-        .chain(admin.iter().map(|accounts| ("admin", accounts)))
-    {
-        // One flag grants one scope; a comma would smuggle in another.
+    let mut scopes = scopes_of("relay", relay)?;
+    scopes.extend(scopes_of("admin", admin)?);
+    scopes.extend(scopes_of("login", login)?);
+    ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
+}
+
+/// One `<capability>:<accounts>` scope for each of `accounts`.
+fn scopes_of(capability: &str, accounts: &[String]) -> Result<Vec<String>, String> {
+    let scope = |accounts: &String| {
+        // Each grants one scope; a comma would smuggle in another.
         if accounts.contains(',') {
             return Err(format!(
-                "--{capability} {accounts:?} names more than one scope"
+                "{capability} {accounts:?} names more than one scope"
             ));
         }
-        scopes.push(format!("{capability}:{accounts}"));
-    }
-    ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
+        Ok(format!("{capability}:{accounts}"))
+    };
+    accounts.iter().map(scope).collect()
 }
 
 /// One service verb's admin call: a refusal becomes the operator's
@@ -203,11 +208,12 @@ pub fn caller_add(
     sources: &[String],
     relay: &[String],
     admin: &[String],
+    login: &[String],
     key_out: Option<&std::path::Path>,
     stdout: &mut dyn Write,
 ) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    let scopes = caller_scopes(relay, admin)?;
+    let scopes = caller_scopes(relay, admin, login)?;
     let sources = sources
         .iter()
         .map(|source| SourceNet::parse(source).map_err(|error| error.to_string()))
@@ -231,13 +237,59 @@ pub fn caller_add(
     .map_err(|error| error.to_string().into())
 }
 
-pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
-    let AdminResponse::Callers { callers } =
-        service_call(address, "caller list", &AdminRequest::CallerList {})?
-    else {
-        return unexpected("caller list");
+fn callers(address: &GatewayAddress) -> Result<Vec<CallerRow>> {
+    match service_call(address, "caller list", &AdminRequest::CallerList {})? {
+        AdminResponse::Callers { callers } => Ok(callers),
+        _ => unexpected("caller list"),
+    }
+}
+
+/// `scopes` with the permission to sign in to `accounts` too, or without it for
+/// any when there are none.
+fn with_login(scopes: &ScopeSet, accounts: &[String]) -> Result<ScopeSet, String> {
+    let kept = scopes.scopes().iter();
+    let mut scopes: Vec<_> = kept
+        .filter(|scope| !accounts.is_empty() || scope.capability != Capability::Login)
+        .map(ToString::to_string)
+        .collect();
+    for scope in scopes_of("login", accounts)? {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
+        return Err("the caller may do nothing else; use `caller rm`".to_owned());
+    }
+    ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
+}
+
+/// Allows a caller to sign in to `accounts` too, or to none when there are
+/// none. Its key and its other scopes stay.
+pub fn caller_login(
+    address: &GatewayAddress,
+    id: &str,
+    accounts: &[String],
+    stdout: &mut dyn Write,
+) -> Result<()> {
+    let row = callers(address)?
+        .into_iter()
+        .find(|row| row.caller.as_str() == id && row.revoked_at_unix_ms.is_none())
+        .ok_or_else(|| format!("no caller {id:?}"))?;
+    let request = AdminRequest::CallerScopes {
+        caller: row.caller,
+        scopes: with_login(&row.scopes, accounts)?,
     };
-    for caller in callers {
+    match service_call(address, "caller login", &request)? {
+        AdminResponse::CallerChanged { caller, scopes } => {
+            writeln!(stdout, "{} {scopes}", caller.as_str())
+                .map_err(|error| Failure::new(error.to_string()))
+        }
+        _ => unexpected("caller login"),
+    }
+}
+
+pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
+    for caller in callers(address)? {
         let revoked = if caller.revoked_at_unix_ms.is_some() {
             " revoked"
         } else {

@@ -57,6 +57,13 @@ provider. Then:
 - **Claude** and **Grok** print an authorize URL and read the provider's
   response, which you paste with echo off.
 
+You can also sign in from an app of your host, with a link that you open in any
+browser on any device. Allow it first with
+[`caller login`](gateway.md#signing-in-from-an-app). A login that is
+`quarantined`, `login-required`, `profile-changed` or `written-by-newer-build`
+still needs `plak-gateway login`, and so does a change to another provider
+account.
+
 If a newer build wrote the stored login, `login` asks before replacing it; the
 newer build must then log in again.
 

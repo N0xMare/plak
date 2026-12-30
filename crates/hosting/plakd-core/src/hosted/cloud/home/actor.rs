@@ -8,6 +8,7 @@ mod operator;
 mod processes;
 mod projects;
 mod runners;
+mod sign_in;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -98,6 +99,8 @@ pub struct HomeActor<P> {
     pub(super) this: Weak<Self>,
     pub(super) wire: SocketState,
     machines: machines::Watches,
+    /// Held while the devices are told of ended logins.
+    sign_ins: Mutex<()>,
     owners: LineOwnerCache,
     catalogs: RefCell<SharedCatalogs>,
     /// Keep publication out of the arm-to-reserve interval. While holding this
@@ -114,6 +117,7 @@ impl<H: HomeHost> HomeActor<H> {
             this: this.clone(),
             wire: SocketState::default(),
             machines: machines::Watches::default(),
+            sign_ins: Mutex::new(()),
             owners: LineOwnerCache::default(),
             catalogs: RefCell::default(),
             alarm_writer: Mutex::new(()),
@@ -240,6 +244,7 @@ impl<P: HomePlatform> HomeActor<P> {
         // Retention can wait; a failed sweep must not starve redelivery.
         let _ = self.run(|tx| tx.sweep(self.now()));
         let due = self.run(|tx| tx.protocol().due_timers(self.now(), 32))?;
+        self.watch_sign_ins(&due)?;
         let destinations: Vec<_> = due
             .into_iter()
             .filter_map(|timer| match timer.effect {
