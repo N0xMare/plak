@@ -435,10 +435,11 @@ completion has begun. What they end is settled when they are applied, whatever
 is permitted later. A rotated key ends every attempt of its caller.
 A call for the account worker is admitted, and permitted again when it runs:
 the key it came with must still be its caller's, and the kill switch and the
-scopes of that moment decide what it may do, read or acknowledge. A start that
-crosses a withdrawal of its account is refused, though the account was given
-back since, before it reads a challenge or records an acceptance. List, status
-and login reports are scope-filtered; self-disable requires matching scope.
+scopes of that moment decide what it may do or read. A start that crosses a
+withdrawal of any account its caller may sign in to is refused, though that was
+given back since, before it reads a challenge or records an acceptance. List,
+status and login reports are scope-filtered, and a login report also leaves out
+the accounts that the kill switch stops; self-disable requires matching scope.
 
 Each product host requires a reachable gateway; Unix must match the
 exclusive holder's advertised socket for that home. Startup retries and
@@ -718,11 +719,13 @@ caller, so it answers only the initiating request with the challenge and
 authenticates the attempt it hands out for that user, under a key derived
 from its caller key and held in memory alone. An attempt survives its
 connection, not a change of that key. The host MUST NOT store or log the
-challenge, the attempt or pasted input. It tells every connected device which
-account was logged in, also when the outcome is unknown or the gateway tells it
-nothing of the login any more, and the gateway audits the account, the caller
-and the end. No agent tool or `plak` command
-reaches a login. Validate input without consuming
+challenge, the attempt or pasted input. To know one login from another it keeps
+the SHA-256 hash of the attempt until that login is over. The hash is not the
+attempt: that is a random UUID, so nobody finds it from the hash, and the hash
+polls, completes and cancels nothing. The host tells every connected device
+which account was logged in, also when the outcome is unknown or the gateway
+tells it nothing of the login any more, and the gateway audits the account, the
+caller and the end. No agent tool or `plak` command reaches a login. Validate input without consuming
 or exchanging it; check consent, deadline and CAS again at completion.
 Classify failure at the real effect boundary, not by wording.
 

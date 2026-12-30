@@ -272,12 +272,11 @@ impl AttemptBook {
         });
     }
 
-    /// `owner`'s logins that go on, then those that ended unseen, on the
-    /// accounts it `may` sign in to.
+    /// `owner`'s logins that go on, then those that ended, on the accounts
+    /// it `may` sign in to.
     fn report(
         &mut self,
         owner: &Principal,
-        seen: &[UuidText],
         may: impl Fn(&GatewayAccount) -> bool,
     ) -> Vec<LoginRow> {
         self.expire();
@@ -302,7 +301,7 @@ impl AttemptBook {
                 phase: attempt.phase(),
             })
             .collect();
-        logins.extend(self.log.report(owner, seen, may));
+        logins.extend(self.log.report(owner, may));
         logins
     }
 
@@ -461,8 +460,8 @@ impl GatewayAccounts {
             AdminRequest::LoginOffer { account } => self
                 .login_offer(caller, scopes, account)
                 .unwrap_or_else(refused),
-            AdminRequest::LoginReport { seen } => AdminResponse::LoginReport {
-                logins: self.attempts.report(caller, &seen, |account| {
+            AdminRequest::LoginReport {} => AdminResponse::LoginReport {
+                logins: self.attempts.report(caller, |account| {
                     caller.is_local_admin()
                         || scopes.is_some_and(|scopes| login_allowed(scopes, account))
                 }),

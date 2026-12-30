@@ -68,8 +68,6 @@ struct Ended {
     owner: Principal,
     end: LoginEnd,
     at: Instant,
-    /// Whether its caller took note of it.
-    seen: bool,
 }
 
 /// The logins that ended in the last [`LOGIN_LIFETIME`].
@@ -133,7 +131,6 @@ impl LoginLog {
             owner: owner.clone(),
             end,
             at: Instant::now(),
-            seen: false,
         });
     }
 
@@ -160,26 +157,17 @@ impl LoginLog {
             .map(|login| login.end.response(attempt))
     }
 
-    /// `owner`'s ended logins it took no note of before, or in `seen`, on the
-    /// accounts it `may` sign in to.
+    /// `owner`'s ended logins, on the accounts it `may` sign in to.
     pub(crate) fn report(
         &self,
         owner: &Principal,
-        seen: &[UuidText],
         may: impl Fn(&GatewayAccount) -> bool,
     ) -> Vec<LoginRow> {
-        let mut ended = self.ended();
-        let mut told = Vec::new();
-        for login in ended.iter_mut() {
-            if login.owner != *owner || !may(&login.row.account) {
-                continue;
-            }
-            login.seen |= seen.contains(&login.row.attempt);
-            if !login.seen {
-                told.push(login.row.clone());
-            }
-        }
-        told
+        self.ended()
+            .iter()
+            .filter(|login| login.owner == *owner && may(&login.row.account))
+            .map(|login| login.row.clone())
+            .collect()
     }
 
     /// Lets every end be `by` older.

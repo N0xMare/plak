@@ -33,7 +33,7 @@ pub enum LocalTimerKind {
     /// Resubmit a root turn once its account's usage limit resets.
     LimitReset,
     /// Ask the gateway how a login of an app went. The key is the time Home
-    /// stops asking, then the account.
+    /// stops asking, then the account, then a hash of the attempt.
     SignInWatch,
 }
 
