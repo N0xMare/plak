@@ -1,13 +1,12 @@
 //! Sessions over a [`Connection`]: the directory, attaching a [`View`],
 //! prompts, and waiting for a prompt's turn to end.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
 use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
-use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, SessionRow};
+use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, RowOrigin, SessionRow};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::views::transcript::{NoticeTone, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
@@ -25,6 +24,13 @@ const ATTACH_WAIT: Duration = Duration::from_secs(45);
 const RECONNECT_ATTEMPTS: u32 = 8;
 /// The longest pause between two reconnect attempts.
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
+/// How long the session has to show a prompt that it seems to have dropped.
+const SHOWN_WITHIN: Duration = Duration::from_secs(30);
+/// What a notice says of a prompt that may have started all the same.
+const DOUBT: &str = "outcome is unknown";
+/// Why a host without [`v14::ROW_ORIGINS`] leaves every outcome unknown.
+const OLDER_HOST: &str =
+    "this host is too old to tell what became of it, and updating the host fixes that";
 
 /// Waits until `at`, or forever.
 async fn until(at: Option<Instant>) {
@@ -123,6 +129,8 @@ pub enum Outcome {
     Rejected(String),
     /// The prompt was withdrawn before it started.
     Withdrawn,
+    /// The host does not tell what became of the prompt, and why not.
+    Unknown(String),
     /// The deadline passed first.
     Deadline,
 }
@@ -169,17 +177,12 @@ pub struct Settled {
     pub unread: Option<String>,
 }
 
-/// A prompt the host accepted, and what tells its turn apart.
+/// A prompt the host accepted. The host names its row and turn by its id.
 #[derive(Clone, Debug)]
 pub struct Sent {
-    mode: Mode,
-    text: String,
-    images: usize,
     client_id: ClientDraftId,
-    /// The newest committed row when it was sent.
+    /// The newest committed row held when it was sent.
     end: Option<RowKey>,
-    /// The turn running when it was sent.
-    running: Option<String>,
 }
 
 /// The state of one wait: which turn is the prompt's, and when it ended.
@@ -188,31 +191,27 @@ pub struct Sent {
 pub(crate) struct Tracker {
     /// The prompt waited on; `None` waits for the session to go idle.
     sent: Option<Sent>,
-    /// The prompt's row, once the view holds it.
+    /// The row the waited turn starts with, once the view holds it.
     row: Option<RowKey>,
-    /// The prompt's turn, once known.
-    ours: Option<String>,
-    /// Turns admitted before the prompt's row appeared.
-    before: HashSet<String>,
+    /// The latest terminal.
+    last: Option<TurnLifecycle>,
     /// An idle wait has seen the session busy.
     busy_seen: bool,
-    /// An idle wait's latest terminal.
-    last: Option<TurnLifecycle>,
+    /// The prompt was in the queue.
+    queued: bool,
+    /// When the session stopped showing the prompt.
+    lost_at: Option<Instant>,
 }
 
 impl Tracker {
     pub(crate) fn new(sent: Option<Sent>) -> Self {
-        let ours = sent
-            .as_ref()
-            .filter(|sent| sent.mode == Mode::Steer)
-            .and_then(|sent| sent.running.clone());
         Self {
             sent,
             row: None,
-            ours,
-            before: HashSet::new(),
-            busy_seen: false,
             last: None,
+            busy_seen: false,
+            queued: false,
+            lost_at: None,
         }
     }
 
@@ -224,61 +223,6 @@ impl Tracker {
         }
     }
 
-    /// Looks for the prompt's row and, before it, a refusal notice.
-    fn rows(&mut self, view: &View) -> Option<Outcome> {
-        let sent = self.sent.as_ref()?;
-        if self.row.is_none() {
-            self.row = view
-                .after(sent.end)
-                .find(|row| row.shows(&sent.text, sent.images))
-                .map(|row| row.key);
-        }
-        if self.row.is_some() {
-            return None;
-        }
-        view.after(sent.end).find_map(|row| match &row.row {
-            TranscriptRow::Notice(notice) if notice.text.starts_with(NOT_ADMITTED) => {
-                Some(Outcome::Rejected(notice.text.clone()))
-            }
-            TranscriptRow::Notice(notice) if notice.text.starts_with(WITHDRAWN) => {
-                Some(Outcome::Withdrawn)
-            }
-            _ => None,
-        })
-    }
-
-    /// Takes one lifecycle of the view's attachment.
-    fn lifecycle(&mut self, lifecycle: &TurnLifecycle, until: Until) -> Option<Outcome> {
-        let turn = &lifecycle.turn_id;
-        let Some(sent) = &self.sent else {
-            self.busy_seen = true;
-            if lifecycle.phase != TurnPhase::Admitted {
-                self.last = Some(lifecycle.clone());
-            }
-            return None;
-        };
-        let new = sent.running.as_ref() != Some(turn) && !self.before.contains(turn);
-        if lifecycle.phase == TurnPhase::Admitted {
-            if self.ours.is_none() && new {
-                // A follow-up's turn is the one that starts with its row.
-                if sent.mode == Mode::FollowUp && self.row.is_none() {
-                    self.before.insert(turn.clone());
-                } else {
-                    self.ours = Some(turn.clone());
-                }
-            }
-            return (until == Until::Admitted && self.ours.as_ref() == Some(turn))
-                .then_some(Outcome::Admitted);
-        }
-        let ours = match &self.ours {
-            Some(ours) => ours == turn,
-            // A turn that started and ended between two reads has no
-            // admission of its own.
-            None => new && (sent.mode == Mode::Prompt || self.row.is_some()),
-        };
-        ours.then(|| Outcome::seen(lifecycle))
-    }
-
     /// Takes one frame's observation after the view applied it.
     pub(crate) fn step(
         &mut self,
@@ -286,56 +230,125 @@ impl Tracker {
         observed: Option<&SessionObservation>,
         until: Until,
     ) -> Option<Finished> {
-        if let Some(outcome) = self.rows(view) {
-            return Some(self.finished(outcome));
-        }
-        let outcome = match observed {
-            Some(SessionObservation::TurnLifecycle(lifecycle)) => self.lifecycle(lifecycle, until),
-            Some(SessionObservation::SetBusy(true)) => {
+        match observed {
+            Some(SessionObservation::TurnLifecycle(lifecycle)) => {
                 self.busy_seen = true;
-                None
+                if lifecycle.phase != TurnPhase::Admitted {
+                    self.last = Some(lifecycle.clone());
+                }
             }
-            Some(SessionObservation::SetBusy(false)) => self.idle(view),
+            Some(SessionObservation::SetBusy(true)) => self.busy_seen = true,
+            _ => {}
+        }
+        let outcome = match self.sent.as_ref().map(|sent| sent.client_id) {
+            Some(id) => self.prompt(view, id, observed, until),
+            None => self.idle(view, observed),
+        };
+        outcome.map(|outcome| self.finished(outcome))
+    }
+
+    /// How the prompt `id` ended, as the rows and turns named for it tell.
+    fn prompt(
+        &mut self,
+        view: &View,
+        id: ClientDraftId,
+        observed: Option<&SessionObservation>,
+        until: Until,
+    ) -> Option<Outcome> {
+        let origin = Some(RowOrigin::Message(id));
+        let mut notice = None;
+        let mut named = view.rows().filter(|row| row.origin == origin);
+        let row = named.find(|row| match &row.row {
+            TranscriptRow::Notice(refusal) => {
+                notice = Some(refusal.text.clone());
+                false
+            }
+            _ => true,
+        });
+        let Some(row) = row else {
+            if let Some(text) = notice {
+                return Some(if text.contains(DOUBT) {
+                    Outcome::Unknown(text)
+                } else if text.starts_with(WITHDRAWN) {
+                    Outcome::Withdrawn
+                } else {
+                    Outcome::Rejected(text)
+                });
+            }
+            let queued = in_queue(view, id) == Some(true);
+            self.queued |= queued;
+            return (queued && until == Until::Admitted).then_some(Outcome::Admitted);
+        };
+        self.row = Some(row.key);
+        if until == Until::Admitted {
+            return Some(Outcome::Admitted);
+        }
+        let ours = |lifecycle: &TurnLifecycle| Some(&lifecycle.turn_id) == row.turn.as_ref();
+        if let Some(end) = self.last.as_ref().filter(|last| ours(last)) {
+            return Some(Outcome::seen(end));
+        }
+        // Of turns that ended close together the host tells only of the last.
+        // Turns run one at a time and are told of after their rows, so any
+        // later one says that this one is over.
+        let over = view.last_prompt() > Some(row.key)
+            || match observed {
+                Some(SessionObservation::SetBusy(busy)) => !busy,
+                Some(SessionObservation::TurnLifecycle(other)) => {
+                    row.turn.is_some() && !ours(other)
+                }
+                _ => false,
+            };
+        over.then(|| match row.turn {
+            Some(_) => Outcome::read(view, self.row),
+            None => Outcome::Unknown("the host does not say which turn it was part of".into()),
+        })
+    }
+
+    /// The session went idle. An idle wait goes on while the queue drains: the
+    /// next turn is about to start.
+    fn idle(&mut self, view: &View, observed: Option<&SessionObservation>) -> Option<Outcome> {
+        let idle = match observed {
+            Some(SessionObservation::SetBusy(busy)) => !busy,
             // An idle session's drain was held. A queue that empties while
             // idle is being dispatched: its turn starts next.
             Some(SessionObservation::QueueSnapshot {
                 drain: QueueDrainState::RestoredPaused,
                 ..
-            }) if view.busy == Some(false) => self.idle(view),
-            _ => None,
+            }) => view.busy == Some(false),
+            _ => false,
         };
-        if self.sent.is_none() && outcome.is_some() {
-            self.row = view.last_prompt();
+        if !idle || !self.busy_seen || view.draining() {
+            return None;
         }
-        let outcome = outcome.or_else(|| self.admitted(view, until));
-        outcome.map(|outcome| self.finished(outcome))
+        self.row = view.last_prompt();
+        let last = self.last.as_ref();
+        Some(last.map_or_else(|| Outcome::read(view, self.row), Outcome::seen))
     }
 
-    /// The session went idle without the terminal this wait needs. An idle
-    /// wait goes on while the queue drains: the next turn is about to start.
-    fn idle(&self, view: &View) -> Option<Outcome> {
-        match &self.sent {
-            None if self.busy_seen && !view.draining() => Some(
-                self.last
-                    .as_ref()
-                    .map_or_else(|| Outcome::read(view, view.last_prompt()), Outcome::seen),
-            ),
-            // The prompt's turn ran: read how it ended from its rows.
-            Some(_) if self.row.is_some() => Some(Outcome::read(view, self.row)),
-            _ => None,
-        }
-    }
-
-    /// Admission that shows only in the view: the prompt's row, or a
-    /// follow-up in the queue.
-    fn admitted(&self, view: &View, until: Until) -> Option<Outcome> {
-        let sent = self.sent.as_ref().filter(|_| until == Until::Admitted)?;
-        let queued = sent.mode == Mode::FollowUp
-            && view.queue.as_ref().is_some_and(|(items, _)| {
-                let id = sent.client_id.to_string();
-                items.iter().any(|item| !item.rejected && item.id == id)
-            });
-        (self.row.is_some() || queued).then_some(Outcome::Admitted)
+    /// When to stop waiting for a prompt that the session does not show as this
+    /// one, unless it does by then. Another device may have deleted it from the
+    /// queue, which the host does not say, or a message or a refusal that the
+    /// host could not name may be its own.
+    fn lost(&mut self, view: &View) -> Option<Instant> {
+        let sent = self.sent.as_ref()?;
+        let unnamed = |row: &Row| {
+            let of = [Mode::Prompt, Mode::FollowUp, Mode::Steer];
+            let message = matches!(
+                row.row,
+                TranscriptRow::User { .. } | TranscriptRow::Steer { .. }
+            );
+            row.origin.is_none()
+                && (message || of.into_iter().any(|mode| row.refuses(mode).is_some()))
+        };
+        let lost = self.row.is_none()
+            && in_queue(view, sent.client_id) != Some(true)
+            && (self.queued && view.queue.is_some()
+                || view.busy == Some(false) && view.after(sent.end).any(unnamed));
+        self.lost_at = lost.then(|| {
+            self.lost_at
+                .unwrap_or_else(|| Instant::now() + SHOWN_WITHIN)
+        });
+        self.lost_at
     }
 
     /// Takes a fresh attach after a reconnect: its running turn and its
@@ -360,6 +373,13 @@ impl Tracker {
         }
         self.step(view, observed.as_ref(), until)
     }
+}
+
+/// Whether the queue holds the message `id`, once the host told of the queue.
+fn in_queue(view: &View, id: ClientDraftId) -> Option<bool> {
+    let (items, _) = view.queue.as_ref()?;
+    let id = id.to_string();
+    Some(items.iter().any(|item| !item.rejected && item.id == id))
 }
 
 /// The settings of a new session.
@@ -542,28 +562,15 @@ impl Connection {
                 .await?
                 .ok_or_else(|| unreadable("the first page"))?;
         }
-        view.used = false;
         Ok(())
     }
 
-    /// Brings `view` up to date before a prompt is sent on it. What the host
-    /// still has to say of an earlier turn would be taken for the prompt's: an
-    /// attachment that told of one, or carried a prompt, is replaced. A new one
-    /// never tells of turns that ended before it.
-    async fn refresh(&mut self, view: &mut View) -> Result<()> {
-        while self.events.unread() {
-            match self.read_into(view, Some(Instant::now()), "").await {
-                // The next event is on its way from the connection's task.
-                Err(Error::Timeout(_)) => tokio::task::yield_now().await,
-                read => drop(read?),
-            }
-        }
-        if view.used {
-            let attachment = self.attachment(&view.node).await?;
-            view.attached_again(attachment);
-            self.first_page(view).await?;
-        }
-        Ok(())
+    /// Attaches the view's node again. Whatever the host still says on the old
+    /// attachment, already on its way or not, no longer reaches the view.
+    async fn attach_again(&mut self, view: &mut View) -> Result<()> {
+        let attachment = self.attachment(&view.node).await?;
+        view.attached_again(attachment);
+        self.first_page(view).await
     }
 
     /// Sends an intent on the view's attachment and waits for its answer.
@@ -585,8 +592,7 @@ impl Connection {
 
     /// Submits a draft once. A connection that fails once the draft may
     /// have left answers [`Error::OutcomeUnknown`]: the host may hold it, so
-    /// it is never sent again. A view that served an earlier turn is attached
-    /// again first.
+    /// it is never sent again.
     pub async fn submit(
         &mut self,
         view: &mut View,
@@ -594,14 +600,9 @@ impl Connection {
         text: String,
         mut images: Vec<DraftImage>,
     ) -> Result<Sent> {
-        self.refresh(view).await?;
         let sent = Sent {
-            mode,
-            text: text.clone(),
-            images: images.len(),
-            end: view.committed_end(),
             client_id: ClientDraftId::new(),
-            running: view.turn.clone(),
+            end: view.committed_end(),
         };
         let client_id = sent.client_id;
         let draft = Draft::new(text, std::mem::take(&mut images));
@@ -615,7 +616,6 @@ impl Connection {
         for chunk in taken.chunks {
             self.requests.blob(chunk).await?;
         }
-        view.used = true;
         submission(self.intent(view, intent, Some(client_id), taken.ids).await)?;
         Ok(sent)
     }
@@ -631,7 +631,14 @@ impl Connection {
         progress: &mut dyn FnMut(&View),
     ) -> Result<Finished> {
         loop {
-            let frame = match self.read_into(view, deadline, "the turn").await {
+            let lost = tracker.lost(view);
+            let end = deadline.into_iter().chain(lost).min();
+            let frame = match self.read_into(view, end, "the turn").await {
+                Err(Error::Timeout(_)) if lost.is_some() && end == lost => {
+                    let why = "the host does not show which message is this one, \
+                        and it may have run, been refused or been deleted";
+                    return Ok(tracker.finished(Outcome::Unknown(why.into())));
+                }
                 Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
                 other => match other? {
                     Some(frame) => frame,
@@ -718,6 +725,13 @@ impl Connection {
     ) -> Result<Finished> {
         let mut reconnected = false;
         loop {
+            // A new connection can be to another build of the host.
+            let caps = &self.welcome().caps;
+            if tracker.sent.is_some() && !caps.iter().any(|cap| cap == v14::ROW_ORIGINS) {
+                let mut finished = tracker.finished(Outcome::Unknown(OLDER_HOST.into()));
+                finished.reconnected = reconnected;
+                return Ok(finished);
+            }
             match self
                 .track(view, &mut tracker, until, deadline, progress)
                 .await
@@ -973,7 +987,10 @@ impl Connection {
 
     /// Applies a queue edit to item `id`; returns whether the host applied
     /// it. A stale revision is refused, not applied. A host with
-    /// [`v14::QUEUE_ANSWERS`] says so in its answer, any other after it.
+    /// [`v14::QUEUE_ANSWERS`] says so in its answer, any other after it. After
+    /// an edit without that word, a timed out or cancelled one too, the view is
+    /// attached again before the next: the word may still come, and would be
+    /// taken for the next one's.
     pub async fn edit_queue(
         &mut self,
         view: &mut View,
@@ -988,19 +1005,30 @@ impl Connection {
                 Err(error) => Err(error),
             };
         }
+        if view.undecided {
+            self.attach_again(view).await?;
+        }
+        view.undecided = true;
         self.control(view, intent).await?;
         let deadline = Instant::now() + ATTACH_WAIT;
-        self.observe(
-            view,
-            deadline,
-            "the queue verdict",
-            &mut |observed| match observed {
-                SessionObservation::QueueEditApplied { id: edited } if edited == id => Some(true),
-                SessionObservation::QueueEditRefused { id: edited } if edited == id => Some(false),
-                _ => None,
-            },
-        )
-        .await
+        let applied = self
+            .observe(
+                view,
+                deadline,
+                "the queue verdict",
+                &mut |observed| match observed {
+                    SessionObservation::QueueEditApplied { id: edited } if edited == id => {
+                        Some(true)
+                    }
+                    SessionObservation::QueueEditRefused { id: edited } if edited == id => {
+                        Some(false)
+                    }
+                    _ => None,
+                },
+            )
+            .await?;
+        view.undecided = false;
+        Ok(applied)
     }
 }
 
@@ -1178,6 +1206,16 @@ mod tests {
     }
 
     fn push(view: &mut View, row: TranscriptRow) {
+        push_from(view, row, None, None);
+    }
+
+    /// Adds `row` as one of the message `id`, in `turn`.
+    fn push_from(
+        view: &mut View,
+        row: TranscriptRow,
+        id: Option<ClientDraftId>,
+        turn: Option<&str>,
+    ) {
         let anchor = view.rows.keys().next_back().map_or(1, |key| key.anchor + 1);
         view.rows.insert(
             key(anchor),
@@ -1185,23 +1223,28 @@ mod tests {
                 key: key(anchor),
                 row,
                 truncated: None,
-                origin: None,
-                turn: None,
+                origin: id.map(RowOrigin::Message),
+                turn: turn.map(Into::into),
                 caught_up: false,
             },
         );
     }
 
-    fn sent(view: &View, mode: Mode, text: &str, running: Option<&str>) -> Sent {
-        Sent {
-            mode,
+    /// A wait for a message sent on `view`, and the message's id.
+    fn wait_for(view: &View) -> (Tracker, ClientDraftId) {
+        let client_id = ClientDraftId::new();
+        let end = view.committed_end();
+        (Tracker::new(Some(Sent { client_id, end })), client_id)
+    }
+
+    fn steer(text: &str) -> TranscriptRow {
+        TranscriptRow::Steer {
             text: text.into(),
-            images: 0,
-            end: view.committed_end(),
-            client_id: ClientDraftId::new(),
-            running: running.map(Into::into),
+            sent_at_ms: None,
         }
     }
+
+    const IDLE: SessionObservation = SessionObservation::SetBusy(false);
 
     fn lifecycle(turn: &str, phase: TurnPhase) -> SessionObservation {
         SessionObservation::TurnLifecycle(TurnLifecycle {
@@ -1232,83 +1275,109 @@ mod tests {
     #[test]
     fn a_follow_up_waits_for_its_own_turn_and_answers_from_its_rows() {
         let mut view = view_of(vec![user("first"), assistant("echo first")]);
-        let sent = sent(&view, Mode::FollowUp, "second", Some("t1"));
-        let mut tracker = Tracker::new(Some(sent));
-        // The running turn ends: it is not the follow-up's.
-        push(&mut view, assistant("echo first, more"));
-        let done = lifecycle("t1", TurnPhase::Completed);
-        assert!(tracker.step(&view, Some(&done), Until::Ended).is_none());
+        let (mut tracker, id) = wait_for(&view);
+        let mut step = |view: &View, turn, phase| {
+            let observed = lifecycle(turn, phase);
+            tracker.step(view, Some(&observed), Until::Ended)
+        };
+        // The running turn ends, and another device's message of the same text
+        // runs: neither is the follow-up's.
+        assert!(step(&view, "t1", TurnPhase::Completed).is_none());
+        let other = Some(ClientDraftId::new());
+        push_from(&mut view, user("second"), other, Some("t2"));
+        assert!(step(&view, "t2", TurnPhase::Admitted).is_none());
+        assert!(step(&view, "t2", TurnPhase::Completed).is_none());
         // The follow-up's row lands, then its turn runs and fails.
-        push(&mut view, user("second"));
-        let admitted = lifecycle("t2", TurnPhase::Admitted);
-        assert!(tracker.step(&view, Some(&admitted), Until::Ended).is_none());
+        push_from(&mut view, user("second"), Some(id), Some("t3"));
+        assert!(step(&view, "t3", TurnPhase::Admitted).is_none());
         push(&mut view, assistant("echo second"));
-        let failed = lifecycle("t2", TurnPhase::Failed);
-        let finished = tracker.step(&view, Some(&failed), Until::Ended);
+        let finished = step(&view, "t3", TurnPhase::Failed);
         let finished = finished.expect("the follow-up's turn ended");
         assert_eq!(finished.outcome, ended(TurnPhase::Failed, true));
         assert_eq!(answer(&view, &finished).as_deref(), Some("echo second"));
     }
 
+    /// The host tells only of the latest of several turns that ended between
+    /// two reads, and of none that ended before an attach.
     #[test]
     fn a_turn_that_ended_unseen_is_read_from_its_rows_never_timed_out() {
-        // The turn ran between two reads: no lifecycle reached the wait.
-        let mut view = view_of(vec![user("old"), assistant("echo old")]);
-        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
-        push(&mut view, user("new"));
-        push(&mut view, assistant("partial"));
-        push(&mut view, TranscriptRow::Interrupted);
-        let idle = SessionObservation::SetBusy(false);
-        let finished = tracker.step(&view, Some(&idle), Until::Ended);
-        let finished = finished.expect("idle after the prompt's row ends the wait");
-        assert_eq!(finished.outcome, ended(TurnPhase::Cancelled, false));
-        assert_eq!(answer(&view, &finished).as_deref(), Some("partial"));
-        // Idle before the prompt's row appears is someone else's turn.
-        let view = view_of(vec![user("old")]);
-        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
-        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+        let later = lifecycle("t2", TurnPhase::Completed);
+        for (next, observed) in [
+            (None, &IDLE),
+            (None, &later),
+            (Some(user("theirs")), &later),
+            (Some(user("theirs")), &SessionObservation::SetBusy(true)),
+        ] {
+            for turn in [Some("t1"), None] {
+                let mut view = view_of(vec![user("old"), assistant("echo old")]);
+                let (mut tracker, id) = wait_for(&view);
+                // Idle before the prompt's row appears is someone else's turn.
+                assert!(tracker.step(&view, Some(&IDLE), Until::Ended).is_none());
+                push_from(&mut view, user("new"), Some(id), turn);
+                push(&mut view, assistant("partial"));
+                push(&mut view, TranscriptRow::Interrupted);
+                assert!(tracker.step(&view, None, Until::Ended).is_none());
+                let same = next.is_none();
+                if let Some(next) = next.clone() {
+                    push_from(&mut view, next, Some(ClientDraftId::new()), Some("t2"));
+                    push(&mut view, assistant("other"));
+                }
+                let finished = tracker.step(&view, Some(observed), Until::Ended);
+                if turn.is_none() && same && *observed == later {
+                    // It may be the prompt's own.
+                    assert_eq!(finished.map(|finished| finished.outcome), None);
+                    continue;
+                }
+                let finished = finished.expect("the prompt's turn is over");
+                if turn.is_some() {
+                    assert_eq!(finished.outcome, ended(TurnPhase::Cancelled, false));
+                    assert_eq!(answer(&view, &finished).as_deref(), Some("partial"));
+                } else {
+                    assert!(matches!(finished.outcome, Outcome::Unknown(_)));
+                }
+            }
+        }
     }
 
     #[test]
     #[expect(clippy::assert_is_empty, reason = "a turn's rows, not a value")]
-    fn a_prompt_the_session_refused_ends_the_wait_with_its_notice() {
-        let mut view = view_of(vec![user("old"), assistant("echo old")]);
-        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
-        let text = "prompt was not admitted: the session is busy";
-        push(&mut view, TranscriptRow::error(NoticeScope::Turn, text));
-        let finished = tracker.step(&view, None, Until::Admitted);
-        assert!(view.turn(finished.as_ref().unwrap().start).is_empty());
-        assert_eq!(
-            finished.map(|finished| finished.outcome),
-            Some(Outcome::Rejected(text.into()))
-        );
-        // The same notice before the wait began is history.
-        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "again", None)));
-        assert!(tracker.step(&view, None, Until::Admitted).is_none());
+    fn a_prompt_the_session_refused_ends_the_wait_with_its_own_notice() {
+        let refused = "prompt was not admitted: the session is busy";
+        let withdrawn = "prompt was withdrawn before it started";
+        let doubt = "prompt was not admitted: its outcome is unknown";
+        for (text, outcome) in [
+            (refused, Outcome::Rejected(refused.into())),
+            (withdrawn, Outcome::Withdrawn),
+            (doubt, Outcome::Unknown(doubt.into())),
+        ] {
+            let mut view = view_of(vec![user("old"), assistant("echo old")]);
+            let (mut tracker, id) = wait_for(&view);
+            let notice = || TranscriptRow::error(NoticeScope::Turn, text);
+            // Another device's, and one that does not say whose it is.
+            push_from(&mut view, notice(), Some(ClientDraftId::new()), None);
+            push(&mut view, notice());
+            assert!(tracker.step(&view, None, Until::Admitted).is_none());
+            push_from(&mut view, notice(), Some(id), None);
+            let finished = tracker.step(&view, None, Until::Admitted).unwrap();
+            assert!(view.turn(finished.start).is_empty());
+            assert_eq!(finished.outcome, outcome);
+        }
     }
 
     #[test]
-    fn a_steer_belongs_to_the_turn_it_steered() {
+    fn a_steer_belongs_to_the_turn_it_joined() {
+        // Sent into t1, it came too late for it and joined t2.
         let mut view = view_of(vec![user("long"), assistant("working")]);
-        let mut tracker = Tracker::new(Some(sent(&view, Mode::Steer, "faster", Some("t1"))));
-        push(
-            &mut view,
-            TranscriptRow::Steer {
-                text: "faster".into(),
-                sent_at_ms: None,
-            },
-        );
-        let finished = tracker.step(&view, None, Until::Admitted);
-        assert_eq!(
-            finished.map(|finished| finished.outcome),
-            Some(Outcome::Admitted)
-        );
+        let (mut tracker, id) = wait_for(&view);
         let done = lifecycle("t1", TurnPhase::Completed);
-        let finished = tracker.step(&view, Some(&done), Until::Ended);
-        assert_eq!(
-            finished.map(|finished| finished.outcome),
-            Some(ended(TurnPhase::Completed, true))
-        );
+        assert!(tracker.step(&view, Some(&done), Until::Ended).is_none());
+        push_from(&mut view, user("next"), None, Some("t2"));
+        push_from(&mut view, steer("faster"), Some(id), Some("t2"));
+        let admitted = tracker.step(&view, None, Until::Admitted).unwrap();
+        assert_eq!(admitted.outcome, Outcome::Admitted);
+        let failed = lifecycle("t2", TurnPhase::Failed);
+        let finished = tracker.step(&view, Some(&failed), Until::Ended).unwrap();
+        assert_eq!(finished.outcome, ended(TurnPhase::Failed, true));
     }
 
     #[test]
@@ -1330,56 +1399,71 @@ mod tests {
     }
 
     #[test]
-    fn detached_admission_needs_a_fresh_matching_queue_item() {
+    fn a_queued_prompt_is_known_by_its_id_and_missed_once_it_is_gone() {
         let mut view = view_of(vec![]);
-        let item = |id: &str, rejected, images| QueueItem {
-            id: id.into(),
-            rejected,
-            images,
-            revision: 1,
-            text: "same".into(),
-            truncated: false,
-            image_count: 0,
+        let (mut tracker, id) = wait_for(&view);
+        let mut show = |view: &mut View, id: &str, rejected| {
+            let item = QueueItem {
+                id: id.into(),
+                rejected,
+                images: vec![],
+                revision: 1,
+                text: "same".into(),
+                truncated: false,
+                image_count: 0,
+            };
+            view.queue = Some((vec![item], QueueDrainState::RestoredPaused));
+            let admitted = tracker.step(view, None, Until::Admitted);
+            let lost = tracker.lost(view).is_some();
+            (admitted.map(|finished| finished.outcome), lost)
         };
-        view.queue = Some((
-            vec![item("old", false, vec![])],
-            QueueDrainState::LiveAutoDrain,
-        ));
-        let mut prompt = sent(&view, Mode::FollowUp, "same", None);
-        let id = prompt.client_id.to_string();
-        let tracker = Tracker::new(Some(prompt.clone()));
-        for candidate in [
-            item("old", false, vec![]),
-            item(&id, true, vec![]),
-            item("new", false, vec![]),
-        ] {
-            view.queue = Some((vec![candidate], QueueDrainState::LiveAutoDrain));
-            assert_eq!(tracker.admitted(&view, Until::Admitted), None);
-        }
-        view.queue = Some((
-            vec![item(&id, false, vec![])],
-            QueueDrainState::RestoredPaused,
-        ));
-        prompt.images = 1;
-        prompt.text = "same".repeat(4096);
-        view.queue.as_mut().unwrap().0[0].text = "same…".into();
-        let tracker = Tracker::new(Some(prompt));
+        let id = id.to_string();
+        assert_eq!(show(&mut view, "other", false), (None, false));
+        assert_eq!(show(&mut view, &id, true), (None, false));
         assert_eq!(
-            tracker.admitted(&view, Until::Admitted),
-            Some(Outcome::Admitted)
+            show(&mut view, &id, false),
+            (Some(Outcome::Admitted), false)
         );
+        assert_eq!(show(&mut view, "other", false), (None, true));
+        assert_eq!(
+            show(&mut view, &id, false),
+            (Some(Outcome::Admitted), false)
+        );
+    }
+
+    /// The host may not know whose message it refused, or which steer it is
+    /// that a turn took.
+    #[test]
+    fn a_row_that_names_no_message_puts_an_idle_wait_in_doubt() {
+        let refusal = TranscriptRow::error(NoticeScope::Turn, "prompt was not admitted: busy");
+        for row in [refusal, steer("mine"), user("mine")] {
+            let mut view = view_of(vec![row.clone()]);
+            let (mut tracker, id) = wait_for(&view);
+            view.busy = Some(false);
+            assert_eq!(tracker.lost(&view), None);
+            push_from(&mut view, row.clone(), Some(ClientDraftId::new()), None);
+            push(&mut view, assistant("done"));
+            assert_eq!(tracker.lost(&view), None);
+            push(&mut view, row.clone());
+            assert!(tracker.lost(&view).is_some());
+            view.busy = Some(true);
+            assert_eq!(tracker.lost(&view), None);
+            view.busy = Some(false);
+            push_from(&mut view, user("mine"), Some(id), Some("t1"));
+            assert!(tracker.step(&view, None, Until::Ended).is_none());
+            assert_eq!(tracker.lost(&view), None);
+        }
     }
 
     #[test]
     fn an_idle_wait_reports_the_last_terminal_it_saw() {
         let view = view_of(vec![user("a"), assistant("old"), user("x")]);
         let mut tracker = Tracker::new(None);
-        let idle = SessionObservation::SetBusy(false);
         // Idle before anything ran is not the end of a turn.
-        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+        assert!(tracker.step(&view, Some(&IDLE), Until::Ended).is_none());
         let failed = lifecycle("t1", TurnPhase::Failed);
         assert!(tracker.step(&view, Some(&failed), Until::Ended).is_none());
-        let finished = tracker.step(&view, Some(&idle), Until::Ended);
+        let finished = tracker.step(&view, Some(&IDLE), Until::Ended);
         assert_eq!(finished.as_ref().and_then(|f| f.start), view.last_prompt());
         assert_eq!(answer(&view, finished.as_ref().unwrap()), None);
         assert_eq!(
@@ -1406,8 +1490,7 @@ mod tests {
         // Idle between a turn and the follow-up the session starts next.
         view.busy = Some(false);
         view.queue = Some((vec![item.clone()], QueueDrainState::LiveAutoDrain));
-        let idle = SessionObservation::SetBusy(false);
-        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+        assert!(tracker.step(&view, Some(&IDLE), Until::Ended).is_none());
         // The host empties the queue to dispatch it before the turn starts.
         view.queue = Some((Vec::new(), QueueDrainState::LiveAutoDrain));
         let dispatched = SessionObservation::QueueSnapshot {

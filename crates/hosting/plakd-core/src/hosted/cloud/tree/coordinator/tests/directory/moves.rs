@@ -880,13 +880,14 @@ fn a_limit_of_an_older_host_sends_only_a_turn_it_is_sure_of() {
                 session.ask(3, choose(NEXT, Some(1))),
                 session.continue_at_reset(4, 1),
                 session.continue_at_reset(5, 2),
+                session.cancel(6),
             ] {
                 let why = refused["account_refused"]["reason"].as_str().unwrap();
                 assert!(why.contains("does not know which request"), "{case}: {why}");
             }
             assert!(!session.warned("does not know which request"), "{case}");
             // The account can still change, and the transcript says the rest.
-            assert_eq!(session.ask(6, choose(NEXT, None)), "accepted", "{case}");
+            assert_eq!(session.ask(7, choose(NEXT, None)), "accepted", "{case}");
             assert_eq!(session.moved_on(), [], "{case}");
             assert_eq!(session.view()["account"], NEXT, "{case}");
             assert!(session.warned("does not know which request"), "{case}");

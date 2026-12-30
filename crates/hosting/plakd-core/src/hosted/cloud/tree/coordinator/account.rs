@@ -264,7 +264,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 // With nothing to withdraw it is withdrawn already, or was
                 // never asked for.
                 if moved.is_none() && !turn.as_ref().is_none_or(limited) {
-                    return refuse(Refusal::NoFailedTurn);
+                    return refuse(not_limited(&state));
                 }
                 self.end_wait(tx, &mut account)?;
             }

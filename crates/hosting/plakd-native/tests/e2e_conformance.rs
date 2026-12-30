@@ -118,6 +118,8 @@ mod recovery;
 mod subagents;
 #[path = "e2e_conformance/ui_core.rs"]
 mod ui_core;
+#[path = "e2e_conformance/waits.rs"]
+mod waits;
 
 const GATEWAY_KEY: &str = "offline-e2e-gateway-key";
 const GATEWAY_INSTANCE: &str = "00000000-0000-0000-0000-000000000002";

@@ -231,7 +231,8 @@ pub struct SubmitSession {
     pub request_id: String,
     /// Owning tree.
     pub tree_id: String,
-    /// The original operator text (or image summary chip when image-only).
+    /// The user's own text; empty for a message with only images, whose chips
+    /// the projection adds to its row.
     pub text: String,
     /// Delivery mode: idle prompt, queued follow-up, or mid-turn steer.
     #[serde(default, skip_serializing_if = "is_default_submit_mode")]

@@ -1,5 +1,6 @@
 //! A host newer than the command sends what it cannot read: the command says
-//! so while it waits, and never prints older text as the answer.
+//! so while it waits, and never prints older text as the answer. A host older
+//! than the command cannot tell how a prompt ended: the command says that.
 #![allow(clippy::unwrap_used, reason = "integration tests")]
 use std::process::Stdio;
 
@@ -38,13 +39,13 @@ impl Host {
 
     /// Takes a connection and attaches a busy session whose rows hold only
     /// an earlier turn.
-    async fn attach(listener: &TcpListener, lookup: bool) -> Self {
+    async fn attach(listener: &TcpListener, lookup: bool, caps: Value) -> Self {
         let (socket, _) = listener.accept().await.unwrap();
         let mut host = Self(tokio_tungstenite::accept_async(socket).await.unwrap());
         host.0.next().await.unwrap().unwrap();
         host.send(
             json!({"frame":"welcome","proto":14,"binary_id":"new","extension":null,
-            "host_generation":1,"state_key":"k","caps":[]}),
+            "host_generation":1,"state_key":"k","caps":caps}),
         )
         .await;
         if lookup {
@@ -100,8 +101,8 @@ async fn a_turn_whose_last_snapshot_is_unreadable_has_no_answer_and_warns_once()
             .spawn()
             .unwrap();
         // The command follows the session over a dropped connection.
-        drop(Host::attach(&listener, true).await);
-        let mut host = Host::attach(&listener, false).await;
+        drop(Host::attach(&listener, true, json!([])).await);
+        let mut host = Host::attach(&listener, false, json!([])).await;
         host.0.send(Message::text(unreadable)).await.unwrap();
         host.send(json!({"frame":"news"})).await;
         // It says so before the turn ends: that message may be unreadable too.
@@ -128,5 +129,70 @@ async fn a_turn_whose_last_snapshot_is_unreadable_has_no_answer_and_warns_once()
         assert!(result["answer_error"].is_string(), "{result}");
         assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
         assert!(stderr.contains(&format!("plak log {SESSION}")), "{stderr}");
+    }
+}
+
+/// Also when the host is replaced by an older one while the command waits. A
+/// lost connection is something else, and is not what it says.
+#[tokio::test]
+async fn an_older_host_is_named_as_the_reason_that_an_outcome_is_unknown() {
+    for (replaced, json, detach) in [
+        (false, true, false),
+        (false, true, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::fs::write(&config, format!("default='h'\n[hosts.h]\nurl='{url}'\n")).unwrap();
+        let mut plak = tokio::process::Command::new(env!("CARGO_BIN_EXE_plak"));
+        plak.env("PLAK_CONFIG", &config)
+            .args(["send", SESSION, "go on", "--queue", "--timeout", "20s"])
+            .args(json.then_some("--json"))
+            .args(detach.then_some("--detach"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let plak = plak.spawn().unwrap();
+        let caps = if replaced {
+            json!(["row_origins"])
+        } else {
+            json!([])
+        };
+        let mut host = Host::attach(&listener, true, caps).await;
+        let accepted = json!({"answer":"accepted","duplicate":false});
+        host.answer("intent", accepted).await;
+        if replaced {
+            drop(host);
+            host = Host::attach(&listener, false, json!([])).await;
+        }
+
+        let output = plak.wait_with_output().await.unwrap();
+        drop(host);
+        std::fs::remove_file(&config).unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let said = "the prompt was delivered, but its outcome is unknown: this host is too old \
+            to tell what became of it, and updating the host fixes that; do not resend it";
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert!(stderr.contains(said), "{stderr}");
+        if json {
+            let lines: Vec<Value> = (stdout.lines())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let [result, error] = &lines[..] else {
+                panic!("{stdout}");
+            };
+            assert_eq!(result["type"], "result");
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(
+                (&error["type"], &error["exit"]),
+                (&json!("error"), &json!(7))
+            );
+            assert_eq!(error["message"], said);
+        } else {
+            assert_eq!(stdout, "");
+        }
     }
 }

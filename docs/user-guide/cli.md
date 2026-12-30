@@ -17,6 +17,11 @@ from a checkout instead:
 cargo install --locked --path bin/plak
 ```
 
+When you update, update the host first and then `plak`. A new `plak` still
+delivers prompts to an older host, but that host may be too old to tell what
+became of them: `run` and `send` then exit 7 at once and say that updating the
+host fixes it.
+
 ## Configure a host
 
 Hosts live in `~/.config/plak/config.toml` (or `$XDG_CONFIG_HOME/plak/`, or
@@ -84,7 +89,11 @@ Progress (each tool call, each subagent event, and a model request waiting
 for an account slot) goes to stderr only on a terminal or with `-v`. If the
 connection drops while `plak` waits, it attaches again and reports what the
 transcript shows without resending the prompt. If delivery is uncertain and
-`plak` cannot reconnect, it exits 7. Check `plak log` before retrying.
+`plak` cannot reconnect, it exits 7. It also exits 7 when the host does not
+say what became of the prompt: a host [too old for this `plak`](#install) never
+does, and `plak` gives up after 30 seconds when another device deleted a queued
+prompt, or when the session is idle and the host could not tell whose message a
+row is. Check `plak log` before retrying.
 
 `--last` names the most recently active unarchived session. The directory
 orders sessions by their last change, to the second.
@@ -256,7 +265,8 @@ wire's own rows, inside `{"type": "row", "key", "row"}`. A run ends with
 `{"type": "result", "session", "outcome", "text", "answer_error", "duration_ms"}`.
 When the turn ended but its answer could not be read, `text` is null,
 `answer_error` says why, stderr has one line naming `plak log SESSION`, and
-the exit code is still the turn's own.
+the exit code is still the turn's own. When the host does not say what became
+of the prompt, `outcome` is `unknown` and the `error` object below says why.
 
 A host newer than `plak` may send a message that `plak` cannot read. It skips
 the message and says so once on stderr, because `plak` may need an update.
@@ -276,4 +286,4 @@ refused, and the command to try next. With `--json` it is also a
 | 4 | The turn was interrupted or stopped |
 | 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; the session keeps running and its ID is printed. Also when the host did not answer a request within 60 seconds |
 | 6 | Could not connect or authenticate; nothing was sent |
-| 7 | Outcome unknown: the prompt may have been delivered; do not resend it, read `plak log SESSION` |
+| 7 | Outcome unknown: the prompt may have been delivered, or the host does not say how it ended; do not resend it, read `plak log SESSION` |
