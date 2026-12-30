@@ -326,7 +326,7 @@ oneLine(stalled, "the timeout");
 const stall = stalled.lines();
 check(stall[0].type === "session" && stall.at(-2)?.outcome === "timeout" && stall.at(-1).type === "error"
     && stall.at(-1).exit === 5, "the timeout's JSON lines", stall);
-check(/timed out after 3s; session [0-9a-f-]{36} keeps running; try: plak wait /.test(stalled.stderr),
+check(/timed out after 3s; session [0-9a-f-]{36} was not asked to stop; try: plak wait /.test(stalled.stderr),
     "the timeout names the session and the next command", stalled.stderr);
 const busy = cli(["ls", "--json"]).lines().find(row => row.session === stall[0].session);
 check(busy?.activity === "busy", "the timed-out session is still running", busy);
