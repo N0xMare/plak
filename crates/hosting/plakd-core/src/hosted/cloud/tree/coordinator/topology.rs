@@ -567,7 +567,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             ),
             // The tree may lack records of the turn that needs recovery, and
             // the Start names the head it knows. The line sends them first.
-            HostedDelivery::Followup if tree.hosted_recovers(&mail.to) => {
+            HostedDelivery::Followup if self.sends_recover && tree.hosted_recovers(&mail.to) => {
                 let node = tree.node(&mail.to).map_err(topology_error)?;
                 let (Some(line), Some(attempt)) = (&node.line_id, &node.attempt_id) else {
                     return Err(TreeStoreError::corrupt("followup line missing"));

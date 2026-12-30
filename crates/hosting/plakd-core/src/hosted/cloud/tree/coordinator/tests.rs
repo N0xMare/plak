@@ -44,7 +44,9 @@ fn sql(path: &Path) -> NativeDatabase {
 /// The coordinator over `dir`'s store, with Home's pairing of the session's
 /// runner read, as the host reads it before it delivers.
 fn reopen(dir: &Path, now: i64) -> TreeCoordinator<NativeDatabase> {
-    let tree = TreeCoordinator::open(ID.to_owned(), sql(&dir.join("tree.sqlite")), now).unwrap();
+    let mut tree =
+        TreeCoordinator::open(ID.to_owned(), sql(&dir.join("tree.sqlite")), now).unwrap();
+    tree.sends_recover = true;
     tree.pair_machines(Some(paired(&[("fixture", "fixture-runner")])));
     tree
 }
@@ -5612,6 +5614,31 @@ fn a_recovered_child_takes_later_messages_as_any_other() {
         }
         tool(&tree, i64::from(n) + 1, &format!("mail-{n}"), mail(words));
     }
+}
+
+/// A tree that must not send a recovery, because lines from before it may still
+/// run, starts a child whose turn needs one at once, on the attempt and head it
+/// knows.
+#[test]
+fn a_tree_that_sends_no_recovery_starts_the_child_at_once() {
+    use crate::orchestration::protocol::AttemptId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut tree = reopen(dir, 10);
+    tree.sends_recover = false;
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let end = ends_in_doubt("c1", 2, &start.command.command_id);
+    send(&tree, &child, 2, end, 120);
+    let mail = TopologyTool::MessageAgent(mail_to("c1", "go on"));
+    tool(&tree, 2, "mail", mail);
+    let started = effects(&tree, 130);
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].command.command_id, "followup:c1-a2");
+    assert_eq!(started[0].expected_attempt, Some(AttemptId::new("c1", 1)));
+    assert_eq!(controls(&tree, dir), [] as [Value; 0]);
 }
 
 /// `node`'s record `seq`: `turn(1)` of `command` ends as one that needs a

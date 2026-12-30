@@ -92,6 +92,12 @@ pub fn refused_delivery(envelope: &Envelope) -> Delivery {
     crate::hosted::cloud::protocol::fenced_delivery(envelope, TREE_REVISION)
 }
 
+/// Whether a tree has a sub-agent's line recover before its next message. A
+/// line from before `LineControl::Recover` refuses it, so a rollout first
+/// deploys a build with this off, and one with it on once every line can take
+/// it.
+const SENDS_RECOVER: bool = true;
+
 /// Coordinator held only for the current Durable Object activation.
 pub struct TreeCoordinator<D> {
     store: DoTreeStore<D>,
@@ -100,6 +106,8 @@ pub struct TreeCoordinator<D> {
     /// as the host last read them: a spawn onto another machine must name
     /// one. `None` until read pairs nothing.
     machines: std::sync::Mutex<Option<BTreeMap<String, String>>>,
+    /// [`SENDS_RECOVER`], which a test can turn off.
+    sends_recover: bool,
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -117,6 +125,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             store,
             object,
             machines: std::sync::Mutex::new(None),
+            sends_recover: SENDS_RECOVER,
         };
         if coordinator.store.exists(&tree_id)? {
             coordinator.store.update_with(|tx, tree| {

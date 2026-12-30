@@ -928,6 +928,11 @@ instead, and its Result reaches the parent; a message to it refuses in the same
 way if the child has a session. The topology shows the reason as the node's
 fault. A root line the operator reopens takes commands again.
 
+A line from before the recover control refuses it. A rollout that such lines
+can outlive first deploys a build whose trees do not send it (`SENDS_RECOVER`
+in `plakd-core`, `hosted/cloud/tree/coordinator.rs`); those start the message
+at once on the head the tree knows. A later build sends it.
+
 ### 14.3 Intents, views, and the tree projector
 
 Plakous feed facts are session authority (chapter 01 section 5.11).
