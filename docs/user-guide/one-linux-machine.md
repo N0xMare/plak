@@ -185,12 +185,19 @@ sudo -u plakrunner -H git clone https://github.com/<you>/<project>.git /var/lib/
 
 For a private project, `plakrunner` needs credentials of its own.
 
-Make a token for this device and give it to `plak`:
+Make a token for this device, in a new file that only you can read, and give
+the file to `plak`:
 
 ```sh
-mkdir -p ~/.config/plak
-(umask 077; sudo -u plakhost -H plak-host token add --name cli --principal local@localhost > ~/.config/plak/home.token)
-plak host add home http://127.0.0.1:8787 --bearer-file ~/.config/plak/home.token \
+mkdir -p -m 700 ~/.config/plak
+token=$(mktemp ~/.config/plak/home.token.XXXXXX)
+sudo -u plakhost -H plak-host token add --name cli --principal local@localhost > "$token" || rm "$token"
+```
+
+If that printed no error, go on in the same shell:
+
+```sh
+plak host add home http://127.0.0.1:8787 --bearer-file "$token" \
   --machine build --workspace /var/lib/plakrunner/src/<project> --default
 plak status
 plak run "How do I run this project's tests?"
