@@ -442,33 +442,33 @@ pub fn options(
         let Ok(row) = serde_json::from_value::<ProjectionRow>(body) else {
             continue;
         };
-        let updated_at = row.updated_at / 1000;
         let paths = recent_by_runner
             .entry((row.runner.name, row.runner.runner_id))
             .or_default();
         paths
             .entry(row.workspace)
-            .and_modify(|ts| *ts = (*ts).max(updated_at))
-            .or_insert(updated_at);
+            .and_modify(|ts| *ts = (*ts).max(row.updated_at))
+            .or_insert(row.updated_at);
     }
 
     let runners = pins
         .iter()
         .map(|(name, pin)| {
-            let mut recent: Vec<RecentWorkspace> = recent_by_runner
+            let mut recent: Vec<_> = recent_by_runner
                 .get(&(name.clone(), pin.machine.clone()))
-                .map(|paths| {
-                    paths
-                        .iter()
-                        .map(|(path, updated_at)| RecentWorkspace {
-                            path: path.clone(),
-                            updated_at: *updated_at,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            recent.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.path.cmp(&b.path)));
+                .into_iter()
+                .flatten()
+                .collect();
+            // In milliseconds, as the wire's seconds tie.
+            recent.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
             recent.truncate(RECENT_WORKSPACE_LIMIT);
+            let recent: Vec<_> = recent
+                .into_iter()
+                .map(|(path, updated_at)| RecentWorkspace {
+                    path: path.clone(),
+                    updated_at: updated_at / 1000,
+                })
+                .collect();
             let default_workspace = recent.first().map(|entry| entry.path.clone());
             let seen = presence
                 .get(name)
@@ -741,6 +741,9 @@ mod tests {
             {"account": "openai/work", "ready": true},
         ]))
         .unwrap();
+        // Used in the same second as the other, and first by its name.
+        let mut earlier = row("s2", 5100, false);
+        earlier.body.as_mut().unwrap()["workspace"] = json!("/earlier");
         let valid: Value = serde_json::from_str(
             &options(
                 7,
@@ -749,7 +752,7 @@ mod tests {
                 &pins,
                 &BTreeMap::new(),
                 Some(&accounts),
-                vec![row("s1", 5000, false)],
+                vec![earlier, row("s1", 5900, false)],
                 Some(&probe),
                 1234,
             )
