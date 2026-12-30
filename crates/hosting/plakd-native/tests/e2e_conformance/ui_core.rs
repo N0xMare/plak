@@ -1485,7 +1485,9 @@ async fn e2e_ui_core_forgets_a_lost_step_only_once_something_replaced_it() {
         let limited = Standing::Limited {
             resets_at: Some(resets_at),
         };
-        app.until("limit", |app| app.standing() == limited).await;
+        for app in [&mut app, &mut other] {
+            app.until("limit", |app| app.standing() == limited).await;
+        }
         app.lose(AccountStep::Move(SECOND.to_owned()));
         let seen = app.account().seen();
         if !told_first {
