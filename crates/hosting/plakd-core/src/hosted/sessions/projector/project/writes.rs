@@ -4,6 +4,7 @@ use super::{
     Lane, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, Origin, ProductIntents, RowKey, SessionViews,
     TranscriptProjector, TranscriptRow, ViewWrites, bound_row, row_bytes,
 };
+use crate::orchestration::store::HOST_ORDINAL;
 
 impl TranscriptProjector<'_> {
     pub(super) fn next_key(&mut self) -> RowKey {
@@ -56,15 +57,13 @@ impl TranscriptProjector<'_> {
     }
 }
 
-/// The first ordinal of a host's row in a sub-agent's transcript: after every
-/// row its anchor's record derives, the round's prose included.
-const HOST_ORDINAL: u32 = 3 << 30;
-
 /// Adds the host's own `row` to a sub-agent's transcript at the views'
-/// cursor, which it leaves. The root's are operator notices, outside its
-/// views.
+/// cursor, which it leaves, and after the rows it has. The root's are operator
+/// notices, outside its views.
 pub fn append_notice(views: &mut SessionViews, row: TranscriptRow, writes: &mut ViewWrites) {
-    let at = |ordinal| RowKey::new(views.cursor.get(), Lane::Runtime, ordinal);
+    let last = views.rows.last_key_value().map_or(0, |(key, _)| key.anchor);
+    let anchor = views.cursor.get().max(last);
+    let at = |ordinal| RowKey::new(anchor, Lane::Runtime, ordinal);
     let last = views
         .rows
         .range(at(HOST_ORDINAL)..=at(u32::MAX))

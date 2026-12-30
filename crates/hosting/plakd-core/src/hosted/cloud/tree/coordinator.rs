@@ -307,7 +307,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             TreeRequest::Facts(facts) => {
                 self.finish_move(tx, tree, &line, &facts, now)?;
                 if !facts.notices.is_empty() {
-                    Self::post_line_notices(tx, tree, &line, &frame.msg_id, &facts.notices)?;
+                    self.post_line_notices(tx, tree, &line, &frame.msg_id, &facts.notices)?;
                     if facts.records.is_empty()
                         && facts.cell_answers.is_empty()
                         && facts.nested_calls.is_empty()
@@ -420,6 +420,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// own are rows of its transcript, and the message's receipt alone keeps a
     /// redelivered page from posting them again.
     fn post_line_notices(
+        &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
@@ -432,8 +433,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let warning = |text: &String| TranscriptRow::warning(NoticeScope::Session, text.clone());
         let Some(session) = Self::conversation(tx, tree, &node.agent_id)? else {
             // A line can warn before the tree has the answer that it was
-            // created. The page comes again.
-            return if node.status == crate::orchestration::protocol::NodeStatus::Pending {
+            // created, also when the child was stopped since. The page then
+            // comes again. A refused creation leaves no transcript to warn in.
+            let creation = format!("create:{line}");
+            let pending = self.object.bind(tx)?.pending(&line_object(line), 1)?;
+            return if pending.iter().any(|frame| frame.msg_id == creation) {
                 Err(TreeStoreError::unavailable(
                     "the line's creation is not settled",
                 ))

@@ -10,6 +10,7 @@ pub(crate) mod cells;
 pub(crate) mod conversations;
 mod durable_object;
 mod rows;
+pub(crate) use conversations::HOST_ORDINAL;
 pub use durable_object::DoTreeStore;
 pub(crate) use durable_object::is_deleted_refused;
 mod schema;
