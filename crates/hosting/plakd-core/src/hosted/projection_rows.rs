@@ -1,25 +1,26 @@
 //! Emit wire rows in part order. Only adjacent text and image chips coalesce.
 
-use super::projection_text::split_child_mail;
 use super::sessions::projector::{ReadActor, ReadItem, ReadPart};
 use super::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
 use crate::orchestration::tree::without_account_notice;
 
 impl ReadItem {
     /// Calls use the projector's keyed rows rather than a new prose key. A
-    /// plain prompt preserves its exact text without display separators.
+    /// plain prompt preserves its exact text without display separators. `mail`
+    /// is what the text of a command says before the mail it carries, and the
+    /// rows of that mail, which follow the item.
     pub(crate) fn project<T>(
         &self,
         sink: &mut T,
         ordinal: u64,
         sent_at_ms: Option<u64>,
         capture_prompt: bool,
+        mail: Option<(&str, Vec<String>)>,
         mut emit: impl FnMut(&mut T, TranscriptRow),
         mut tool: impl FnMut(&mut T, &ReadPart),
     ) -> Option<String> {
         let mut text = String::new();
-        // What the host put behind the user's words: the images come first.
-        let mut behind = "";
+        let (mut own, lines) = mail.map_or_default(|(own, lines)| (Some(own), lines));
         let mut prompt = (capture_prompt
             && self.actor == ReadActor::User
             && !self.harness_authored
@@ -42,20 +43,16 @@ impl ReadItem {
                 prompt = None;
             }
             if let Some(value) = value {
-                let own = match part {
-                    ReadPart::Text(_) if self.actor == ReadActor::User => own_words(value),
+                let value = match part {
+                    ReadPart::Text(_) => own.take().unwrap_or(value),
                     _ => value,
                 };
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(own);
-                if own.len() < value.len() {
-                    behind = &value[own.len()..];
-                }
+                text.push_str(value);
                 continue;
             }
-            text.push_str(std::mem::take(&mut behind));
             self.prose(std::mem::take(&mut text), sent_at_ms, |row| emit(sink, row));
             match part {
                 ReadPart::Reasoning(value) if !value.trim().is_empty() => {
@@ -86,8 +83,10 @@ impl ReadItem {
                 _ => {}
             }
         }
-        text.push_str(behind);
         self.prose(text, sent_at_ms, |row| emit(sink, row));
+        for line in lines {
+            emit(sink, TranscriptRow::info(NoticeScope::Tree, line));
+        }
         prompt
     }
 
@@ -96,34 +95,9 @@ impl ReadItem {
             return;
         }
         match self.actor {
-            ReadActor::User => {
-                // Neither child mail nor a host notice is the operator's words.
-                let (text, loss) = match crate::orchestration::tree::split_loss_notice(&text) {
-                    Some((before, loss)) => (before.to_owned(), Some(loss)),
-                    None => (text, None),
-                };
-                let (own, mail) = split_child_mail(&text).unwrap_or_else(|| (text, Vec::new()));
-                if !own.trim().is_empty() {
-                    emit(TranscriptRow::User {
-                        text: own,
-                        sent_at_ms,
-                    });
-                }
-                for line in mail.into_iter().flatten() {
-                    emit(TranscriptRow::info(NoticeScope::Tree, line));
-                }
-                if let Some(loss) = loss {
-                    emit(TranscriptRow::info(NoticeScope::Tree, loss.row()));
-                }
-            }
+            ReadActor::User => emit(TranscriptRow::User { text, sent_at_ms }),
             ReadActor::Assistant => emit(TranscriptRow::assistant(text)),
             ReadActor::Other => {}
         }
     }
-}
-
-/// `text` without the child mail and the host notice after it.
-fn own_words(text: &str) -> &str {
-    let own = crate::orchestration::tree::split_loss_notice(text).map_or(text, |(own, _)| own);
-    split_child_mail(own).map_or(own, |(words, _)| &own[..words.len()])
 }

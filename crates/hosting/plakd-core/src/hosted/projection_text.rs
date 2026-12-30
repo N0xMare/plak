@@ -392,40 +392,42 @@ fn result_row(from: &str, body: &str) -> Option<String> {
     Some(row)
 }
 
-/// Splits a root command that carries a child-mail batch back into the
-/// operator's own text and one row per `<child_message>` block: purpose, sender
-/// and the bounded body (the client folds its presentation), or a [`result_row`].
-/// The notice of a message from the user has none: its line was written when
-/// the message was saved.
+/// Splits a command that carries the mail `ids` into the text before it and
+/// one row per `<child_message>` block: purpose, sender and the bounded body
+/// (the client folds its presentation), or a [`result_row`]. The notice of a
+/// message from the user has none: its line was written when the message was
+/// saved.
 ///
-/// The batch is appended after the operator's text as the fixed frame
-/// sentence and escaped blocks (`result_mail::select`), so the boundary is the
-/// last frame whose remainder parses as whole blocks to the end: operator text
-/// may carry the frame and even an unterminated block before it, and an
-/// escaped body cannot contain a `<child_message` opener. A loss notice the
-/// host appended after the batch is not part of it and is left out (the
-/// transcript renders it as its own row). Returns `None` for text that
-/// carries no batch.
-pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<Option<String>>)> {
-    let text =
-        crate::orchestration::tree::split_loss_notice(text).map_or(text, |(before, _)| before);
-    let frame = format!("\n\n{}", CHILD_MAIL_FRAME);
+/// `ids` come from the command's record, never from the text: a user or an
+/// agent can write a frame of its own. The batch is appended as the fixed frame
+/// sentence and escaped blocks, so it starts at the last frame that exactly
+/// these messages follow, to the end. Returns `None` for any other text.
+pub(crate) fn split_child_mail<'a>(
+    text: &'a str,
+    ids: &[String],
+) -> Option<(&'a str, Vec<String>)> {
+    if ids.is_empty() {
+        return None;
+    }
+    let frame = format!("\n\n{CHILD_MAIL_FRAME}");
     text.rmatch_indices(&frame).find_map(|(start, _)| {
-        let rows = child_mail_rows(&text[start + frame.len()..])?;
-        Some((text[..start].to_owned(), rows))
+        let rows = child_mail_rows(&text[start + frame.len()..], ids)?;
+        Some((&text[..start], rows))
     })
 }
 
-fn child_mail_rows(mut rest: &str) -> Option<Vec<Option<String>>> {
+fn child_mail_rows(mut rest: &str, ids: &[String]) -> Option<Vec<String>> {
     let mut rows = Vec::new();
-    while !rest.is_empty() {
+    for id in ids {
         if let Some(notice) = rest.strip_prefix(USER_NOTICE_OPEN) {
             (_, rest) = notice.split_once(USER_NOTICE_CLOSE)?;
-            rows.push(None);
             continue;
         }
         let block = rest.strip_prefix("\n\n<child_message message_id=\"")?;
-        let (_, block) = block.split_once("\" from=\"")?;
+        let (message, block) = block.split_once("\" from=\"")?;
+        if unescape_mail(message) != *id {
+            return None;
+        }
         let (from, block) = block.split_once("\" purpose=\"")?;
         let (purpose, block) = block.split_once("\">\n")?;
         // Bodies are escaped, so the first closing tag ends this block.
@@ -433,16 +435,16 @@ fn child_mail_rows(mut rest: &str) -> Option<Vec<Option<String>>> {
         let (from, body) = (unescape_mail(from), unescape_mail(body));
         // Only the host sends a result.
         let result = (purpose == "result").then(|| result_row(&from, &body));
-        rows.push(Some(result.flatten().unwrap_or_else(|| {
+        rows.push(result.flatten().unwrap_or_else(|| {
             let mut row = format!("{purpose} · {}", short_agent(&from));
             if let Some(body) = bounded_text(&body, 2048) {
                 let _ = write!(row, " · {body}");
             }
             row
-        })));
+        }));
         rest = after;
     }
-    (!rows.is_empty()).then_some(rows)
+    rest.is_empty().then_some(rows)
 }
 
 fn unescape_mail(text: &str) -> String {

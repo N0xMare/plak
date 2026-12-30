@@ -7,7 +7,10 @@ use plakd_wire_types::v14::RowOrigin;
 use serde::{Deserialize, Serialize};
 
 use super::views::{Lane, RowKey, SessionViews};
+use super::{ReadActor, ReadItem, ReadPart};
+use crate::hosted::projection_text::split_child_mail;
 use crate::hosted::sessions::TranscriptRow;
+use crate::orchestration::tree::without_account_notice;
 
 /// Which command a submission carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -394,6 +397,23 @@ pub struct ProductIntents {
     /// The messages the user wrote to a sub-agent, in its own session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_messages: Vec<UserMessage>,
+    /// The commands that carry mail and whose turn is open or yet to start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail: Vec<MailCommand>,
+}
+
+/// A command that carries mail.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailCommand {
+    /// Its command id.
+    pub command_id: String,
+    /// Its exact text.
+    pub text: String,
+    /// The messages framed at the end of the text, a batch for each frame, the
+    /// last one first. A prompt sent again holds the frame of the first one
+    /// too, unless it only says to go on.
+    pub mail: Vec<Vec<String>>,
 }
 
 /// A message the user wrote to a sub-agent, inside the command that carried
@@ -427,6 +447,32 @@ impl ProductIntents {
             .iter()
             .filter(|message| message.command == text)
             .min_by_key(|message| (message.shown(views), message.sent_at_ms))
+    }
+
+    /// The mail that `item` brought when it is the text of `command`, or of any
+    /// command when that is not known: what the text says before the mail, and
+    /// the rows of the mail.
+    pub(crate) fn mail_in<'a>(
+        &'a self,
+        command: Option<&str>,
+        item: &ReadItem,
+    ) -> Option<(&'a str, Vec<String>)> {
+        let text = match (item.actor, item.parts.first()?) {
+            (ReadActor::User, ReadPart::Text(text)) => without_account_notice(text),
+            _ => return None,
+        };
+        let carried = self.mail.iter().find(|carried| {
+            carried.text == text && command.is_none_or(|id| carried.command_id == id)
+        })?;
+        let (mut own, mut rows) = (&*carried.text, Vec::new());
+        for mail in &carried.mail {
+            let Some((before, more)) = split_child_mail(own, mail) else {
+                break;
+            };
+            own = before;
+            rows.splice(0..0, more);
+        }
+        Some((own, rows))
     }
 
     pub(crate) fn latest_root_interrupt(&self) -> Option<&AnchoredIntent<RootInterrupt>> {

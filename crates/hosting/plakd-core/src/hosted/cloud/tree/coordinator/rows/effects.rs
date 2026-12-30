@@ -29,7 +29,7 @@ impl From<Error> for TreeStoreError {
 }
 
 /// Whether a root command is `submitted` as the operator wrote it, followed
-/// by exactly one child-mail block per message of its batch when it has one.
+/// by exactly the mail of its batch when it has one.
 pub(in super::super) fn carries_submission(
     command: &crate::orchestration::tree::AgentCommand,
     submitted: &str,
@@ -37,8 +37,8 @@ pub(in super::super) fn carries_submission(
     if command.message_ids.is_empty() {
         return command.text == submitted;
     }
-    crate::hosted::projection_text::split_child_mail(&command.text)
-        .is_some_and(|(own, rows)| own == submitted && rows.len() == command.message_ids.len())
+    crate::hosted::projection_text::split_child_mail(&command.text, command.framed_mail())
+        .is_some_and(|(own, _)| own == submitted)
 }
 /// Queues a staged effect on the coordinator's object protocol outbox
 /// in this publication, addressed to the effect's line object. The

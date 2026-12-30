@@ -117,6 +117,16 @@ impl AgentCommand {
     pub const fn unresolved(&self) -> bool {
         self.fact.is_none() && !self.withdrawn
     }
+
+    /// The mail framed at the end of its text. A followup's first message is
+    /// its assignment, in the sender's own words.
+    #[must_use]
+    pub fn framed_mail(&self) -> &[String] {
+        match (self.kind, &self.message_ids[..]) {
+            (AgentCommandKind::Followup, [_, framed @ ..]) => framed,
+            (_, framed) => framed,
+        }
+    }
 }
 
 impl ProductAgentTree {

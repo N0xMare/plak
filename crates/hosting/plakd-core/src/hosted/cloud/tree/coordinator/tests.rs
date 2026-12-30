@@ -1520,8 +1520,8 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         "{first}"
     );
     // The batch is the projector's: the operator's own text and one mail row.
-    let (own, rows) = crate::hosted::projection_text::split_child_mail(&first).unwrap();
-    assert_eq!((own.as_str(), rows.len()), ("continue", 1));
+    let (own, rows) = crate::hosted::projection_text::split_child_mail(&first, &ids).unwrap();
+    assert_eq!((own, rows.len()), ("continue", 1));
     // The pending command reserves the mail: a second turn does not repeat it.
     assert_eq!(
         submit("second", "and then", SubmissionKind::RootStart),

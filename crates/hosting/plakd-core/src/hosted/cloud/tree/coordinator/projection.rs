@@ -5,8 +5,8 @@ use plakous::sessions::{
 };
 
 use crate::hosted::sessions::projector::{
-    self, ProductIntents, ReadItem, ReadValue, SessionViews, SubmissionKind, UserMessage,
-    ViewWrites,
+    self, MailCommand, ProductIntents, ReadItem, ReadValue, SessionViews, SubmissionKind,
+    UserMessage, ViewWrites,
 };
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::tree::hosted::line_create_id;
@@ -20,8 +20,43 @@ use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
     Database, NodeLineId, ProductAgentTree, Result, TopologyErrorCode, TreeCoordinator,
-    TreeStoreError, Value, encode, refusal, rows,
+    TreeStoreError, Value, account, encode, refusal, rows,
 };
+
+/// `node`'s commands that carry mail, as long as their turn may still take the
+/// text: until a fact names them, and while their turn is open.
+fn mail_commands(tree: &ProductAgentTree, node: &str, views: &SessionViews) -> Vec<MailCommand> {
+    let commands = || {
+        let commands = tree.commands().values();
+        commands.filter(|command| command.recipient == node)
+    };
+    let open = |turn: &str| views.state.open_turns.contains_key(turn);
+    commands()
+        .filter(|command| command.fact.is_none() || command.turn_id.as_deref().is_some_and(open))
+        .filter_map(|command| {
+            let mut mail = Vec::new();
+            let mut next = Some(command);
+            while let Some(command) = next {
+                let framed = tree.hosted_framed_mail(command);
+                if !framed.is_empty() {
+                    mail.push(framed.to_vec());
+                }
+                // A prompt sent again holds the frame of the first one. The
+                // command that opened a turn was accepted before its steers.
+                next = account::continued_turn(&command.command_id).and_then(|turn| {
+                    commands()
+                        .filter(|command| command.turn_id.as_deref() == Some(turn))
+                        .min_by_key(|command| command.accepted_seq)
+                });
+            }
+            (!mail.is_empty()).then(|| MailCommand {
+                command_id: command.command_id.clone(),
+                text: command.text.clone(),
+                mail,
+            })
+        })
+        .collect()
+}
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     pub(super) fn project(
@@ -65,7 +100,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .ok_or_else(|| TreeStoreError::corrupt("missing line conversation"))?;
 
         let views = rows::views(tx, &id)?.unwrap_or_else(SessionViews::empty);
-        let intents = if node == tree.root_agent_id {
+        let mut intents = if node == tree.root_agent_id {
             rows::intents(tx, &id)?
         } else {
             ProductIntents {
@@ -80,6 +115,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 ..ProductIntents::default()
             }
         };
+        intents.mail = mail_commands(tree, &node, &views);
         if facts.records.len() > MAX_LINE_FACT_RECORDS
             || facts.reads.len() > MAX_LINE_FACT_READS
             || facts.cell_answers.len() > MAX_LINE_FACT_ANSWERS

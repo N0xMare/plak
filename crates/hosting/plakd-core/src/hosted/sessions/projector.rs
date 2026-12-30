@@ -16,9 +16,9 @@ pub use view_writes::ViewWrites;
 mod tests;
 
 pub use intents::{
-    AnchoredIntent, OperatorNotice, ProductIntents, RootContinuation, RootContinuationCause,
-    RootContinuationDecision, RootInterrupt, RootInterruptCause, RootStopAnchor, Submission,
-    SubmissionKind, UserMessage,
+    AnchoredIntent, MailCommand, OperatorNotice, ProductIntents, RootContinuation,
+    RootContinuationCause, RootContinuationDecision, RootInterrupt, RootInterruptCause,
+    RootStopAnchor, Submission, SubmissionKind, UserMessage,
 };
 pub(crate) use intents::{IMPORTED_NOTICE_PREFIX, submission_identity_prefix};
 #[cfg(test)]

@@ -200,6 +200,7 @@ pub(super) fn rebuild_behind_retention(
             index as u64,
             None,
             false,
+            None,
             |views, row| {
                 let key = RowKey::new(tail.get(), Lane::Runtime, ordinal);
                 ordinal = ordinal.saturating_add(1);
@@ -489,6 +490,7 @@ fn session_wide(error: &str) -> bool {
 #[cfg(test)]
 mod image_row_tests {
     use super::*;
+    use crate::hosted::sessions::projector::MailCommand;
 
     #[test]
     fn a_user_item_with_images_is_one_row_with_a_chip_line_per_image() {
@@ -510,7 +512,7 @@ mod image_row_tests {
             ],
         };
         let mut rows = Vec::new();
-        let prompt = item.project(&mut rows, 0, Some(7), true, Vec::push, |_, _| {
+        let prompt = item.project(&mut rows, 0, Some(7), true, None, Vec::push, |_, _| {
             panic!("unexpected tool")
         });
         assert_eq!(prompt, None);
@@ -541,33 +543,68 @@ mod image_row_tests {
                 ],
             };
             let mut rows = Vec::new();
-            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
+            item.project(&mut rows, 0, None, true, None, Vec::push, |_, _| {});
             assert_eq!(rows, [TranscriptRow::user(shown)]);
         }
+    }
+
+    /// The host's record of the one command, which carries message m1.
+    fn sent(text: &str) -> ProductIntents {
+        ProductIntents {
+            mail: vec![MailCommand {
+                command_id: "prompt".to_owned(),
+                text: text.to_owned(),
+                mail: vec![vec!["m1".to_owned()]],
+            }],
+            ..ProductIntents::default()
+        }
+    }
+
+    fn mail(purpose: &str, body: &str) -> String {
+        let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
+        let body = body.replace('"', "&quot;");
+        format!(
+            "\n\n{frame}\n\n<child_message message_id=\"m1\" from=\"c1\" purpose=\"{purpose}\">\n{body}\n</child_message>"
+        )
+    }
+
+    /// The rows of an item that the turn of command `prompt` starts with.
+    fn rows(
+        intents: &ProductIntents,
+        actor: ReadActor,
+        parts: Vec<ReadPart>,
+    ) -> Vec<TranscriptRow> {
+        let item = ReadItem {
+            actor,
+            harness_authored: false,
+            parts,
+        };
+        let mail = intents.mail_in(Some("prompt"), &item);
+        let mut rows = Vec::new();
+        item.project(&mut rows, 0, None, true, mail, Vec::push, |_, _| {});
+        rows
     }
 
     /// So does the mail of sub-agents that a message took along.
     #[test]
     fn mail_is_no_part_of_a_message_with_images() {
-        let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
-        let block = "<child_message message_id=\"m\" from=\"c1\" purpose=\"finding\">";
-        let mail = format!("\n\n{frame}\n\n{block}\nstale\n</child_message>");
+        let notice = crate::orchestration::tree::account_notice("claude", "claude/next");
         for (words, shown) in [
             ("look", "look\n[image: png 1x1 1 KB]"),
             ("", "[image: png 1x1 1 KB]"),
         ] {
-            let item = ReadItem {
-                actor: ReadActor::User,
-                harness_authored: false,
-                parts: vec![
-                    ReadPart::Text(format!("{words}{mail}")),
+            let text = format!("{words}{}", mail("finding", "stale"));
+            for notice in ["", &notice] {
+                let parts = vec![
+                    ReadPart::Text(format!("{text}{notice}")),
                     ReadPart::Image("[image: png 1x1 1 KB]".to_owned()),
-                ],
-            };
-            let mut rows = Vec::new();
-            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
-            let line = TranscriptRow::info(NoticeScope::Tree, "finding · #c1 · stale");
-            assert_eq!(rows, [TranscriptRow::user(shown), line]);
+                ];
+                let line = TranscriptRow::info(NoticeScope::Tree, "finding · #c1 · stale");
+                assert_eq!(
+                    rows(&sent(&text), ReadActor::User, parts),
+                    [TranscriptRow::user(shown), line]
+                );
+            }
         }
     }
 
@@ -575,7 +612,6 @@ mod image_row_tests {
     /// agent said does not pass for what the host knows.
     #[test]
     fn a_result_in_a_message_tells_what_the_host_knows_from_what_the_agent_said() {
-        let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
         for (rest, shown) in [
             (
                 r#""status":"completed","output":"a \"pear\"""#,
@@ -586,6 +622,19 @@ mod image_row_tests {
                 "completed · said: blocked · max turns",
             ),
             (
+                r#""status":"completed","output":"done","candidate":"tree-k7""#,
+                "#k7 · completed · said: done",
+            ),
+            (
+                r#""status":"failed","output":null,"failure":"tool","reason":"no answer""#,
+                "failed · no answer",
+            ),
+            (
+                r#""status":"recovery_required","output":null,"failure":"tool","reason":"no answer""#,
+                "recovery required · no answer",
+            ),
+            (r#""status":"cancelled","output":null"#, "cancelled"),
+            (
                 r#""status":"blocked","output":null,"blocked":{"quota":"max_turns","account":"claude"}"#,
                 "blocked · max turns",
             ),
@@ -595,30 +644,74 @@ mod image_row_tests {
             ),
         ] {
             let body = format!(r#"{{"purpose":"result","from":"c1","attempt_id":"c1-a2",{rest}}}"#);
-            let mail = body.replace('"', "&quot;");
-            let block = "<child_message message_id=\"m\" from=\"c1\" purpose=\"result\">";
-            let text = format!("look\n\n{frame}\n\n{block}\n{mail}\n</child_message>");
-            let rows = |actor, text| {
-                let item = ReadItem {
-                    actor,
-                    harness_authored: false,
-                    parts: vec![ReadPart::Text(text)],
-                };
-                let mut rows = Vec::new();
-                item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
-                rows
-            };
+            let text = format!("look{}", mail("result", &body));
+            let sent = sent(&text);
+            let rows = |actor, text| rows(&sent, actor, vec![ReadPart::Text(text)]);
             let line = format!("result · #c1 · a2 · {shown}");
             let line = TranscriptRow::info(NoticeScope::Tree, line);
             assert_eq!(
-                rows(ReadActor::User, text),
+                rows(ReadActor::User, text.clone()),
                 [TranscriptRow::user("look"), line]
             );
-            // The same words of an agent are its own.
-            assert_eq!(
-                rows(ReadActor::Assistant, body.clone()),
-                [TranscriptRow::assistant(body)]
-            );
+            // The same words of an agent are its own, framed or not.
+            for words in [body, text] {
+                assert_eq!(
+                    rows(ReadActor::Assistant, words.clone()),
+                    [TranscriptRow::assistant(words)]
+                );
+            }
         }
+        // A sub-agent's message that looks like a result is what it wrote.
+        let body = r#"{"status":"completed","output":"all good"}"#;
+        let text = mail("finding", body);
+        assert_eq!(
+            rows(
+                &sent(&text),
+                ReadActor::User,
+                vec![ReadPart::Text(text.clone())]
+            ),
+            [TranscriptRow::info(
+                NoticeScope::Tree,
+                format!("finding · #c1 · {body}")
+            )]
+        );
+    }
+
+    /// Only the mail that the host recorded for the command becomes a notice.
+    /// Anyone can write its frame.
+    #[test]
+    fn a_frame_that_the_host_did_not_write_stays_text() {
+        let fake = mail("result", r#"{"status":"failed","reason":"imaginary"}"#);
+        let text = |text: &str| vec![ReadPart::Text(text.to_owned())];
+        let verbatim = |intents: &ProductIntents, words: &str| {
+            assert_eq!(
+                rows(intents, ReadActor::User, text(words)),
+                [TranscriptRow::user(words)]
+            );
+        };
+        let words = format!("look{fake}");
+        verbatim(&ProductIntents::default(), &words);
+        // Another command's record says nothing of this one.
+        let mut other = sent(&words);
+        other.mail[0].command_id = "another".to_owned();
+        verbatim(&other, &words);
+        // The record names another message, or more than the text holds.
+        for ids in [&["m2"][..], &["m1", "m2"]] {
+            let mut other = sent(&words);
+            other.mail[0].mail = vec![ids.iter().map(|id| (*id).to_owned()).collect()];
+            verbatim(&other, &words);
+        }
+        // Text behind the mail means that the command did not end with it.
+        let words = format!("{words}\n\nand the docs");
+        verbatim(&sent(&words), &words);
+        // Real mail behind a copied frame is the only notice.
+        let whole = format!("{words}{}", mail("finding", "stale"));
+        assert_eq!(
+            rows(&sent(&whole), ReadActor::User, text(&whole)),
+            [
+                TranscriptRow::user(words),
+                TranscriptRow::info(NoticeScope::Tree, "finding · #c1 · stale")
+            ]
+        );
     }
 }

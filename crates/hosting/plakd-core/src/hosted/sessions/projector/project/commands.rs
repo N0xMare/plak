@@ -7,7 +7,6 @@ use super::{
     ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey, TranscriptProjector, TranscriptRow,
     control_error_label, host_owns_subject, session_wide, tool_row,
 };
-use crate::hosted::projection_text::split_child_mail;
 use crate::hosted::sessions::projector::LastRootTurn;
 use crate::hosted::sessions::projector::{
     RootContinuationCause, RootContinuationDecision, RootStopAnchor,
@@ -199,7 +198,7 @@ impl TranscriptProjector<'_> {
             .and_then(|turn| self.intents.submission(&turn.command_id))
             .map(|submission| submission.submitted_at_ms);
         // The turn's first segment is its prompt.
-        let message = self
+        let prompted = self
             .views
             .state
             .last_root_turn
@@ -207,6 +206,10 @@ impl TranscriptProjector<'_> {
             .filter(|_| first && segment == Kind::RecentIntent)
             .and_then(|last| message(&last.command_id, &last.turn_id));
         let reply = self.reply(turn_id);
+        // The command that opened the turn, whose text is its first item.
+        let opener = turn_id.and_then(|turn| self.views.state.open_turns.get(turn));
+        let opener = opener.map(|open| open.command_id.clone());
+        let opener = opener.as_deref();
         if chunks.is_none() && segment == Kind::Steering {
             self.next_steer(turn_id, false);
         }
@@ -229,12 +232,23 @@ impl TranscriptProjector<'_> {
                     self.writes.open_turns.insert(turn.to_owned());
                 }
             }
-            let origin = match segment {
-                Kind::Steering if item.actor == ReadActor::User && !item.harness_authored => {
-                    self.next_steer(turn_id, true)
-                }
+            let steers = segment == Kind::Steering
+                && item.actor == ReadActor::User
+                && !item.harness_authored;
+            let steer = steers.then(|| self.next_steer(turn_id, true)).flatten();
+            let origin = match (&steer, turn_id) {
+                (Some(steer), Some(turn)) => message(steer, turn),
                 _ if assistant => reply.clone(),
-                _ => message.clone().filter(|_| index == 0),
+                _ => prompted.clone().filter(|_| index == 0 && !steers),
+            };
+            // A wake's words are the host's, but its mail has rows like any.
+            let intents = self.intents;
+            let mail = if steers {
+                intents.mail_in(steer.as_deref(), item)
+            } else if segment == Kind::RecentIntent && index == 0 {
+                opener.and_then(|id| intents.mail_in(Some(id), item))
+            } else {
+                None
             };
             // The user's words alone, not the host's brief around them; the
             // mail the command also carried keeps its rows.
@@ -249,8 +263,7 @@ impl TranscriptProjector<'_> {
                 } else {
                     TranscriptRow::User { text, sent_at_ms }
                 });
-                let mail = split_child_mail(&message.command).map_or_default(|(_, mail)| mail);
-                for line in mail.into_iter().flatten() {
+                for line in mail.map_or_default(|(_, lines)| lines) {
                     self.push(TranscriptRow::info(NoticeScope::Tree, line));
                 }
                 continue;
@@ -261,6 +274,7 @@ impl TranscriptProjector<'_> {
                 ordinal,
                 sent_at_ms,
                 first && segment == Kind::RecentIntent && index == 0,
+                mail,
                 |this, row| match (row, round_anchor) {
                     // Of a reply's other rows none streamed.
                     (TranscriptRow::User { text, .. }, _) if segment == Kind::Steering => {
@@ -297,10 +311,10 @@ impl TranscriptProjector<'_> {
         }
     }
 
-    /// Takes the steer that turn `turn` applies next: they apply in the order
-    /// they were accepted. Unless its item was `read` the order is lost, and so
-    /// it is when none was noted.
-    fn next_steer(&mut self, turn: Option<&str>, read: bool) -> Option<Origin> {
+    /// Takes the command of the steer that turn `turn` applies next: they
+    /// apply in the order they were accepted. Unless its item was `read` the
+    /// order is lost, and so it is when none was noted.
+    fn next_steer(&mut self, turn: Option<&str>, read: bool) -> Option<String> {
         let turn = turn?;
         let open = self.views.state.open_turns.get_mut(turn)?;
         let steers = open.steers.as_mut()?;
@@ -309,7 +323,7 @@ impl TranscriptProjector<'_> {
             open.steers = None;
             return None;
         }
-        message(&steers.remove(0), turn)
+        Some(steers.remove(0))
     }
 
     fn history_tool(&mut self, turn_id: Option<&str>, part: &ReadPart) {

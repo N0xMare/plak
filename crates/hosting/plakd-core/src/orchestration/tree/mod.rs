@@ -214,7 +214,6 @@ mod account_notice;
 mod commands;
 mod epoch_bound;
 mod lineage;
-mod loss_notice;
 mod mailbox;
 mod operator_intents;
 pub use operator_intents::submitted_output;
@@ -230,7 +229,6 @@ pub use account_notice::{account_notice, without_account_notice};
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
-pub use loss_notice::split_loss_notice;
 pub use tree_store::{PersistedTree, TreeStoreError, TreeStoreErrorKind, fence_revision};
 
 impl ProductAgentTree {

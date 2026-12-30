@@ -58,7 +58,7 @@ fn told(tree: &Tree, node: &str) -> Vec<String> {
 }
 
 /// `node`'s record `seq`: `text` entered its history as the user's.
-fn heard(node: &str, seq: u64, turn: TurnId, steer: bool, text: &str) -> TreeRequest {
+pub(super) fn heard(node: &str, seq: u64, turn: TurnId, steer: bool, text: &str) -> TreeRequest {
     let TreeRequest::Facts(mut page) = says_and_ends(node, seq, "unused", turn, "") else {
         unreachable!()
     };
@@ -819,4 +819,133 @@ fn an_open_childs_reply_is_live_while_its_turn_runs() {
         (&view["live"], &view["dropped"]),
         (&json!(false), &json!(true))
     );
+}
+
+/// An idle agent that a result starts again shows that result in its chat. A
+/// copy of the same mail in a message to another agent stays what it is, words.
+#[test]
+fn a_wake_shows_the_mail_it_carries_and_a_message_cannot_fake_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, root) = root_turn_with_child(dir.path());
+    let end = ended("first", turn(50), completed());
+    send(&tree, &root, 3, facts(ID, 2, vec![end]), 205);
+    ends(
+        &tree,
+        &child,
+        2,
+        &start_of(&tree),
+        1,
+        FeedTurnOutcome::Refused,
+    );
+    let woken = unresolved(&tree, ID);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    let (_, wake, text) = &woken[0];
+    drain(&tree, dir.path(), 215);
+
+    let mut fact = accepted(wake, turn(51));
+    if let FeedFact::CommandAccepted { kind, .. } = &mut fact {
+        *kind = FeedCommandKind::Root {
+            origin: TurnOrigin::HostWake,
+        };
+    }
+    send(&tree, &root, 4, facts(ID, 3, vec![fact]), 220);
+    let mut page = heard(ID, 4, turn(51), false, text);
+    if let TreeRequest::Facts(page) = &mut page
+        && let ReadValue::Items(Some(items)) = &mut page.reads[0].1
+    {
+        items[0].harness_authored = true;
+    }
+    send(&tree, &root, 5, page, 221);
+    let results = |tree: &Tree, node: &str| -> Vec<_> {
+        let shown = transcript(tree, node).into_iter();
+        shown
+            .filter_map(|row| match row {
+                TranscriptRow::Notice(notice) if notice.text.starts_with("result") => {
+                    Some(notice.text)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let told = results(&tree, ID);
+    assert!(
+        matches!(&told[..], [line] if line.starts_with("result · #c1 · a1 · failed")),
+        "{told:?}"
+    );
+    let rows = serde_json::to_string(&transcript(&tree, ID)).unwrap();
+    assert!(!rows.contains("while you were idle"), "{rows}");
+
+    let copied = text.strip_prefix(topology::WAKE_PROMPT).unwrap();
+    let again = TopologyTool::MessageAgent(mail_to("c1", &format!("go on{copied}")));
+    tool(&tree, 6, "again", again);
+    let (kind, command, text) = unresolved(&tree, "c1").remove(0);
+    assert_eq!(kind, AgentCommandKind::Followup);
+    assert!(text.ends_with(copied), "{text}");
+    drain(&tree, dir.path(), 230);
+    let accept = vec![accepted(&command, turn(2))];
+    send(&tree, &child, 3, facts("c1", 3, accept), 231);
+    send(&tree, &child, 4, heard("c1", 4, turn(2), false, &text), 232);
+    assert_eq!(results(&tree, "c1"), Vec::<String>::new());
+    assert_eq!(
+        transcript(&tree, "c1").last(),
+        Some(&TranscriptRow::User {
+            text,
+            sent_at_ms: None
+        })
+    );
+
+    drop(tree);
+    let tree = reopen(dir.path(), 240);
+    assert_eq!(results(&tree, ID), told);
+    assert_eq!(results(&tree, "c1"), Vec::<String>::new());
+}
+
+/// What an agent writes to its sub-agent stands in the sub-agent's chat as a
+/// notice, whether a running turn took it or it rode along with a followup,
+/// whose own words stay part of the assignment.
+#[test]
+fn a_sub_agents_chat_shows_the_mail_that_reached_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    let write = |seq, words: &str| {
+        let mail = TopologyTool::MessageAgent(mail_to("c1", words));
+        tool(&tree, seq, &format!("mail-{seq}"), mail);
+    };
+    let shown = |words: &str| {
+        let from = crate::hosted::projection_text::short_agent(ID);
+        TranscriptRow::info(NoticeScope::Tree, format!("coordinate · {from} · {words}"))
+    };
+    write(3, "use the fixture");
+    write(4, "and the docs");
+    let steers = unresolved(&tree, "c1");
+    assert_eq!(steers.len(), 2, "{steers:?}");
+    let refused = FeedFact::CommandRejected {
+        command_id: CommandId::new(&steers[1].1).unwrap(),
+        kind: FeedCommandKind::Steer,
+        error: plakous::agent::ControlErrorKind::StoragePressure,
+    };
+    let page = facts("c1", 2, vec![took(&steers[0].1, 1), refused]);
+    send(&tree, &child, 2, page, 205);
+    let page = heard("c1", 3, turn(1), true, &steers[0].2);
+    send(&tree, &child, 3, page, 206);
+    assert_eq!(
+        transcript(&tree, "c1").last(),
+        Some(&shown("use the fixture"))
+    );
+
+    // The turn did not take the other one, so the next one brings it.
+    let refused = FeedTurnOutcome::Refused;
+    ends(&tree, &child, 4, &start_of(&tree), 1, refused);
+    write(5, "go on");
+    let (kind, command, text) = unresolved(&tree, "c1").remove(0);
+    assert_eq!(kind, AgentCommandKind::Followup);
+    let accept = vec![accepted(&command, turn(2))];
+    send(&tree, &child, 5, facts("c1", 5, accept), 220);
+    send(&tree, &child, 6, heard("c1", 6, turn(2), false, &text), 221);
+    let rows = transcript(&tree, "c1");
+    let [.., TranscriptRow::User { text, .. }, mail] = &rows[..] else {
+        panic!("{rows:?}")
+    };
+    assert!(text.ends_with("go on"), "{text}");
+    assert_eq!(*mail, shown("and the docs"));
 }

@@ -741,7 +741,8 @@ wake already on its way. A user prompt always wins; a busy root, an
 unresolved root command, a closed or recovery-required root, wake
 suppression or a pause prevents waking. Other mail rides the next admission.
 A wake is a host-authored instruction to continue, not a user transcript
-row. An interrupt or typed root quota exhaustion suppresses wakes until the
+row, but its mail has a tree notice for each message like that of any other
+command. An interrupt or typed root quota exhaustion suppresses wakes until the
 next user prompt, not quota reset, and keeps mail unread. The host neither
 limits consecutive wakes nor saves their count; each wake requires new mail.
 
@@ -754,7 +755,9 @@ at capacity, never evict unresolved work.
 
 Select unread mail in arrival order under prompt budget. Escape contents and
 use host-owned attributes; introduce nonempty appended batches as untrusted
-data, not instructions. A root prompt that fits only without mail carries
+data, not instructions. A transcript finds a batch by the messages its
+command's record names, never by its text alone: a frame that a user or an
+agent wrote stays text. A root prompt that fits only without mail carries
 none. Feed acceptance acknowledges the batch, rejection releases it, and a
 wake withheld before its turn returns its mail to unread. Corrective and
 mail Starts name their triggering mail; the parent's mail is framed as

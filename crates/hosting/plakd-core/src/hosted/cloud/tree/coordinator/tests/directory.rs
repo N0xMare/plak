@@ -596,6 +596,70 @@ fn a_limited_session_goes_on_once_at_the_reset_also_after_a_restart() {
     assert_eq!(session.started(300_000).len(), 0);
 }
 
+/// A prompt that is sent again brings the mail it first came with, and what
+/// came since. None of it reads as the user's words, however often that is.
+#[test]
+fn a_prompt_sent_again_after_a_limit_still_shows_its_mail_as_mail() {
+    use crate::orchestration::protocol::{AttemptId, MessagePurpose};
+
+    let mut session = Session::new();
+    tool(&session.tree, 1, "spawn", spawn());
+    session.sent = 1;
+    let child = line_object(&line_for_node(ID, "c1").unwrap());
+    let find = |session: &Session, seq: i64, words: &str| {
+        let mut finding = mail_to(ID, words);
+        finding.purpose = Some(MessagePurpose::Finding);
+        let call = TopologyCall {
+            call: format!("finding-{seq}"),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::MessageAgent(finding),
+            nested: false,
+        };
+        send(
+            &session.tree,
+            &child,
+            seq,
+            TreeRequest::Topology(call),
+            2_500,
+        );
+    };
+    find(&session, 1, "the cache is stale");
+    let prompt = root_submission("prompt", "check it");
+    send(&session.tree, "home", 2, prompt, 3_000);
+
+    let mut told = Vec::new();
+    for (n, seq, found) in [(1, 3, "the cache is stale"), (2, 4, "the docs too")] {
+        let due = i64::from(n) * 100_000 - 100_000;
+        let mut sent = session.started(due.max(3_000));
+        sent.extend(session.started(due.max(3_000) + 1));
+        sent.retain(|effect| effect.root.is_some());
+        let [start] = &sent[..] else {
+            panic!("not one start: {sent:?}")
+        };
+        let AgentCommand {
+            command_id, text, ..
+        } = &start.command;
+        let ms = due.unsigned_abs() + 5_000;
+        session.fact(ms, accepted(command_id, turn(n)));
+        session.records += 1;
+        let page = user_mail::heard(ID, session.records, turn(n), false, text);
+        session.send(ms + 1, page);
+        let line = format!("finding · #c1 · {found}");
+        told.push(TranscriptRow::info(NoticeScope::Tree, line));
+        let rows = session.tree.attach(ID, None).unwrap().unwrap().transcript;
+        let [.., TranscriptRow::User { text, .. }] = &rows[..rows.len() - told.len()] else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(text, "check it");
+        assert_eq!(rows[rows.len() - told.len()..], told);
+
+        session.fact(ms + 2, ended(command_id, turn(n), quota()));
+        session.send(ms + 3, reset(n, u64::from(n) * 100));
+        assert_eq!(session.continue_at_reset(seq, n), "accepted");
+        find(&session, i64::from(n) + 1, "the docs too");
+    }
+}
+
 #[test]
 fn a_cancelled_wait_leaves_the_list_and_nothing_starts() {
     let session = limited();

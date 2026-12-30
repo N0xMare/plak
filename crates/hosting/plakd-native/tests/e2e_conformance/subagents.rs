@@ -398,6 +398,25 @@ async fn two_devices_watch_and_message_a_sub_agent() {
         .filter(|text| text.starts_with("message from the user to c1"))
         .collect();
     assert_eq!(notices.len(), 3, "{notices:?}");
+    // Each result that started the parent is told once, also after a reload.
+    let results = |screen: &Screen| -> Vec<_> {
+        let text = screen.root.iter().filter_map(|row| row["text"].as_str());
+        let told = text.filter(|text| text.starts_with("result · #c1"));
+        told.map(str::to_owned).collect()
+    };
+    let told = results(&laptop);
+    let answers = [&WORDS[..2], &WORDS].map(|words| format!("heard: {}", words.join(", ")));
+    assert_eq!(told.len(), 2, "{told:?}");
+    for ((line, answer), attempt) in told.iter().zip(answers).zip(1..) {
+        assert_eq!(
+            *line,
+            format!("result · #c1 · a{attempt} · completed · said: {answer}")
+        );
+    }
+    let mut fresh = Screen::open(&stack, &node, &[]).await;
+    let last = |screen: &Screen| screen.root_says(&format!("told: {}", WORDS.join(", ")));
+    fresh.until("the parent's last turn", last).await;
+    assert_eq!(results(&fresh), results(&laptop));
     stack.shutdown().await;
 }
 

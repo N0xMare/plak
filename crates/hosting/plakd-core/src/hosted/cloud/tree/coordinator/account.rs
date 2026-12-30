@@ -98,6 +98,11 @@ fn continue_command(turn: &str) -> String {
     format!("{CONTINUE}{turn}")
 }
 
+/// The failed turn whose prompt `command` sends again, if it does.
+pub(super) fn continued_turn(command: &str) -> Option<&str> {
+    command.strip_prefix(CONTINUE)
+}
+
 /// The limit the root is under, without the accounts the root could move to,
 /// which the tree does not know. `None` also under a limit whose turn is
 /// unknown: nothing can be sent again then.
