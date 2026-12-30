@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
 use plak_ui_core::{
-    AccountStep, Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, Recovery,
-    RootAccount, RowId, SendState, Standing, Status,
+    AccountStep, Action, Cause, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer,
+    Recovery, RootAccount, RowId, SendState, Standing, Status,
 };
 use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::v14::{HostFrame, HostFrameV14};
@@ -1182,8 +1182,9 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     late.decide(AccountStep::Move(SECOND.to_owned()));
     late.until("refusal", |app| app.account().problem().is_some())
         .await;
-    let refused = late.account().problem().unwrap().reason.as_deref();
-    assert_eq!(refused, Some("another turn came after the stopped one"));
+    let refused = &late.account().problem().unwrap().cause;
+    let reason = "another turn came after the stopped one";
+    assert_eq!(*refused, Cause::Refused(reason.into()));
     assert_eq!(late.account().name(), GATEWAY_ACCOUNT);
 
     // It waits, that is taken back, and it waits again with a message.
