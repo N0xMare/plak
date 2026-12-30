@@ -115,8 +115,8 @@ plak-host settings get
 `settings init` accepts repeatable `--principal` and `--account KIND=NAME`
 (or `KIND=NAME:MODEL`) flags and validates the generated JSON before writing
 or pushing. For later edits, run `plak-host settings push FILE` (or `-` for
-stdin); it auto-reads the current `ETag` unless `--if-match REV` is supplied,
-and refuses stale updates with HTTP `412`. Both commands refuse a template that
+stdin). It replaces the settings the host holds at that moment, or only the
+revision that `--if-match REV` names, and refuses to overwrite newer ones. Both commands refuse a template that
 no session could start from, such as one with a model or an effort that its
 [route](providers-and-accounts.md#hosted-routes) does not have. They cannot check
 what only the provider's live catalog tells, as for a `codex` or `openrouter`
