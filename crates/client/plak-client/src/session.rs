@@ -617,7 +617,10 @@ impl Connection {
                 read = self.older(view, &|v| tracker.reaches(v)).await;
             }
             if let Some(mut finished) = tracker.step(view, until) {
-                if let Outcome::Ended { seen, .. } = finished.outcome {
+                // A view that missed the turn's newest rows has none to add to.
+                if let Outcome::Ended { seen, .. } = finished.outcome
+                    && !view.outdated()
+                {
                     // The turn can be too long for the page. What the session
                     // does while its rows are read is not part of it.
                     let end = view.rested;

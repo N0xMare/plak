@@ -1759,6 +1759,46 @@ mod tests {
         }
     }
 
+    /// The rows of the turn that ended came in a page the client cannot read. A
+    /// later one does not make an earlier turn's answer its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_whose_rows_were_unreadable_has_no_answer() {
+        let (mut connection, mut peer) = connect().await;
+        let first = snapshot(4, "done", 3);
+        let mut view = attach(&mut connection, &mut peer, first).await;
+        let host = async {
+            peer.send(json!({"frame":"snapshot","attachment":1})).await;
+            peer.frame(&turn(2, "t2", TurnPhase::Failed)).await;
+            peer.frame(&busy(3, false)).await;
+            let request = asked(&mut peer, "older_history").await;
+            let rows = [(4, "done"), (5, "next"), (6, "half")];
+            peer.frame(&sent(newest(5, 3, &rows))).await;
+            let started = json!({"answer":"history_started"});
+            peer.answer(&request, started).await;
+            let page = request["id"].as_u64().unwrap();
+            let mut older = history(page, 0, true, 0, &[(1, "go on"), (2, "old")]);
+            if let HostFrame::Draft(frame) = &mut older
+                && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
+            {
+                prompt(items, 0, "");
+            }
+            peer.frame(&older).await;
+            std::future::pending::<()>().await;
+        };
+        let client = async {
+            let end = Some(Instant::now() + SECOND);
+            let last = connection.wait(&mut view, None, end, &mut |_| {}).await;
+            let last = last.unwrap();
+            let settled = connection.settle(&mut view, &last).await;
+            (last.outcome, settled.text, settled.unread.is_some())
+        };
+        let told = tokio::select! {
+            told = client => told,
+            () = host => unreachable!("the host serves until the wait ends"),
+        };
+        assert_eq!(told, (ended(TurnPhase::Failed, true), None, true));
+    }
+
     /// The host does not say that another device deleted a queued prompt.
     #[tokio::test(start_paused = true)]
     async fn a_prompt_that_left_the_queue_unseen_is_unknown_in_the_end() {
