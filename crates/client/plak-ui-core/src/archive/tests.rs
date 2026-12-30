@@ -225,4 +225,12 @@ fn an_archived_session_can_be_opened_and_is_known_as_one() {
     assert!(client.session("z").unwrap().row.archived);
     assert!(!client.session("a").unwrap().row.archived);
     assert_eq!(client.session("b"), None);
+    // One that exists nowhere is known as such, also while all is read again.
+    client.apply(Action::Open("b".into()), NOW);
+    let missing = |client: &Client| *client.open().unwrap().load() == Load::Missing;
+    assert!(missing(&client));
+    let read = reads(&client.apply(directory(true, vec![row("a", json!({}))]), NOW));
+    assert!(missing(&client));
+    list(&mut client, read, vec![off("z")]);
+    assert!(missing(&client));
 }

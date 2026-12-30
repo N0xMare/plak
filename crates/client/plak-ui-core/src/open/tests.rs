@@ -373,11 +373,18 @@ fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     }
     app.act(directory(true, vec![row("b", json!({}))]));
     assert_eq!(app.op()["op"], "list_sessions", "it can be archived");
-    app.asked();
+    let archived = app.asked();
     assert_eq!(*app.open().load(), Load::Loading);
+    // Nor is it archived, as far as the host tells.
+    let changes = app.answer(archived, refused());
+    assert!(changes.contains(&Change::Load));
+    app.act(Action::Open("a".into()));
+    app.quiet();
+    assert_eq!(*app.open().load(), Load::Missing);
     app.act(directory(false, vec![row("a", json!({}))]));
     let node = json!({"tree_id": "a", "agent_id": "a"});
     assert_eq!(*app.op(), json!({"op": "attach", "node": node}));
+    assert_eq!(*app.open().load(), Load::Loading);
     let attach = app.asked();
     // It is asked for once, before its answer and between that and its page.
     app.act(Action::Tick);
