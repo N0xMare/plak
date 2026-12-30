@@ -595,14 +595,13 @@ async fn wait(
     *phase = format!("waiting for session {}", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if view.idle() {
-        connection
-            .older(&mut view, &|v| v.last_prompt().is_some())
+        let finished = connection
+            .last_turn(&mut view)
             .await
             .map_err(|error| Failure::from_error("read older history", &error))?;
-        if view.last_prompt().is_none() {
+        if finished.start.is_none() {
             return Ok(json!({"session": row.session, "state": "idle"}));
         }
-        let finished = view.last_turn();
         return report(&mut connection, &mut view, &row.session, finished).await;
     }
     let finished = turn::await_turn(

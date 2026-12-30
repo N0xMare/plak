@@ -232,7 +232,7 @@ async fn e2e_a_wait_over_a_lost_connection_reads_the_right_turn() {
     assert!(ended.reconnected);
     assert_eq!(ended.outcome, unseen(TurnPhase::Completed));
     let mut fresh = Device::open(&stack, &node).await;
-    let last = fresh.view.last_turn();
+    let last = fresh.conn.last_turn(&mut fresh.view).await.unwrap();
     assert_eq!(last.outcome, unseen(TurnPhase::Completed));
     // A program that attaches again by itself waits on with what it sent.
     let ended = fresh.ended(sent).await;
@@ -273,8 +273,9 @@ async fn e2e_a_wait_over_a_lost_connection_reads_the_right_turn() {
     let (ended, ()) = tokio::join!(ends, cut);
     assert!(ended.reconnected);
     assert_eq!(ended.outcome, unseen(TurnPhase::RecoveryRequired));
-    let fresh = Device::open(&stack, &node).await.view.last_turn();
-    assert_eq!(fresh.outcome, unseen(TurnPhase::RecoveryRequired));
+    let mut fresh = Device::open(&stack, &node).await;
+    let last = fresh.conn.last_turn(&mut fresh.view).await.unwrap();
+    assert_eq!(last.outcome, unseen(TurnPhase::RecoveryRequired));
     stack.shutdown().await;
 }
 
