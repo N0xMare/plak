@@ -3753,3 +3753,32 @@ async fn e2e_a_usage_limit_is_listed_until_the_next_prompt_and_a_resync_carries_
     assert_eq!(stack.gateway.state.invalid.load(Ordering::Relaxed), 0);
     stack.shutdown().await;
 }
+
+/// The settings that `plak-host settings init` writes for a new host are enough
+/// for a session that answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_session_starts_on_the_first_settings() {
+    let settings = plakd_native::ops::build_minimal_settings(
+        &["alice@example.test".to_owned()],
+        &["openai=lead".to_owned()],
+    )
+    .unwrap();
+    let settings = serde_json::to_string(&settings).unwrap();
+    let stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let mut conn = Connection::open(&stack.client_host, "first").await.unwrap();
+    let runner = conn.runner("devbox").await.unwrap();
+    let session = NewSession {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        runner,
+        workspace: stack.workspace.display().to_string(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    let (_, node) = conn.create(session).await.unwrap();
+    let mut view = conn.attach(&node).await.unwrap();
+    let reply = run_prompt_and_settle(&mut conn, &mut view, "hello").await;
+    assert_eq!(reply, "echo hello");
+    stack.shutdown().await;
+}

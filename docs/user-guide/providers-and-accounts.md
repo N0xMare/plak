@@ -109,7 +109,7 @@ template's `composition` may be `direct`, `plakous-default`, `code-mode-js` or
 
 | Account | Route | Models a line admits | Effort |
 | --- | --- | --- | --- |
-| `openai` | OpenAI Platform Responses | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra` | Optional |
+| `openai` | OpenAI Platform Responses | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra` | Required, one the model publishes |
 | `anthropic` | Anthropic Messages | The usable rows of the reviewed bundled Anthropic table | Required, one the model publishes |
 | `xai-api` | xAI Platform Responses | The usable rows of the reviewed bundled xAI table | Required, one the model publishes |
 | `openrouter` | OpenRouter Chat | Models OpenRouter lists, under OpenRouter's default retention, so routing does not require zero-data-retention endpoints | Optional |

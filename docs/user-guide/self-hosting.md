@@ -116,7 +116,11 @@ plak-host settings get
 (or `KIND=NAME:MODEL`) flags and validates the generated JSON before writing
 or pushing. For later edits, run `plak-host settings push FILE` (or `-` for
 stdin); it auto-reads the current `ETag` unless `--if-match REV` is supplied,
-and refuses stale updates with HTTP `412`.
+and refuses stale updates with HTTP `412`. Both commands refuse a template that
+no session could start from, such as one with a model that its
+[route](providers-and-accounts.md#hosted-routes) does not have. They cannot check
+what only the provider's live catalog tells, as for a `codex` or `openrouter`
+model.
 
 The `0600` `admin.sock` checks the peer UID and grants owner access. Never
 proxy it. You can also check gateway readiness directly on it:

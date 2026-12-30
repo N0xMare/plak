@@ -18,8 +18,8 @@ use plakous::model::{
 };
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
-    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
-    PlatformProjectPolicy, PlatformStoragePolicy,
+    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiApiModel, OpenAiPlatformModelBuilder,
+    OpenAiPlatformModelFacts, PlatformProjectPolicy, PlatformStoragePolicy,
 };
 use plakous::openrouter::{
     OpenRouterChatClient, OpenRouterCredentialBinding, OpenRouterRetentionPolicy,
@@ -123,15 +123,7 @@ pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFail
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| refused("model is not a reviewed OpenAI Platform model"))?;
-    let listing = plakous::openai::openai_api_bundled_listing().map_err(refused)?;
-    let listed = plakous::openai::openai_api_models(&listing)
-        .map_err(refused)?
-        .into_iter()
-        .find(|listed| listed.id() == model)
-        .ok_or_else(|| refused("model has no reviewed OpenAI row"))?;
-    if effort.is_some_and(|level| !listed.efforts().contains(&level)) {
-        return Err(refused("OpenAI model does not publish this effort"));
-    }
+    let listed = openai_model(model).ok_or_else(|| refused("model has no reviewed OpenAI row"))?;
     let window = if full_window {
         listed.max_input_tokens()
     } else {
@@ -201,6 +193,15 @@ pub(super) async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFail
         _ => transient(error),
     })?;
     Ok((model, RoutePorts::hosted(retrieval, Some(Arc::new(images)))))
+}
+
+/// The reviewed `OpenAI` row of `id`.
+pub(super) fn openai_model(id: &str) -> Option<OpenAiApiModel> {
+    let listed = plakous::openai::openai_api_bundled_listing().ok()?;
+    plakous::openai::openai_api_models(&listed)
+        .ok()?
+        .into_iter()
+        .find(|model| model.id() == id)
 }
 
 /// The reviewed xAI API model `id`, when it is usable.

@@ -14,8 +14,8 @@ use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
 use plakous::model::{
-    Clock, ConfiguredTool, GenerationLimits, ReasoningEffortDisposition, ReasoningPolicy,
-    SessionLineage,
+    Clock, ConfiguredTool, GenerationLimits, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningPolicy, SessionLineage,
 };
 use plakous::openai::OpenAiPlatformModelFacts;
 use plakous::runtime::Runtime;
@@ -41,13 +41,13 @@ use super::link::RunnerTools;
 use super::policy::{self, LineProjectionAdmission};
 use super::routes::{
     Route, RoutePorts, anthropic, claude, codex, credential_headers, grok, openai, openai_compat,
-    openrouter, subscription_failure, xai, xai_model,
+    openai_model, openrouter, subscription_failure, xai, xai_model,
 };
 use super::tools::{LineTools, ListingHome, Transport, Unresolved};
 use super::topology::{self, TopologyPort};
 use super::{LineBinding, composition, construct};
 use crate::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
-use crate::hosted::line_settings::{Followed, api_row_mode};
+use crate::hosted::line_settings::{Followed, api_row_mode, resolve_line};
 use crate::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
 use crate::orchestration::tree::tool_surface::MACHINES_TOOL;
 use plakd_wire_types::CompositionSelection;
@@ -119,6 +119,85 @@ pub fn host_error(message: impl Into<String>) -> HostError {
     message.into().into()
 }
 
+/// The efforts `model` publishes where the route of `vertical` requires one.
+/// Refuses a model outside the reviewed table of its route.
+fn required_efforts(
+    vertical: Vertical,
+    model: &str,
+) -> Result<Option<Vec<ReasoningEffort>>, &'static str> {
+    Ok(match vertical {
+        Vertical::OpenAi => {
+            let listed = OpenAiPlatformModelFacts::from_model_id(model)
+                .and_then(|_| openai_model(model))
+                .ok_or("model is not a reviewed OpenAI Platform model")?;
+            Some(listed.efforts().to_vec())
+        }
+        Vertical::Anthropic => Some(
+            AnthropicApiModel::bundled(model)
+                .map_err(|_| "model is not a reviewed Anthropic API model")?
+                .efforts()
+                .to_vec(),
+        ),
+        Vertical::XaiApi => Some(
+            xai_model(model)
+                .ok_or("model is not a reviewed xAI API model")?
+                .efforts()
+                .to_vec(),
+        ),
+        Vertical::Claude if plakous::anthropic::claude_enrollment(model).is_none() => {
+            return Err("model is not an enrolled Claude subscription model");
+        }
+        Vertical::Grok if plakous::xai::grok_max_output_tokens(model).is_none() => {
+            return Err("model is not an enrolled Grok subscription model");
+        }
+        // OpenRouter names no efforts here; the subscription catalog, read
+        // through the gateway, admits the model and its efforts when the route
+        // configures.
+        // A compatible Chat endpoint binds a model literal without an
+        // effort or a catalog; the settings' `openai_compat` table admits it.
+        Vertical::OpenRouter
+        | Vertical::Claude
+        | Vertical::Codex
+        | Vertical::Grok
+        | Vertical::OpenAiCompat => None,
+    })
+}
+
+fn admit_effort(
+    required: Option<&[ReasoningEffort]>,
+    effort: Option<ReasoningEffort>,
+) -> Result<(), &'static str> {
+    if required.is_some_and(|efforts| !effort.is_some_and(|effort| efforts.contains(&effort))) {
+        return Err("this route requires a template effort the model publishes");
+    }
+    Ok(())
+}
+
+/// Refuses settings with a template that [`configure`] refuses whatever the
+/// provider answers. What only a provider's live catalog tells passes, such as
+/// a Codex or `OpenRouter` model.
+///
+/// # Errors
+/// Names the template and the reason its line would give.
+pub fn admit_templates(settings: &HostedSettings) -> Result<(), String> {
+    for (name, template) in &settings.templates {
+        let admit = || {
+            let account: AccountRef = template
+                .account
+                .parse()
+                .map_err(|_| "invalid line account".to_owned())?;
+            let efforts = required_efforts(account.vertical(), &template.model)?;
+            let row = Followed::Row(NativeToolMode::Direct);
+            let line = resolve_line(settings, template, account, "runner", None, false, row)
+                .map_err(|error| error.to_string())?;
+            admit_effort(efforts.as_deref(), line.effort)?;
+            Ok::<_, String>(())
+        };
+        admit().map_err(|reason| format!("template `{name}`: {reason}"))?;
+    }
+    Ok(())
+}
+
 /// Builds the line's agent over the account's route, custodied by the
 /// gateway through `host`'s gateway transport. Gateway v3 is required by
 /// the custody client; nothing falls back to a direct request. The settings
@@ -142,43 +221,7 @@ pub async fn configure<H: SetupHost>(
         .account
         .parse()
         .map_err(|_| refused("invalid line account"))?;
-    // A route that requires an effort names its model's published efforts.
-    let efforts = match account.vertical() {
-        Vertical::OpenAi if OpenAiPlatformModelFacts::from_model_id(&binding.model).is_none() => {
-            return Err(refused("model is not a reviewed OpenAI Platform model"));
-        }
-        Vertical::Anthropic => Some(
-            AnthropicApiModel::bundled(&binding.model)
-                .map_err(|_| refused("model is not a reviewed Anthropic API model"))?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::XaiApi => Some(
-            xai_model(&binding.model)
-                .ok_or_else(|| refused("model is not a reviewed xAI API model"))?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::Claude if plakous::anthropic::claude_enrollment(&binding.model).is_none() => {
-            return Err(refused(
-                "model is not an enrolled Claude subscription model",
-            ));
-        }
-        Vertical::Grok if plakous::xai::grok_max_output_tokens(&binding.model).is_none() => {
-            return Err(refused("model is not an enrolled Grok subscription model"));
-        }
-        // OpenAI Platform and OpenRouter name no efforts here; the
-        // subscription catalog, read through the gateway, admits the model and
-        // its efforts when the route configures.
-        // A compatible Chat endpoint binds a model literal without an
-        // effort or a catalog; the settings' `openai_compat` table admits it.
-        Vertical::OpenAi
-        | Vertical::OpenRouter
-        | Vertical::Claude
-        | Vertical::Codex
-        | Vertical::Grok
-        | Vertical::OpenAiCompat => None,
-    };
+    let efforts = required_efforts(account.vertical(), &binding.model).map_err(refused)?;
     let gateway = GatewayCustody::with_http_transport(
         host.gateway(&binding.label),
         host.gateway_key(),
@@ -241,13 +284,7 @@ pub async fn configure<H: SetupHost>(
     };
     let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
     composition::pin(database, line.composition).map_err(transient)?;
-    if let Some(efforts) = efforts
-        && !line.effort.is_some_and(|effort| efforts.contains(&effort))
-    {
-        return Err(refused(
-            "this route requires a template effort the model publishes",
-        ));
-    }
+    admit_effort(efforts.as_deref(), line.effort).map_err(refused)?;
     // A `code-mode-js` or `code-mode-py` line presents only its cells'
     // `exec` and `wait`; every tool its cells call registers apart, in
     // `cell_tools`.

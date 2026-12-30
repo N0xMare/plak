@@ -588,7 +588,8 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), OpsError> {
 
 /// Validates a [`HostedSettings`] document against `plakd_core`'s real
 /// `HomeTransaction::put_settings` / `admit_hosted_settings` validator using an
-/// in-memory SQLite Home store.
+/// in-memory SQLite Home store, and against what a line refuses at its first
+/// prompt. The host itself stores a template that no session can use.
 pub fn validate_hosted_settings(settings: &HostedSettings) -> Result<(), OpsError> {
     let conn = Connection::open_in_memory()
         .map_err(|error| OpsError::InvalidRequest(format!("settings validator failed: {error}")))?;
@@ -597,7 +598,8 @@ pub fn validate_hosted_settings(settings: &HostedSettings) -> Result<(), OpsErro
         .map_err(|error| OpsError::InvalidRequest(format!("settings validator failed: {error}")))?;
     db.transaction(|tx| home.bind(tx)?.put_settings(0, settings))
         .map_err(|error| OpsError::InvalidRequest(format!("invalid settings: {error}")))?;
-    Ok(())
+    plakd_core::line::setup::admit_templates(settings)
+        .map_err(|error| OpsError::InvalidRequest(format!("invalid settings: {error}")))
 }
 
 /// Parses and validates a raw JSON string as a [`HostedSettings`] document
@@ -626,9 +628,10 @@ pub fn build_minimal_settings(
 
     if accounts.is_empty() {
         ordered_names.push("lead".to_owned());
+        let (kind, model, effort) = canonical_provider_kind("openai")?;
         templates.insert(
             "lead".to_owned(),
-            default_hosted_template("openai", "gpt-5.4", "Default lead template"),
+            default_hosted_template(kind, model, effort, "Default lead template"),
         );
     } else {
         for spec in accounts {
@@ -637,7 +640,7 @@ pub fn build_minimal_settings(
                     "invalid --account '{spec}': expected KIND=NAME or KIND=NAME:MODEL"
                 ))
             })?;
-            let (canonical_kind, default_model) = canonical_provider_kind(kind_raw)?;
+            let (canonical_kind, default_model, effort) = canonical_provider_kind(kind_raw)?;
             let (name, model) = match rest.split_once(':') {
                 Some((n, m)) => {
                     if m.trim().is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -666,6 +669,7 @@ pub fn build_minimal_settings(
                 default_hosted_template(
                     canonical_kind,
                     model,
+                    effort,
                     &format!("{name} ({canonical_kind})"),
                 ),
             );
@@ -711,26 +715,35 @@ pub fn build_minimal_settings(
     Ok(settings)
 }
 
-fn canonical_provider_kind(kind: &str) -> Result<(&'static str, &'static str), OpsError> {
+/// The account kind that `kind` names, the model its template gets unless the
+/// user names one, and its effort where the route requires one.
+fn canonical_provider_kind(
+    kind: &str,
+) -> Result<(&'static str, &'static str, Option<&'static str>), OpsError> {
     match kind {
-        "openai" => Ok(("openai", "gpt-5.4")),
-        "codex" | "chatgpt" => Ok(("codex", "gpt-5.4")),
-        "anthropic" => Ok(("anthropic", "claude-sonnet-4-6")),
-        "claude" => Ok(("claude", "claude-sonnet-4-6")),
-        "grok" | "supergrok" | "xai-oauth" => Ok(("grok", "grok-4")),
-        "xai-api" => Ok(("xai-api", "grok-4")),
-        "openrouter" => Ok(("openrouter", "openai/gpt-5.4")),
+        "openai" => Ok(("openai", "gpt-5.6-luna", Some("low"))),
+        "codex" | "chatgpt" => Ok(("codex", "gpt-5.6-luna", None)),
+        "anthropic" => Ok(("anthropic", "claude-sonnet-5-5", Some("low"))),
+        "claude" => Ok(("claude", "claude-sonnet-5-5", None)),
+        "grok" | "supergrok" | "xai-oauth" => Ok(("grok", "grok-4.6", None)),
+        "xai-api" => Ok(("xai-api", "grok-4.6", Some("low"))),
+        "openrouter" => Ok(("openrouter", "openai/gpt-5.6-luna", None)),
         _ => Err(OpsError::InvalidRequest(format!(
             "unsupported account kind '{kind}' (expected one of: openai, codex, anthropic, claude, grok, xai-api, openrouter)"
         ))),
     }
 }
 
-fn default_hosted_template(account: &str, model: &str, description: &str) -> HostedTemplate {
+fn default_hosted_template(
+    account: &str,
+    model: &str,
+    effort: Option<&str>,
+    description: &str,
+) -> HostedTemplate {
     HostedTemplate {
         account: account.to_owned(),
         model: model.to_owned(),
-        effort: None,
+        effort: effort.map(str::to_owned),
         processing_tier: None,
         composition: CompositionSelection::Direct,
         protocol: ProtocolSelection::Auto,
@@ -1272,6 +1285,35 @@ mod tests {
         assert_eq!(multi.templates["oauth"].account, "grok");
         let serialized = serde_json::to_string(&multi).unwrap();
         assert_eq!(validate_hosted_settings_json(&serialized).unwrap(), multi);
+        // Only the live catalog of these two tells which models they have.
+        let reviewed = &multi.templates["lead"].model;
+        assert_eq!(multi.templates["helper"].model, *reviewed);
+        assert_eq!(
+            multi.templates["router"].model,
+            format!("openai/{reviewed}")
+        );
+
+        // A template that no session could start from is refused.
+        for (account, reason) in [
+            ("openai", "`lead`: model is not a reviewed OpenAI Platform"),
+            ("anthropic", "`lead`: model is not a reviewed Anthropic API"),
+            ("claude", "`lead`: model is not an enrolled Claude"),
+            ("xai-api", "`lead`: model is not a reviewed xAI API"),
+            ("grok", "`lead`: model is not an enrolled Grok"),
+        ] {
+            let spec = format!("{account}=lead:gpt-5.4");
+            let refused = build_minimal_settings(&["alice@example.test".to_owned()], &[spec]);
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains(reason), "{refused}");
+        }
+        let mut no_effort = multi.clone();
+        no_effort.templates.get_mut("reviewer").unwrap().effort = None;
+        let refused = validate_hosted_settings_json(&serde_json::to_string(&no_effort).unwrap());
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("`reviewer`: this route requires a template effort"),
+            "{refused}"
+        );
 
         // Duplicate principals, reserved template names, and unknown account kinds are refused.
         assert!(
