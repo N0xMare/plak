@@ -261,15 +261,13 @@ pub enum Change {
         session: Option<String>,
         control: Control,
         reason: String,
+        /// False when the host may have done it all the same.
+        known: bool,
     },
-    /// The host gave this queued message of the session this text, as this
-    /// client asked, which adds one to its revision. [`Open::queue`] can show
-    /// it earlier or later, and only the start of a long one.
-    Edited {
-        session: String,
-        id: String,
-        text: String,
-    },
+    /// The host gave this queued message of the session the text that this
+    /// client asked for. [`Open::queue`] can show it earlier or later, and only
+    /// the start of a long one.
+    Edited { session: String, id: String },
     /// This session is still on the list: its work would go on out of sight.
     /// The user decides.
     StillRuns {
@@ -904,7 +902,7 @@ impl Client {
                 } else {
                     let reason = "there is no connection to the host".into();
                     let session = self.open.as_ref().map(|open| open.session().to_owned());
-                    out.fail(session, control, reason);
+                    out.fail(session, control, reason, true);
                 }
                 None
             }
