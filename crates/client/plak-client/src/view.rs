@@ -361,6 +361,9 @@ pub struct View {
     /// The latest `set_busy`.
     pub busy: Option<bool>,
     pub(crate) turn: Option<String>,
+    /// Whether a queue edit was sent on this attachment and its verdict, which
+    /// names only the message, did not come.
+    pub(crate) undecided: bool,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
     /// The recorded usage of the attached agent and those below it.
@@ -397,6 +400,7 @@ impl View {
             outdated: false,
             busy: None,
             turn: None,
+            undecided: false,
             queue: None,
             session_usage: None,
             queued: None,

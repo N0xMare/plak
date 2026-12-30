@@ -470,13 +470,14 @@ mod tests {
         }
 
         async fn attached(&mut self) {
-            let attach = self.read().await.unwrap();
+            self.attached_as(1).await;
+        }
+
+        async fn attached_as(&mut self, attachment: u64) {
+            let attach = asked(self, "attach").await;
             let mode = json!({"mode":"first_page"});
-            self.answer(
-                &attach,
-                json!({"answer":"attached","attachment":1,"transcript":mode}),
-            )
-            .await;
+            let attached = json!({"answer":"attached","attachment":attachment,"transcript":mode});
+            self.answer(&attach, attached).await;
         }
 
         async fn frame(&mut self, frame: &HostFrame) {
@@ -1323,12 +1324,13 @@ mod tests {
         request
     }
 
-    /// Takes a prompt; answers its id.
-    async fn take_prompt(peer: &mut Peer) -> String {
+    /// Takes a prompt or a queue edit, which must be on `attachment`.
+    async fn accept(peer: &mut Peer, attachment: u64) -> Value {
         let request = asked(peer, "intent").await;
+        assert_eq!(request["op"]["attachment"], attachment, "{request}");
         let accepted = json!({"answer":"accepted","duplicate":false});
         peer.answer(&request, accepted).await;
-        request["op"]["client_id"].as_str().unwrap().to_owned()
+        request
     }
 
     /// Sends a prompt and waits a minute at most for its turn to end, on a host
@@ -1345,8 +1347,9 @@ mod tests {
         let first = snapshot(1, "hello", 0);
         let mut view = attach(&mut connection, &mut peer, first).await;
         let host = async {
-            let id = take_prompt(&mut peer).await;
-            then(&mut peer, id).await;
+            let request = accept(&mut peer, 1).await;
+            let id = request["op"]["client_id"].as_str().unwrap();
+            then(&mut peer, id.to_owned()).await;
             while let Some(ping) = peer.read().await {
                 assert_eq!(ping["op"]["op"], "ping", "{ping}");
                 peer.answer(&ping, json!({"answer":"pong"})).await;
@@ -1422,21 +1425,35 @@ mod tests {
         assert_eq!(waited, Duration::ZERO);
     }
 
+    fn on(attachment: u64, frame: &HostFrame) -> Value {
+        let mut frame = serde_json::to_value(frame).unwrap();
+        frame["attachment"] = json!(attachment);
+        frame
+    }
+
+    fn verdict(applied: bool) -> HostFrame {
+        let id = "one".into();
+        let verdict = if applied {
+            SessionObservation::QueueEditApplied { id }
+        } else {
+            SessionObservation::QueueEditRefused { id }
+        };
+        event(2, v14::Observation::unchanged(verdict).unwrap())
+    }
+
+    fn delete() -> SessionIntent {
+        SessionIntent::DeleteQueued {
+            id: "one".into(),
+            revision: 1,
+        }
+    }
+
     /// The host's word on an edit is the answer of one that has
     /// [`v14::QUEUE_ANSWERS`], and an event after it of any other.
     #[tokio::test(start_paused = true)]
     async fn a_queue_edit_ends_with_the_word_that_was_agreed_on() {
         let accepted = json!({"ok":{"answer":"accepted","duplicate":false}});
         let refused = |refusal: &str| json!({"refused":{"refusal":refusal}});
-        let verdict = |applied: bool| {
-            let id = "one".into();
-            let verdict = if applied {
-                SessionObservation::QueueEditApplied { id }
-            } else {
-                SessionObservation::QueueEditRefused { id }
-            };
-            event(2, v14::Observation::unchanged(verdict).unwrap())
-        };
         for (caps, outcome, word, done) in [
             (true, accepted.clone(), None, Some(true)),
             (true, refused("queue_item_changed"), None, Some(false)),
@@ -1463,14 +1480,65 @@ mod tests {
                     peer.frame(&verdict(applied)).await;
                 }
             };
-            let edit = SessionIntent::DeleteQueued {
-                id: "one".into(),
-                revision: 1,
-            };
             let start = Instant::now();
-            let (told, ()) = tokio::join!(connection.edit_queue(&mut view, edit, "one"), host);
+            let edit = connection.edit_queue(&mut view, delete(), "one");
+            let (told, ()) = tokio::join!(edit, host);
             assert_eq!(told.ok(), done, "{caps:?} {outcome} {word:?}");
             assert!(start.elapsed() < SECOND);
+        }
+    }
+
+    /// The word on an edit names only the message, so one that comes late is
+    /// not the next edit's.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_word_on_a_queue_edit_is_not_the_next_ones() {
+        for cancelled in [false, true] {
+            let (mut connection, mut peer) = connect().await;
+            let first = snapshot(1, "hello", 0);
+            let mut view = attach(&mut connection, &mut peer, first).await;
+            let host = async {
+                if cancelled {
+                    // Given up before the host answered at all.
+                    return Some(asked(&mut peer, "intent").await);
+                }
+                accept(&mut peer, 1).await;
+                for _ in 0..2 {
+                    let ping = asked(&mut peer, "ping").await;
+                    peer.answer(&ping, json!({"answer":"pong"})).await;
+                }
+                None
+            };
+            let edit = connection.edit_queue(&mut view, delete(), "one");
+            let left = async {
+                if cancelled {
+                    assert!(tokio::time::timeout(SECOND, edit).await.is_err());
+                } else {
+                    assert!(matches!(edit.await, Err(Error::Timeout(_))));
+                }
+            };
+            if let ((), Some(request)) = tokio::join!(left, host) {
+                let accepted = json!({"answer":"accepted","duplicate":false});
+                peer.answer(&request, accepted).await;
+            }
+            peer.send(on(1, &verdict(true))).await;
+
+            let host = async {
+                peer.attached_as(2).await;
+                peer.send(on(2, &snapshot(1, "hello", 0))).await;
+                peer.send(on(2, &busy(1, false))).await;
+                // After a word in time the attachment serves the next one.
+                for applied in [false, true] {
+                    accept(&mut peer, 2).await;
+                    peer.send(on(2, &verdict(applied))).await;
+                }
+            };
+            let edits = async {
+                for applied in [false, true] {
+                    let edit = connection.edit_queue(&mut view, delete(), "one").await;
+                    assert_eq!(edit.unwrap(), applied, "cancelled: {cancelled}");
+                }
+            };
+            tokio::join!(edits, host);
         }
     }
 }

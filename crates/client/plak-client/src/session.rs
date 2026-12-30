@@ -565,6 +565,14 @@ impl Connection {
         Ok(())
     }
 
+    /// Attaches the view's node again. Whatever the host still says on the old
+    /// attachment, already on its way or not, no longer reaches the view.
+    async fn attach_again(&mut self, view: &mut View) -> Result<()> {
+        let attachment = self.attachment(&view.node).await?;
+        view.attached_again(attachment);
+        self.first_page(view).await
+    }
+
     /// Sends an intent on the view's attachment and waits for its answer.
     async fn intent(
         &mut self,
@@ -979,7 +987,10 @@ impl Connection {
 
     /// Applies a queue edit to item `id`; returns whether the host applied
     /// it. A stale revision is refused, not applied. A host with
-    /// [`v14::QUEUE_ANSWERS`] says so in its answer, any other after it.
+    /// [`v14::QUEUE_ANSWERS`] says so in its answer, any other after it. After
+    /// an edit without that word, a timed out or cancelled one too, the view is
+    /// attached again before the next: the word may still come, and would be
+    /// taken for the next one's.
     pub async fn edit_queue(
         &mut self,
         view: &mut View,
@@ -994,19 +1005,30 @@ impl Connection {
                 Err(error) => Err(error),
             };
         }
+        if view.undecided {
+            self.attach_again(view).await?;
+        }
+        view.undecided = true;
         self.control(view, intent).await?;
         let deadline = Instant::now() + ATTACH_WAIT;
-        self.observe(
-            view,
-            deadline,
-            "the queue verdict",
-            &mut |observed| match observed {
-                SessionObservation::QueueEditApplied { id: edited } if edited == id => Some(true),
-                SessionObservation::QueueEditRefused { id: edited } if edited == id => Some(false),
-                _ => None,
-            },
-        )
-        .await
+        let applied = self
+            .observe(
+                view,
+                deadline,
+                "the queue verdict",
+                &mut |observed| match observed {
+                    SessionObservation::QueueEditApplied { id: edited } if edited == id => {
+                        Some(true)
+                    }
+                    SessionObservation::QueueEditRefused { id: edited } if edited == id => {
+                        Some(false)
+                    }
+                    _ => None,
+                },
+            )
+            .await?;
+        view.undecided = false;
+        Ok(applied)
     }
 }
 
