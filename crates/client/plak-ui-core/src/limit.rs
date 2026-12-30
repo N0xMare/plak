@@ -73,10 +73,14 @@ pub enum Cause {
 struct Asked {
     ticket: Ticket,
     step: AccountStep,
+    seen: Seen,
     /// Whether the host took it, and whether it told how things stand since it
     /// was asked. It is over after both, which come in either order.
     taken: bool,
     told: bool,
+    /// Whether the host told since then that it happened, or of another account
+    /// or turn. Without an answer there is no doubt left about it then.
+    shown: bool,
 }
 
 /// The account of the open session's root agent.
@@ -168,6 +172,7 @@ impl RootAccount {
         self.check(moved);
         if let Some(asked) = &mut self.asked {
             asked.told = true;
+            asked.shown |= shows(told, &asked.step, &asked.seen);
         }
         self.settle();
     }
@@ -218,10 +223,10 @@ impl RootAccount {
             self.problem = Some(Problem { step, cause });
             return;
         };
-        let op = match (&step, seen.turn) {
+        let op = match (&step, seen.turn.clone()) {
             (AccountStep::Move(to), turn_id) if *to != seen.account => OpV14::MoveRootAccount {
                 attachment,
-                from: seen.account,
+                from: seen.account.clone(),
                 to: to.clone(),
                 turn_id,
             },
@@ -240,8 +245,10 @@ impl RootAccount {
         self.asked = Some(Asked {
             ticket: out.request(v14::Op::Draft(op)),
             step,
+            seen,
             taken: false,
             told: false,
+            shown: false,
         });
     }
 
@@ -260,7 +267,9 @@ impl RootAccount {
             Ok(_) | Err(NoAnswer::Unknown(_)) => Cause::Unanswered,
             Err(reason) => Cause::Refused(reason.to_string()),
         };
-        if let Some(Asked { step, .. }) = self.asked.take() {
+        if let Some(Asked { step, shown, .. }) = self.asked.take()
+            && !(shown && cause == Cause::Unanswered)
+        {
             self.problem = Some(Problem { step, cause });
         }
         true
@@ -271,7 +280,7 @@ impl RootAccount {
     pub(crate) fn detach(&mut self) {
         if let Some(asked) = self.asked.take() {
             self.version += 1;
-            if !asked.taken {
+            if !asked.taken && !asked.shown {
                 self.problem = Some(Problem {
                     step: asked.step,
                     cause: Cause::Unanswered,
@@ -279,6 +288,21 @@ impl RootAccount {
             }
         }
     }
+}
+
+/// Whether `told` leaves no doubt about `step`, asked for when things stood as
+/// in `seen`.
+fn shows(told: &RootAccountView, step: &AccountStep, seen: &Seen) -> bool {
+    let limit = told.limit.as_ref();
+    let limit = limit.filter(|limit| seen.turn.as_ref() == Some(&limit.turn_id));
+    let waits = limit.map(|limit| limit.continue_at.is_some());
+    told.account != seen.account
+        || match step {
+            AccountStep::Wait => waits != Some(false),
+            AccountStep::Cancel => waits != Some(true),
+            AccountStep::Move(to) => told.moving_to.as_ref() == Some(to),
+            AccountStep::Dismiss => false,
+        }
 }
 
 /// Why the host refused an [`AccountStep`], for a reader; `None` when it
