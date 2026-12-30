@@ -43,10 +43,11 @@ fn give(state: &Arc<GatewayState>, id: &str, accounts: &[&str]) -> AdminResponse
     admin(state, &local(), None, &request)
 }
 
+const REPORT: AdminRequest = AdminRequest::LoginReport {};
+
 /// Where each of the caller's logins is that `key` is told of.
-fn report(state: &Arc<GatewayState>, key: &str, seen: Vec<UuidText>) -> Vec<LoginRow> {
-    let request = AdminRequest::LoginReport { seen };
-    match admin(state, &tcp("127.0.0.1"), Some(key), &request) {
+fn report(state: &Arc<GatewayState>, key: &str) -> Vec<LoginRow> {
+    match admin(state, &tcp("127.0.0.1"), Some(key), &REPORT) {
         AdminResponse::LoginReport { logins } => logins,
         other => panic!("expected the logins, got {other:?}"),
     }
@@ -229,10 +230,9 @@ fn a_login_is_only_its_callers_and_needs_the_permission_for_its_account() {
             assert_eq!(call(&state, key, &request).status, 403, "{request:?}");
         }
     }
-    let report = AdminRequest::LoginReport { seen: vec![] };
-    assert_eq!(call(&state, &without, &report).status, 403);
+    assert_eq!(call(&state, &without, &REPORT).status, 403);
     assert_eq!(
-        admin(&state, &tcp("127.0.0.1"), Some(&other), &report),
+        admin(&state, &tcp("127.0.0.1"), Some(&other), &REPORT),
         AdminResponse::LoginReport { logins: vec![] }
     );
 }
@@ -289,12 +289,10 @@ fn changed_scopes_keep_the_key_and_end_the_logins_they_no_longer_allow() {
     assert_eq!(give(&[]), "relay:*,admin:codex");
     let open = told(&codex, "codex", LoginPhase::AwaitingInput);
     let ended = told(&claude, "claude", LoginPhase::Cancelled);
-    // It is told of no account it may not sign in to, and takes no note there.
-    let seen = vec![claude.clone()];
-    assert_eq!(report(&state, &key, seen), std::slice::from_ref(&open));
+    // It is told of no account it may not sign in to.
+    assert_eq!(report(&state, &key), std::slice::from_ref(&open));
     give(&["claude"]);
-    assert_eq!(report(&state, &key, vec![]), [open.clone(), ended]);
-    assert_eq!(report(&state, &key, vec![claude]), [open]);
+    assert_eq!(report(&state, &key), [open, ended]);
     give(&[]);
     assert_eq!(
         audited(&state, &paths, "login"),
@@ -321,7 +319,7 @@ fn changed_scopes_keep_the_key_and_end_the_logins_they_no_longer_allow() {
 }
 
 #[test]
-fn an_ended_login_is_audited_once_and_told_until_it_is_seen() {
+fn an_ended_login_is_audited_once_and_told_for_as_long_as_one_is_open() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
     let id = |n: u32| UuidText::new(format!("00000000-0000-4000-8000-{n:012}")).unwrap();
@@ -348,25 +346,23 @@ fn an_ended_login_is_audited_once_and_told_until_it_is_seen() {
         log.settle(&id(n), &owner, &claude, &failed);
     }
     let every = |_: &GatewayAccount| true;
-    let phases = |seen: &[UuidText]| {
-        let told = log.report(&owner, seen, every);
+    let phases = || {
+        let told = log.report(&owner, every);
         let of = |phase| told.iter().filter(|login| login.phase == phase).count();
         (of(LoginPhase::Succeeded), of(LoginPhase::Failed))
     };
-    assert_eq!(phases(&[]), (1, 32));
-    assert_eq!(phases(std::slice::from_ref(&first)), (0, 32));
-    assert_eq!(phases(&[]), (0, 32));
+    assert_eq!(phases(), (1, 32));
     // Its caller can still ask, and nobody else.
     assert_eq!(log.response(&owner, &first), Some(signed_in(&first)));
     assert_eq!(log.response(&owner, &id(199)), Some(failed));
     assert_eq!(log.response(&Principal::LocalAdmin, &first), None);
-    assert_eq!(log.report(&Principal::LocalAdmin, &[], every).len(), 0);
+    assert_eq!(log.report(&Principal::LocalAdmin, every).len(), 0);
 
     // Nothing is told of it later, also when no other login ended since.
     log.age(crate::accounts::LOGIN_LIFETIME);
     assert_eq!(log.info(&first), None);
     assert_eq!(log.response(&owner, &first), None);
-    assert_eq!(phases(&[]), (0, 0));
+    assert_eq!(phases(), (0, 0));
 }
 
 /// The account worker is busy until the answer is dropped.
@@ -430,16 +426,13 @@ fn a_withdrawn_login_ends_also_when_the_permission_is_back_at_once() {
             (&key, &mine, "claude", over),
             (&other, &theirs, "codex", theirs_is),
         ] {
-            assert_eq!(
-                report(&state, key, vec![]),
-                [told(attempt, on, end)],
-                "{name}"
-            );
+            let rows = report(&state, key);
+            let row = rows.iter().find(|row| row.attempt == *attempt);
+            assert_eq!(row, Some(&told(attempt, on, end)), "{name}");
             let cancel = AdminRequest::LoginCancel {
                 attempt: attempt.clone(),
             };
             admin(&state, &tcp("127.0.0.1"), Some(key), &cancel);
-            report(&state, key, vec![attempt.clone()]);
         }
     }
 }
@@ -466,7 +459,7 @@ fn a_rotated_key_ends_the_logins_of_its_caller() {
         panic!("expected a new key");
     };
     assert_eq!(
-        report(&state, key.expose(), vec![]),
+        report(&state, key.expose()),
         [
             told(&begun, "codex", LoginPhase::Exchanging),
             told(&open, "claude", LoginPhase::Cancelled),
@@ -474,7 +467,7 @@ fn a_rotated_key_ends_the_logins_of_its_caller() {
     );
     drop(completion);
     assert_eq!(
-        report(&state, &other, vec![]),
+        report(&state, &other),
         [told(&theirs, "grok", LoginPhase::AwaitingInput)]
     );
     assert_eq!(call(&state, &old, &start("claude")).status, 401);
@@ -598,16 +591,9 @@ fn a_login_admitted_before_a_withdrawal_does_not_start_after() {
     assert!(accepted());
 }
 
-fn reports(seen: &[UuidText]) -> AdminRequest {
-    AdminRequest::LoginReport {
-        seen: seen.to_vec(),
-    }
-}
-
-/// It is told of no account that was taken away since, and what it says it saw
-/// there hides nothing when the account is back.
+/// It is told of no account that was taken away since.
 #[test]
-fn a_report_admitted_before_a_withdrawal_neither_tells_nor_notes_what_went() {
+fn a_report_admitted_before_a_withdrawal_does_not_tell_what_went() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
     // `codex` is left to it, so that it may still ask.
@@ -616,15 +602,13 @@ fn a_report_admitted_before_a_withdrawal_neither_tells_nor_notes_what_went() {
     let attempt = seed(&state, "app", "claude");
     let record = admitted(&state, &key);
     give(&state, "app", &[]);
-    for seen in [&[][..], std::slice::from_ref(&attempt)] {
-        assert_eq!(
-            late(&state, &record, &reports(seen)),
-            Ok(AdminResponse::LoginReport { logins: vec![] })
-        );
-    }
+    assert_eq!(
+        late(&state, &record, &REPORT),
+        Ok(AdminResponse::LoginReport { logins: vec![] })
+    );
     give(&state, "app", &["claude"]);
     let cancelled = told(&attempt, "claude", LoginPhase::Cancelled);
-    assert_eq!(report(&state, &key, vec![]), [cancelled]);
+    assert_eq!(report(&state, &key), [cancelled]);
 }
 
 /// Its caller and scopes are the same, and the login is one of whoever has the
@@ -640,13 +624,12 @@ fn a_call_admitted_with_a_key_that_was_replaced_since_reaches_no_login() {
         panic!("expected a new key");
     };
     let attempt = seed(&state, "app", "claude");
-    let requests = [reports(&[]), reports(std::slice::from_ref(&attempt))];
-    for request in requests.into_iter().chain(on_attempt(&attempt)) {
+    for request in on_attempt(&attempt).into_iter().chain([REPORT]) {
         let answer = late(&state, &record, &request);
         assert_eq!(answer, Err(GatewayRefusal::ScopeDenied {}), "{request:?}");
     }
     let open = told(&attempt, "claude", LoginPhase::AwaitingInput);
-    assert_eq!(report(&state, key.expose(), vec![]), [open]);
+    assert_eq!(report(&state, key.expose()), [open]);
 }
 
 /// The call was let in before, and waits for its turn.
@@ -659,7 +642,7 @@ fn the_kill_switch_stops_a_call_that_waits_for_its_turn() {
     let record = admitted(&state, &key);
     let release = busy(&state);
     let answer = std::thread::scope(|scope| {
-        let waits = scope.spawn(|| late(&state, &record, &reports(&[])));
+        let waits = scope.spawn(|| late(&state, &record, &REPORT));
         // Counted just before it is let in.
         while state.inflight.load(std::sync::atomic::Ordering::Acquire) == 0 {
             std::thread::yield_now();
@@ -704,7 +687,7 @@ fn protocol_3_neither_reads_nor_changes_the_permission() {
         AdminRequest::LoginOffer {
             account: account("claude"),
         },
-        AdminRequest::LoginReport { seen: vec![] },
+        REPORT,
         AdminRequest::CallerLogin {
             caller: caller("app"),
             accounts: vec![],

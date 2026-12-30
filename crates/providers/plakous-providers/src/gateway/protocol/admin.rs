@@ -93,10 +93,7 @@ pub enum AdminRequest {
         account: GatewayAccount,
     },
     /// Read the caller's own logins, pending and settled.
-    LoginReport {
-        /// Settled logins the caller has taken note of, to forget.
-        seen: Vec<UuidText>,
-    },
+    LoginReport {},
     /// Begin a login: accept the exact notice and open the provider flow.
     LoginStart {
         /// The account.
@@ -356,7 +353,8 @@ pub enum AdminResponse {
     },
     /// The answer to [`AdminRequest::LoginReport`].
     LoginReport {
-        /// The caller's logins, oldest first.
+        /// The caller's logins: those that go on, then those that ended. One
+        /// that ends meanwhile can be in both.
         logins: Vec<LoginRow>,
     },
     /// A login opened; show this only to who started it.

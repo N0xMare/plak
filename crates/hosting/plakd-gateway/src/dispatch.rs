@@ -425,7 +425,7 @@ fn admin_scope(
         AdminRequest::LoginComplete { .. }
         | AdminRequest::LoginPoll { .. }
         | AdminRequest::LoginCancel { .. }
-        | AdminRequest::LoginReport { .. } => {
+        | AdminRequest::LoginReport {} => {
             any_scope(scopes, Capability::Login).and(any_scope(scopes, Capability::Admin))
         }
     }
@@ -435,7 +435,7 @@ fn admin_scope(
 fn since_v4(request: &AdminRequest) -> bool {
     match request {
         AdminRequest::LoginOffer { .. }
-        | AdminRequest::LoginReport { .. }
+        | AdminRequest::LoginReport {}
         | AdminRequest::CallerLogin { .. } => true,
         AdminRequest::CallerAdd { scopes, .. } => scopes.without_login() != *scopes,
         _ => false,
@@ -838,7 +838,7 @@ fn admin_verb(request: &AdminRequest) -> &'static str {
         AdminRequest::Refresh { .. } => "refresh",
         AdminRequest::Remove { .. } => "remove",
         AdminRequest::LoginOffer { .. } => "login_offer",
-        AdminRequest::LoginReport { .. } => "login_report",
+        AdminRequest::LoginReport {} => "login_report",
         AdminRequest::LoginStart { .. } => "login_start",
         AdminRequest::LoginComplete { .. } => "login_complete",
         AdminRequest::LoginPoll { .. } => "login_poll",

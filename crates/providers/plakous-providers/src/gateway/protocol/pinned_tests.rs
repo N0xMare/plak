@@ -213,7 +213,7 @@ const fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::Refresh { .. } => "refresh",
         AdminRequest::Remove { .. } => "remove",
         AdminRequest::LoginOffer { .. } => "login_offer",
-        AdminRequest::LoginReport { .. } => "login_report",
+        AdminRequest::LoginReport {} => "login_report",
         AdminRequest::LoginStart { .. } => "login_start",
         AdminRequest::LoginComplete { .. } => "login_complete",
         AdminRequest::LoginPoll { .. } => "login_poll",
@@ -308,9 +308,7 @@ fn request_samples() -> Vec<AdminRequest> {
         AdminRequest::LoginOffer {
             account: account("claude"),
         },
-        AdminRequest::LoginReport {
-            seen: vec![uuid(ATTEMPT)],
-        },
+        AdminRequest::LoginReport {},
         AdminRequest::CallerLogin {
             caller: caller(),
             accounts: ["claude", "codex/*"]

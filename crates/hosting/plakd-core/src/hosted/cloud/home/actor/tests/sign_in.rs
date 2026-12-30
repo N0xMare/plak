@@ -1,14 +1,16 @@
 use super::*;
 
 const LOGIN: &str = "00000000-0000-4000-8000-0000000000b1";
+/// The attempt of a later sign-in to the same account.
+const NEXT: &str = "00000000-0000-4000-8000-0000000000b2";
 /// When the connection of the device ends: the alarm of a Home that watches
 /// no sign-in.
 const DEVICE_ENDS: i64 = 100_000_000;
 
-fn logins(phases: &[&str]) -> Value {
-    let logins: Vec<_> = phases
+fn logins(rows: &[(&str, &str)]) -> Value {
+    let logins: Vec<_> = rows
         .iter()
-        .map(|phase| json!({"attempt": LOGIN, "account": "codex", "phase": phase}))
+        .map(|(attempt, phase)| json!({"attempt": attempt, "account": "codex", "phase": phase}))
         .collect();
     json!({"response": "login_report", "logins": logins})
 }
@@ -31,14 +33,19 @@ async fn started() -> Rc<HomeActor<Mock>> {
         "rateAt": 0, "rate": 60, "outputAt": 0, "outputBytes": 0, "caps": ["sign_ins"],
     });
     *actor.host().device.borrow_mut() = Some(device.to_string());
-    let script = Script::default();
-    script.reply(
+    assert!(actor.host().gateway.set(Script::default()).is_ok());
+    start(&actor, LOGIN).await;
+    actor
+}
+
+/// The gateway opens a sign-in, which it calls `attempt`.
+async fn start(actor: &HomeActor<Mock>, attempt: &str) {
+    actor.host().gateway.get().unwrap().reply(
         200,
-        json!({"response": "challenge", "attempt": LOGIN, "method": "device_code",
+        json!({"response": "challenge", "attempt": attempt, "method": "device_code",
             "authorize_url": "https://provider.invalid", "user_code": "SYNTHETIC",
             "expires_in_ms": 900_000, "warning": null}),
     );
-    assert!(actor.host().gateway.set(script).is_ok());
     let body = json!({"account": "codex", "notice_revision": "notice"}).to_string();
     let operation = json!({"kind": "signIn", "step": "start"});
     let opened = actor
@@ -46,7 +53,6 @@ async fn started() -> Rc<HomeActor<Mock>> {
         .await
         .unwrap();
     assert!(matches!(opened, HomeResponse::Http { status: 200, .. }));
-    actor
 }
 
 async fn settle(actor: &HomeActor<Mock>) {
@@ -59,9 +65,9 @@ async fn settle(actor: &HomeActor<Mock>) {
     }
 }
 
-/// Runs the alarm at `now` and what it started, and tells what the gateway
-/// was asked: the logins each report names as seen.
-async fn looked(actor: &Rc<HomeActor<Mock>>, now: i64, replies: &[Value]) -> Vec<Value> {
+/// Runs the alarm at `now` and what it started, and tells how often the
+/// gateway was asked.
+async fn looked(actor: &Rc<HomeActor<Mock>>, now: i64, replies: &[Value]) -> usize {
     let script = actor.host().gateway.get().unwrap();
     script.calls.lock().unwrap().clear();
     for reply in replies {
@@ -70,8 +76,7 @@ async fn looked(actor: &Rc<HomeActor<Mock>>, now: i64, replies: &[Value]) -> Vec
     actor.host().now.set(now);
     actor.alarm().await.unwrap();
     settle(actor).await;
-    let calls = script.calls.lock().unwrap();
-    calls.iter().map(|(_, body)| body["seen"].clone()).collect()
+    script.calls.lock().unwrap().len()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -79,18 +84,18 @@ async fn a_sign_in_is_watched_until_every_device_was_told_of_its_end() {
     let actor = started().await;
     assert_eq!(actor.host().alarm.get(), Some(10_000));
 
-    let open = looked(&actor, 10_000, &[logins(&["awaiting_input"])]).await;
-    assert_eq!(open, [json!([])]);
+    let open = logins(&[(LOGIN, "awaiting_input")]);
+    assert_eq!(looked(&actor, 10_000, &[open]).await, 1);
     assert_eq!(actor.host().alarm.get(), Some(20_000));
     // Home goes on until it has told the end.
     actor.host().fail_sockets.set(true);
     let script = actor.host().gateway.get().unwrap();
-    script.reply(200, logins(&["succeeded"]));
+    let succeeded = logins(&[(LOGIN, "succeeded")]);
+    script.reply(200, succeeded.clone());
     assert!(actor.tell_sign_ins().await.is_err());
     actor.host().fail_sockets.set(false);
 
-    let ended = looked(&actor, 20_000, &[logins(&["succeeded"]), logins(&[])]).await;
-    assert_eq!(ended, [json!([]), json!([LOGIN])]);
+    assert_eq!(looked(&actor, 20_000, &[succeeded]).await, 1);
     assert_eq!(told(&actor), [signed_in(true)]);
     actor.publish_alarm().await.unwrap();
     assert_eq!(actor.host().alarm.get(), Some(DEVICE_ENDS));
@@ -100,10 +105,8 @@ async fn a_sign_in_is_watched_until_every_device_was_told_of_its_end() {
 async fn a_gateway_that_does_not_answer_is_not_asked_for_ever_and_the_devices_hear_of_it() {
     let actor = started().await;
     let silent = json!("cut");
-    assert_eq!(
-        looked(&actor, 10_000, std::slice::from_ref(&silent)).await,
-        [json!([])]
-    );
+    let asked = looked(&actor, 10_000, std::slice::from_ref(&silent)).await;
+    assert_eq!(asked, 1);
     assert_eq!(actor.host().alarm.get(), Some(20_000));
     assert_eq!(told(&actor), [] as [Value; 0]);
     let over = 30 * 60 * 1_000;
@@ -122,6 +125,11 @@ async fn a_restarted_home_goes_on_watching() {
         .transaction(|tx| reopened.bind(tx)?.protocol().next_alarm())
         .unwrap();
     assert_eq!(next, Some(10_000));
+    // What it goes by does not name the attempt.
+    let timers = database
+        .transaction(|tx| reopened.bind(tx)?.protocol().due_timers(i64::MAX, 9))
+        .unwrap();
+    assert!(!format!("{timers:?}").contains(LOGIN), "{timers:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -169,7 +177,7 @@ async fn a_sign_in_that_the_gateway_tells_no_more_of_is_told_once_as_one_that_ma
         (401, denied("unauthenticated")),
     ] {
         let actor = started().await;
-        looked(&actor, 10_000, &[logins(&["exchanging"])]).await;
+        looked(&actor, 10_000, &[logins(&[(LOGIN, "exchanging")])]).await;
         assert_eq!(told(&actor), [] as [Value; 0]);
         // A gateway that is busy tells nothing of it either way.
         let script = actor.host().gateway.get().unwrap();
@@ -182,7 +190,7 @@ async fn a_sign_in_that_the_gateway_tells_no_more_of_is_told_once_as_one_that_ma
         assert_eq!(told(&actor), [signed_in(false)], "{answer}");
         actor.publish_alarm().await.unwrap();
         assert_eq!(actor.host().alarm.get(), Some(DEVICE_ENDS));
-        looked(&actor, 40_000, &[logins(&["succeeded"])]).await;
+        looked(&actor, 40_000, &[logins(&[(LOGIN, "succeeded")])]).await;
         assert_eq!(told(&actor), [] as [Value; 0]);
     }
 }
@@ -192,12 +200,51 @@ async fn a_sign_in_that_the_gateway_tells_no_more_of_is_told_once_as_one_that_ma
 async fn a_sign_in_that_did_not_work_is_told_to_nobody() {
     for phase in ["cancelled", "expired", "failed"] {
         let actor = started().await;
-        looked(&actor, 10_000, &[logins(&[phase]), logins(&[])]).await;
-        looked(&actor, 20_000, &[logins(&[])]).await;
+        looked(&actor, 10_000, &[logins(&[(LOGIN, phase)])]).await;
+        looked(&actor, 20_000, &[]).await;
         assert_eq!(told(&actor), [] as [Value; 0], "{phase}");
         actor.publish_alarm().await.unwrap();
         assert_eq!(actor.host().alarm.get(), Some(DEVICE_ENDS));
     }
+}
+
+/// The gateway was not allowed to tell of the first, and is again. The second
+/// is given up, and the devices must not take the first one's end for its.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sign_in_is_not_told_with_the_end_of_an_earlier_one_to_the_account() {
+    let actor = started().await;
+    looked(&actor, 10_000, &[logins(&[])]).await;
+    assert_eq!(told(&actor), [signed_in(false)]);
+
+    start(&actor, NEXT).await;
+    let earlier = (LOGIN, "succeeded");
+    let open = logins(&[(NEXT, "awaiting_input"), earlier]);
+    looked(&actor, 20_000, &[open]).await;
+    looked(&actor, 30_000, &[logins(&[earlier, (NEXT, "cancelled")])]).await;
+    assert_eq!(told(&actor), [] as [Value; 0]);
+    actor.publish_alarm().await.unwrap();
+    assert_eq!(actor.host().alarm.get(), Some(DEVICE_ENDS));
+}
+
+/// The gateway goes on telling of an end for a while, and of one that ends
+/// right now in two rows.
+#[tokio::test(flavor = "current_thread")]
+async fn two_sign_ins_to_one_account_are_each_told_once() {
+    let actor = started().await;
+    let first = (LOGIN, "succeeded");
+    looked(&actor, 10_000, &[logins(&[first])]).await;
+    assert_eq!(told(&actor), [signed_in(true)]);
+
+    start(&actor, NEXT).await;
+    for now in [20_000, 30_000, 40_000] {
+        looked(&actor, now, &[logins(&[(NEXT, "exchanging"), first])]).await;
+    }
+    assert_eq!(told(&actor), [] as [Value; 0]);
+    let both = logins(&[(NEXT, "exchanging"), first, (NEXT, "succeeded")]);
+    looked(&actor, 50_000, std::slice::from_ref(&both)).await;
+    assert_eq!(told(&actor), [signed_in(true)]);
+    assert_eq!(looked(&actor, 60_000, &[both]).await, 0);
+    assert_eq!(told(&actor), [] as [Value; 0]);
 }
 
 /// Whoever is signed in to this host can send them, as often as they like.

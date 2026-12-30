@@ -1526,11 +1526,13 @@ the provider's page, the short code where there is one, the time left and an
 attempt. Chapter 04 section 3.6 owns what the attempt binds. An attempt of
 another user, a changed or an expired one is `unknown`, as is a login the
 gateway no longer knows; a client never shows `unknown` or a lost answer as a
-failure. Home stores the account of a login it opened, never its attempt, and
-asks the gateway on a timer until that login is over
+failure. Home stores the account of a login it opened and a hash of its
+attempt, never the attempt, and asks the gateway on a timer until that login is
+over
 (`crates/hosting/plakd-core/src/hosted/cloud/home/actor/sign_in.rs`), because
 a device-code login ends without a client. It sends one `sign_in` frame per
-login that succeeded or may have to each socket whose Hello names `sign_ins`.
+login that succeeded or may have to each socket whose Hello names `sign_ins`,
+and none for a login it does not watch.
 One may have when the gateway does not know its outcome, tells nothing of it,
 as after the scope was withdrawn or a restart, or does not answer until the
 watch ends.
