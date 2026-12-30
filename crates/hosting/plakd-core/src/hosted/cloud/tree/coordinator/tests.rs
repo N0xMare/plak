@@ -5650,14 +5650,22 @@ fn a_tree_that_sends_no_recovery_starts_the_child_at_once() {
     }
 }
 
-/// Two deployments on one store. In the first, the line refused the Start of a
-/// message, because it named an old head. After the second the child's line
-/// recovers and takes both messages once, also in a store that kept no word of
-/// the refusal, and there without a new message if one still waits.
+/// Two deployments on one store. In the first, the line refuses the Start of a
+/// message, because it names an old head. After the second the child's line
+/// recovers and takes both messages once. A message sent while that Start was
+/// on its way needs no other for that, whether the refusal comes before the
+/// restart or after it. Nor does a store that kept no word of the refusal.
+/// The message that was tried in vain waits for another one.
 #[test]
 fn a_child_whose_start_was_refused_recovers_after_the_second_deployment() {
     use crate::orchestration::protocol::{AttemptId, NodeStatus};
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Refusal {
+        Kept,
+        Forgotten,
+        Late,
+    }
     let message = |tree: &TreeCoordinator<NativeDatabase>, seq: i64, words: &str| {
         let request = TreeRequest::MessageNode {
             target: "c1".to_owned(),
@@ -5667,8 +5675,14 @@ fn a_child_whose_start_was_refused_recovers_after_the_second_deployment() {
         let sent = send(tree, "home", seq, request, 130).settlement;
         assert_eq!(sent, Settlement::Applied(json!("accepted")));
     };
-    for (forgot, waits) in [(false, false), (true, false), (true, true)] {
-        let case = format!("forgot {forgot}, waits {waits}");
+    for (refusal, waits) in [
+        (Refusal::Kept, false),
+        (Refusal::Kept, true),
+        (Refusal::Forgotten, false),
+        (Refusal::Forgotten, true),
+        (Refusal::Late, true),
+    ] {
+        let case = format!("{refusal:?}, waits {waits}");
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let mut tree = reopen(dir, 10);
@@ -5683,18 +5697,16 @@ fn a_child_whose_start_was_refused_recovers_after_the_second_deployment() {
         assert_eq!(refused.envelope.msg_id, "followup:c1-a2");
         let receipt = fake_line(dir, &refused, false, false);
         assert_eq!(receipt.settlement, Settlement::Fenced);
-        tree.acknowledge(&receipt, 130).unwrap();
-        assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired, "{case}");
         if waits {
-            // Saved while the child looked busy.
-            let saved = tree.store.update_with(|_, rows| {
-                let saved = rows.hosted_message_from_user("c1", "and on", String::new(), 1_003);
-                saved.map_err(topology_error)
-            });
-            saved.unwrap();
+            message(&tree, 3, "and on");
+        }
+        if refusal != Refusal::Late {
+            tree.acknowledge(&receipt, 130).unwrap();
+            assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired, "{case}");
+            assert_eq!(effects(&tree, 130), [], "{case}");
         }
         drop(tree);
-        if forgot {
+        if refusal == Refusal::Forgotten {
             let forget = "UPDATE agent_commands SET fact=NULL WHERE command_id=?1 AND withdrawn=1";
             let changed = sql(&dir.join("tree.sqlite"))
                 .transaction(|tx| tx.run(forget, &[Bind::Text("followup:c1-a2")]));
@@ -5702,7 +5714,12 @@ fn a_child_whose_start_was_refused_recovers_after_the_second_deployment() {
         }
 
         let tree = reopen(dir, 130);
+        if refusal == Refusal::Late {
+            assert_eq!(tree.alarm(130).unwrap(), [refused], "{case}");
+            tree.acknowledge(&receipt, 130).unwrap();
+        }
         if !waits {
+            assert_eq!(tree.alarm(130).unwrap(), [], "{case}");
             message(&tree, 3, "and on");
         }
         let recover = json!({"op": "recover", "after": 2});

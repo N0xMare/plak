@@ -131,11 +131,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             coordinator.store.update_with(|tx, tree| {
                 tree.reopen_coordinator();
                 // An older host kept no word of these refusals.
-                let refused = rows::refused_starts(tx, tree)?;
-                for command in &refused {
-                    tree.hosted_command_refused(command);
+                for command in rows::refused_starts(tx, tree)? {
+                    tree.hosted_command_refused(&command);
                 }
-                if !refused.is_empty() {
+                // A build that sends no recovery left the user's mail behind
+                // such a start.
+                if coordinator.sends_recover {
                     coordinator.deliver_user_mail(tx, tree, now)?;
                 }
                 coordinator.rebuild_wait_timers(tx, tree)?;
@@ -561,6 +562,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     // looks as if it could still start.
                     if outcome == ControlReply::Rejected && effect.root.is_none() {
                         tree.hosted_command_refused(&effect.command.command_id);
+                        // Mail that came meanwhile waits for it no longer.
+                        // Without a recovery its start would be refused too.
+                        if self.sends_recover {
+                            self.deliver_user_mail(tx, tree, now).map_err(operation)?;
+                        }
                     }
                 }
                 Ok(())
