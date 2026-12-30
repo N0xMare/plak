@@ -2044,9 +2044,11 @@ impl<H: LineHost> LineActor<H> {
     /// extends an earlier round's committed prose. The first text of a
     /// segment goes at once; later text is batched by size and age. A
     /// settled response sends its remainder marked settled, before the
-    /// runtime commits it. A model request that waits for a slot in its
-    /// account's request budget is sent as waiting, and as going on once
-    /// its dispatch or response starts.
+    /// runtime commits it. A request sent again after its response broke off
+    /// streams from the start, so its text is a new segment, which starts
+    /// empty at once in place of the old text. A model request that waits for
+    /// a slot in its account's request budget is sent as waiting, and as going
+    /// on once its dispatch or response starts.
     async fn forward_live(
         &self,
         events: &mut Option<TurnEvents>,
@@ -2106,6 +2108,15 @@ impl<H: LineHost> LineActor<H> {
                     event: Some(event), ..
                 } => match event.as_ref() {
                     ModelEvent::TextDelta(delta) => delta,
+                    ModelEvent::Retry(retry)
+                        if retry.output_discarded() && live.sent_at.is_some() =>
+                    {
+                        self.live_pending.borrow_mut().clear();
+                        self.live_segment.set(self.live_segment.get() + 1);
+                        self.live_begun.set(false);
+                        self.send_text(tree, turn, "", false);
+                        continue;
+                    }
                     _ => continue,
                 },
                 AgentEventKind::ResponseSettled { .. } => {
@@ -2170,9 +2181,7 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Sends the pending live text of the current segment. A settled send
-    /// goes even without text: it tells Home the segment is complete. The
-    /// first send says so: batches can be lost or overtake each other, and
-    /// Home shows only text it holds from the segment's start on.
+    /// goes even without text: it tells Home the segment is complete.
     fn send_live(&self, tree: &str, turn: &str, settled: bool) {
         let text = {
             let mut pending = self.live_pending.borrow_mut();
@@ -2187,6 +2196,13 @@ impl<H: LineHost> LineActor<H> {
             pending.drain(..valid);
             text
         };
+        self.send_text(tree, turn, &text, settled);
+    }
+
+    /// Sends `text` as the next of the current segment. The first send says
+    /// so: batches can be lost or overtake each other, and Home shows only
+    /// text it holds from the segment's start on.
+    fn send_text(&self, tree: &str, turn: &str, text: &str, settled: bool) {
         let mut delta = json!({
             "kind": "text",
             "turn": turn,

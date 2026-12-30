@@ -519,9 +519,10 @@ impl GatewayHold {
         self.release.notify_waiters();
     }
 
-    async fn wait_if_armed(&self) {
+    /// Answers whether it held.
+    async fn wait_if_armed(&self) -> bool {
         if !self.armed.swap(false, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let notified = self.release.notified();
         tokio::pin!(notified);
@@ -531,6 +532,7 @@ impl GatewayHold {
         if !self.released_flag.load(Ordering::SeqCst) {
             notified.await;
         }
+        true
     }
 }
 
@@ -543,6 +545,9 @@ struct TestGatewayState {
     dispatches: AtomicU64,
     invalid: AtomicU64,
     hold: GatewayHold,
+    /// While armed, the provider's connection breaks where `hold` stops a
+    /// reply, and the request sent again waits here before its first byte.
+    again: GatewayHold,
     accounts: accounts::Accounts,
 }
 
@@ -573,6 +578,7 @@ impl TestGateway {
             dispatches: AtomicU64::new(0),
             invalid: AtomicU64::new(0),
             hold: GatewayHold::new(),
+            again: GatewayHold::new(),
             accounts: accounts::Accounts::default(),
         });
         let (stop, mut stop_rx) = watch::channel(false);
@@ -1416,15 +1422,25 @@ fn stream_relay_response(
     let stream = futures_util::stream::unfold(
         (frames.into_iter().enumerate(), state, may_hold),
         |(mut iter, state, may_hold)| async move {
-            let (idx, chunk) = iter.next()?;
+            let (idx, mut chunk) = iter.next()?;
             // A model thinks first, so clients know the turn before its text.
             if may_hold && idx == 0 && state.hold.armed.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
+            if may_hold && idx == 1 && !state.hold.armed.load(Ordering::SeqCst) {
+                state.again.wait_if_armed().await;
+            }
             // Hold after frame 4 (status + created + output_item + content_part + first text delta)
             // so the client has already observed live streaming deltas mid-turn!
-            if may_hold && idx == 5 {
-                state.hold.wait_if_armed().await;
+            if may_hold
+                && idx == 5
+                && state.hold.wait_if_armed().await
+                && state.again.armed.load(Ordering::SeqCst)
+            {
+                let broken = json!({ "outcome": "upstream_failed", "phase": "response_body",
+                    "transmission": "may_have_transmitted", "kind": "io", "timeout": false });
+                chunk = relay_frame(4, broken.to_string().as_bytes());
+                iter = Vec::new().into_iter().enumerate();
             }
             Some((
                 Ok::<Frame<Bytes>, Infallible>(Frame::data(Bytes::from(chunk))),

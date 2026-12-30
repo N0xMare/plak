@@ -1200,7 +1200,9 @@ is a live row of its own, appended from the bytes that attachment was sent.
 The tree says whether a reply is still live: its turn runs and no saved row
 holds it. The patch that saves the reply, or follows a turn that ended
 without saving it, deletes the live row, so the text shows once. A baseline
-drops it, and a reply still streaming then starts again whole.
+drops it, and a reply still streaming then starts again whole. A request sent
+again after its reply broke off starts a new live row, empty until the new
+text comes, and the old one goes; the root's transcript does the same.
 
 **Agent activity.** While a turn runs, its line tells Home what it does now
 as one redacted line, such as `Running cargo test`, with the turn and the
