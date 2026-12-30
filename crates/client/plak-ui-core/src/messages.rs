@@ -108,6 +108,9 @@ struct Held {
     image: Option<&'static str>,
     /// Whether the host said that it will not start it.
     withdrawn: bool,
+    /// Whether the user let it go. It stays, without its images, only to keep
+    /// its refusal from being taken for that of another message.
+    discarded: bool,
 }
 
 impl Held {
@@ -230,9 +233,11 @@ pub(crate) struct Told<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Outbox {
     held: Vec<Held>,
-    /// The rows that a message which is gone was, or seemed to be refused by,
-    /// where rows name none.
+    /// The rows that a message which is gone was, or seemed to be, where rows
+    /// name none.
     told: BTreeSet<RowKey>,
+    /// The refusals that messages without a row had taken by the last look.
+    lent: BTreeSet<RowKey>,
     /// Whether something was done to a message since [`Outbox::changed`].
     touched: bool,
     /// What the UI knows of [`Outbox::shown`].
@@ -243,7 +248,7 @@ impl Outbox {
     /// Those that no row and no queued message shows, and those in doubt.
     pub(crate) fn shown(&self) -> impl Iterator<Item = &Message> {
         let held = self.held.iter();
-        let held = held.filter(|held| held.row.is_none() || !held.sending());
+        let held = held.filter(|held| !held.discarded && (held.row.is_none() || !held.left()));
         held.map(|held| &held.message)
     }
 
@@ -292,12 +297,14 @@ impl Outbox {
             notice: None,
             image: None,
             withdrawn: false,
+            discarded: false,
         });
     }
 
     fn find(&mut self, id: ClientDraftId) -> Option<&mut Held> {
         self.touched = true;
-        self.held.iter_mut().find(|held| held.message.id == id)
+        let mut held = self.held.iter_mut().filter(|held| !held.discarded);
+        held.find(|held| held.message.id == id)
     }
 
     pub(crate) fn again(&mut self, id: ClientDraftId) {
@@ -314,12 +321,32 @@ impl Outbox {
     }
 
     pub(crate) fn discard(&mut self, id: ClientDraftId) {
-        self.touched = true;
+        let Some(held) = self.find(id).filter(|held| !held.left()) else {
+            return;
+        };
+        held.discarded = true;
+        // The host had it, and it is not to be sent any more.
+        held.has = Has::Taken;
+        held.unsure(String::new());
+        for image in &mut held.message.images {
+            image.bytes = Vec::new();
+        }
+        self.forget();
+    }
+
+    /// Forgets the messages let go that no refusal keeps, and with the last
+    /// other message all of them.
+    fn forget(&mut self) {
         self.held.retain(|held| {
-            let stays = held.message.id != id || held.left();
-            self.told.extend(held.refusal.filter(|_| !stays));
-            stays
+            let gone = held.discarded && held.refusal.is_none();
+            self.told.extend(held.row.filter(|_| gone));
+            !gone
         });
+        if self.held.iter().all(|held| held.discarded) {
+            self.held.clear();
+            self.told.clear();
+            self.lent.clear();
+        }
     }
 
     /// The time of a wait is over. It counts only if the session was `live`.
@@ -481,6 +508,7 @@ impl Outbox {
         } else {
             self.guess(told, out);
         }
+        self.forget();
     }
 
     /// Takes what each row that names a message says of it.
@@ -535,10 +563,18 @@ impl Outbox {
                 }
             }
         }
+        self.forget();
         // A refusal is of one message, so one without a row takes it first. It
-        // gives it back when its row still comes.
+        // gives it back when its row still comes, and then the others were not
+        // seen past it.
+        let lent = |held: &[Held]| held.iter().filter_map(|held| held.refusal).collect();
+        let still: BTreeSet<_> = lent(&self.held);
+        for back in self.lent.difference(&still) {
+            for held in &mut self.held {
+                held.seen = held.seen.filter(|seen| seen < back);
+            }
+        }
         for hidden in [false, true] {
-            let lent = self.held.iter().any(|held| held.refusal.is_some());
             for at in 0..self.held.len() {
                 let held = &self.held[at];
                 if held.row.is_some() != hidden || !held.unsettled() {
@@ -569,7 +605,7 @@ impl Outbox {
                     }
                     None if hidden => {
                         held.message.state = SendState::Sending;
-                        if !lent && !held.steers(told.turn) {
+                        if !held.steers(told.turn) {
                             held.seen = held.seen.max(view.committed_end());
                         }
                     }
@@ -585,7 +621,10 @@ impl Outbox {
                 }
             }
         }
-        let hidden = |held: &&mut Held| held.row.is_some() && held.sending();
+        self.lent = lent(&self.held);
+        // One that is to be sent again is not in doubt before the answer.
+        let hidden =
+            |held: &&mut Held| held.row.is_some() && held.sending() && held.has == Has::Taken;
         for held in self.held.iter_mut().rev().filter(hidden).skip(GUESSES) {
             held.unsure(UNNAMED.into());
         }
@@ -596,9 +635,6 @@ impl Outbox {
                 let row = held.row.filter(|_| held.has == Has::Taken);
                 row.is_none_or(|row| !self.told.insert(row))
             });
-        }
-        if self.held.is_empty() {
-            self.told.clear();
         }
     }
 }

@@ -973,6 +973,171 @@ fn the_refusal_of_one_of_many_steers_brings_no_other_back() {
     assert_eq!(shown(&app), [&ids[3..], &more].concat());
 }
 
+/// A message that the user let go keeps the refusal it took, until it turns
+/// out that this was of another one.
+#[test]
+fn a_refusal_is_given_back_when_a_discarded_message_arrived_after_all() {
+    let image = || DraftImage {
+        name: "a.png".into(),
+        media_type: "image/png".into(),
+        bytes: vec![1, 2, 3],
+        source_dimensions: None,
+    };
+    for (loaded, by_name) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut app = App::idle(&[]);
+        let first = app.taken("same", false);
+        let mut rows = vec![user(1, "same"), reply(2, "ok")];
+        app.act(page(1, 2, 0, &rows));
+        app.act(Action::Send {
+            text: "mine".into(),
+            images: vec![image()],
+            steer: false,
+        });
+        let (_, second, ticket) = app.sent();
+        app.answer(ticket, Ok(accepted()));
+        rows.extend([user(3, "theirs"), dropped(4, BUSY)]);
+        app.act(page(1, 3, 0, &rows));
+        assert!(doubt(&app, second));
+        app.act(Action::Discard(second));
+        assert_eq!(app.outbox(), []);
+        let kept = app.client.outboxes.values().next().unwrap();
+        let images = kept.held.iter().flat_map(|held| &held.message.images);
+        assert!(images.clone().count() == 1 && images.clone().all(|image| image.bytes.is_empty()));
+        // It is gone for the user.
+        app.waits.clear();
+        app.act(Action::SendAgain(second));
+        app.quiet();
+
+        // Its row comes, also when the refusal is not loaded any more.
+        app.act(lost());
+        app.again(2, &rows);
+        assert_eq!(app.outbox(), []);
+        let text = if by_name {
+            "cut"
+        } else {
+            "mine\n[image: png 1x1 1 KB]"
+        };
+        rows.extend([reply(5, "ok"), user(6, text)]);
+        app.act(lost());
+        app.again(3, &[]);
+        let missing = if loaded { 0 } else { 4 };
+        app.act(page(3, 4, missing as u64, &rows[missing..]));
+        if by_name {
+            app.act(named(3, 6, second));
+        }
+        assert!(app.fate(second).is_none());
+        assert!(doubt(&app, first), "{loaded} {by_name}");
+    }
+
+    // One that waits to be sent again is not sent once it was let go.
+    let mut app = App::idle(&[]);
+    app.taken("same", false);
+    let rows = [user(1, "same"), reply(2, "ok")];
+    app.act(page(1, 2, 0, &rows));
+    let second = app.taken("mine", false);
+    let rows = [&rows[..], &[user(3, "theirs"), dropped(4, BUSY)]].concat();
+    app.act(page(1, 3, 0, &rows));
+    app.act(lost());
+    app.act(Action::SendAgain(second));
+    app.act(Action::Discard(second));
+    app.waits.clear();
+    app.again(2, &rows);
+    app.quiet();
+    assert_eq!(app.outbox(), []);
+
+    // Nothing is left of it once no refusal can be of another message.
+    let held = |app: &App| {
+        app.client
+            .outboxes
+            .values()
+            .map(|kept| kept.held.len())
+            .sum()
+    };
+    let left: usize = held(&app);
+    assert_eq!(left, 2);
+    app.act(lost());
+    app.client.caps = App::naming().client.caps;
+    app.again(3, &rows);
+    assert_eq!((app.outbox(), held(&app)), (vec![("same", "sending")], 1));
+
+    let mut app = App::idle(&[]);
+    let only = app.taken("mine", false);
+    app.act(page(1, 2, 0, &[user(1, "theirs"), dropped(2, BUSY)]));
+    app.act(Action::Discard(only));
+    assert!(app.client.outboxes.is_empty());
+}
+
+/// Also when that row is not loaded any more, or the user let the message go.
+#[test]
+fn a_row_stays_with_the_message_it_was_taken_for() {
+    let mut app = App::idle(&[]);
+    app.turn(1, "t", true);
+    let first = app.taken("same", true);
+    let rows = [item(1, TranscriptRow::steer("same")), reply(2, "ok")];
+    app.act(page(1, 2, 0, &rows));
+    app.turn(1, "t", false);
+    // The refusal of the first can be among the rows that are missing.
+    app.act(lost());
+    app.again(2, &[]);
+    let mut rows = vec![user(4, "next")];
+    app.act(page(2, 2, 3, &rows));
+    app.turn(2, "next", true);
+    assert!(doubt(&app, first));
+    // The row of the next one with these words is not the first one's.
+    let second = app.taken("same", true);
+    rows.push(item(5, TranscriptRow::steer("same")));
+    app.act(page(2, 3, 3, &rows));
+    assert!(doubt(&app, first));
+    assert!(app.fate(second).is_none());
+
+    // Of two with these words one shows, and the user lets that go.
+    let mut app = App::idle(&[]);
+    let [first, second] = [0; 2].map(|_| app.taken("same", false));
+    app.act(lost());
+    app.again(2, &[]);
+    let rows = [user(1, "theirs"), reply(2, "ok"), user(3, "same")];
+    app.act(page(2, 2, 2, &rows[2..]));
+    assert!(doubt(&app, first));
+    app.act(Action::Discard(first));
+    app.act(page(2, 3, 0, &rows));
+    assert!(app.fate(first).is_none());
+    assert_eq!(app.fate(second), Some(&SendState::Sending));
+}
+
+/// The oldest of too many hidden messages can be sent again like any other in
+/// doubt, and shows until it is.
+#[test]
+fn a_message_that_shows_for_the_limit_can_be_sent_again() {
+    for connected in [true, false] {
+        let mut app = App::idle(&[]);
+        app.turn(1, "t", true);
+        let mut rows = Vec::new();
+        let mut ids = Vec::new();
+        for n in 1..=17 {
+            let text = format!("steer{n}");
+            ids.push(app.taken(&text, true));
+            rows.push(item(n, TranscriptRow::steer(&text)));
+            app.act(page(1, n + 1, 0, &rows));
+        }
+        app.turn(1, "t", false);
+        assert!(doubt(&app, ids[0]));
+        assert_eq!(app.outbox().len(), 1);
+        if !connected {
+            app.act(lost());
+        }
+        app.act(Action::SendAgain(ids[0]));
+        if !connected {
+            assert_eq!(app.fate(ids[0]), Some(&SendState::Sending));
+            app.again(2, &rows);
+        }
+        let (_, id, ticket) = app.sent();
+        assert_eq!(id, ids[0]);
+        app.answer(ticket, Ok(accepted()));
+        assert!(doubt(&app, ids[0]));
+        assert_eq!(app.outbox().len(), 1);
+    }
+}
+
 #[test]
 fn each_session_keeps_its_messages_while_another_is_open() {
     let mut app = App::idle(&[]);
