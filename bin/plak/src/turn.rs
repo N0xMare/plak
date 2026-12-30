@@ -10,8 +10,9 @@ use clap::Args;
 use plak_client::session::{Finished, Mode, NewSession, Outcome, Row, Sent, Settled, Until, View};
 use plak_client::{Connection, Error};
 use plakd_wire_types::intent::DraftImage;
+use plakd_wire_types::notice_remedy::NoticeRemedy;
 use plakd_wire_types::observation::TurnPhase;
-use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
+use plakd_wire_types::views::transcript::{Lane, NoticeRow, PROMPT_WAITING, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, AccountChoice, CreationModel, FramedTranscriptRow};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -536,7 +537,7 @@ async fn detach(
         session,
         Some((sent, Until::Admitted)),
         deadline,
-        &mut |_| {},
+        &mut warns(out, session),
     )
     .await?;
     let (name, exit) = verdict(&finished.outcome);
@@ -660,7 +661,9 @@ async fn finish(
         progress_line(&row.row, &mut shown);
     }
     let mut waiting = false;
+    let mut warn = warns(out, session);
     let mut progress = |view: &View| {
+        warn(view);
         if out.progress && !out.json {
             for row in view.rows() {
                 if let Some(line) = progress_line(&row.row, &mut shown) {
@@ -678,9 +681,44 @@ async fn finish(
     Ok(finished)
 }
 
+/// Tells why a prompt waits to start, once for each reason: nothing else
+/// comes until somebody does something about it.
+fn warns(out: &Out, session: &str) -> impl FnMut(&View) {
+    let mut told = None;
+    move |view| {
+        let notice = view.waiting();
+        if let Some(notice) = notice.filter(|notice| told.as_ref() != Some(*notice)) {
+            out.warn(&waits(notice, session));
+            told = Some(notice.clone());
+        }
+    }
+}
+
+/// Why the prompt that `notice` is about waits, and what ends that.
+pub fn waits(notice: &NoticeRow, session: &str) -> String {
+    let reason = notice.waiting().unwrap_or(&notice.text);
+    let login = match &notice.remedy {
+        Some(NoticeRemedy::Login { account }) => account.account(),
+        _ => None,
+    };
+    let withdraw = format!("plak interrupt {session}");
+    // The host hears of a sign-in from the app, but not of that command.
+    let help = login.map(|account| {
+        format!(
+            "a sign-in from the app, or plak-gateway login {account} on the gateway's machine \
+             and then {withdraw} and the prompt again"
+        )
+    });
+    format!(
+        "{PROMPT_WAITING}: {reason}; plak keeps retrying; try: {}",
+        help.unwrap_or(withdraw)
+    )
+}
+
 /// Waits until `sent` is admitted or its turn ends, as `until` says, or
 /// for the session to go idle when no prompt was sent. A connection lost
 /// for good after a prompt was delivered leaves its outcome unknown.
+/// `progress` sees the view now and after each frame.
 pub async fn await_turn(
     connection: &mut Connection,
     view: &mut View,
@@ -690,6 +728,7 @@ pub async fn await_turn(
     progress: &mut dyn FnMut(&View),
 ) -> Result<Finished, Failure> {
     let delivered = sent.is_some();
+    progress(view);
     connection
         .wait(view, sent, deadline, progress)
         .await

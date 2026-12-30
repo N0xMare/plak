@@ -90,17 +90,25 @@ refuses before its turn starts exits 3 with the host's notice.
 `wait` on an idle session reports how the last turn ended as its rows show
 it: an interruption exits 4, and an error notice or a turn that ended needing
 recovery exits 1. Anything else exits 0. A prompt that was refused started no
-turn, so it changes nothing here.
+turn, so it changes nothing here. A session with a prompt that the host cannot
+start yet is not idle: `wait` follows that prompt, and exits as `run` does for
+its turn, with 3 when it was refused and 4 when it was withdrawn.
 
-Progress (each tool call, each subagent event, and a model request waiting
-for an account slot) goes to stderr only on a terminal or with `-v`. If the
-connection drops while `plak` waits, it attaches again and reports what the
-transcript shows without resending the prompt. If delivery is uncertain and
-`plak` cannot reconnect, it exits 7. It also exits 7 when the host does not
-say what became of the prompt: a host [too old for this `plak`](#install) never
-does, and `plak` gives up after 30 seconds when another device deleted a queued
-prompt, or when the session is idle and the host could not tell whose message a
-row is. Check `plak log` before retrying.
+Progress (each tool call, each subagent event, and a model request waiting for
+an account slot) goes to stderr only on a terminal or with `-v`. A prompt that
+the host cannot start yet, such as one on an account that nobody signed in to,
+is always told there, once for each reason, with the command that helps, by
+`run --detach` and `wait` too. `plak` waits on, and `plak interrupt` withdraws
+the prompt. After a sign-in from the app the prompt starts by itself. The host
+does not hear of `plak-gateway login`: withdraw the prompt after it and send it
+again, or it can take up to an hour to start. If the connection drops while
+`plak` waits, it attaches again and reports what the transcript shows without
+resending the prompt. If delivery is uncertain and `plak` cannot reconnect, it
+exits 7. It also exits 7 when the host does not say what became of the prompt:
+a host [too old for this `plak`](#install) never does, and `plak` gives up
+after 30 seconds when another device deleted a queued prompt, or when the
+session is idle and the host could not tell whose message a row is. Check `plak
+log` before retrying.
 
 `--last` names the most recently active unarchived session. The directory
 orders sessions by their last change, to the second.
@@ -254,7 +262,7 @@ codex mcp add plak -- plak mcp
 | --- | --- | --- |
 | `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
 | `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
-| `plak_wait` | `session`, `timeout_seconds` | `running`, which means ask again, or `idle` with the last turn's `outcome` and `text` |
+| `plak_wait` | `session`, `timeout_seconds` | `running`, which means ask again, or `idle` with the last turn's `outcome` and `text`. `running` has `waiting` when a prompt cannot start yet: why, and the command that helps |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
 | `plak_list` | `include_archived` | Up to 50 sessions with activity, machine, workspace and title |
 | `plak_stop` | `session`, `mode` (`interrupt`, `stop`) | The session's state once it is idle, waiting up to 30 s |

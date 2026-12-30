@@ -1,8 +1,9 @@
 //! One client over a scripted host: what becomes of the messages it sends.
 
 use plakd_wire_types::SessionObservation;
+use plakd_wire_types::notice_remedy::AccountTarget;
 use plakd_wire_types::v14::{self, HostFrameV14, ObservationV14, PageItem};
-use plakd_wire_types::views::transcript::NoticeScope;
+use plakd_wire_types::views::transcript::{NoticeScope, PROMPT_WITHDRAWN};
 use serde_json::json;
 
 use super::*;
@@ -12,7 +13,7 @@ use crate::open::tests::{
     reply, stream, user,
 };
 use crate::tests::{directory, row};
-use crate::{Action, Change, Client, LinkEvent};
+use crate::{Action, Change, Client, Fix, LinkEvent};
 
 const REASON: &str = "the connection ended before the host answered";
 const BOUND: &str = "the host has it, but does not say what became of it";
@@ -494,6 +495,163 @@ fn a_taken_message_that_never_shows_does_not_stay_sending() {
     let (wait, _) = app.waits.pop().unwrap();
     app.act(Action::Waited(wait));
     assert_eq!(app.outbox(), [("later", reason)]);
+}
+
+/// The host says that a message waits, and why. It is of the message, so it is
+/// no step of the transcript, and it lasts as long as the host says so.
+#[test]
+fn a_message_that_has_not_started_says_why_and_is_not_in_doubt() {
+    let login = Some(AccountTarget::from_account("claude/work"));
+    let notice = |anchor, reason, login| item(anchor, TranscriptRow::prompt_waiting(reason, login));
+    let told = |app: &App| {
+        let waiting = app.client.open().unwrap().waiting();
+        waiting.map(|it| (it.reason.to_owned(), it.login.map(str::to_owned)))
+    };
+    let mut app = App::naming();
+    app.act(send("hi", false));
+    let (_, id, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    let (wait, _) = app.waits.pop().unwrap();
+    let changes = app.act(page(
+        1,
+        2,
+        0,
+        &[notice(1, "claude/work needs a sign-in", login)],
+    ));
+    assert!(changes.contains(&Change::Load), "{changes:?}");
+    let account = Some("claude/work".to_owned());
+    assert_eq!(
+        told(&app),
+        Some(("claude/work needs a sign-in".into(), account))
+    );
+    assert_eq!(app.client.open().unwrap().entries(), Some(&[][..]));
+    app.act(Action::Waited(wait));
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+
+    // The next one goes behind it.
+    app.act(send("and", false));
+    let (mode, next, ticket) = app.sent();
+    assert_eq!(mode, "follow_up");
+    app.answer(ticket, Ok(accepted()));
+    app.act(queued(1, &[next]));
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+
+    // Another reason takes the place of the first.
+    let changes = app.act(page(
+        1,
+        3,
+        0,
+        &[notice(1, "the gateway does not answer", None)],
+    ));
+    assert!(changes.contains(&Change::Load), "{changes:?}");
+    assert_eq!(
+        told(&app),
+        Some(("the gateway does not answer".into(), None))
+    );
+
+    // It is given up, and comes back.
+    let mut given_up = item(2, TranscriptRow::info(NoticeScope::Queue, PROMPT_WITHDRAWN));
+    given_up.origin = Some(RowOrigin::Message(id));
+    app.act(page(1, 4, 0, &[given_up]));
+    assert_eq!(told(&app), None);
+    assert_eq!(app.outbox(), [("hi", PROMPT_WITHDRAWN)]);
+
+    // The words of an older host, and a notice of a prompt that started since.
+    let mut app = App::idle(&[]);
+    let old = "prompt has not started: gateway custody refused. plak keeps retrying";
+    let old = |anchor| item(anchor, TranscriptRow::warning(NoticeScope::Retry, old));
+    app.act(page(1, 2, 0, &[old(1)]));
+    let reason = "gateway custody refused. plak keeps retrying";
+    assert_eq!(told(&app), Some((reason.into(), None)));
+    app.act(page(1, 3, 0, &[old(1), user(2, "hi")]));
+    assert_eq!(told(&app), None);
+}
+
+/// While a message waits for a sign-in, an account that the gateway still lists
+/// as ready needs one until the wait ends; distinct non-ready statuses are kept
+/// as the gateway reported them. The user can ask for a try after one elsewhere.
+#[test]
+fn an_account_that_a_message_waits_for_overrides_ready_without_clobbering_other_statuses() {
+    use crate::AccountStatus;
+    let called = |changes: Vec<Change>| {
+        changes.into_iter().find_map(|change| match change {
+            Change::Call { ticket, call } => Some((ticket, call.path)),
+            _ => None,
+        })
+    };
+    let list = |app: &mut App, status: &str, refresh: bool| {
+        let action = if refresh {
+            Action::RefreshAccounts(None)
+        } else {
+            Action::LoadAccounts
+        };
+        let (ticket, _) = called(app.act(action)).unwrap();
+        let value = json!({"gateway": "reachable", "accounts": [{"account": "claude/work",
+            "provider": "claude", "credential": "subscription", "status": status,
+            "ready": status == "ready"}]});
+        let answer = Ok(plak_client::Body {
+            value,
+            revision: None,
+        });
+        app.act(Action::Called { ticket, answer });
+    };
+    let state = |app: &App| {
+        let account = &app.client.accounts().all()[0];
+        let offered = app.client.sign_in("claude/work").is_some();
+        (account.status, account.ready, account.fix(), offered)
+    };
+    let waiting = || {
+        let login = Some(AccountTarget::from_account("claude/work"));
+        let row = TranscriptRow::prompt_waiting("claude/work needs a sign-in", login);
+        page(1, 2, 0, &[item(1, row)])
+    };
+
+    // Gateway lists it as ready (stale list or older gateway): overridden until
+    // the prompt starts, across refreshes too.
+    let mut app = on(App::default(), &[crate::SIGN_INS]);
+    app.turn(1, "before", false);
+    list(&mut app, "ready", false);
+    assert_eq!(state(&app), (AccountStatus::Ready, true, None, false));
+    let changes = app.act(waiting());
+    assert!(changes.contains(&Change::Accounts), "{changes:?}");
+    let (_, path) = called(changes).unwrap();
+    assert_eq!(path, "/api/gateway/sign-in/offer");
+    let run = Some(Fix::Run("plak-gateway login claude/work".into()));
+    let login_required = (AccountStatus::LoginRequired, false, run.clone(), true);
+    assert_eq!(state(&app), login_required);
+    list(&mut app, "ready", true);
+    assert_eq!(state(&app), login_required);
+    app.act(Action::Control(crate::Control::TryNow));
+    assert_eq!(app.op()["intent"], json!({"kind": "recover"}));
+    app.act(page(1, 3, 0, &[user(2, "hi")]));
+    assert_eq!(state(&app), (AccountStatus::Ready, true, None, false));
+
+    // Distinct non-ready statuses from the gateway are never clobbered.
+    for (raw, status, fix, offered) in [
+        (
+            "refresh_required",
+            AccountStatus::RefreshRequired,
+            Some(Fix::Refresh),
+            false,
+        ),
+        (
+            "written_by_newer_build",
+            AccountStatus::WrittenByNewerBuild,
+            run,
+            true,
+        ),
+        ("refreshing", AccountStatus::Refreshing, None, false),
+        ("later_status", AccountStatus::Unknown, None, false),
+    ] {
+        let mut app = on(App::default(), &[crate::SIGN_INS]);
+        app.turn(1, "before", false);
+        list(&mut app, raw, false);
+        let expected = (status, false, fix, offered);
+        assert_eq!(state(&app), expected, "{raw}");
+        let changes = app.act(waiting());
+        assert!(!changes.contains(&Change::Accounts), "{raw}: {changes:?}");
+        assert_eq!(state(&app), expected, "{raw}");
+    }
 }
 
 #[test]

@@ -198,7 +198,14 @@ pub(crate) struct App {
 }
 
 /// What [`Change::Load`] tells of.
-type State = (Load, Older, bool, Option<String>, Option<u64>);
+type State = (
+    Load,
+    Older,
+    bool,
+    Option<(String, bool)>,
+    Option<String>,
+    Option<u64>,
+);
 
 impl App {
     /// It has `a` open on a connection and the host answered its attach.
@@ -228,7 +235,10 @@ impl App {
         let open = self.client.open()?;
         let (older, outdated) = (open.older(), open.outdated());
         let (load, turn) = (open.load().clone(), open.turn().map(str::to_owned));
-        Some((load, older, outdated, turn, open.refreshes()))
+        let waiting = open
+            .waiting()
+            .map(|it| (it.reason.to_owned(), it.login.is_some()));
+        Some((load, older, outdated, waiting, turn, open.refreshes()))
     }
 
     /// Does what the changes say and returns the others.
@@ -399,7 +409,7 @@ fn a_session_is_attached_once_the_link_is_up_and_the_list_names_it() {
     assert_eq!(app.texts(), ["go"]);
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, false, None, None))
+        Some((Load::Live, Older::None, false, None, None, None))
     );
     // The next connection attaches it again, also when the list dropped it.
     app.act(lost());
@@ -849,7 +859,7 @@ fn an_unreadable_snapshot_fails_a_load_and_marks_an_open_transcript_outdated() {
     app.act(skipped(Some("snapshot"), Some(1), None));
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, true, None, None))
+        Some((Load::Live, Older::None, true, None, None, None))
     );
     // The next would be as unreadable, so none is asked for.
     app.act(stream(1, 90, "x"));
@@ -877,7 +887,7 @@ fn a_message_the_client_does_not_know_is_told_once_until_a_new_connection() {
     assert_eq!(app.act(unknown()), []);
     assert_eq!(
         app.state(),
-        Some((Load::Live, Older::None, false, None, None))
+        Some((Load::Live, Older::None, false, None, None, None))
     );
     app.act(lost());
     assert!(app.client.skipped());

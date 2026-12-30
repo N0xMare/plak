@@ -95,7 +95,8 @@ fn tools() -> Value {
             &["session", "prompt"]),
         tool("plak_wait",
             "Wait for a session to go idle. Returns {session, state}: \"running\" means ask \
-    again, \"idle\" adds the last turn's outcome and text.",
+    again, \"idle\" adds the last turn's outcome and text. waiting says why a prompt has not \
+    started and what helps.",
             json!({"session": session, "timeout_seconds": wait("Default 50")}),
             &["session"]),
         tool("plak_read",
@@ -429,7 +430,7 @@ async fn session(
     crate::session(host, &target).await
 }
 
-/// `running` while the session works or will start a queued prompt.
+/// `running` while the session works, or will start a prompt.
 fn state(view: &View) -> &'static str {
     if view.idle() { "idle" } else { "running" }
 }
@@ -618,7 +619,8 @@ async fn wait(
 
 /// A turn's result: `running`, or ended with its outcome and answer. `running`
 /// means that the caller asks again: the wait can run out just after the last
-/// turn ended, before that is certain. A prompt refused or withdrawn before it
+/// turn ended, before that is certain. `waiting` says why a prompt has not
+/// started. A prompt refused or withdrawn before it
 /// started is a failure, and so is one whose outcome is unknown.
 async fn report(
     connection: &mut Connection,
@@ -628,7 +630,11 @@ async fn report(
 ) -> Result<Value, Failure> {
     match &finished.outcome {
         Outcome::Admitted | Outcome::Deadline => {
-            return Ok(json!({"session": session, "state": "running"}));
+            let mut object = json!({"session": session, "state": "running"});
+            if let Some(notice) = view.waiting() {
+                object["waiting"] = turn::waits(notice, session).into();
+            }
+            return Ok(object);
         }
         Outcome::Rejected(_) | Outcome::Withdrawn | Outcome::Unknown(_) => {
             let failure = turn::failure(&finished.outcome, session, None);

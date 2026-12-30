@@ -261,6 +261,8 @@ impl<N: Iterator<Item = GroupId>> List<N> {
             {
                 return;
             }
+            // It is of a message to come: `Open::waiting` tells it.
+            TranscriptRow::Notice(notice) if notice.waiting().is_some() => return,
             // It ends no group, but it is not a step either: it stands first.
             TranscriptRow::Truncated => {}
             row if !row.ends_group() => {

@@ -25,6 +25,8 @@ pub struct Accounts {
     all: Vec<Account>,
     /// Whether the gateway ever listed them, be it none.
     known: bool,
+    /// The one that the open session waits for a sign-in to.
+    awaited: Option<String>,
 }
 
 impl Accounts {
@@ -73,6 +75,23 @@ impl Accounts {
             self.list(now, out);
         }
         !fresh
+    }
+
+    /// The open session waits for a sign-in to `name`: if the gateway still
+    /// lists that subscription account as ready, take the line's word until the
+    /// wait is over, without clobbering distinct non-ready statuses. Tells
+    /// whether any account's visible status changed.
+    pub(crate) fn wait_for(&mut self, name: Option<&str>) -> bool {
+        self.awaited = name.map(str::to_owned);
+        self.judge()
+    }
+
+    fn judge(&mut self) -> bool {
+        let mut changed = false;
+        for account in &mut self.all {
+            changed |= account.judge(self.awaited.as_ref() == Some(&account.name));
+        }
+        changed
     }
 
     fn list(&mut self, now: u64, out: &mut Out) {
@@ -124,6 +143,7 @@ impl Accounts {
         } else {
             return None;
         };
+        self.judge();
         self.refreshing &= self.gateway.loading() || self.all.iter().any(Account::refreshing);
         Some(change)
     }
@@ -312,6 +332,8 @@ pub struct Account {
     pub status: AccountStatus,
     /// Whether sessions can use it.
     pub ready: bool,
+    /// Both as the gateway tells.
+    listed: (AccountStatus, bool),
     pub email: Option<String>,
     pub plan: Option<String>,
     limits: Option<Limits>,
@@ -392,11 +414,21 @@ impl Account {
         logs_in && matches!(self.fix(), Some(Fix::Run(_)))
     }
 
+    fn judge(&mut self, awaited: bool) -> bool {
+        let before = (self.status, self.ready);
+        (self.status, self.ready) = self.listed;
+        let logs_in = matches!(self.family, Family::Claude | Family::Codex | Family::Grok);
+        if awaited && logs_in && self.listed == (AccountStatus::Ready, true) {
+            (self.status, self.ready) = (AccountStatus::LoginRequired, false);
+        }
+        (self.status, self.ready) != before
+    }
+
     fn take(&mut self, row: Row) {
         self.family = Family::of(&row);
         self.name = row.account;
-        self.status = row.status;
-        self.ready = row.ready;
+        self.listed = (row.status, row.ready);
+        self.judge(false);
         // Those of a login it no longer has are gone with it. Else the list may
         // not know what the provider told when the account itself was read.
         if matches!(self.fix(), Some(Fix::Run(_))) {

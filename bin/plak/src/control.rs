@@ -244,14 +244,15 @@ pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<
 
 /// Waits up to [`INTERRUPT_WAIT`] for a root sent an interrupt or a stop to
 /// read idle. The host answers once the tree queued the control, before
-/// the line has stopped the turn's runner work.
+/// the line has stopped the turn's runner work or dropped a prompt that
+/// waited to start.
 pub async fn until_idle(
     connection: &mut Connection,
     view: &mut View,
     session: &str,
     control: &str,
 ) -> Result<(), Failure> {
-    if view.busy != Some(true) {
+    if view.busy != Some(true) && view.waiting().is_none() {
         return Ok(());
     }
     let deadline = Instant::now() + INTERRUPT_WAIT;

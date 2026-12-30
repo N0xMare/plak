@@ -69,7 +69,7 @@ pub use new_session::{
     Folders, FoundFolder, Gone, NewSession, Pick, Place, Plan, Requirement, Start, Suits,
 };
 pub use notices::{News, Notice};
-pub use open::{Load, Older, Open, Queue};
+pub use open::{Load, Older, Open, Queue, Waiting};
 pub use processes::ProcessList;
 pub use projects::{Found, Projects};
 pub use recovery::Recovery;
@@ -241,8 +241,9 @@ pub enum Change {
     Skipped,
     /// Another session is open.
     Open,
-    /// [`Open::load`], [`Open::older`], [`Open::outdated`], [`Open::turn`] or
-    /// [`Open::refreshes`], of the session or its open sub-agent.
+    /// [`Open::load`], [`Open::older`], [`Open::outdated`], [`Open::turn`],
+    /// [`Open::waiting`] or [`Open::refreshes`], of the session or its open
+    /// sub-agent.
     Load,
     /// These entries of the open transcript. An action returns at most one.
     Transcript(Splice),
@@ -545,7 +546,9 @@ impl Client {
     pub fn apply(&mut self, action: Action, now: u64) -> Vec<Change> {
         let load = |open: &Open| {
             let (older, outdated) = (open.older(), open.outdated());
-            let load = (open.load().clone(), older, outdated);
+            let waiting = open.waiting();
+            let waiting = waiting.map(|it| (it.reason.to_owned(), it.login.map(str::to_owned)));
+            let load = (open.load().clone(), older, outdated, waiting);
             (load, open.turn().map(str::to_owned), open.refreshes())
         };
         let loads =
@@ -556,6 +559,10 @@ impl Client {
         let recovery_before = self.recovery();
         self.act(action, now);
         self.repair.follow(self.needs_recovery());
+        let waiting = self.open.as_ref().and_then(Open::waiting);
+        if self.accounts.wait_for(waiting.and_then(|it| it.login)) {
+            self.out.changes.push(Change::Accounts);
+        }
         let attachment = self.open.as_ref().and_then(Open::attachment);
         self.controls.leave(attachment, &mut self.out);
         self.prepare(now);

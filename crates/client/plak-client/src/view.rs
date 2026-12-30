@@ -15,7 +15,7 @@ use plakd_wire_types::v14::{
     QueueItem,
 };
 use plakd_wire_types::views::transcript::{
-    Lane, PROMPT_NOT_ADMITTED, PROMPT_WITHDRAWN, RowKey, TranscriptPatch, TranscriptRow,
+    Lane, NoticeRow, PROMPT_NOT_ADMITTED, PROMPT_WITHDRAWN, RowKey, TranscriptPatch, TranscriptRow,
     TranscriptScope,
 };
 use plakd_wire_types::wire::{self, NodeAddress};
@@ -977,18 +977,45 @@ impl View {
     }
 
     /// Whether the session is idle: no turn runs, no prompt came since the host
-    /// last said so, and the queue holds none it will start on its own. It can
+    /// last said so or waits to start, and the queue holds none it will start
+    /// on its own. It can
     /// have taken one off the queue whose turn does not show yet.
     pub fn idle(&self) -> bool {
         self.busy == Some(false)
             && self.turn.is_none()
             && self.last_prompt() <= self.rested
             && !self.draining()
+            && self.waiting().is_none()
     }
 
     /// The key of the latest prompt or automatic wake.
     pub fn last_prompt(&self) -> Option<RowKey> {
         self.prompt_by(self.rows.keys().next_back().copied())
+    }
+
+    /// The notice for a prompt that waits to start, whose
+    /// [`waiting`](NoticeRow::waiting) says why. It is newer than any prompt:
+    /// an older one is of a prompt that started since.
+    pub fn waiting(&self) -> Option<&NoticeRow> {
+        self.waiting_at().map(|(_, notice)| notice)
+    }
+
+    /// [`View::waiting`] with the key of its row.
+    pub(crate) fn waiting_at(&self) -> Option<(RowKey, &NoticeRow)> {
+        let prompt = |row: &TranscriptRow| {
+            matches!(
+                row,
+                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+            )
+        };
+        let rows = self.rows.values().rev();
+        let mut notices = rows.take_while(|row| !prompt(&row.row)).filter_map(|row| {
+            let TranscriptRow::Notice(notice) = &row.row else {
+                return None;
+            };
+            Some((row.key, notice))
+        });
+        notices.find(|(_, notice)| notice.waiting().is_some())
     }
 
     /// The key of the latest prompt or automatic wake up to the row `end`.

@@ -1,13 +1,16 @@
 //! A host newer than the command sends what it cannot read: the command says
 //! so while it waits, and never prints older text as the answer. A host older
 //! than the command cannot tell how a prompt ended: the command says that. A
-//! host that has not finished a new session is not one that refused it.
+//! host that has not finished a new session is not one that refused it. The
+//! command also says why a prompt has not started.
 #![allow(clippy::unwrap_used, reason = "integration tests")]
 use std::process::Stdio;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use plakd_wire_types::notice_remedy::AccountTarget;
+use plakd_wire_types::views::transcript::{NoticeScope, TranscriptRow};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -41,6 +44,19 @@ impl Host {
     /// Takes a connection and attaches a busy session whose rows hold only
     /// an earlier turn.
     async fn attach(listener: &TcpListener, lookup: bool, caps: Value) -> Self {
+        let mut host = Self::attach_with(listener, lookup, caps, None).await;
+        host.event("set_busy", json!(true)).await;
+        host
+    }
+
+    /// The same without the word on whether it is busy, and with `last` as the
+    /// last row.
+    async fn attach_with(
+        listener: &TcpListener,
+        lookup: bool,
+        caps: Value,
+        last: Option<Value>,
+    ) -> Self {
         let (socket, _) = listener.accept().await.unwrap();
         let mut host = Self(tokio_tungstenite::accept_async(socket).await.unwrap());
         host.0.next().await.unwrap().unwrap();
@@ -63,17 +79,27 @@ impl Host {
         let mode = json!({"mode":"first_page"});
         let attached = json!({"answer":"attached","attachment":1,"transcript":mode});
         host.answer("attach", attached).await;
-        let row = |anchor: u64, row: Value| json!({"key":{"anchor":anchor,"lane":"runtime","ordinal":0},"row":row});
-        host.send(
+        let mut rows = vec![
+            json!({"kind":"user","text":"old prompt"}),
+            json!({"kind":"assistant","text":"old answer"}),
+        ];
+        rows.extend(last);
+        host.rows(1, 1, rows).await;
+        host
+    }
+
+    /// Shows only `rows`, the first at `anchor`.
+    async fn rows(&mut self, revision: u64, anchor: u64, rows: Vec<Value>) {
+        let items = (anchor..).zip(rows).map(
+            |(anchor, row)| json!({"key":{"anchor":anchor,"lane":"runtime","ordinal":0},"row":row}),
+        );
+        let items: Vec<_> = items.collect();
+        self.send(
             json!({"frame":"snapshot","attachment":1,"scope":"root","part":0,"last":true,
-            "revision":{"host_generation":1,"revision":1,"token":"k"},"live_rows":[],
-            "has_older":false,"older_rows":0,"older_bytes":0,
-            "items":[row(1, json!({"kind":"user","text":"old prompt"})),
-                row(2, json!({"kind":"assistant","text":"old answer"}))]}),
+            "revision":{"host_generation":1,"revision":revision,"token":"k"},"live_rows":[],
+            "has_older":false,"older_rows":0,"older_bytes":0,"items":items}),
         )
         .await;
-        host.event("set_busy", json!(true)).await;
-        host
     }
 }
 
@@ -350,4 +376,105 @@ async fn a_batch_with_a_pending_import_reports_every_session_and_is_not_to_be_ru
         }
     }
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The row of a prompt that waits for a sign-in.
+fn waits() -> Value {
+    let login = Some(AccountTarget::Claude);
+    let row = TranscriptRow::prompt_waiting("claude needs a sign-in", login);
+    serde_json::to_value(row).unwrap()
+}
+
+/// A session whose prompt waits reads as not busy, and its last turn is an
+/// earlier one: `wait` says why at once, also when it is to be quiet, and
+/// follows the prompt. Its turn may fail before the prompt has a row.
+#[tokio::test]
+async fn a_wait_that_finds_a_prompt_not_started_tells_why_once_and_follows_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = async {
+        let mut host = Host::attach_with(&listener, true, json!([]), Some(waits())).await;
+        host.event("set_busy", json!(false)).await;
+        host.rows(2, 3, vec![waits()]).await;
+        let start = json!({"turn_id":"t2","phase":"admitted"});
+        host.event("turn_lifecycle", start).await;
+        host.event("set_busy", json!(true)).await;
+        let row = TranscriptRow::error(NoticeScope::Turn, "agent turn failed");
+        host.rows(3, 3, vec![serde_json::to_value(row).unwrap()])
+            .await;
+        let end = json!({"turn_id":"t2","phase":"failed"});
+        host.event("turn_lifecycle", end).await;
+        host.event("set_busy", json!(false)).await;
+        while let Some(Ok(_)) = host.0.next().await {}
+    };
+    let args = ["wait", SESSION, "--json", "--quiet", "--timeout", "20s"];
+    let (exit, stdout, stderr) = plak(&listener, &args, host).await;
+    assert_eq!(exit, Some(1), "{stdout}{stderr}");
+    let mut lines = (stdout.lines()).map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let result = lines.find(|line| line["type"] == "result").unwrap();
+    assert_eq!(result["outcome"], "failed", "{stdout}");
+    assert_eq!(result["text"], Value::Null, "{stdout}");
+    let said = format!(
+        "plak: prompt has not started: claude needs a sign-in; plak keeps retrying; try: a sign-in from \
+         the app, or plak-gateway login claude on the gateway's machine and then plak interrupt \
+         {SESSION} and the prompt again"
+    );
+    assert_eq!(stderr.matches(&said).count(), 1, "{stderr}");
+}
+
+/// `--detach` waits for the turn to be admitted, so it says what keeps it.
+#[tokio::test]
+async fn a_detached_prompt_that_has_not_started_is_told_with_its_reason() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = async {
+        let mut host = Host::attach_with(&listener, true, json!(["row_origins"]), None).await;
+        host.event("set_busy", json!(false)).await;
+        let accepted = json!({"answer":"accepted","duplicate":false});
+        host.answer("intent", accepted).await;
+        host.rows(2, 3, vec![waits()]).await;
+        while let Some(Ok(_)) = host.0.next().await {}
+    };
+    let args = ["send", SESSION, "go on", "--detach", "--quiet"];
+    let args = [&args[..], &["--timeout", "1500ms"]].concat();
+    let (_, _, stderr) = plak(&listener, &args, host).await;
+    let reason = "prompt has not started: claude needs a sign-in";
+    assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+    assert!(stderr.contains("timed out"), "{stderr}");
+}
+
+/// The tool has no stderr that anybody reads, so its result says why.
+#[tokio::test]
+async fn the_wait_tool_says_that_a_prompt_has_not_started_and_why() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(&config, format!("default='h'\n[hosts.h]\nurl='{url}'\n")).unwrap();
+    let mut plak = tokio::process::Command::new(env!("CARGO_BIN_EXE_plak"))
+        .env("PLAK_CONFIG", &config)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let arguments = json!({"session": SESSION, "timeout_seconds": 1});
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"plak_wait","arguments":arguments}});
+    let mut stdin = plak.stdin.take().unwrap();
+    stdin
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    drop(stdin);
+    let mut host = Host::attach_with(&listener, true, json!([]), Some(waits())).await;
+    host.event("set_busy", json!(false)).await;
+    let output = plak.wait_with_output().await.unwrap();
+    drop(host);
+    std::fs::remove_file(&config).unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let result: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(result["state"], "running", "{result}");
+    let said = result["waiting"].as_str().unwrap();
+    let reason = "prompt has not started: claude needs a sign-in";
+    assert!(said.starts_with(reason), "{result}");
 }

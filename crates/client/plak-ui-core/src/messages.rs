@@ -162,7 +162,8 @@ impl Held {
     /// Gives the session time to show it, once nothing holds it up. `else` is
     /// why it is unsure after that.
     fn expect(&mut self, told: &Told<'_>, hidden: &str, out: &mut Out) {
-        if told.busy.is_none() || self.steers(told.turn) {
+        let waits = told.waits && self.message.mode == Mode::Prompt;
+        if told.busy.is_none() || waits || self.steers(told.turn) {
             self.wait = Wait::Not;
         } else if self.sending() {
             match self.wait {
@@ -211,14 +212,18 @@ impl Held {
 }
 
 /// What the live session tells of the messages sent to it.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub(crate) struct Told<'a> {
     pub view: &'a View,
     /// Whether its agent works, once that is known.
     pub busy: Option<bool>,
     /// The turn it runs.
     pub turn: Option<&'a str>,
-    /// Whether the session waits for its account.
+    /// Whether a new message waits, for the session's account or behind one
+    /// that has not started.
     pub holds: bool,
+    /// Whether the host says that a message has not started.
+    pub waits: bool,
     /// The rows whose messages the host named.
     pub names: &'a BTreeMap<RowKey, ClientDraftId>,
     /// Whether each row itself names its message.

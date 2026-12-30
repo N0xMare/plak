@@ -11,8 +11,7 @@ use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, RowOrigin, SessionRow};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::views::transcript::{
-    NoticeTone, PROMPT_IN_DOUBT, PROMPT_WAITING, PROMPT_WITHDRAWN, RowKey, TURN_RECOVERED,
-    TranscriptRow,
+    NoticeTone, PROMPT_IN_DOUBT, PROMPT_WITHDRAWN, RowKey, TURN_RECOVERED, TranscriptRow,
 };
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
@@ -131,6 +130,17 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// What the notice `text` says of the prompt that the host dropped.
+    fn dropped(text: String) -> Self {
+        if text.contains(PROMPT_IN_DOUBT) {
+            Self::Unknown(text)
+        } else if text.starts_with(PROMPT_WITHDRAWN) {
+            Self::Withdrawn
+        } else {
+            Self::Rejected(text)
+        }
+    }
+
     fn seen(lifecycle: &TurnLifecycle) -> Self {
         Self::Ended {
             phase: lifecycle.phase,
@@ -196,6 +206,18 @@ struct Queued {
     gone: Option<Instant>,
 }
 
+/// A prompt that a wait saw waiting to start.
+#[derive(Debug)]
+struct Waited {
+    /// Its notice. What comes of the prompt takes its place or is after it.
+    notice: RowKey,
+    /// How many ends the view held while the notice stood: a later one is of
+    /// this prompt's turn.
+    ends: usize,
+    /// When the notice was gone.
+    gone: Option<Instant>,
+}
+
 /// The state of one wait: which turn is the prompt's, and when it ended.
 /// A prompt never starts more than one turn and is never sent again. It judges
 /// only what the view holds, never a frame: the view takes some frames while an
@@ -215,6 +237,8 @@ pub(crate) struct Tracker {
     ends: usize,
     /// An idle wait has seen the session busy.
     busy_seen: bool,
+    /// The prompt that waited to start, for an idle wait.
+    waited: Option<Waited>,
     /// What the queue held: the prompt waited on, or any for an idle wait.
     queued: Vec<Queued>,
     /// When to stop waiting for a prompt that the session does not show.
@@ -230,6 +254,7 @@ impl Tracker {
             end: None,
             ends: view.ends.len(),
             busy_seen: !view.idle(),
+            waited: None,
             queued: Vec::new(),
             lost_at: None,
         }
@@ -271,13 +296,7 @@ impl Tracker {
         }
         let Some(row) = self.row else {
             if let Some(text) = notice {
-                return Some(if text.contains(PROMPT_IN_DOUBT) {
-                    Outcome::Unknown(text)
-                } else if text.starts_with(PROMPT_WITHDRAWN) {
-                    Outcome::Withdrawn
-                } else {
-                    Outcome::Rejected(text)
-                });
+                return Some(Outcome::dropped(text));
             }
             let admitted = self.waits_in_queue(view) && until == Until::Admitted;
             return admitted.then_some(Outcome::Admitted);
@@ -349,10 +368,10 @@ impl Tracker {
         if !view.idle() || matches!(view.queue, Some((_, QueueDrainState::RestoredPaused))) {
             return None;
         }
-        let (now, waits) = (Instant::now(), waits(view));
+        let now = Instant::now();
         (self.unshown(view).iter())
             .filter_map(|queued| Some(queued.gone? + STARTS_WITHIN))
-            .filter(|by| waits || *by > now)
+            .filter(|by| *by > now)
             .max()
     }
 
@@ -376,6 +395,13 @@ impl Tracker {
     /// start.
     fn idle(&mut self, view: &View) -> Option<Outcome> {
         let ends = view.ends.get(self.ends..).unwrap_or_default();
+        if let Some((notice, _)) = view.waiting_at() {
+            self.waited = Some(Waited {
+                notice,
+                ends: view.ends.len(),
+                gone: None,
+            });
+        }
         // Read before the rows are searched: a time that runs out meanwhile
         // still sets the timer.
         let now = Instant::now();
@@ -385,6 +411,26 @@ impl Tracker {
         self.busy_seen |= !idle || !ends.is_empty();
         if !self.busy_seen || !idle {
             return None;
+        }
+        if let Some(waited) = &mut self.waited
+            && view.last_prompt() < Some(waited.notice)
+        {
+            let mut after = view.rows.range(waited.notice..);
+            if let Some(last) = view.ends.get(waited.ends..).and_then(<[_]>::last) {
+                // Its turn failed before the prompt had a row. The rows before
+                // the notice are an earlier turn's.
+                self.row = Some(after.next().map_or(waited.notice, |(key, _)| *key));
+                self.end = last.row;
+                return Some(Outcome::seen(&last.turn));
+            }
+            if let Some(text) = after.rev().find_map(|(_, row)| row.refusal()) {
+                return Some(Outcome::dropped(text.to_owned()));
+            }
+            // It can have started without a row yet.
+            let by = *waited.gone.get_or_insert(now) + STARTS_WITHIN;
+            self.lost_at = Some(by).filter(|by| *by > now);
+            let why = "the host does not say what became of it";
+            return (by <= now).then(|| Outcome::Unknown(why.into()));
         }
         self.row = view.last_prompt();
         let Some(last) = ends.last() else {
@@ -418,7 +464,7 @@ impl Tracker {
             && (gone
                 || idle && view.queue.is_some() && sent.mode == Mode::FollowUp
                 || idle && view.after(sent.end).any(unnamed))
-            && !waits(view);
+            && view.waiting().is_none();
         self.lost_at = lost.then(|| {
             self.lost_at
                 .unwrap_or_else(|| Instant::now() + SHOWN_WITHIN)
@@ -437,6 +483,9 @@ impl Tracker {
             let turn = prompt.and_then(|key| fresh.row(key)?.turn.as_ref());
             ends.retain(|end| turn == Some(&end.turn.turn_id));
             self.ends = 0;
+            if let Some(waited) = &mut self.waited {
+                waited.ends = ends.len();
+            }
             self.busy_seen = true;
         }
         ends.append(&mut fresh.ends);
@@ -457,14 +506,6 @@ fn message(row: &Row) -> Option<ClientDraftId> {
         Some(RowOrigin::Message(id)) => Some(id),
         _ => None,
     }
-}
-
-/// Whether a prompt waits to start: the notice that says so is newer than any
-/// prompt. An older one is of a prompt that started since.
-fn waits(view: &View) -> bool {
-    let last = view.last_prompt();
-    let mut rows = view.rows().filter(|row| Some(row.key) > last);
-    rows.any(|row| row.notice(PROMPT_WAITING).is_some())
 }
 
 /// The settings of a new session.
@@ -1628,6 +1669,87 @@ mod tests {
             show(&mut view, &id, false),
             (Some(Outcome::Admitted), false)
         );
+    }
+
+    /// A session whose prompt waits to start is not idle, and its last turn is
+    /// not that prompt's.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_follows_a_prompt_that_has_not_started() {
+        let old = || vec![user("old"), assistant("echo old")];
+        let waits = || TranscriptRow::prompt_waiting("claude needs a sign-in", None);
+        let refused = "prompt was not admitted: the line stopped";
+        let withdrawn = "prompt was withdrawn before it started";
+        for later in [false, true] {
+            for (notice, outcome) in [
+                (Some(withdrawn), Outcome::Withdrawn),
+                (Some(refused), Outcome::Rejected(refused.into())),
+                (None, ended(TurnPhase::Failed, true)),
+            ] {
+                let mut view = view_of(old());
+                tell(&mut view, &IDLE);
+                assert!(view.idle());
+                push(&mut view, waits());
+                assert!(!view.idle());
+                let mut tracker = Tracker::new(&view, None);
+                assert!(tracker.step(&view, Until::Ended).is_none());
+                assert_eq!(tracker.lost(&view), None, "it may wait for days");
+
+                view.rows.pop_last();
+                if later {
+                    // The host tells what came of it a moment later.
+                    assert!(tracker.step(&view, Until::Ended).is_none());
+                    assert!(tracker.lost(&view).is_some());
+                }
+                if let Some(text) = notice {
+                    push(&mut view, TranscriptRow::error(NoticeScope::Turn, text));
+                } else {
+                    push(&mut view, user("new"));
+                    assert!(tracker.step(&view, Until::Ended).is_none());
+                    push(&mut view, assistant("echo new"));
+                    tell(&mut view, &lifecycle("t2", TurnPhase::Failed));
+                    tell(&mut view, &IDLE);
+                }
+                let finished = tracker.step(&view, Until::Ended).unwrap();
+                assert_eq!(finished.outcome, outcome);
+                let answered = notice.is_none().then(|| "echo new".to_owned());
+                assert_eq!(answer(&view, &finished), answered);
+            }
+        }
+        // Its turn can fail before the prompt has a row, as when the history
+        // could not be compacted for it. The end of the turn before it, told
+        // while it waits, is not its own.
+        for error in [false, true] {
+            let mut view = view_of(old());
+            push(&mut view, waits());
+            let mut tracker = Tracker::new(&view, None);
+            tell(&mut view, &lifecycle("t1", TurnPhase::Completed));
+            tell(&mut view, &IDLE);
+            assert!(tracker.step(&view, Until::Ended).is_none());
+            view.rows.pop_last();
+            assert!(tracker.step(&view, Until::Ended).is_none());
+            tell(&mut view, &lifecycle("t2", TurnPhase::Admitted));
+            if error {
+                push(&mut view, TranscriptRow::error(NoticeScope::Turn, "failed"));
+            }
+            tell(&mut view, &lifecycle("t2", TurnPhase::Failed));
+            tell(&mut view, &IDLE);
+            let finished = tracker.step(&view, Until::Ended).unwrap();
+            assert_eq!(finished.outcome, ended(TurnPhase::Failed, true));
+            assert_eq!(answer(&view, &finished), None, "not the earlier answer");
+        }
+        // Another prompt started after an earlier one had waited.
+        let mut view = view_of(vec![waits(), user("old"), assistant("echo old")]);
+        tell(&mut view, &IDLE);
+        assert!(view.idle());
+
+        push(&mut view, waits());
+        let mut tracker = Tracker::new(&view, None);
+        assert!(tracker.step(&view, Until::Ended).is_none());
+        view.rows.pop_last();
+        assert!(tracker.step(&view, Until::Ended).is_none());
+        tokio::time::advance(STARTS_WITHIN).await;
+        let finished = tracker.step(&view, Until::Ended).unwrap();
+        assert!(matches!(finished.outcome, Outcome::Unknown(_)));
     }
 
     /// The time that a prompt has can run out after the view was judged and

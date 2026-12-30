@@ -7,6 +7,7 @@ use plak_client::view::{self, Effect, Ended, Row};
 use plak_client::{Answer, Event, Skipped, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
+use plakd_wire_types::notice_remedy::NoticeRemedy;
 use plakd_wire_types::observation::QueueDrainState;
 use plakd_wire_types::v14::{self, AnswerV14, HostFrame, HostFrameV14, ObservationV14, OpV14};
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
@@ -65,6 +66,20 @@ pub struct Queue {
     ///
     /// [`Control::ResumeQueue`]: crate::Control::ResumeQueue
     pub paused: bool,
+}
+
+/// Why the host has not started a message that it has. It goes on trying,
+/// [`Control::TryNow`] has it try at once, and [`Control::Stop`] gives the
+/// message back.
+///
+/// [`Control::TryNow`]: crate::Control::TryNow
+/// [`Control::Stop`]: crate::Control::Stop
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Waiting<'a> {
+    /// As the host says it.
+    pub reason: &'a str,
+    /// The account whose sign-in ends the wait.
+    pub login: Option<&'a str>,
 }
 
 /// What was asked of the host on this connection and is not over.
@@ -245,6 +260,22 @@ impl Open {
         }
     }
 
+    /// Why a message to its root agent has not started, while one waits.
+    pub fn waiting(&self) -> Option<Waiting<'_>> {
+        if self.running() || matches!(self.load, Load::Ended | Load::Failed { .. }) {
+            return None;
+        }
+        let notice = self.view.as_ref()?.waiting()?;
+        let login = match &notice.remedy {
+            Some(NoticeRemedy::Login { account }) => account.account(),
+            _ => None,
+        };
+        Some(Waiting {
+            reason: notice.waiting()?,
+            login,
+        })
+    }
+
     /// The queue as the host last sent it; `None` until it did, and for a
     /// sub-agent, which has none.
     pub const fn queue(&self) -> Option<&Queue> {
@@ -312,12 +343,14 @@ impl Open {
     pub(crate) fn told(&mut self, origins: bool) -> Option<Told<'_>> {
         let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
         let (busy, turn) = works(view, self.turn.as_deref());
+        let waits = self.waiting().is_some();
         self.heard = Some((busy, turn.map(str::to_owned)));
         Some(Told {
             view,
             busy,
             turn,
-            holds: self.account.holds(),
+            holds: self.account.holds() || waits,
+            waits,
             names: &self.names,
             // It does not for the messages to a sub-agent.
             origins: origins && self.agent.is_none(),

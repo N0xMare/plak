@@ -49,6 +49,9 @@ pub enum Control {
     ReadDelivery,
     /// Stop the root agent's turn. Its background processes go on.
     Stop,
+    /// Try to start the message of [`Open::waiting`] now. The host tries again
+    /// by itself, but rarely while nobody signs in through it.
+    TryNow,
     /// Stop every background process of the session. Its turn goes on.
     StopProcesses,
     /// Stop one background process of the agent that owns it, as
@@ -129,6 +132,7 @@ impl Control {
             Self::SendQueuedNow { id, revision } => SessionIntent::SendQueuedNow { id, revision },
             Self::ResumeQueue => SessionIntent::ResumeQueueDrain,
             Self::Stop => SessionIntent::Interrupt,
+            Self::TryNow => SessionIntent::Recover,
             Self::StopProcesses => SessionIntent::StopProcesses {
                 id: None,
                 interrupt: false,
