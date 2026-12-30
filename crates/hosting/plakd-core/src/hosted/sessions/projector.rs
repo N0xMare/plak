@@ -28,7 +28,9 @@ pub use reads::{
     ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart, ReadRequest, ReadValue, load_reads,
     plan_reads, record_checkpoint,
 };
-pub use views::{Lane, LastRootOutcome, LastRootTurn, RowKey, SessionViewState, SessionViews};
+pub use views::{
+    Lane, LastRootOutcome, LastRootTurn, Origin, RowKey, SessionViewState, SessionViews,
+};
 
 pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";
 

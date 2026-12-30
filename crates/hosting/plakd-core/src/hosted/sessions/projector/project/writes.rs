@@ -1,5 +1,7 @@
+use plakd_wire_types::v14::RowOrigin;
+
 use super::{
-    Lane, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, ProductIntents, RowKey, SessionViews,
+    Lane, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, Origin, ProductIntents, RowKey, SessionViews,
     TranscriptProjector, TranscriptRow, ViewWrites, bound_row, row_bytes,
 };
 
@@ -11,8 +13,29 @@ impl TranscriptProjector<'_> {
     }
 
     pub(super) fn push(&mut self, row: TranscriptRow) {
+        self.push_from(None, row);
+    }
+
+    pub(super) fn push_from(&mut self, origin: Option<Origin>, row: TranscriptRow) {
         let key = self.next_key();
         self.replace(key, row);
+        self.name(key, origin);
+    }
+
+    /// Notes where the row under `key` came from. It keeps that when it is
+    /// replaced.
+    pub(super) fn name(&mut self, key: RowKey, origin: Option<Origin>) {
+        if let Some(origin) = origin
+            && self.views.rows.contains_key(&key)
+        {
+            self.views.origins.insert(key, origin);
+        }
+    }
+
+    /// The reply that turn `turn` streams or has just ended.
+    pub(super) fn reply(&self, turn: Option<&str>) -> Option<Origin> {
+        let open = self.views.state.open_turns.get(turn?)?;
+        open.attempt.clone().map(RowOrigin::Reply).map(Origin::of)
     }
 
     pub(super) fn replace(&mut self, key: RowKey, row: TranscriptRow) {
@@ -117,6 +140,7 @@ pub(super) fn bound_transcript(
         let Some((key, row)) = views.rows.pop_first() else {
             break;
         };
+        views.origins.remove(&key);
         views.state.row_bytes = views.state.row_bytes.saturating_sub(row_bytes(&row) as u64);
         if let Some(tool) = row.as_tool()
             && let Some(call) = views.state.calls.get_mut(&tool.call_id)

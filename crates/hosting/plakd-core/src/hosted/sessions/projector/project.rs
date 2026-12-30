@@ -20,8 +20,8 @@ use super::reads::{
     ResultRead, TerminalRead, derives_rows, item_reads, operation_read, record_checkpoint,
 };
 use super::views::{
-    Anchored, CallView, Delivery, Lane, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey,
-    SessionViews, WorkflowCompletion, WorkflowSettlement,
+    Anchored, CallView, Delivery, Lane, LineageStep, OpenTurn, Origin, PauseCause, ProcessTrack,
+    RowKey, SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 use crate::hosted::projection_text::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,

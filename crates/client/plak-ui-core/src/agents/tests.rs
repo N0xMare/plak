@@ -69,6 +69,8 @@ fn items(rows: &[(u64, TranscriptRow)]) -> Vec<PageItem> {
         key: key(*at),
         row: FramedTranscriptRow(row.clone()),
         truncated_bytes: None,
+        origin: None,
+        turn: None,
     };
     rows.iter().map(item).collect()
 }
@@ -171,8 +173,10 @@ impl App {
         app
     }
 
+    /// The host says where rows came from, but not a sub-agent's messages.
     pub(crate) fn connect(&mut self) {
-        self.act(Action::Link(LinkEvent::Connected(Vec::new())));
+        let caps = vec![v14::ROW_ORIGINS.to_owned()];
+        self.act(Action::Link(LinkEvent::Connected(caps)));
         self.accept("enable_extensions");
         let attach = self.take("attach");
         let attached = v14::AnswerV14::Attached {

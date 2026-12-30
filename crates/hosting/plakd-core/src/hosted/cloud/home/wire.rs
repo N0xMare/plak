@@ -239,6 +239,7 @@ const CAPS: &[&str] = &[
     CAPABILITY,
     v14::ROOT_ACCOUNT_CAP,
     v14::QUEUE_ANSWERS,
+    v14::ROW_ORIGINS,
 ];
 
 /// Admits the first protocol frame: the `welcome` frame and the optional

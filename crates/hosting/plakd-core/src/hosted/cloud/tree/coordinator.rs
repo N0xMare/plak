@@ -577,7 +577,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     // The client was told its prompt is accepted, and no
                     // feed fact will name a command the line refused.
                     if withdrawn && let Some(root) = &effect.root {
-                        Self::refuse_root_command(tx, tree, root, outcome, receipt)
+                        let command = &effect.command.command_id;
+                        Self::refuse_root_command(tx, tree, command, root, outcome, receipt)
                             .map_err(operation)?;
                     }
                     if outcome == ControlReply::OutcomeUnknown
@@ -781,11 +782,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return Ok(SessionViews::empty());
         };
         let views = match rows::view_state(tx, &id)? {
-            Some((cursor, state)) => SessionViews {
-                cursor,
-                state,
-                rows: rows::transcript(tx, &id)?,
-            },
+            Some((cursor, state)) => {
+                let (rows, origins) = rows::transcript(tx, &id)?;
+                SessionViews {
+                    cursor,
+                    state,
+                    rows,
+                    origins,
+                }
+            }
             None => SessionViews::empty(),
         };
         let notices = if node == tree.root_agent_id {
@@ -844,29 +849,33 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let active = tree.hosted_active_turn(node);
             let position = Self::position(tx, record, session.as_deref(), active)?;
             let baseline = read.needs_baseline(&position);
-            let SessionViews { state, rows, .. } =
-                if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
-                    Self::attachment(tx, tree, node)?
-                } else {
-                    let mut views = SessionViews::empty();
-                    if let Some(id) = session {
-                        if let Some((_, state)) = rows::view_state(tx, &id)? {
-                            views.state = state;
-                        }
-                        if let Some(HistoryRead::Row { row, .. }) = history
-                            && let Some(body) = rows::transcript_row(
-                                tx,
-                                &id,
-                                *row,
-                                node == tree.root_agent_id,
-                                views.state.truncated,
-                            )?
-                        {
-                            views.rows.insert(*row, body);
-                        }
+            let SessionViews {
+                cursor,
+                state,
+                rows,
+                origins,
+            } = if baseline || matches!(history, Some(HistoryRead::Older { .. })) {
+                Self::attachment(tx, tree, node)?
+            } else {
+                let mut views = SessionViews::empty();
+                if let Some(id) = session {
+                    if let Some((_, state)) = rows::view_state(tx, &id)? {
+                        views.state = state;
                     }
-                    views
-                };
+                    if let Some(HistoryRead::Row { row, .. }) = history
+                        && let Some(body) = rows::transcript_row(
+                            tx,
+                            &id,
+                            *row,
+                            node == tree.root_agent_id,
+                            views.state.truncated,
+                        )?
+                    {
+                        views.rows.insert(*row, body);
+                    }
+                }
+                views
+            };
             let root_account =
                 if history.is_none() && read.root_account() && node == tree.root_agent_id {
                     account::view(tree, &state)?
@@ -886,6 +895,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 active,
                 latest: state.last_root_turn.as_ref(),
                 rows,
+                origins: if read.row_origins() {
+                    origins
+                } else {
+                    BTreeMap::new()
+                },
+                cursor: cursor.get(),
                 binding: state
                     .effective_presentation
                     .as_deref()
@@ -1070,7 +1085,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(Some(unmoved));
             }
             let rows = if position.is_some() {
-                rows::transcript(tx, at.session)?
+                rows::transcript(tx, at.session)?.0
             } else {
                 BTreeMap::new()
             };
@@ -1083,6 +1098,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 active: None,
                 latest: None,
                 rows,
+                origins: BTreeMap::new(),
+                cursor: at.cursor,
                 binding: None,
                 usage: None,
                 account: None,

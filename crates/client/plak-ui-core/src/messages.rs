@@ -1,10 +1,10 @@
 //! What the user sent to a session, until the host has it.
 //!
-//! The host names a message by the ID its sender gave it, in the queue and
-//! beside the newest prompt's row. It names no steer's row, and no prompt's
-//! once another follows. There only the text tells, which another device can
-//! send too, so it proves nothing: it only hides a message the host is known
-//! to have, or to be answering for.
+//! The host names a message by the ID its sender gave it: in the queue, on its
+//! row, and on the notice that refuses it. An older host names only the newest
+//! prompt's row, and none in a sub-agent's transcript. There the text tells,
+//! which another device can send too, so it proves nothing: it only hides a
+//! message the host is known to have, or to be answering for.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use plak_client::view::{Mode, Row};
 use plak_client::{Answer, View};
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
-use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::v14::{BlobRefusal, RowOrigin};
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId};
 
@@ -22,6 +22,7 @@ use crate::{NoAnswer, Out, Ticket, UNEXPECTED};
 /// device stopped before it started, or took off the queue, never shows, and
 /// the host does not say so.
 const SHOWN_WITHIN: Duration = Duration::from_secs(30);
+const HIDDEN: &str = "the host has it, but the session does not show it";
 
 /// A message the transcript and the queue do not show yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,6 +94,8 @@ struct Held {
     turn: Option<String>,
     /// The row that seems to be this message.
     row: Option<RowKey>,
+    /// The notice that last refused it.
+    notice: Option<RowKey>,
     /// Why the host refused one of its images.
     image: Option<&'static str>,
     /// Whether the host said that it will not start it.
@@ -128,6 +131,31 @@ impl Held {
         self.ticket = None;
         self.has = Has::Taken;
         self.message.state = SendState::Sending;
+    }
+
+    /// The host dropped it after it took it.
+    fn drop(&mut self, reason: &str) {
+        self.ticket = None;
+        if reason.contains("outcome is unknown") {
+            self.unsure(reason.into());
+        } else {
+            let reason = reason.into();
+            self.message.state = SendState::Refused { reason };
+        }
+    }
+
+    /// Gives the session time to show it, once nothing holds it up. `else` is
+    /// why it is unsure after that.
+    fn expect(&mut self, told: &Told<'_>, hidden: &str, out: &mut Out) {
+        if told.busy.is_none() || self.steers(told.turn) {
+            self.wait = Wait::Not;
+        } else if self.sending() {
+            match self.wait {
+                Wait::Not => self.wait = Wait::For(out.wait(SHOWN_WITHIN)),
+                Wait::For(_) => {}
+                Wait::Over => self.unsure(hidden.into()),
+            }
+        }
     }
 
     /// Whether `row` can be this message.
@@ -178,6 +206,8 @@ pub(crate) struct Told<'a> {
     pub holds: bool,
     /// The rows whose messages the host named.
     pub names: &'a BTreeMap<RowKey, ClientDraftId>,
+    /// Whether each row itself names its message.
+    pub origins: bool,
     /// The messages the host said it has.
     pub taken: Vec<ClientDraftId>,
     /// Whether the prompt that had not started will not.
@@ -188,7 +218,8 @@ pub(crate) struct Told<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Outbox {
     held: Vec<Held>,
-    /// The rows that a message which is gone was, or was refused by.
+    /// The rows that refused a message, or that a message which is gone was,
+    /// where rows name none.
     told: BTreeSet<RowKey>,
     /// Whether something was done to a message since [`Outbox::changed`].
     touched: bool,
@@ -243,6 +274,7 @@ impl Outbox {
             after: None,
             turn: None,
             row: None,
+            notice: None,
             image: None,
             withdrawn: false,
         });
@@ -355,7 +387,8 @@ impl Outbox {
         };
         // A prompt the host took runs soon, though no row says so yet, and so
         // does the next one of the queue.
-        let queue = view.draining() || self.held[..at].iter().any(Held::sending);
+        let next = |held: &Held| held.sending() && held.row.is_none();
+        let queue = view.draining() || self.held[..at].iter().any(next);
         let held = &mut self.held[at];
         // The host tells of a turn just before it tells whether the root works,
         // and steers only a turn.
@@ -408,9 +441,8 @@ impl Outbox {
         }
     }
 
-    /// Lets go of the messages that the session shows. `extended` is whether
-    /// the host names those of prompt rows.
-    pub(crate) fn settle(&mut self, told: &Told<'_>, extended: bool, out: &mut Out) {
+    /// Lets go of the messages that the session shows.
+    pub(crate) fn settle(&mut self, told: &Told<'_>, out: &mut Out) {
         let (view, names) = (told.view, told.names);
         self.touched = true;
         self.held.retain(|held| {
@@ -426,6 +458,38 @@ impl Outbox {
             // This can come before the answer.
             held.withdrawn |= told.withdrawn && held.left() && held.message.mode == Mode::Prompt;
         }
+        if told.origins {
+            self.read(told, out);
+        } else {
+            self.guess(told, out);
+        }
+    }
+
+    /// Takes what each row that names a message says of it.
+    fn read(&mut self, told: &Told<'_>, out: &mut Out) {
+        self.held.retain_mut(|held| {
+            let origin = Some(RowOrigin::Message(held.message.id));
+            let rows = told.view.after(held.after);
+            for row in rows.filter(|row| row.origin == origin) {
+                let TranscriptRow::Notice(notice) = &row.row else {
+                    return false;
+                };
+                // Sent again, it can still get another answer.
+                if held.notice < Some(row.key) {
+                    held.notice = Some(row.key);
+                    held.drop(&notice.text);
+                }
+            }
+            if held.has == Has::Taken {
+                held.expect(told, HIDDEN, out);
+            }
+            true
+        });
+    }
+
+    /// Takes what the rows can tell of the messages where they name none.
+    fn guess(&mut self, told: &Told<'_>, out: &mut Out) {
+        let (view, names) = (told.view, told.names);
         // A row that turned out to be another message is let go first.
         for held in &mut self.held {
             held.row = held.row.filter(|key| !names.contains_key(key));
@@ -433,7 +497,7 @@ impl Outbox {
         for at in 0..self.held.len() {
             let held = &self.held[at];
             let refused = matches!(held.message.state, SendState::Refused { .. });
-            if held.row.is_some() || refused || held.has == Has::Nothing && !held.asked() {
+            if refused || held.has == Has::Nothing && !held.asked() {
                 continue;
             }
             let (text, images) = (&held.message.text, held.message.images.len());
@@ -443,9 +507,9 @@ impl Outbox {
                     && self.held.iter().all(|held| held.row != Some(*key))
             };
             let mut rows = view.after(held.after);
-            let row =
-                rows.find(|row| held.is(&row.row) && free(&row.key) && row.shows(text, images));
-            let row = row.map(|row| row.key);
+            let mut same =
+                || rows.find(|row| held.is(&row.row) && free(&row.key) && row.shows(text, images));
+            let row = held.row.or_else(|| Some(same()?.key));
             let foreign = |row: &Row| match row.row {
                 TranscriptRow::User { .. } => !free(&row.key) || !row.shows(text, images),
                 TranscriptRow::AutoContinue(_) => true,
@@ -458,42 +522,30 @@ impl Outbox {
                 continue;
             }
             held.row = row;
-            if row.is_some() || held.has == Has::Nothing {
+            if held.has == Has::Nothing {
                 continue;
             }
-            if let Some((key, reason, true)) = dropped {
-                let reason = reason.to_owned();
-                self.told.insert(key);
-                if reason.contains("outcome is unknown") {
-                    held.unsure(reason);
-                } else {
-                    held.message.state = SendState::Refused { reason };
+            match dropped {
+                // One of the two is another device's, and nothing says which.
+                // The refusal can come long after the row.
+                Some((_, reason, _)) if row.is_some() => held.unsure(reason.into()),
+                _ if row.is_some() => {}
+                Some((key, reason, true)) => {
+                    self.told.insert(key);
+                    held.drop(reason);
                 }
-            } else if held.withdrawn {
-                let reason = "it was stopped before it started".into();
-                held.message.state = SendState::Refused { reason };
-            } else if told.busy.is_none() || held.steers(told.turn) {
-                held.wait = Wait::Not;
-            } else if held.sending() {
-                match held.wait {
-                    Wait::Not => held.wait = Wait::For(out.wait(SHOWN_WITHIN)),
-                    Wait::For(_) => {}
-                    Wait::Over => {
-                        let hidden = "the host has it, but the session does not show it";
-                        held.unsure(dropped.map_or(hidden, |(_, reason, _)| reason).into());
-                    }
-                }
+                _ if held.withdrawn => held.drop("it was stopped before it started"),
+                _ => held.expect(told, dropped.map_or(HIDDEN, |(_, why, _)| why), out),
             }
         }
-        // The host still names the newest prompt, so its message waits for
-        // that; no other row will be named.
-        let newest = view.last_prompt().filter(|_| extended);
-        self.held.retain(|held| {
-            let row = held
-                .row
-                .filter(|row| held.has == Has::Taken && Some(*row) != newest);
-            row.is_none_or(|row| !self.told.insert(row))
-        });
+        // A sub-agent shows each message it took, so either row will do. A
+        // root can still drop one, and then it is needed again.
+        if view.agent().is_some() {
+            self.held.retain(|held| {
+                let row = held.row.filter(|_| held.has == Has::Taken);
+                row.is_none_or(|row| !self.told.insert(row))
+            });
+        }
         if self.held.is_empty() {
             self.told.clear();
         }

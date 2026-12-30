@@ -538,6 +538,10 @@ fn projected(
     plakd_wire_types::views::transcript::RowKey,
     plakd_wire_types::views::transcript::TranscriptRow,
 > {
+    views(actor).rows
+}
+
+fn views(actor: &LineActor<FakeHost>) -> crate::hosted::sessions::projector::SessionViews {
     use crate::hosted::cloud::tree::TreeRequest;
     use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
     let mut views = SessionViews::empty();
@@ -553,7 +557,7 @@ fn projected(
             .unwrap()
             .views;
     }
-    views.rows
+    views
 }
 
 /// A two-round turn reaches the tree while it runs: round one's tool call
@@ -716,6 +720,21 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         ],
         "{live:?}"
     );
+    // Each response names itself as the rows it was saved as do.
+    let origins = views(&actor).origins;
+    let origin = |wanted: &dyn Fn(&TranscriptRow) -> bool| {
+        let (key, _) = saved.iter().find(|(_, row)| wanted(row)).unwrap();
+        serde_json::to_value(origins.get(key)).unwrap()
+    };
+    let named = [
+        origin(&|row| row.as_tool().is_some()),
+        origin(&|row| *row == answer),
+    ];
+    assert_ne!(named[0], named[1]);
+    for delta in &live {
+        let segment = usize::try_from(delta["segment"].as_u64().unwrap()).unwrap();
+        assert_eq!(named[segment], json!({"reply": delta["reply"]}), "{delta}");
+    }
     // The feed position each response names divides the rows saved before it
     // started from its own.
     let anchor = |wanted: &dyn Fn(&TranscriptRow) -> bool| {

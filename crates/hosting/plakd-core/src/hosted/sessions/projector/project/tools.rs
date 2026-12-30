@@ -38,7 +38,7 @@ impl TranscriptProjector<'_> {
         else {
             return Ok(());
         };
-        let key = self.call_key(&call_id, turn_id, || {
+        let key = self.call_key(&call_id, turn_id, true, || {
             tool_row(&call_id, canonical, exposed, arguments.as_deref())
         });
         self.count(&call_id);
@@ -77,11 +77,12 @@ impl TranscriptProjector<'_> {
     }
 
     /// The key of the call's row, creating it at this record when no fact
-    /// mentioned the call before.
+    /// mentioned the call before. The model called it itself if it is `direct`.
     pub(super) fn call_key(
         &mut self,
         call_id: &str,
         turn_id: Option<String>,
+        direct: bool,
         create: impl FnOnce() -> ToolItem,
     ) -> RowKey {
         if let Some(call) = self.views.state.calls.get(call_id) {
@@ -104,6 +105,7 @@ impl TranscriptProjector<'_> {
                 })
         });
         let key = existing.map_or_else(|| self.next_key(), |(key, _)| key);
+        let reply = self.reply(turn_id.as_deref()).filter(|_| direct);
         self.writes.calls.insert(call_id.to_owned());
         self.views.state.calls.insert(
             call_id.to_owned(),
@@ -117,6 +119,7 @@ impl TranscriptProjector<'_> {
         );
         if existing.is_none() {
             self.replace(key, TranscriptRow::Tool(create()));
+            self.name(key, reply);
         }
         key
     }

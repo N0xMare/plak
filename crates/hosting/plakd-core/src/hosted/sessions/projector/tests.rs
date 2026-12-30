@@ -19,6 +19,7 @@ use super::views::{Counters, Delivery, LineageStep, PauseCause, SessionUsage};
 use super::*;
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
+mod origins;
 #[cfg(test)]
 mod perf_commit;
 mod wake_continuation;
@@ -912,6 +913,7 @@ fn project_paged(
 ) -> (SessionViews, BTreeMap<RowKey, TranscriptRow>) {
     let mut views = SessionViews::empty();
     let mut stored = BTreeMap::new();
+    let mut stored_origins = BTreeMap::new();
     let mut stored_calls = BTreeMap::new();
     let mut stored_turns = BTreeMap::new();
     let mut stored_processes = BTreeMap::new();
@@ -940,6 +942,9 @@ fn project_paged(
             }
         }
         assert_eq!(stored, projection.views.rows);
+        let touched = writes.touched.keys().copied().collect();
+        apply_keyed(&mut stored_origins, &touched, &projection.views.origins);
+        assert_eq!(stored_origins, projection.views.origins);
         apply_keyed(&mut stored_calls, &writes.calls, &state.calls);
         apply_keyed(&mut stored_turns, &writes.open_turns, &state.open_turns);
         apply_keyed(&mut stored_processes, &writes.processes, &state.processes);
@@ -1611,6 +1616,7 @@ fn notices_and_imported_rows_merge_by_anchor() {
         anchor: 1,
         ordinal: 0,
         row: TranscriptRow::info(NoticeScope::Settings, "model changed"),
+        origin: None,
     });
     let views = project_all(&feed).views;
     let transcript: Vec<_> = views
@@ -1679,6 +1685,7 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
             anchor: 2 + index * 2,
             ordinal: 0,
             row: TranscriptRow::info(NoticeScope::Settings, large.clone()),
+            origin: None,
         })
         .collect();
     let mut every = feed.intents.clone();

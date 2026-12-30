@@ -116,6 +116,12 @@ pub struct Row {
     pub row: TranscriptRow,
     /// Body bytes this row omits, at its end; [`whole`] reads them.
     pub truncated: Option<u64>,
+    /// What the row came from, where the host tells.
+    pub origin: Option<v14::RowOrigin>,
+    /// The turn that this message started or joined, where the host tells.
+    pub turn: Option<String>,
+    /// For a live row: whether each reply before it is stored or given up.
+    pub caught_up: bool,
 }
 
 impl Row {
@@ -270,14 +276,18 @@ impl Parts {
                 key: item.key,
                 row: item.row.0.clone(),
                 truncated: item.truncated_bytes,
+                origin: item.origin.clone(),
+                turn: item.turn.clone(),
+                caught_up: false,
             };
             // The host counts a live row's length itself: what the page
             // leaves out of it is omitted, not a gap in its stream.
-            if let Some(live) = live.iter().find(|live| live.row == item.key)
-                && let Some(text) = row.stream()
-            {
-                let omitted = live.len.saturating_sub(text.len() as u64);
-                row.truncated = (omitted > 0).then_some(omitted);
+            if let Some(live) = live.iter().find(|live| live.row == item.key) {
+                row.caught_up = live.caught_up;
+                if let Some(text) = row.stream() {
+                    let omitted = live.len.saturating_sub(text.len() as u64);
+                    row.truncated = (omitted > 0).then_some(omitted);
+                }
             }
             row
         }));
@@ -838,6 +848,9 @@ impl View {
                 key: item.key,
                 row: item.row.clone(),
                 truncated: None,
+                origin: None,
+                turn: None,
+                caught_up: false,
             };
             before.extend(self.rows.insert(item.key, row));
             written.push(item.key);
@@ -860,6 +873,9 @@ impl View {
             key: delta.row,
             row: TranscriptRow::assistant(delta.text.as_str()),
             truncated: None,
+            origin: None,
+            turn: None,
+            caught_up: false,
         };
         self.rows.insert(delta.row, row);
         changed(Vec::new(), vec![delta.row])
@@ -998,6 +1014,8 @@ pub(crate) mod tests {
                         text: (*text).into(),
                     }),
                     truncated_bytes: None,
+                    origin: None,
+                    turn: None,
                 })
                 .collect(),
             has_older: false,
@@ -1379,6 +1397,7 @@ pub(crate) mod tests {
         page.live_rows = vec![v14::LiveRowLength {
             row: key(1 << 63),
             len: 10,
+            caught_up: false,
         }];
         view.apply(&sent(page));
         assert_eq!(view.apply(&stream(1 << 63, 3, "d")), Effect::Ignored);
@@ -1386,6 +1405,36 @@ pub(crate) mod tests {
         assert_eq!(texts(&view), ["abc"]);
         assert_eq!(view.row(key(1 << 63)).unwrap().truncated, Some(9));
         assert_eq!(view.apply(&stream(1 << 63, 13, "z")), Effect::Resync);
+    }
+
+    #[test]
+    fn a_row_says_where_it_came_from_as_far_as_the_host_tells() {
+        let mut view = root();
+        let mut page = newest(1, 0, &[(1, "go"), (2, "Well"), (1 << 63, "Now")]);
+        let message = v14::RowOrigin::message("00000000-0000-4000-8000-000000000001");
+        let reply = Some(v14::RowOrigin::Reply("r1".into()));
+        page.items[0].origin.clone_from(&message);
+        page.items[0].turn = Some("t".into());
+        page.items[2].origin.clone_from(&reply);
+        page.live_rows = vec![v14::LiveRowLength {
+            row: key(1 << 63),
+            len: 3,
+            caught_up: true,
+        }];
+        view.apply(&sent(page));
+        let told: Vec<_> = view
+            .rows()
+            .map(|row| (row.origin.clone(), row.turn.as_deref(), row.caught_up))
+            .collect();
+        assert!(message.is_some());
+        assert_eq!(
+            told,
+            [
+                (message, Some("t"), false),
+                (None, None, false),
+                (reply, None, true)
+            ]
+        );
     }
 
     #[test]

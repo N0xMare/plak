@@ -28,6 +28,7 @@ use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use super::*;
 
 mod directory;
+mod origins;
 mod user_mail;
 mod vcs;
 
@@ -6127,7 +6128,7 @@ fn tree_publication_debt_forget_and_redelivery_failures_persist_in_sqlite() {
 
     let dir = tempfile::tempdir().unwrap();
     let tree = reopen(dir.path(), 10);
-    assert_eq!(tree.schema_revision(), 3);
+    assert_eq!(tree.schema_revision(), 4);
     assert!(!tree.forgetting().unwrap());
     assert_eq!(tree.owed_publication().unwrap(), None);
     assert_eq!(tree.next_alarm().unwrap(), None);

@@ -150,6 +150,13 @@ fn a_failed_clone_says_why_and_leaves_nothing() {
         // The prompt that waited is told, and nothing is started.
         let told = rows.last().unwrap().to_string();
         assert!(told.contains("the repository was not cloned"), "{rows:?}");
+        let origin = tree.store.read_with(|tx| {
+            let last =
+                "SELECT origin FROM operator_notices ORDER BY anchor DESC,ordinal DESC LIMIT 1";
+            Ok(tx.optional(last, &[], |row| Ok(row.text(0)?.to_owned()))?)
+        });
+        let named = format!(r#"{{"message":"{PROMPT}"}}"#);
+        assert_eq!(origin.unwrap(), Some(named));
         assert_eq!(creates(&tree, host.now.get()), [] as [bool; 0]);
         assert_eq!(directory(&tree)["busy"], false);
         assert_eq!(directory(&tree)["cloned"], false);

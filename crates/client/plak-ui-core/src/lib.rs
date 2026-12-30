@@ -82,6 +82,7 @@ pub use transcript::{
 pub const CAPS: &[&str] = &[
     v14::ROOT_ACCOUNT_CAP,
     v14::QUEUE_ANSWERS,
+    v14::ROW_ORIGINS,
     v14::AGENT_UPDATES,
     v14::AGENT_RESULTS,
     CAPABILITY,
@@ -570,13 +571,14 @@ impl Client {
                 self.processes.follow(open.session(), &mut self.out);
             }
         }
+        let origins = self.offers(v14::ROW_ORIGINS);
         for open in self.open.iter_mut().chain(&mut self.agents.open) {
             let outbox = self.outboxes.get_mut(&address(open));
             if (open.news() || outbox.as_ref().is_some_and(|outbox| outbox.touched()))
-                && let Some(told) = open.told()
+                && let Some(told) = open.told(origins)
                 && let Some(outbox) = outbox
             {
-                outbox.settle(&told, self.extended, &mut self.out);
+                outbox.settle(&told, &mut self.out);
                 outbox.send(&told, &mut self.out);
             }
         }

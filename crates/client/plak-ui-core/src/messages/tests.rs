@@ -6,12 +6,13 @@ use plakd_wire_types::views::transcript::NoticeScope;
 use serde_json::json;
 
 use super::*;
+use crate::controls::tests::on;
 use crate::open::tests::{
-    App, LIVE, accepted, attached, connected, draft, event, item, key, lifecycle, lost,
-    messages_of, page, reply, stream, user,
+    App, LIVE, accepted, attached, draft, event, item, key, lifecycle, lost, messages_of, page,
+    reply, stream, user,
 };
 use crate::tests::{directory, row};
-use crate::{Action, Change, Client};
+use crate::{Action, Change, Client, LinkEvent};
 
 const REASON: &str = "the connection ended before the host answered";
 const BOUND: &str = "the host has it, but does not say what became of it";
@@ -56,7 +57,20 @@ fn dropped(anchor: u64, why: &str) -> PageItem {
     item(anchor, TranscriptRow::warning(NoticeScope::Queue, text))
 }
 
+/// `row` came from the message `id`.
+fn of(id: ClientDraftId, row: PageItem) -> PageItem {
+    let origin = Some(RowOrigin::Message(id));
+    PageItem { origin, ..row }
+}
+
 impl App {
+    /// [`App::idle`] without rows, on a host that says where rows came from.
+    fn naming() -> Self {
+        let mut app = on(Self::default(), &[v14::ROW_ORIGINS]);
+        app.turn(1, "before", false);
+        app
+    }
+
     /// `a` is live with `items` and its root is idle.
     fn idle(items: &[PageItem]) -> Self {
         let mut app = Self::live(0, items);
@@ -66,7 +80,8 @@ impl App {
 
     /// Connects again; the host then shows `items` and an idle root.
     fn again(&mut self, attachment: u64, items: &[PageItem]) {
-        self.act(connected());
+        let caps = self.client.caps.clone();
+        self.act(Action::Link(LinkEvent::Connected(caps)));
         let attach = self.asked();
         self.answer(attach, Ok(attached(attachment)));
         self.act(page(attachment, attachment, 0, items));
@@ -401,18 +416,19 @@ fn a_prompt_that_runs_is_not_refused_by_the_notice_for_another() {
         app.answer(ticket, Ok(accepted()));
         (app, id)
     };
+    let reason = format!("prompt was not admitted: {BUSY}");
     // The notice for another device's prompt comes before this one's row.
     let (mut app, id) = taken("hi");
     app.act(page(1, 2, 0, &[dropped(1, BUSY)]));
     app.turn(1, "t", true);
     assert_eq!(app.outbox(), [("hi", "sending")]);
+    // The row can be the other's as well, until the host names it.
     app.act(page(1, 3, 0, &[dropped(1, BUSY), user(2, "hi")]));
-    assert_eq!(app.outbox(), []);
+    assert_eq!(app.outbox(), [("hi", &*reason)]);
     app.act(named(1, 2, id));
     assert_eq!(app.outbox(), []);
 
     // Another prompt's row proves that the notice is for this one.
-    let reason = format!("prompt was not admitted: {BUSY}");
     let (mut app, _) = taken("hi");
     app.act(page(1, 2, 0, &[dropped(1, BUSY), user(2, "theirs")]));
     assert_eq!(app.outbox(), [("hi", &*reason)]);
@@ -578,18 +594,133 @@ fn only_a_frame_that_can_tell_of_a_message_costs_a_look_at_them() {
     }
 }
 
+/// Two devices can send the same words, and one of them is refused. Where the
+/// host does not say which, neither device gives its message up.
 #[test]
-fn a_host_that_names_no_message_does_not_keep_one_waiting_for_that() {
-    for extended in [true, false] {
-        let mut app = App::idle(&[]);
-        app.client.extended = extended;
-        app.act(send("hi", false));
-        let (_, _, ticket) = app.sent();
-        app.act(page(1, 2, 0, &[user(1, "hi")]));
+fn the_same_words_never_prove_that_a_message_arrived() {
+    let taken = |app: &mut App, steer| {
+        app.act(send("same", steer));
+        let (_, id, ticket) = app.sent();
         app.answer(ticket, Ok(accepted()));
-        assert_eq!(app.outbox(), []);
-        assert_eq!(!app.client.outboxes.is_empty(), extended);
+        id
+    };
+    // The other device's prompt ran, and so did its next one.
+    let mut app = App::idle(&[]);
+    let id = taken(&mut app, false);
+    app.act(lost());
+    let rows = [
+        user(1, "same"),
+        dropped(2, BUSY),
+        reply(3, "ok"),
+        user(4, "later"),
+    ];
+    app.again(2, &rows);
+    app.act(named(2, 4, ClientDraftId::new()));
+    let reason = format!("prompt was not admitted: {BUSY}");
+    assert_eq!(app.outbox(), [("same", &*reason)]);
+    let message = app.client.messages("a").next().unwrap();
+    assert_eq!(message.id, id);
+    assert!(matches!(message.state, SendState::Unsure { .. }));
+
+    // The other device's steer was applied, and this one came too late.
+    let mut app = App::idle(&[]);
+    app.turn(1, "t", true);
+    let id = taken(&mut app, true);
+    let theirs = item(1, TranscriptRow::steer("same"));
+    app.act(page(1, 2, 0, std::slice::from_ref(&theirs)));
+    assert_eq!(app.outbox(), []);
+    app.turn(1, "t", false);
+    let late = dropped(2, "the turn it steers is no longer running");
+    app.act(page(1, 3, 0, &[theirs, late]));
+    let message = app.client.messages("a").next().unwrap();
+    assert_eq!(message.id, id);
+    assert!(matches!(message.state, SendState::Unsure { .. }));
+}
+
+/// Where the host says which message each row is, nothing else counts: not the
+/// same words, and not another message's refusal.
+#[test]
+fn a_message_goes_by_the_rows_that_name_it() {
+    let theirs = ClientDraftId::new();
+    for steer in [false, true] {
+        let row = |anchor| {
+            if steer {
+                item(anchor, TranscriptRow::steer("same"))
+            } else {
+                user(anchor, "same")
+            }
+        };
+        for (answered, dropped_first) in [(true, false), (false, false), (true, true)] {
+            let mut app = App::naming();
+            app.turn(1, "t", steer);
+            app.act(send("same", steer));
+            let (_, id, ticket) = app.sent();
+            if answered {
+                app.answer(ticket, Ok(accepted()));
+            } else {
+                app.act(lost());
+                app.again(1, &[]);
+            }
+            let waits = [("same", if answered { "sending" } else { REASON })];
+            app.act(page(1, 2, 0, &[row(1)]));
+            assert_eq!(app.outbox(), waits, "a row that names nothing");
+            let mut rows = vec![of(theirs, row(1)), of(theirs, dropped(2, BUSY))];
+            app.act(page(1, 3, 0, &rows));
+            assert_eq!(app.outbox(), waits, "another message's rows");
+
+            if dropped_first {
+                rows.push(of(id, dropped(3, BUSY)));
+                app.act(page(1, 4, 0, &rows));
+                let reason = format!("prompt was not admitted: {BUSY}");
+                assert_eq!(app.outbox(), [("same", &*reason)]);
+                let message = app.client.messages("a").next().unwrap();
+                assert!(matches!(message.state, SendState::Refused { .. }));
+                app.act(Action::Discard(id));
+            } else {
+                rows.push(of(id, row(3)));
+                app.act(page(1, 4, 0, &rows));
+            }
+            assert_eq!(app.outbox(), []);
+            assert!(app.client.outboxes.is_empty());
+        }
     }
+}
+
+/// A message the host did not know what became of can be sent again, and then
+/// its first notice says nothing of the second time.
+#[test]
+fn a_notice_counts_once_for_a_message_that_is_sent_again() {
+    let mut app = App::naming();
+    app.act(send("hi", false));
+    let (_, id, ticket) = app.sent();
+    app.answer(ticket, Ok(accepted()));
+    let notice = of(id, dropped(1, "its outcome is unknown"));
+    app.act(page(1, 2, 0, std::slice::from_ref(&notice)));
+    let unknown = "prompt was not admitted: its outcome is unknown";
+    assert_eq!(app.outbox(), [("hi", unknown)]);
+    app.act(Action::SendAgain(id));
+    let (_, again, ticket) = app.sent();
+    assert_eq!(again, id);
+    app.answer(ticket, Ok(accepted()));
+    assert_eq!(app.outbox(), [("hi", "sending")]);
+    app.act(page(1, 3, 0, &[notice, of(id, user(2, "hi"))]));
+    assert_eq!(app.outbox(), []);
+}
+
+/// Where the host names no message, the row with its words is all that shows of
+/// one it took.
+#[test]
+fn a_taken_message_is_shown_once_by_a_host_that_names_none() {
+    let mut app = App::idle(&[]);
+    app.client.extended = false;
+    app.act(send("hi", false));
+    let (_, _, ticket) = app.sent();
+    app.act(page(1, 2, 0, &[user(1, "hi")]));
+    app.answer(ticket, Ok(accepted()));
+    assert_eq!(app.outbox(), []);
+    app.act(page(1, 3, 0, &[user(1, "hi"), reply(2, "yes")]));
+    app.turn(1, "t", false);
+    assert_eq!(app.outbox(), []);
 }
 
 #[test]

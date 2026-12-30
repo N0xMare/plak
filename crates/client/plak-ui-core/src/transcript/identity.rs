@@ -1,14 +1,18 @@
 //! Which stored row is the reply that was streaming.
 //!
 //! The host streams a reply under a temporary key and stores it under another
-//! one, and protocol 14 does not link the two. Between them the reply can be
-//! in neither place: an attach or a resync leaves it out until its next text,
-//! and a reply that called tools is stored only with their results, which can
-//! be after the next reply started.
+//! one. Between them the reply can be in neither place: an attach or a resync
+//! leaves it out until its next text, and a reply that called tools is stored
+//! only with their results, which can be after the next reply started.
+//!
+//! Both rows and those of its tools name the reply. Where the host names none,
+//! as an older one and any in a sub-agent's transcript, its place and its text
+//! have to tell, which can be wrong.
 
 use std::collections::BTreeMap;
 
 use plak_client::view::Row;
+use plakd_wire_types::v14::RowOrigin;
 use plakd_wire_types::views::presentation::ActivityKind;
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
 
@@ -19,6 +23,8 @@ use super::bodies::body_mut;
 #[derive(Debug)]
 pub(super) struct Live {
     pub(super) key: RowKey,
+    /// What its rows name, where the host tells.
+    origin: Option<RowOrigin>,
     pub(super) id: RowId,
     /// The reply as last seen, from its first byte.
     pub(super) row: TranscriptRow,
@@ -50,6 +56,27 @@ impl Live {
             held.push_str(rest);
         }
         self.whole
+    }
+
+    /// Whether `row` says that it came from this reply.
+    fn made(&self, row: &Row) -> bool {
+        self.origin.is_some() && self.origin == row.origin
+    }
+
+    /// The row to list it after, given the `stored` ones and the replies that
+    /// came `later`: right before the tools it called, or behind all that an
+    /// earlier reply left. While it streams it follows every other row.
+    fn place(&self, stored: &[&Row], later: &[Self]) -> Option<RowKey> {
+        if let Some(at) = stored.iter().position(|row| self.made(row)) {
+            return Some(stored[at.checked_sub(1)?].key);
+        }
+        let earlier = |row: &&&Row| {
+            !self.missing
+                || matches!(row.origin, Some(RowOrigin::Reply(_)))
+                    && !later.iter().any(|reply| reply.made(row))
+        };
+        let last = stored.iter().rfind(earlier).map(|row| row.key);
+        self.after.max(last)
     }
 
     /// Whether `stored` is this reply: it has text, and the stored text starts
@@ -136,9 +163,8 @@ impl Identities {
     /// Answers with the new key and the text of each reply that is stored now.
     pub(super) fn update(&mut self, rows: &[&Row], turn: Option<&str>) -> BTreeMap<RowKey, String> {
         let (stored, live) = rows.split_at(rows.partition_point(|row| !row.live()));
-        let live = live
-            .iter()
-            .find_map(|row| Some((row.key, &row.row, reply(&row.row)?)));
+        let streams = live.iter().find(|row| reply(&row.row).is_some());
+        let live = streams.and_then(|row| Some((row.key, &row.row, reply(&row.row)?)));
         // An older page adds rows before the first one held. A reply is stored
         // ahead of its tool rows, so it is not always the last row.
         let first = self.stored.first();
@@ -161,6 +187,22 @@ impl Identities {
                 held.whole = false;
                 held.grow(text);
                 return true;
+            }
+            if held.origin.is_some() {
+                held.missing = true;
+                let row = stored
+                    .iter()
+                    .find(|row| held.made(row) && reply(&row.row).is_some());
+                if let Some(row) = row {
+                    self.inherited.insert(row.key, held.id);
+                    if let Some(text) = body_mut(&mut held.row) {
+                        settled.insert(row.key, std::mem::take(text));
+                    }
+                }
+                return row.is_none()
+                    && streams.is_none_or(|next| !next.caught_up)
+                    && turn.is_some()
+                    && held.turn.as_deref() == turn;
             }
             if held.is_stored(stored) {
                 return false;
@@ -201,6 +243,7 @@ impl Identities {
             let own = first.is_some() && before.is_none_or(|held| held.called(&stored[..new]));
             self.live.push(Live {
                 key,
+                origin: streams.and_then(|row| row.origin.clone()),
                 id: self.unused(key),
                 row: row.clone(),
                 after: if own { known } else { newest },
@@ -210,7 +253,17 @@ impl Identities {
                 stored: None,
             });
         }
+        for at in 0..self.live.len() {
+            let (earlier, later) = self.live.split_at_mut(at + 1);
+            if let Some(live) = earlier.last_mut().filter(|live| live.origin.is_some()) {
+                live.after = live.place(stored, later);
+            }
+        }
         if let Some(live) = self.live.iter_mut().find(|live| !live.missing) {
+            live.turn = turn.map(str::to_owned);
+        }
+        let guessed = |live: &&mut Live| !live.missing && live.origin.is_none();
+        if let Some(live) = self.live.iter_mut().find(guessed) {
             // On the first page every stored row is new, so none tells.
             if first.is_some() && !live.is_stored(stored) {
                 // It is the newest reply, so of two it is the later one.
@@ -219,7 +272,6 @@ impl Identities {
             if !live.called(stored) {
                 live.after = newest;
             }
-            live.turn = turn.map(str::to_owned);
         }
         self.stored.clear();
         self.stored.extend(stored.iter().map(|row| row.key));

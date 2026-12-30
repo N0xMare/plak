@@ -59,6 +59,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             anchor: 0,
             ordinal: 0,
             row: TranscriptRow::Tool(row),
+            origin: None,
         };
         rows::notice(tx, &session, &notice)?;
         let call = VcsCall::Clone {
@@ -104,16 +105,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if cloned.is_ok() && !ended {
             return self.enqueue_create(tx, tree, &root, now);
         }
-        let waiting = tree
+        let waiting: Vec<_> = tree
             .commands()
             .values()
-            .any(|command| command.recipient == root && command.unresolved());
+            .filter(|command| command.recipient == root && command.unresolved())
+            .map(|command| command.command_id.clone())
+            .collect();
         self.refuse_creation(tx, tree, &root, None, stage, now)?;
-        if waiting && !ended {
-            rows::post_notice(
+        if !waiting.is_empty() && !ended {
+            rows::refuse_messages(
                 tx,
                 &session,
-                None,
+                &waiting,
                 TranscriptRow::error(
                     NoticeScope::Turn,
                     format!(

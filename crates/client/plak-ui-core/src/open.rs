@@ -302,8 +302,9 @@ impl Open {
         works.is_some_and(|works| works != (*busy, turn.as_deref()))
     }
 
-    /// While the session is live: what tells which messages it has.
-    pub(crate) fn told(&mut self) -> Option<Told<'_>> {
+    /// While the session is live: what tells which messages it has. `origins`
+    /// is whether the host tells where rows came from.
+    pub(crate) fn told(&mut self, origins: bool) -> Option<Told<'_>> {
         let view = self.view.as_ref().filter(|_| self.load == Load::Live)?;
         let (busy, turn) = works(view, self.turn.as_deref());
         self.heard = Some((busy, turn.map(str::to_owned)));
@@ -313,6 +314,8 @@ impl Open {
             turn,
             holds: self.account.holds(),
             names: &self.names,
+            // It does not for the messages to a sub-agent.
+            origins: origins && self.agent.is_none(),
             taken: std::mem::take(&mut self.taken),
             withdrawn: std::mem::take(&mut self.withdrawn),
         })

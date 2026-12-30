@@ -17,7 +17,7 @@ use plakd_wire_types::{SessionIntent, SessionObservation};
 use serde::{Deserialize, Serialize};
 
 use super::{answer, refused, text};
-use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
+use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn, Origin};
 
 /// Internal request for an exact attachment and last delivered cursor.
 #[derive(Deserialize, Serialize)]
@@ -27,6 +27,9 @@ pub struct AttachmentRead {
     /// The client takes the root's account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::hosted::cloud::home) root_account: bool,
+    /// The client takes the origins of rows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::hosted::cloud::home) row_origins: bool,
     pub(in crate::hosted::cloud::home) attachment: AttachmentId,
     pub(in crate::hosted::cloud::home) generation: String,
     pub(in crate::hosted::cloud::home) id: Option<String>,
@@ -50,6 +53,11 @@ impl AttachmentRead {
     /// Whether the client asked to be shown the root's account.
     pub(in crate::hosted::cloud) const fn root_account(&self) -> bool {
         self.root_account
+    }
+
+    /// Whether the client asked where rows came from.
+    pub(in crate::hosted::cloud) const fn row_origins(&self) -> bool {
+        self.row_origins
     }
 
     /// Scoped history continuation requested by this attachment read, if any.
@@ -106,6 +114,9 @@ pub struct LiveText {
     /// past it is this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::hosted::cloud::home) after: Option<u64>,
+    /// The id of its response, from a line that names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::hosted::cloud::home) reply: Option<String>,
     pub(in crate::hosted::cloud::home) text: String,
 }
 
@@ -170,6 +181,10 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
     pub active: Option<&'a str>,
     pub latest: Option<&'a LastRootTurn>,
     pub rows: BTreeMap<RowKey, TranscriptRow>,
+    /// Where those rows came from; empty when no client asked.
+    pub origins: BTreeMap<RowKey, Origin>,
+    /// The feed position those rows were read at.
+    pub cursor: u64,
     /// The node's binding, once its line reported the composition it
     /// presents; sent with each baseline.
     pub binding: Option<SessionObservation>,
@@ -269,16 +284,21 @@ impl Viewport<'_> {
             }
             if !replay {
                 baseline = true;
-                let mut page = page(&self.rows, None, &token)?;
+                let mut page = page(&self.rows, &self.origins, None, &token)?;
                 let live_rows = if let Some(seed) = live {
+                    let id = seed.reply.clone().filter(|_| read.row_origins);
                     page.items.push(v14::PageItem {
                         key: seed.key()?,
                         row: FramedTranscriptRow(TranscriptRow::assistant(seed.text.clone())),
                         truncated_bytes: None,
+                        origin: id.map(v14::RowOrigin::Reply),
+                        turn: None,
                     });
                     vec![v14::LiveRowLength {
                         row: seed.key()?,
                         len: seed.text.len() as u64,
+                        caught_up: read.row_origins
+                            && seed.after.is_some_and(|after| after <= self.cursor),
                     }]
                 } else {
                     Vec::new()
@@ -301,6 +321,7 @@ impl Viewport<'_> {
                 // Only the newest prompt has an admission record here.
                 // Never infer a steer identity from its position or text.
                 if read.extensions
+                    && !read.row_origins
                     && let Some(latest) = self
                         .latest
                         .filter(|last| last.history_seen && last.prompt.is_some())
@@ -437,7 +458,7 @@ impl Viewport<'_> {
                         ))),
                     })?]);
                 };
-                let page = page(&self.rows, Some(before), token)?;
+                let page = page(&self.rows, &self.origins, Some(before), token)?;
                 Ok(vec![
                     answer(id, v14::AnswerV14::HistoryStarted)?,
                     text(&v14::HostFrameV14::HistoryPage {
@@ -662,7 +683,7 @@ impl Viewport<'_> {
         }
         let generation = read.generation.parse::<u64>().map_err(|_| invalid())?;
         let token = self.token(&read.generation, "committed")?;
-        let page = page(&self.rows, None, &token)?;
+        let page = page(&self.rows, &self.origins, None, &token)?;
         let start = page
             .items
             .get(page.items.len().saturating_sub(AGENT_TAIL_ROWS))
@@ -1229,6 +1250,7 @@ struct Page {
 
 fn page(
     rows: &BTreeMap<RowKey, TranscriptRow>,
+    origins: &BTreeMap<RowKey, Origin>,
     before: Option<RowKey>,
     token: &str,
 ) -> Result<Page, WireError> {
@@ -1259,10 +1281,13 @@ fn page(
                 body.truncate(end);
                 (removed > 0).then_some(removed as u64)
             });
+            let origin = origins.get(&key);
             let item = v14::PageItem {
                 key,
                 row: FramedTranscriptRow(row),
                 truncated_bytes,
+                origin: origin.map(|origin| origin.of.clone()),
+                turn: origin.and_then(|origin| origin.turn.clone()),
             };
             size += text(&item)?.len();
             // Prefer whole turns. Keep a physical ceiling even when the
@@ -1320,11 +1345,14 @@ mod tests {
         for i in 3..16 {
             rows.insert(key(i), TranscriptRow::assistant("x".repeat(24 * 1024)));
         }
-        let newer = page(&rows, None, "test").unwrap();
+        let newer = page(&rows, &BTreeMap::new(), None, "test").unwrap();
         assert_eq!(newer.items[0].key, key(2));
         assert_eq!(newer.older_rows, 1);
         assert_eq!(
-            page(&rows, Some(key(2)), "test").unwrap().items[0].key,
+            page(&rows, &BTreeMap::new(), Some(key(2)), "test")
+                .unwrap()
+                .items[0]
+                .key,
             key(1)
         );
     }
@@ -1353,6 +1381,8 @@ mod tests {
             active: None,
             latest: Some(&last),
             rows: BTreeMap::from([(key(1), TranscriptRow::user("prompt"))]),
+            origins: BTreeMap::new(),
+            cursor: 0,
             binding: Some(SessionObservation::Binding {
                 session_id: None,
                 account: None,
@@ -1383,6 +1413,94 @@ mod tests {
         assert_eq!(frames[3]["observation"]["kind"], "session_usage");
     }
 
+    /// A client that asks is told where rows came from, also in older pages,
+    /// and no admission of the newest prompt. Any other sees what it did before.
+    #[test]
+    fn only_a_client_that_asks_is_told_where_rows_came_from() {
+        let message = "00000000-0000-4000-8000-000000000001";
+        let last = LastRootTurn {
+            turn_id: "turn".into(),
+            command_id: message.into(),
+            outcome: None,
+            prompt: Some("prompt".into()),
+            history_seen: true,
+            committed_after_prompt: false,
+        };
+        let view = |asks: bool| Viewport {
+            scope: TranscriptScope::Root,
+            revision: 3,
+            line: None,
+            node_key: "tree:root",
+            position: "here",
+            active: Some("turn"),
+            latest: Some(&last),
+            rows: BTreeMap::from([
+                (key(1), TranscriptRow::user("prompt")),
+                (key(2), TranscriptRow::assistant("Well")),
+            ]),
+            origins: if asks {
+                let of = v14::RowOrigin::message(message).unwrap();
+                let turn = Some("turn".to_owned());
+                BTreeMap::from([(key(1), Origin { of, turn })])
+            } else {
+                BTreeMap::new()
+            },
+            cursor: 5,
+            binding: None,
+            usage: None,
+            account: None,
+        };
+        let frames = |ask: Value| -> Vec<Value> {
+            let mut read = json!({"extensions": true, "attachment": 1, "generation": "2",
+                "seq": 0, "id": "1"});
+            read.as_object_mut()
+                .unwrap()
+                .extend(ask.as_object().unwrap().clone());
+            let read: AttachmentRead = serde_json::from_value(read).unwrap();
+            let rendered = view(read.row_origins()).render(&read).unwrap().frames;
+            rendered
+                .iter()
+                .map(|frame| serde_json::from_str(frame).unwrap())
+                .collect()
+        };
+        let seed = |after: u64| {
+            json!({"kind": "text", "turn": "turn", "start": 1, "text": "Hi", "after": after,
+                "reply": "r1"})
+        };
+        let admitted = |frames: &[Value]| {
+            let kind = |frame: &Value| frame["observation"]["kind"].clone();
+            frames
+                .iter()
+                .any(|frame| kind(frame) == "transcript_admission")
+        };
+
+        let told = frames(json!({"row_origins": true, "seed": seed(5)}));
+        assert_eq!(told[1]["items"][0]["origin"], json!({"message": message}));
+        assert_eq!(told[1]["items"][0]["turn"], "turn");
+        assert_eq!(told[1]["items"][1].get("origin"), None);
+        assert_eq!(told[1]["items"][2]["origin"], json!({"reply": "r1"}));
+        assert_eq!(told[1]["items"][2].get("turn"), None);
+        assert_eq!(told[1]["live_rows"][0]["caught_up"], true);
+        assert!(!admitted(&told));
+        // Rows from before the reply started are still to come.
+        let behind = frames(json!({"row_origins": true, "seed": seed(6)}));
+        assert_eq!(behind[1]["live_rows"][0].get("caught_up"), None);
+
+        let token = view(true).token("2", "committed").unwrap();
+        let end = serde_json::to_string(&key(2)).unwrap();
+        let history = json!({"kind": "older", "cursor": format!("{token}:{end}")});
+        let older = frames(json!({"row_origins": true, "history": history}));
+        assert_eq!(older[1]["items"], json!([told[1]["items"][0]]));
+
+        let plain = frames(json!({"seed": seed(5)}));
+        assert!(admitted(&plain));
+        assert_eq!(plain[1]["items"][0].get("turn"), None);
+        let sent = serde_json::to_string(&plain).unwrap();
+        for word in ["origin", "reply", "caught_up"] {
+            assert!(!sent.contains(word), "{word} in {sent}");
+        }
+    }
+
     #[test]
     fn a_seed_is_only_applied_to_its_current_turn_and_is_not_replayable() {
         let viewport = || Viewport {
@@ -1394,6 +1512,8 @@ mod tests {
             active: Some("turn"),
             latest: None,
             rows: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            cursor: 0,
             binding: None,
             usage: None,
             account: None,
@@ -1446,6 +1566,8 @@ mod tests {
             active: Some("turn"),
             latest: None,
             rows: rows.clone(),
+            origins: BTreeMap::new(),
+            cursor: 0,
             binding: None,
             usage: None,
             account: None,
@@ -1526,6 +1648,8 @@ mod tests {
             active: None,
             latest: None,
             rows,
+            origins: BTreeMap::new(),
+            cursor: 0,
             binding: None,
             usage: None,
             account: None,

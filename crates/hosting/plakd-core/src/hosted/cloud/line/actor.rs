@@ -354,6 +354,8 @@ pub struct LineActor<H: LineHost> {
     live_begun: Cell<bool>,
     /// The feed position the current model response started from.
     live_after: Cell<Option<u64>>,
+    /// The id of the current model response, which the feed gives its rows.
+    live_reply: RefCell<Option<String>>,
     /// What the session's feed sequences are past this line's own.
     feed_base: Cell<u64>,
     /// The command whose turn is timed and the phases this activation saw.
@@ -486,6 +488,7 @@ impl<H: LineHost> LineActor<H> {
             live_segment: Cell::new(0),
             live_begun: Cell::new(false),
             live_after: Cell::new(None),
+            live_reply: RefCell::default(),
             feed_base: Cell::new(0),
             timing: RefCell::default(),
             seed_failures: Cell::new(0),
@@ -1563,6 +1566,7 @@ impl<H: LineHost> LineActor<H> {
         self.live_segment.set(0);
         self.live_begun.set(false);
         self.live_after.set(None);
+        self.live_reply.take();
         self.feed_base.set(state.feed_base());
         self.live_waiting.set(false);
         self.activity.reset(state);
@@ -2071,6 +2075,8 @@ impl<H: LineHost> LineActor<H> {
             if matches!(event.kind(), AgentEventKind::ModelStarted) {
                 self.live_after
                     .set(event.feed_seq().map(|seq| seq.get() + self.feed_base.get()));
+                self.live_reply
+                    .replace(event.attempt_id().map(|id| id.to_string()));
             }
             match event.kind() {
                 AgentEventKind::ModelRequestQueued { slots } => {
@@ -2187,6 +2193,7 @@ impl<H: LineHost> LineActor<H> {
             "segment": self.live_segment.get(),
             "first": !self.live_begun.replace(true),
             "after": self.live_after.get(),
+            "reply": *self.live_reply.borrow(),
             "text": text,
         });
         if settled {

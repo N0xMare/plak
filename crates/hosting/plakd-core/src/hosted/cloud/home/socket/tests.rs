@@ -262,6 +262,8 @@ impl HomeHost for Host {
                 active: Some(TURN),
                 latest: None,
                 rows,
+                origins: BTreeMap::new(),
+                cursor: 0,
                 binding: None,
                 usage: None,
                 account: request.root_account().then(limited_account),
@@ -313,6 +315,8 @@ impl HomeHost for Host {
                 active: None,
                 latest: None,
                 rows: child.rows.clone(),
+                origins: BTreeMap::new(),
+                cursor: child.cursor,
                 binding: None,
                 usage: None,
                 account: None,
@@ -3404,11 +3408,15 @@ async fn live_text_appends_only_the_unsent_bytes_of_its_segment() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
     let sockets = sockets(
-        json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+        json!({"generation": "1", "checked": "1", "caps": ["row_origins"], "node": {"tree_id": TREE,
         "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1"}}),
     );
     let host = sockets.host();
-    text(&sockets, 1, TURN, 2, "streaming");
+    let chunk = json!([{"kind": "text", "turn": TURN, "segment": 2, "text": "streaming",
+        "reply": "r1"}]);
+    sockets
+        .keep_deltas(&format!("tree:{TREE}"), "l1", 1, &chunk.to_string())
+        .unwrap();
     host.answer(
         "wire_attach",
         Some(json!({"cursor": "4", "seq": 6, "line": "l1", "turn": TURN,
@@ -3426,6 +3434,8 @@ async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
         .unwrap();
     let (_, read) = host.object_reads.take().remove(0);
     assert_eq!(read[2]["seed"]["text"], "streaming");
+    assert_eq!(read[2]["seed"]["reply"], "r1");
+    assert_eq!(read[2]["row_origins"], true);
     let node = &saved(&sockets)["node"];
     assert_eq!(
         (&node["liveStart"], &node["liveOffset"], &node["live"]),

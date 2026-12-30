@@ -967,10 +967,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             changed = true;
             // The operator interrupted the prompt before it started.
             if tree.command(command).is_some_and(|known| known.withdrawn) {
-                rows::post_notice(
+                rows::refuse_messages(
                     tx,
                     &session,
-                    None,
+                    &[command],
                     TranscriptRow::info(
                         NoticeScope::Queue,
                         crate::hosted::projection_text::PROMPT_WITHDRAWN,
@@ -990,6 +990,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     pub(super) fn refuse_root_command(
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
+        command: &str,
         root: &crate::hosted::product::RootCommandSubmission,
         outcome: ControlReply,
         receipt: &Receipt,
@@ -1002,10 +1003,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             _ if root.target_turn_id.is_some() => "the session's queue is full",
             _ => "another turn is running or queued; send it as a follow-up",
         };
-        rows::post_notice(
+        rows::refuse_messages(
             tx,
             &root.session_id,
-            None,
+            &[command],
             TranscriptRow::warning(
                 NoticeScope::Queue,
                 format!(
@@ -1077,27 +1078,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .filter(|command| command.recipient == id && command.unresolved())
                 .map(|command| command.command_id.clone())
                 .collect();
-            let withdrew = !commands.is_empty();
-            for command in commands {
-                rows::reject_unready_root(tx, tree, &command, receipt_id)?;
-                tree.withdraw_command(&command);
+            for command in &commands {
+                rows::reject_unready_root(tx, tree, command, receipt_id)?;
+                tree.withdraw_command(command);
             }
             // No runtime turn ran, so no feed fact will carry the refusal:
             // the host writes it as the root's failed-turn row.
             if let Some(reason) = reason {
                 let session = rows::root_session_id(tx, tree)?;
-                let text = if withdrew {
+                let text = if commands.is_empty() {
+                    format!("plakd: the session's line stopped: {reason}")
+                } else {
                     format!(
                         "{}: {reason}",
                         crate::hosted::projection_text::PROMPT_NOT_ADMITTED
                     )
-                } else {
-                    format!("plakd: the session's line stopped: {reason}")
                 };
-                rows::post_notice(
+                rows::refuse_messages(
                     tx,
                     &session,
-                    None,
+                    &commands,
                     TranscriptRow::error(NoticeScope::Turn, text).with_remedy(
                         plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {},
                     ),

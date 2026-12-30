@@ -41,7 +41,7 @@ impl TranscriptProjector<'_> {
                 )
             }
             FeedOperationKind::ProcessSession { .. } => self.process(operation_id, state),
-            FeedOperationKind::ProviderAttempt { .. } => {
+            FeedOperationKind::ProviderAttempt { attempt_id } => {
                 let anchor = match state {
                     FeedOperationState::Completed => Some(self.seq()),
                     // A round saved in one commit appends its response before
@@ -52,10 +52,12 @@ impl TranscriptProjector<'_> {
                 };
                 if let Some(id) = turn_id
                     && let Some(turn) = self.views.state.open_turns.get_mut(&id)
-                    && turn.round_anchor != anchor
                 {
-                    self.writes.open_turns.insert(id);
-                    turn.round_anchor = anchor;
+                    let attempt = Some(attempt_id.to_string());
+                    if turn.round_anchor != anchor || turn.attempt != attempt {
+                        self.writes.open_turns.insert(id);
+                        (turn.round_anchor, turn.attempt) = (anchor, attempt);
+                    }
                 }
                 Ok(())
             }
@@ -84,7 +86,7 @@ impl TranscriptProjector<'_> {
             _ => (None, None),
         };
         let existing = self.views.state.calls.contains_key(call_id);
-        let key = self.call_key(call_id, turn_id, || {
+        let key = self.call_key(call_id, turn_id, !nested, || {
             tool_row(call_id, canonical.unwrap_or(exposed), exposed, arguments)
         });
         self.count(call_id);

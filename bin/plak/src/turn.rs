@@ -1082,6 +1082,9 @@ mod tests {
             key: RowKey::new(anchor, Lane::Runtime, 0),
             row,
             truncated: None,
+            origin: None,
+            turn: None,
+            caught_up: false,
         }
     }
 

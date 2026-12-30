@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`2355edda6d74a03d7da716fc4806ec709a168a489d2fa906630e3d5f3510a73f`.
+`ff74a66be30f4719b7e6e1127ddbede455d6f7b49a33916e35a99a5df68b1754`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -101,6 +101,18 @@ resets it; retained catch-up patches are still numbered from one.
   it the answer comes first and only says that the request arrived;
   `queue_edit_applied` or `queue_edit_refused` follows and names the message
   but not the request, so ask for one change of a message at a time.
+- `row_origins` in `hello.caps`: a row's `origin` says what it came from, in
+  the attached node's own transcript. `{"message": id}` is on the `user` or
+  `steer` row of the message sent with that `client_id`, and on the notice that
+  says it was not taken; `{"reply": id}` is on a live reply, on the text it is
+  stored as and on the tools it called itself. A row without `origin` tells
+  nothing, and neither does its text: two devices can send the same words. A
+  sub-agent's messages have none. The row of a message also has `turn`, the turn
+  that the message started or joined, as `turn_lifecycle` names it; without it
+  the host did not know. `caught_up` on a live row says that the stored
+  rows hold all that came before that reply, so an earlier live reply that is
+  not among them was given up. With this function `transcript_admission` is not
+  sent.
 - Refusal `session_unavailable` with the detail `outcome unknown; read state
   before retrying`: the request may have been done.
 - `observation: agent_transcript_stream`: live text of the sub-agent whose

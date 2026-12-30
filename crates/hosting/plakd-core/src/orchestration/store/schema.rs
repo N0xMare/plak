@@ -8,7 +8,22 @@
 //! digest, with a distinct storage class so no inline text can collide with
 //! a digest.
 
-/// Agent-tree tables and indexes.
+use std::borrow::Cow;
+
+/// The tables that gain the column `origin` at revision 4.
+pub(super) const ORIGIN_TABLES: [&str; 2] = ["operator_notices", "transcript_rows"];
+
+/// The DDL of `object` in a store at `revision`. SQLite keeps an added column
+/// ahead of the table's constraints.
+pub(super) fn at_revision(object: &(&str, &'static str), revision: u64) -> Cow<'static, str> {
+    let (name, ddl) = *object;
+    if revision < 4 || !ORIGIN_TABLES.contains(&name) {
+        return Cow::Borrowed(ddl);
+    }
+    Cow::Owned(ddl.replacen(",PRIMARY KEY(", ", origin TEXT,PRIMARY KEY(", 1))
+}
+
+/// Agent-tree tables and indexes, as revision 3 has them.
 pub(super) const TREE_OBJECTS: &[(&str, &str)] = &[
     (
         "agent_trees",

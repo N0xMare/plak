@@ -295,8 +295,8 @@ function check(condition, message) {
 // Home is at revision 7 (SQLite-only: lifecycle/usage/blobs, session history,
 // aged control fences, durable wire tickets and uploads, MCP listings, runner
 // roots, staged imports, redelivery failures and projects); Line is at revision
-// 10 and Tree at revision 3.
-const storeOffset = name => (name === "LINE" ? 9n : name === "HOME" ? 6n : 2n);
+// 10 and Tree at revision 4.
+const storeOffset = name => (name === "LINE" ? 9n : name === "HOME" ? 6n : 3n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
