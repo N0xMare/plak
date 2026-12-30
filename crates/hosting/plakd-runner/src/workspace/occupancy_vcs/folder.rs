@@ -101,7 +101,7 @@ pub fn observe_git(root: &Path, common: &Path) -> Observed {
 /// How many files have uncommitted changes, unless a repository lies inside
 /// this one.
 fn uncommitted(root: &Path) -> Option<u64> {
-    if holds_repository(root)? {
+    if holds_repository(root)? || index_leads_out(root)? {
         return None;
     }
     reject_observed_git_filters(root).ok()?;
@@ -116,6 +116,16 @@ fn uncommitted(root: &Path) -> Option<u64> {
     let status = read(root, &args, None)?;
     let files = status.split(|byte| *byte == 0);
     u64::try_from(files.filter(|entry| !entry.is_empty()).count()).ok()
+}
+
+/// Whether the index has a name that is not one of a file below `root`. git
+/// adds none, but looks at the file whatever the name.
+fn index_leads_out(root: &Path) -> Option<bool> {
+    let names = read(root, &["ls-files", "-z"], None)?;
+    let out = |name: &[u8]| {
+        name.starts_with(b"/") || name.split(|byte| *byte == b'/').any(|part| part == b"..")
+    };
+    Some(names.split(|byte| *byte == 0).any(out))
 }
 
 /// Whether there is a `.git` below `root` in a folder git is not told to

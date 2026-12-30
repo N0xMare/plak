@@ -142,19 +142,20 @@ pub fn occupied(path: &Path) -> bool {
 }
 
 /// Whether `path` is a clone Plak made there and still one of `repository`,
-/// with its files checked out. No link is followed.
+/// that a project read would accept without looking outside it.
 pub fn cloned_before(repository: &Repository, path: &Path) -> bool {
-    let own = |path: &Path| path.symlink_metadata().is_ok_and(|kind| kind.is_dir());
-    let Some(path) = own(path).then(|| path.canonicalize().ok()).flatten() else {
+    if path.is_symlink() {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
         return false;
     };
-    let git = path.join(".git");
-    own(&git)
-        && contained::git_directory(&git, &git).is_ok()
-        && git.join(MARKER).is_file()
-        && contained::is_git_directory(&git)
-        && contained::checkout(&path, &git).is_ok()
-        && folder::remotes(&git.join("config"))
+    let Ok(Some(checkout)) = contained::checkout(std::slice::from_ref(&path), &path) else {
+        return false;
+    };
+    checkout.main == path
+        && checkout.common.join(MARKER).is_file()
+        && folder::remotes(&checkout.common.join("config"))
             .iter()
             .any(|remote| remote.repository.key() == repository.key())
 }

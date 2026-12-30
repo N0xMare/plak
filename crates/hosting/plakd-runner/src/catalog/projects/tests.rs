@@ -5,6 +5,7 @@ use plakous_test_support::vcs::{Command, git_repo, jj_available, jj_in, jj_repo}
 use plakd_wire_types::projects::CloneRemote;
 
 use super::*;
+use crate::catalog::RepositoryHead;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -445,6 +446,8 @@ fn a_repository_that_leads_git_elsewhere_is_refused() {
             let state = machine.catalog().folder(&text(&main), observe);
             assert_eq!(state, Err(why.clone()), "{what}");
         }
+        let clones = machine.catalog().clones().clones;
+        assert_eq!(clones.len(), 1, "{what}: only the sibling is listed");
         std::fs::remove_dir_all(&main).unwrap();
         std::fs::remove_dir_all(&inside).unwrap();
     };
@@ -507,6 +510,13 @@ fn a_repository_that_leads_git_elsewhere_is_refused() {
     refused("a bare repository", NoCheckout, &|main| {
         git(main, &["config", "core.bare", "true"]);
     });
+    refused("an extension of a later format", NoCheckout, &|main| {
+        git(main, &["config", "extensions.objectFormat", "sha1"]);
+    });
+    refused("a repository of a later git", NoCheckout, &|main| {
+        git(main, &["config", "extensions.later", "true"]);
+        git(main, &["config", "core.repositoryFormatVersion", "1"]);
+    });
 }
 
 #[test]
@@ -523,6 +533,12 @@ fn a_worktree_that_leads_git_elsewhere_is_refused() {
     assert_eq!(refusal(), WorkspaceRefusal::RedirectedGit);
     std::fs::remove_file(&config).unwrap();
     assert_eq!(main_folder(&machine, &topic), Ok(Some(text(&main))));
+    // A record without a `HEAD` is none to git, nor in the list of clones.
+    let listed = || machine.catalog().clones().clones[0].checkouts.len();
+    assert_eq!(listed(), 1);
+    std::fs::rename(record.join("HEAD"), record.join("aside")).unwrap();
+    assert_eq!((refusal(), listed()), (WorkspaceRefusal::NoCheckout, 0));
+    std::fs::rename(record.join("aside"), record.join("HEAD")).unwrap();
 
     // A record git did not put there may hold links nobody looked for.
     let apart = machine.root.join("record");
@@ -578,7 +594,19 @@ fn an_everyday_checkout_is_not_refused() {
     git(&topic, &["sparse-checkout", "set", "docs"]);
     // A worktree of a relative address, as jj writes them.
     std::fs::write(topic.join(".git"), "gitdir: ../plak/.git/worktrees/topic\n").unwrap();
-    for (folder, belongs) in [(&main, &main), (&shallow, &shallow), (&topic, &main)] {
+    // Made by way of a link, and what git keeps after it tidied up.
+    std::os::unix::fs::symlink(&main, machine.root.join("link")).unwrap();
+    let detached = ["worktree", "add", "-q", "--detach", "../linked"];
+    git(&machine.root.join("link"), &detached);
+    let linked = machine.root.join("linked");
+    git(&main, &["repack", "-a", "-d", "-q"]);
+    git(&main, &["multi-pack-index", "write"]);
+    for (folder, belongs) in [
+        (&main, &main),
+        (&shallow, &shallow),
+        (&topic, &main),
+        (&linked, &main),
+    ] {
         let state = machine.catalog().folder(&text(folder), true).unwrap();
         assert_eq!(state.main, Some(text(belongs)));
         // git would follow the `.git` of the submodule checked out in `main`.
@@ -624,6 +652,41 @@ fn an_everyday_checkout_is_not_refused() {
         );
         assert_eq!(
             main_folder(&machine, &machine.root.join("over")),
+            Err(WorkspaceRefusal::LinkedGit)
+        );
+    }
+}
+
+/// A pointer from one root to another leads over the folder that holds both.
+#[test]
+fn a_worktree_may_be_in_another_root() {
+    let machine = Machine::new();
+    let main = machine.clone_to("a/plak");
+    let (a, b) = (machine.root.join("a"), machine.root.join("b"));
+    std::fs::create_dir(&b).unwrap();
+    git(
+        &main,
+        &["worktree", "add", "-q", "--detach", "../../b/side"],
+    );
+    let record = "gitdir: ../../a/plak/.git/worktrees/side\n";
+    std::fs::write(b.join("side/.git"), record).unwrap();
+    let mut sides = vec![(b.join("side"), main)];
+    if jj_available() {
+        jj_in(&a, &["git", "clone", &text(&machine.remote), "jj"]);
+        jj_in(&a.join("jj"), &["workspace", "add", "../../b/jj-side"]);
+        sides.push((b.join("jj-side"), a.join("jj")));
+    }
+    let protected = machine.home.path().join("protected");
+    for (side, main) in sides {
+        let catalog = |roots| WorkspaceCatalog::machine(roots, &protected, false).unwrap();
+        let both = catalog(vec![a.clone(), b.clone()]);
+        let state = both.folder(&text(&side), true).unwrap();
+        assert_eq!(state.main, Some(text(&main)));
+        let clones = both.clones().clones;
+        let clone = clones.iter().find(|clone| clone.path == text(&main));
+        assert_eq!(clone.unwrap().checkouts[0].path, text(&side));
+        assert_eq!(
+            catalog(vec![b.clone()]).folder(&text(&side), true),
             Err(WorkspaceRefusal::LinkedGit)
         );
     }
@@ -716,10 +779,262 @@ fn opened(path: &Path, act: impl FnOnce()) -> Vec<PathBuf> {
     made.chain(read).collect()
 }
 
-/// Whatever leads out of a checkout, and wherever it is, no read of the
-/// project opens or makes anything there.
+/// Every pointer of git and jj, leading out in every way there is. Whatever
+/// asks about the checkout, nothing there is opened, made or changed.
 #[test]
 fn no_read_follows_a_checkout_out_of_the_roots() {
+    let machine = Machine::new();
+    let root = &machine.root;
+    let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+    let source = format!("file://{}", machine.remote.display());
+    let repository = Repository::parse(&source).unwrap();
+    let plak = root.join("plak");
+    clone::clone_repository(&repository, &plak).unwrap();
+    git(&plak, &["worktree", "add", "-q", "../side"]);
+    // The file, the checkout it belongs to, and where it leads.
+    let mut pointers = vec![
+        ("plak/.git", "plak", "plak/.git"),
+        ("side/.git", "side", "plak/.git/worktrees/side"),
+        ("plak/.git/worktrees/side/commondir", "side", "plak/.git"),
+        ("plak/.git/worktrees/side/gitdir", "side", "side/.git"),
+    ];
+    if jj_available() {
+        for (name, option) in [("shown", "--colocate"), ("hidden", "--no-colocate")] {
+            jj_in(
+                root,
+                &["git", "clone", option, &text(&machine.remote), name],
+            );
+            let side = text(&root.join(format!("{name}-side")));
+            jj_in(&root.join(name), &["workspace", "add", &side]);
+        }
+        let record = "shown/.git/worktrees/shown-side";
+        pointers.extend([
+            ("shown-side/.git", "shown-side", record),
+            (
+                "shown/.git/worktrees/shown-side/commondir",
+                "shown-side",
+                "shown/.git",
+            ),
+            ("shown-side/.jj/repo", "shown-side", "shown/.jj/repo"),
+            ("shown/.jj/repo/store/git_target", "shown", "shown/.git"),
+            ("hidden-side/.jj/repo", "hidden-side", "hidden/.jj/repo"),
+            (
+                "hidden/.jj/repo/store/git_target",
+                "hidden",
+                "hidden/.jj/repo/store/git",
+            ),
+        ]);
+    }
+    for (_, top, _) in &pointers {
+        std::fs::create_dir_all(root.join(top).join("inner")).unwrap();
+    }
+    // What a pointer that is followed looks for is there too.
+    let outside = root.with_file_name("outside");
+    let copied = Command::new("cp")
+        .args(["-a", &text(root), &text(&outside)])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::create_dir(outside.join("step")).unwrap();
+    link(&outside.join("step"), "step");
+    link(&outside, "away");
+    link(root, "here");
+
+    for (at, top, target) in pointers {
+        let what = at;
+        let (at, top) = (root.join(at), root.join(top));
+        let aside = root.join("aside");
+        std::fs::rename(&at, &aside).unwrap();
+        let own = std::fs::read_to_string(&aside).ok();
+        let prefix = if at.ends_with(".git") { "gitdir: " } else { "" };
+        let point = |to: &str| std::fs::write(&at, format!("{prefix}{to}")).unwrap();
+        if own.is_some() {
+            point(&text(&root.join(target)));
+            assert!(
+                machine.catalog().folder(&text(&top), true).is_ok(),
+                "{what}"
+            );
+        }
+        let up = "../".repeat(at.strip_prefix(root).unwrap().components().count());
+        for (way, to) in [
+            ("a path", text(&outside.join(target))),
+            ("`..`", format!("{up}outside/{target}")),
+            ("a link", text(&root.join("away").join(target))),
+            // To one who folds the path first, this is the right one.
+            (
+                "a link, then `..`",
+                format!("{}/../{target}", root.join("step").display()),
+            ),
+            ("a link back", text(&root.join("here").join(target))),
+            ("out and back", format!("{up}outside/../root/{target}")),
+        ] {
+            point(&to);
+            let what = format!("{what} by {way}");
+            // Only a listing reads this one, to find worktrees.
+            let harmless = at.ends_with("gitdir");
+            let before = contents(&outside);
+            let read = opened(&outside, || {
+                for (path, observe) in [(&top, true), (&top, false), (&top.join("inner"), false)] {
+                    let state = machine.catalog().folder(&text(path), observe);
+                    if harmless {
+                        assert!(state.is_ok(), "{what}: {state:?}");
+                    } else {
+                        assert_eq!(state, Err(WorkspaceRefusal::LinkedGit), "{what}");
+                    }
+                }
+                let clones = machine.catalog().clones().clones;
+                let listed = clones.iter().flat_map(|clone| {
+                    let linked = clone.checkouts.iter().map(|linked| &linked.path);
+                    linked.chain([&clone.path])
+                });
+                let listed: Vec<_> = listed.collect();
+                assert_eq!(listed.contains(&&text(&top)), harmless, "{what}");
+                assert!(listed.iter().all(|path| path.starts_with(&text(root))));
+                // The older list of folders reads the same pointers.
+                let folders = machine.catalog().discover().workspaces;
+                let folder = folders.iter().find(|folder| folder.path == text(&top));
+                let head = folder.and_then(|folder| Some(&folder.repo.as_ref()?.head));
+                if !harmless && [&plak, &root.join("side")].contains(&&top) {
+                    assert_eq!(head, Some(&RepositoryHead::Unavailable), "{what}");
+                }
+                let target = machine.catalog().clone_target(&repository).unwrap();
+                assert_eq!(target.exists, top == plak, "{what}");
+                let again = clone::clone_repository(&repository, &plak);
+                assert_eq!(again.is_err(), top == plak, "{what}");
+            });
+            assert_eq!(read, Vec::<PathBuf>::new(), "{what}");
+            assert_eq!(contents(&outside), before, "{what}");
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+    }
+}
+
+/// git drops line ends from its pointers and jj nothing, so anything else at
+/// the end is part of the path they open.
+#[test]
+fn a_pointer_ends_where_the_tool_that_reads_it_ends_it() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    let side = machine.root.join("side");
+    git(&main, &["worktree", "add", "-q", "--detach", "../side"]);
+    let mut pointers = vec![
+        (side.join(".git"), side.clone(), true),
+        (
+            main.join(".git/worktrees/side/commondir"),
+            side.clone(),
+            true,
+        ),
+    ];
+    if jj_available() {
+        let remote = text(&machine.remote);
+        jj_in(&machine.root, &["git", "clone", &remote, "jj"]);
+        let (jj, side) = (machine.root.join("jj"), machine.root.join("jj-side"));
+        jj_in(&jj, &["workspace", "add", &text(&side)]);
+        pointers.push((side.join(".jj/repo"), side, false));
+        pointers.push((jj.join(".jj/repo/store/git_target"), jj, false));
+    }
+    for (at, top, git) in pointers {
+        let own = std::fs::read_to_string(&at).unwrap();
+        for (end, fits) in [("", true), ("\r\n\n", git), (" \n", false), ("\t", false)] {
+            std::fs::write(&at, format!("{}{end}", own.trim_end())).unwrap();
+            let found = main_folder(&machine, &top).map(drop);
+            let want = fits.then_some(()).ok_or(WorkspaceRefusal::LinkedGit);
+            assert_eq!(found, want, "{} and {end:?}", at.display());
+        }
+        std::fs::write(&at, own).unwrap();
+    }
+}
+
+/// git and jj also keep lists of files beside each list, and open whatever a
+/// name there leads to.
+#[test]
+fn a_list_that_names_a_file_elsewhere_is_refused() {
+    let machine = Machine::new();
+    let refused = |top: &Path, change: &dyn Fn()| {
+        assert_eq!(main_folder(&machine, top), Ok(Some(text(top))));
+        change();
+        let state = main_folder(&machine, top);
+        assert_eq!(state, Err(WorkspaceRefusal::LinkedGit));
+    };
+    let remote = text(&machine.remote);
+    git(
+        &machine.root,
+        &["clone", "-q", "--ref-format=reftable", &remote, "tables"],
+    );
+    let tables = machine.root.join("tables");
+    refused(&tables, &|| {
+        let list = tables.join(".git/reftable/tables.list");
+        let own = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, format!("{own}../../../table.ref\n")).unwrap();
+    });
+
+    let packed = machine.clone_to("packed");
+    git(&packed, &["repack", "-a", "-d", "-q"]);
+    git(&packed, &["multi-pack-index", "write"]);
+    let list = packed.join(".git/objects/pack/multi-pack-index");
+    let own = std::fs::read(&list).unwrap();
+    let mut changed = own.clone();
+    let name = own.windows(5).position(|bytes| bytes == b"pack-").unwrap();
+    changed[name..name + 3].copy_from_slice(b"../");
+    let replace = |list: &Path, with: &[u8]| {
+        let _ = std::fs::remove_file(list);
+        std::fs::write(list, with).unwrap();
+    };
+    refused(&packed, &|| replace(&list, &changed));
+    replace(&list, &own);
+    refused(&packed, &|| {
+        let parts = list.with_extension("d");
+        std::fs::create_dir(&parts).unwrap();
+        std::fs::write(parts.join("multi-pack-index-1.midx"), &changed).unwrap();
+    });
+
+    if jj_available() {
+        jj_in(&machine.root, &["git", "clone", &remote, "jj"]);
+        let jj = machine.root.join("jj");
+        refused(&jj, &|| {
+            let table = [&[9, 0, 0, 0][..], b"../../out", &[0; 8]].concat();
+            std::fs::write(jj.join(".jj/repo/store/extra/table"), table).unwrap();
+        });
+    }
+}
+
+/// git looks at the file of each name in its index, also when it could not
+/// have put the name there.
+#[test]
+fn an_index_that_names_a_file_elsewhere_gives_no_count() {
+    let machine = Machine::new();
+    let main = machine.clone_to("plak");
+    let (own, other) = ("-1/-2/away/file", "../../away/file");
+    let absolute = "/no/where/afile";
+    std::fs::create_dir_all(main.join("-1/-2/away")).unwrap();
+    commit(&main, own);
+    let away = machine.root.with_file_name("away");
+    std::fs::create_dir(&away).unwrap();
+    std::fs::write(away.join("file"), other).unwrap();
+    let count = || {
+        let state = machine.catalog().folder(&text(&main), true).unwrap();
+        state.uncommitted
+    };
+    assert_eq!(count(), Some(0));
+    let index = main.join(".git/index");
+    let bytes = std::fs::read(&index).unwrap();
+    let name = bytes
+        .windows(own.len())
+        .position(|name| name == own.as_bytes());
+    let name = name.unwrap();
+    for other in [other, absolute] {
+        let mut bytes = bytes.clone();
+        bytes[name..name + own.len()].copy_from_slice(other.as_bytes());
+        std::fs::write(&index, bytes).unwrap();
+        let read = opened(&away, || assert_eq!(count(), None, "{other}"));
+        assert_eq!(read, Vec::<PathBuf>::new());
+    }
+}
+
+/// Links, and repositories inside a checkout, lead no read out either.
+#[test]
+fn no_read_follows_a_link_out_of_the_roots() {
     use WorkspaceRefusal::LinkedGit;
     let machine = Machine::new();
     let outside = machine.outside();
@@ -1012,10 +1327,15 @@ fn a_clone_goes_to_the_first_root_unless_something_is_there() {
     );
     git(&main, &["remote", "set-url", "origin", repository.as_str()]);
     assert_eq!(catalog.clone_target(&repository), Ok(target(false)));
+    // git alone would still say that this is the clone it was.
+    std::os::unix::fs::symlink(machine.home.path(), main.join(".jj")).unwrap();
+    assert_eq!(catalog.clone_target(&repository), Ok(target(true)), "jj");
+    std::fs::remove_file(main.join(".jj")).unwrap();
     for (name, at) in [
         ("the marker", marker),
         ("the configuration", main.join(".git/config")),
         ("the git directory", main.join(".git")),
+        ("the clone", main.clone()),
     ] {
         let outside = machine.home.path().join("moved");
         std::fs::rename(&at, &outside).unwrap();

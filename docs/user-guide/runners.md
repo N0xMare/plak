@@ -301,7 +301,7 @@ git data leads elsewhere, and says why:
 
 | Reason | What to look for |
 | --- | --- |
-| `linked_git` | `.git` or `.jj` is a link, or has one inside other than a hook; `.git` is kept in another folder, as a submodule has, or names one that is gone or outside the roots; or objects are shared with another clone. |
+| `linked_git` | `.git` or `.jj` is a link, or has one inside other than a hook; `.git` is kept in another folder, as a submodule has, or names one that is gone, outside the roots or reached over a link; a list of files in it names one elsewhere; or objects are shared with another clone. |
 | `redirected_git` | `.git/config` includes another file, or sets `core.worktree`, `core.excludesFile` or `core.attributesFile`. Your global git configuration may set them. |
 | `unchecked_git` | The git data is too large to check, or the runner cannot read it. |
 | `no_checkout` | The repository is bare, or belongs to a user git does not trust. |

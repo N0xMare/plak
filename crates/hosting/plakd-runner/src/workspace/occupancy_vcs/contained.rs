@@ -1,12 +1,14 @@
-//! Whether a repository keeps to itself. Its own files can send `git`
-//! anywhere: links, pointers to another git directory or object store, and
-//! configuration that names files. One with any of them is neither cloned
-//! nor described.
+//! Whether a repository keeps to itself. Its own files can send `git` and
+//! `jj` anywhere: links, pointers to another git directory or object store,
+//! lists of files, and configuration that names files. One that is led
+//! elsewhere is neither cloned nor described.
 
-use std::fs::FileType;
+use std::fs::{File, FileType};
 use std::io::{ErrorKind, Read as _};
-use std::path::Path;
+use std::os::unix::fs::FileExt as _;
+use std::path::{Component, Path, PathBuf};
 
+use plakd_wire_types::projects::CheckoutKind;
 use rustix::fs::{Mode, OFlags};
 
 use super::git::git_query;
@@ -18,15 +20,185 @@ const ENTRIES: usize = 1_000_000;
 /// Longest file [`text`] reads, in bytes.
 const TEXT_BYTES: u64 = 65_536;
 
-/// The small text file at `path` itself, never one a link there leads to.
-pub fn text(path: &Path) -> Option<String> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
-    if !file.metadata().ok()?.is_file() {
-        return None;
+/// Longest list of file names [`packs`] and [`parent_table`] read, in bytes.
+const NAMES_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What git drops from the end of a pointer. jj drops nothing.
+pub const GIT_ENDS: &[char] = &['\n', '\r'];
+
+/// A folder `git` and `jj` may run in, and what it belongs to. Only
+/// [`checkout`] makes one.
+pub struct Checkout {
+    /// The main folder; the folder itself unless `kind` links it to another.
+    pub main: PathBuf,
+    pub kind: Option<CheckoutKind>,
+    /// The git directory all its worktrees share.
+    pub common: PathBuf,
+    /// Its own git directory.
+    own: PathBuf,
+    /// Whether jj describes it.
+    pub jj: bool,
+}
+
+/// The checkout whose top folder is `top`, a resolved path below one of
+/// `roots`, if there is one. No other function makes a [`Checkout`], and
+/// nothing starts `git` or `jj` in a folder without one: it is refused
+/// unless its git directory lies where they put it and neither is led
+/// elsewhere from there.
+pub fn checkout(roots: &[PathBuf], top: &Path) -> Result<Option<Checkout>, WorkspaceRefusal> {
+    let kind = |name| top.join(name).symlink_metadata().ok();
+    let (git, jj) = (kind(".git"), kind(".jj"));
+    if [&git, &jj]
+        .into_iter()
+        .flatten()
+        .any(std::fs::Metadata::is_symlink)
+    {
+        return Err(WorkspaceRefusal::LinkedGit);
     }
+    // JJ's record decides where both exist, as it does for a session.
+    let jj = jj.is_some_and(|kind| kind.is_dir());
+    // One that leads nowhere, or out of the roots, leads elsewhere.
+    let elsewhere = WorkspaceRefusal::LinkedGit;
+    let own = git
+        .map(|_| own_git(roots, top).ok_or(elsewhere.clone()))
+        .transpose()?;
+    let checkout = match own {
+        own if jj => workspace(roots, top, own),
+        Some(own) => clone_or_worktree(roots, top, own),
+        None => return Ok(None),
+    }
+    .ok_or(elsewhere)?;
+    let Checkout {
+        main, common, own, ..
+    } = &checkout;
+    let admin = main.join(".jj");
+    if *common != main.join(".git") && !(jj && *common == admin.join("repo/store/git"))
+        || own != common
+            && (own.parent() != Some(&common.join("worktrees"))
+                || shared_git(roots, own).as_ref() != Some(common))
+    {
+        return Err(WorkspaceRefusal::LinkedGit);
+    }
+    if jj {
+        links(&admin, &common.join("hooks"))?;
+        if top != main {
+            links(&top.join(".jj"), &common.join("hooks"))?;
+        }
+        for table in files(&admin.join("repo/store/extra"))? {
+            beside(&table, parent_table)?;
+        }
+    }
+    git_directory(common, own)?;
+    if !is_git_directory(common) {
+        return Ok(None);
+    }
+    if !jj {
+        found_by_git(top, common)?;
+    }
+    Ok(Some(checkout))
+}
+
+/// The git directory the `.git` in `top` is or names.
+fn own_git(roots: &[PathBuf], top: &Path) -> Option<PathBuf> {
+    let git = place(roots, &top.join(".git"))?;
+    if git.is_dir() {
+        return Some(git);
+    }
+    pointer(roots, &git, "gitdir: ", GIT_ENDS)
+}
+
+/// The git directory that `own`, of a worktree, says it shares.
+fn shared_git(roots: &[PathBuf], own: &Path) -> Option<PathBuf> {
+    pointer(roots, &own.join("commondir"), "", GIT_ENDS)
+}
+
+/// What the files of jj in `top` say it is. jj opens a `.git` beside them
+/// too: `own`, if there is one.
+fn workspace(roots: &[PathBuf], top: &Path, own: Option<PathBuf>) -> Option<Checkout> {
+    let record = top.join(".jj/repo");
+    let linked = record.symlink_metadata().ok()?.is_file();
+    let repo = if linked {
+        pointer(roots, &record, "", &[])?
+    } else {
+        place(roots, &record)?
+    };
+    let common = pointer(roots, &repo.join("store/git_target"), "", &[])?;
+    Some(Checkout {
+        main: repo
+            .ends_with(".jj/repo")
+            .then(|| repo.parent()?.parent().map(Path::to_path_buf))??,
+        kind: linked.then_some(CheckoutKind::Workspace),
+        own: own.unwrap_or_else(|| common.clone()),
+        common,
+        jj: true,
+    })
+}
+
+/// What git's files in `top`, whose git directory is `own`, say it is.
+fn clone_or_worktree(roots: &[PathBuf], top: &Path, own: PathBuf) -> Option<Checkout> {
+    let clone = own == top.join(".git");
+    let common = if clone {
+        own.clone()
+    } else {
+        shared_git(roots, &own)?
+    };
+    Some(Checkout {
+        main: common.parent()?.to_path_buf(),
+        kind: (!clone).then_some(CheckoutKind::Worktree),
+        common,
+        own,
+        jj: false,
+    })
+}
+
+/// Where the pointer in the file `at` leads: `prefix`, then a path from the
+/// folder of `at`, then any of `ends`. Every pointer of git and jj that a
+/// project read follows is read here, and refused if [`place`] refuses it.
+/// Both write resolved paths, so none they made passes a link.
+pub fn pointer(roots: &[PathBuf], at: &Path, prefix: &str, ends: &[char]) -> Option<PathBuf> {
+    let text = text(&place(roots, at)?)?;
+    let path = text.strip_prefix(prefix)?.trim_end_matches(ends);
+    place(roots, &at.parent()?.join(path))
+}
+
+/// What the system finds at the absolute `path`, if that is below one of
+/// `roots` and no part of the way there is a link. The way may lead over
+/// folders that hold a root, from one root to another, but nowhere else.
+fn place(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        // What it leaves is no link, so this is where the system goes too.
+        if part == Component::ParentDir {
+            at.pop();
+        } else {
+            at.push(part);
+        }
+        let near = |root: &PathBuf| at.starts_with(root) || root.starts_with(&at);
+        if !roots.iter().any(near) || at.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    let place = path.canonicalize().ok()?;
+    roots
+        .iter()
+        .any(|root| place.starts_with(root))
+        .then_some(place)
+}
+
+/// The file at `path` itself, never one a link there leads to.
+fn open(path: &Path) -> Option<File> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// The small text file at `path`, which is no link.
+pub fn text(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    file.take(TEXT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    open(path)?
+        .take(TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() as u64 > TEXT_BYTES {
         return None;
     }
@@ -35,7 +207,7 @@ pub fn text(path: &Path) -> Option<String> {
 
 /// Whether `git` holds what git asks of a git directory: a `HEAD`, objects
 /// and refs. No link is followed.
-pub fn is_git_directory(git: &Path) -> bool {
+fn is_git_directory(git: &Path) -> bool {
     let head = text(&git.join("HEAD")).unwrap_or_default();
     let commit = head.trim_end();
     (head.starts_with("ref: refs/")
@@ -73,7 +245,7 @@ pub fn source(source: &Path) -> Result<(), WorkspaceRefusal> {
 /// Refuses the git directory `common`, and `own` of the checkout git runs
 /// for, if a link, a pointer or a setting there leads git elsewhere. No
 /// ordinary clone has one, so none is followed to see where it goes.
-pub fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> {
+fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> {
     let exists = |path: &Path| path.symlink_metadata().is_ok();
     if ["commondir", "objects/info/alternates"]
         .iter()
@@ -90,11 +262,88 @@ pub fn git_directory(common: &Path, own: &Path) -> Result<(), WorkspaceRefusal> 
     configs
         .iter()
         .filter(|config| exists(config))
-        .try_for_each(|config| configuration(config))
+        .try_for_each(|config| configuration(config))?;
+    for directory in [common, own] {
+        let tables = directory.join("reftable/tables.list");
+        if exists(&tables) {
+            beside(&tables, |file| {
+                let mut names = Vec::new();
+                file.take(NAMES_BYTES).read_to_end(&mut names).ok()?;
+                Some(names)
+            })?;
+        }
+    }
+    let objects = common.join("objects/pack");
+    let list = objects.join("multi-pack-index");
+    let mut lists = files(&objects.join("multi-pack-index.d"))?;
+    lists.retain(|list| list.extension().is_some_and(|kind| kind == "midx"));
+    lists.extend(exists(&list).then_some(list));
+    lists.iter().try_for_each(|list| beside(list, packs))
+}
+
+/// The files in `directory`, if there is one.
+fn files(directory: &Path) -> Result<Vec<PathBuf>, WorkspaceRefusal> {
+    let mut files = Vec::new();
+    walk(directory, |path, kind| {
+        files.extend(kind.is_file().then(|| path.to_path_buf()));
+        Ok(false)
+    })?;
+    Ok(files)
+}
+
+/// Refuses the file `list` unless every name `names` finds in it is that of
+/// a file beside it, or where git and jj look for one. They open what such a
+/// name leads to.
+fn beside(list: &Path, names: impl Fn(&File) -> Option<Vec<u8>>) -> Result<(), WorkspaceRefusal> {
+    match open(list).and_then(|file| names(&file)) {
+        Some(names) if names.contains(&b'/') => Err(WorkspaceRefusal::LinkedGit),
+        Some(_) => Ok(()),
+        // git and jj tidy these files while others work.
+        None if list.symlink_metadata().is_err() => Ok(()),
+        None => Err(WorkspaceRefusal::UncheckedGit),
+    }
+}
+
+/// The names in git's list of packs: its chunks called `PNAM`. A header of
+/// 12 bytes, with the number of chunks in the seventh, comes before a table
+/// of each chunk's name and start.
+fn packs(file: &File) -> Option<Vec<u8>> {
+    const ENTRY: usize = 12;
+    let mut header = [0; ENTRY];
+    file.read_exact_at(&mut header, 0).ok()?;
+    let mut table = vec![0; (usize::from(header[6]) + 1) * ENTRY];
+    file.read_exact_at(&mut table, ENTRY as u64).ok()?;
+    let (entries, _) = table.as_chunks::<ENTRY>();
+    let start = |entry: &[u8]| Some(u64::from_be_bytes(entry[4..].try_into().ok()?));
+    let mut names = Vec::new();
+    for pair in entries
+        .windows(2)
+        .filter(|pair| pair[0].starts_with(b"PNAM"))
+    {
+        names.extend(piece(file, start(&pair[0])?, start(&pair[1])?)?);
+    }
+    Some(names)
+}
+
+/// The table of jj that this one continues: its name follows its length.
+fn parent_table(file: &File) -> Option<Vec<u8>> {
+    let mut length = [0; 4];
+    file.read_exact_at(&mut length, 0).ok()?;
+    piece(file, 4, 4 + u64::from(u32::from_le_bytes(length)))
+}
+
+/// The bytes of `file` from `start` to `end`, unless they are too many.
+fn piece(file: &File, start: u64, end: u64) -> Option<Vec<u8>> {
+    let length = end
+        .checked_sub(start)
+        .filter(|length| *length <= NAMES_BYTES)?;
+    let mut bytes = vec![0; usize::try_from(length).ok()?];
+    file.read_exact_at(&mut bytes, start).ok()?;
+    Some(bytes)
 }
 
 /// Refuses `directory` if there is a link below it, other than in `except`.
-pub fn links(directory: &Path, except: &Path) -> Result<(), WorkspaceRefusal> {
+fn links(directory: &Path, except: &Path) -> Result<(), WorkspaceRefusal> {
     walk(directory, |path, kind| {
         if path == except {
             Ok(false)
@@ -176,7 +425,7 @@ fn configuration(config: &Path) -> Result<(), WorkspaceRefusal> {
 
 /// Refuses `top` unless git, run there, finds a checkout whose top folder it
 /// is and whose git directory is `common`. A bare repository has none.
-pub fn checkout(top: &Path, common: &Path) -> Result<(), WorkspaceRefusal> {
+fn found_by_git(top: &Path, common: &Path) -> Result<(), WorkspaceRefusal> {
     let args = [
         "rev-parse",
         "--path-format=absolute",
