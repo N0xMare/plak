@@ -1357,21 +1357,20 @@ where
         (reply, observed.revision())
     }
 
-    /// Sends what the client misses of `reply`'s `text`, which only grows.
+    /// Sends what the client misses of `reply`'s `text`, which only grows. A
+    /// reply it does not show yet starts there without text too: it takes the
+    /// place of one given up.
     fn agent_text(&mut self, node: &mut Attached, reply: LiveReply, text: &str) -> Result<()> {
         let Some(open) = &mut node.agent else {
             return Ok(());
         };
-        let offset = if open.shown.as_ref() == Some(&reply) {
-            open.sent
-        } else {
-            0
-        };
+        let shown = open.shown.as_ref() == Some(&reply);
+        let offset = if shown { open.sent } else { 0 };
         let rest = usize::try_from(offset)
             .ok()
             .and_then(|offset| text.get(offset..))
             .ok_or(Error::Protocol("a live offset splits a character"))?;
-        if rest.is_empty() {
+        if shown && rest.is_empty() {
             return Ok(());
         }
         let seq = node.seq + 1;

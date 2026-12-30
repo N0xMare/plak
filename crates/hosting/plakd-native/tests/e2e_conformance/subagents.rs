@@ -11,7 +11,7 @@ use super::*;
 /// What the user writes to the sub-agent, in the order it is sent.
 const WORDS: [&str; 3] = ["check the lexer", "and the docs", "one more thing"];
 /// What the sub-agent streams while the first two messages arrive.
-const READING: &str = "Reading the parser from the top, one rule after the other.";
+pub(super) const READING: &str = "Reading the parser from the top, one rule after the other.";
 
 /// The scripted reply of this scenario's root and sub-agent, if it is one of
 /// them.

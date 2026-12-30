@@ -207,13 +207,12 @@ home's one operator-configured compatible Chat endpoint through the same
 custody: the settings document names the endpoint and its declared bounds,
 the gateway pins the same exact POST URL, and a line refuses a gateway that
 pins another. Its template binds a model literal without an effort or a
-catalog. The OpenAI Platform route takes a reviewed model. The Anthropic
-and xAI routes take a reviewed model and require a template effort that
-model publishes; they bound input at the model's working window and output
-at its own limit. Claude and SuperGrok take an enrolled model; Codex and
-SuperGrok read their catalogs through the gateway, possibly from Home's
-shared catalogs (section 4.7). A subscription
-line refuses an account whose gateway facts do not show current consent to
+catalog. The OpenAI Platform, Anthropic and xAI routes take a reviewed model
+and require a template effort that model publishes; the last two bound input
+at the model's working window and output at its own limit. Claude and
+SuperGrok take an enrolled model; Codex and SuperGrok read their catalogs
+through the gateway, possibly from Home's shared catalogs (section 4.7). A
+subscription line refuses an account whose gateway facts do not show current consent to
 the pinned compatibility notice. Reviewed rows live in
 `crates/hosting/plakd-core/src/hosted/capabilities.rs` and the provider route
 code (chapter 01 section 6.3).
@@ -612,8 +611,15 @@ atomically to an `0600` regular file (`O_NOFOLLOW`, owner-only parent, outside
 host-managed paths and `state_dir`) without printing the token to stdout.
 `settings init|get|push` generates a minimal validated settings document,
 reads current settings and `ETag`, and pushes settings over `admin.sock`
-under `If-Match` compare-and-swap. `runner invite|pair|list|rm` manages
-dynamic runners persisted in `<state_dir>/runners.toml` (`0600`, `O_NOFOLLOW`,
+under `If-Match` compare-and-swap. `init` and `push` refuse a template that
+its line would refuse whatever the provider answers. `push` passes one that
+the host holds already with the same account, model, effort, tier and first
+fault, with a warning on stderr, unless a profile newly reaches it (as its
+root, in its working set or through `spawns`) or newly has it as its root. A
+session can also start from a template by name, outside any profile; for those
+`push` only warns. It reports a stale `--if-match` before it checks the
+document.
+`runner invite|pair|list|rm` manages dynamic runners persisted in `<state_dir>/runners.toml` (`0600`, `O_NOFOLLOW`,
 configurable via `runners_file` in `host.toml`), merged with static
 `[runners.*]` entries in `host.toml` where static entries always take
 precedence. `bin/plak-host/src/main.rs` owns the command grammar.

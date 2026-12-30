@@ -199,8 +199,9 @@ impl Identities {
                         settled.insert(row.key, std::mem::take(text));
                     }
                 }
+                // The same reply under another key was asked for again.
                 return row.is_none()
-                    && streams.is_none_or(|next| !next.caught_up)
+                    && streams.is_none_or(|next| !next.caught_up && !held.made(next))
                     && turn.is_some()
                     && held.turn.as_deref() == turn;
             }

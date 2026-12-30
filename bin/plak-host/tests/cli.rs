@@ -757,6 +757,131 @@ fn token_add_out_writes_0600_suppresses_stdout_and_refuses_symlinks_or_world_dir
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// A running host at revision 1, whose template `old` no session can use, as
+/// when a newer host has another table of models. `helper` works and spawns it.
+/// Sessions start from `lead` with `working_set`. Answers with its settings and
+/// the file to push from.
+async fn host_with_an_old_template(working_set: &[&str]) -> (Home, Daemon, Value, PathBuf) {
+    let home = Home::new();
+    home.run(&["init", "--home-id", HOME_ID]);
+    let daemon = home.start();
+    let init = ["settings", "init", "--principal", "alice@example.test"];
+    let accounts = ["--account", "openai=lead", "--account", "openai=old"];
+    let mut settings = home.json(&[&init[..], &accounts].concat());
+    settings["templates"]["old"]["model"] = json!("gpt-5.4");
+    settings["templates"]["helper"] = settings["templates"]["lead"].clone();
+    settings["templates"]["helper"]["spawns"] = json!(["old"]);
+    settings["default_profile"]["working_set"] = json!(working_set);
+    let reply = plakd_native::ops::unix_admin_request(
+        &home.root.join("state/admin.sock"),
+        "PUT",
+        "/admin/settings",
+        &[("if-match", "\"0\""), ("content-type", "application/json")],
+        Some(settings.to_string().as_bytes()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.status, 204);
+    let file = home.root.join("config/settings.json");
+    (home, daemon, settings, file)
+}
+
+#[tokio::test]
+async fn settings_push_refuses_only_the_templates_it_breaks() {
+    let (home, daemon, mut settings, file) = host_with_an_old_template(&[]).await;
+    let push = ["settings", "push", file.to_str().unwrap()];
+    settings["principals"] = json!(["bob@example.test"]);
+    fs::write(&file, settings.to_string()).unwrap();
+    // Each push that keeps it says so, apart from its result.
+    for args in [&push[..], &[&push[..], &["--if-match", "2"]].concat()] {
+        let pushed = home.command(args).output().unwrap();
+        let warning = String::from_utf8(pushed.stderr.clone()).unwrap();
+        assert!(success(pushed).starts_with("pushed settings"));
+        assert!(
+            warning.contains("template `old`: model is not"),
+            "{warning}"
+        );
+        assert_eq!(warning.lines().count(), 1, "{warning}");
+    }
+
+    settings["templates"]["lead"]["model"] = json!("gpt-5.4");
+    fs::write(&file, settings.to_string()).unwrap();
+    for args in [&push[..], &[&push[..], &["--if-match", "3"]].concat()] {
+        let refused = String::from_utf8(home.fails(args).stderr).unwrap();
+        assert!(
+            refused.contains("template `lead`: model is not"),
+            "{refused}"
+        );
+    }
+    assert_eq!(home.json(&["settings", "get", "--json"])["revision"], 3);
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
+#[tokio::test]
+async fn settings_push_does_not_let_a_profile_reach_a_broken_template() {
+    let (home, daemon, settings, file) = host_with_an_old_template(&[]).await;
+    // `helper` is only added: that it spawns `old` is in the settings already.
+    for (key, value) in [("root", json!("old")), ("working_set", json!(["helper"]))] {
+        let mut settings = settings.clone();
+        settings["default_profile"][key] = value;
+        fs::write(&file, settings.to_string()).unwrap();
+        let refused = home.fails(&["settings", "push", file.to_str().unwrap()]);
+        let refused = String::from_utf8(refused.stderr).unwrap();
+        assert!(
+            refused.contains("template `old`: model is not"),
+            "{refused}"
+        );
+    }
+    assert_eq!(home.json(&["settings", "get", "--json"])["revision"], 1);
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
+/// `settings init` puts every account but the first in the working set, where
+/// a model can retire. Sessions still work then, until they start from it.
+#[tokio::test]
+async fn settings_push_does_not_start_a_profile_from_a_broken_template_it_reaches() {
+    let (home, daemon, mut settings, file) = host_with_an_old_template(&["old"]).await;
+    let push = ["settings", "push", file.to_str().unwrap()];
+    settings["principals"] = json!(["bob@example.test"]);
+    fs::write(&file, settings.to_string()).unwrap();
+    home.run(&push);
+    settings["default_profile"]["root"] = json!("old");
+    fs::write(&file, settings.to_string()).unwrap();
+    let refused = String::from_utf8(home.fails(&push).stderr).unwrap();
+    assert!(
+        refused.contains("template `old`: model is not"),
+        "{refused}"
+    );
+    assert_eq!(home.json(&["settings", "get", "--json"])["revision"], 2);
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
+/// That someone else changed the settings comes before what is wrong with
+/// these: here the other one repaired the template they still have broken.
+#[tokio::test]
+async fn settings_push_names_a_stale_revision_before_any_fault() {
+    let (home, daemon, mut settings, file) = host_with_an_old_template(&[]).await;
+    let mut repaired = settings.clone();
+    repaired["templates"]["old"] = settings["templates"]["lead"].clone();
+    fs::write(&file, repaired.to_string()).unwrap();
+    let push = ["settings", "push", file.to_str().unwrap()];
+    home.run(&push);
+    // The second one the host itself would refuse.
+    for max_turns in [json!(null), json!(0)] {
+        settings["templates"]["lead"]["max_turns"] = max_turns;
+        fs::write(&file, settings.to_string()).unwrap();
+        let stale = home.fails(&[&push[..], &["--if-match", "1"]].concat());
+        let stale = String::from_utf8(stale.stderr).unwrap();
+        assert!(stale.contains("412"), "{stale}");
+    }
+    assert_eq!(home.json(&["settings", "get", "--json"])["revision"], 2);
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}
+
 #[test]
 fn settings_init_get_push_and_cas_412() {
     let home = Home::new();

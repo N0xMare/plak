@@ -129,7 +129,7 @@ pub mod line {
 
     pub mod setup {
         pub use crate::hosted::cloud::line::setup::{
-            SetupHost, configure, host_error, refused, transient,
+            SetupHost, admit_templates, configure, host_error, refused, transient,
         };
     }
 

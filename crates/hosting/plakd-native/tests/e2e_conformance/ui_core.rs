@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
 use plak_ui_core::{
-    AccountStep, Action, Cause, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer,
-    Recovery, RootAccount, RowId, SendState, Standing, Status,
+    AccountStep, Action, AgentAction, Cause, Change, Client, Control, Entry, LinkEvent, Load,
+    NoAnswer, Recovery, RootAccount, RowId, SendState, Standing, Status,
 };
 use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::v14::{HostFrame, HostFrameV14, RowOrigin};
@@ -1686,5 +1686,103 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_during_a_wait_and_takes_that_back
     app.send(recovery::NEXT, false);
     app.until("reply", |app| app.replied(recovery::REPLY)).await;
     assert_eq!(recovery::ran(&stack), 1);
+    stack.shutdown().await;
+}
+
+/// The replies that show, in the transcript of sub-agent c1 or the root's.
+fn replies_in(app: &App, sub_agent: bool) -> Vec<&str> {
+    let client = &app.client;
+    let open = if sub_agent {
+        client.agents().open()
+    } else {
+        client.open()
+    };
+    let Some(open) = open else { return Vec::new() };
+    let rows = open.entries().unwrap_or_default().iter();
+    let rows = rows.filter_map(|entry| match entry {
+        Entry::Row { key, .. } => Some(open.show(*key).unwrap().row),
+        Entry::Group(_) => None,
+    });
+    rows.filter(|row| matches!(row, TranscriptRow::Assistant { .. }))
+        .filter_map(TranscriptRow::text)
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// The provider breaks off in the middle of a reply, and the host asks again.
+/// What the first request streamed goes from every device before the second one
+/// sends anything, and the reply shows once from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_drops_the_text_of_a_reply_that_is_asked_for_again() {
+    let settings = subagents_settings_json(&["alice@example.test"], false);
+    let stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let (_control, session, _) = session(&stack).await;
+    let gateway = &stack.gateway.state;
+    for (sub_agent, prompt, begun, reply) in [
+        (false, "over again", "echo ", "echo over again"),
+        (true, "pair up", "Readi", subagents::READING),
+    ] {
+        let shown = |app: &App| replies_in(app, sub_agent).join("|");
+        let mut devices = Vec::new();
+        for caps in [plak_ui_core::CAPS, plak_ui_core::CAPS, &["agent_updates"]] {
+            let mut app = App::open(&stack.client_host, &session).await;
+            app.stops = true;
+            app.cut();
+            app.connect_with(caps).await;
+            devices.push(app);
+        }
+        if sub_agent {
+            devices[0].send(prompt, false);
+            for app in &mut devices {
+                app.until("sub-agent", |app| app.replied("told: ")).await;
+                app.act(Action::Agent(AgentAction::Open("c1".to_owned())));
+                app.until("sub-agent's command", |app| {
+                    let open = app.client.agents().open();
+                    let last = open.and_then(|open| open.entries()?.last());
+                    matches!(last, Some(Entry::Group(group)) if group.latest.is_some())
+                })
+                .await;
+            }
+        }
+        gateway.hold.arm();
+        gateway.again.arm();
+        if sub_agent {
+            fs::write(stack.workspace.join("go"), "").unwrap();
+        } else {
+            devices[0].send(prompt, false);
+        }
+        for app in &mut devices {
+            app.until("first text", |app| shown(app) == begun).await;
+        }
+        gateway.hold.release_now();
+        timeout(LIMIT, gateway.again.wait_entered()).await.unwrap();
+        for app in &mut devices {
+            app.until("empty reply", |app| shown(app).is_empty()).await;
+        }
+        // One connects again and one is new, before the second request answers.
+        devices[1].cut();
+        devices[1].connect().await;
+        devices.push(App::open(&stack.client_host, &session).await);
+        let late = devices.last_mut().unwrap();
+        if sub_agent {
+            late.act(Action::Agent(AgentAction::Open("c1".to_owned())));
+            while late.step().await {}
+        }
+        for app in &devices {
+            assert_eq!(shown(app), "");
+        }
+        gateway.again.release_now();
+        for app in &mut devices {
+            let wait = async {
+                while shown(app) != reply {
+                    app.step().await;
+                    assert!(reply.starts_with(&shown(app)), "{}", shown(app));
+                }
+            };
+            assert!(timeout(LIMIT, wait).await.is_ok(), "{}", shown(app));
+            while app.step().await {}
+            assert_eq!(shown(app), reply);
+        }
+    }
     stack.shutdown().await;
 }

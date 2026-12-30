@@ -849,6 +849,7 @@ fn end_to_end_operator_onboarding_hot_reload_backup_restore_and_fleet_migration(
         serde_json::from_str(&fs::read_to_string(&settings_file).unwrap()).unwrap();
     settings_doc["templates"]["lead"]["account"] = json!("openai-compat");
     settings_doc["templates"]["lead"]["model"] = json!("dev");
+    settings_doc["templates"]["lead"]["effort"] = json!(null);
     settings_doc["openai_compat"] = json!({
         "base_url": upstream.base_url,
         "context_window": 131_072

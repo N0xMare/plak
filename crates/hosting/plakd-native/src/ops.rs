@@ -600,6 +600,18 @@ pub fn validate_hosted_settings(settings: &HostedSettings) -> Result<(), OpsErro
     Ok(())
 }
 
+/// Refuses `settings` with a template that its line would refuse at its first
+/// prompt, unless the host has it already, in its `stored` settings, and no
+/// profile newly reaches it or newly starts from it. Answers with the faults
+/// of those. The host itself stores a template that no session can use.
+pub fn admit_templates(
+    settings: &HostedSettings,
+    stored: Option<&HostedSettings>,
+) -> Result<Vec<String>, OpsError> {
+    plakd_core::line::setup::admit_templates(settings, stored)
+        .map_err(|error| OpsError::InvalidRequest(format!("invalid settings: {error}")))
+}
+
 /// Parses and validates a raw JSON string as a [`HostedSettings`] document
 /// against `plakd_core`'s real validator.
 pub fn validate_hosted_settings_json(json_text: &str) -> Result<HostedSettings, OpsError> {
@@ -611,7 +623,8 @@ pub fn validate_hosted_settings_json(json_text: &str) -> Result<HostedSettings, 
 
 /// Builds a minimal valid `revision: 1` [`HostedSettings`] document from
 /// `--principal` values and optional `--account <kind>=<name>[:<model>]` specs,
-/// validated through [`validate_hosted_settings`] (`plakd_core`'s real validator).
+/// validated through [`validate_hosted_settings`] (`plakd_core`'s real validator)
+/// and [`admit_templates`].
 pub fn build_minimal_settings(
     principals: &[String],
     accounts: &[String],
@@ -626,9 +639,10 @@ pub fn build_minimal_settings(
 
     if accounts.is_empty() {
         ordered_names.push("lead".to_owned());
+        let (kind, model, effort) = canonical_provider_kind("openai")?;
         templates.insert(
             "lead".to_owned(),
-            default_hosted_template("openai", "gpt-5.4", "Default lead template"),
+            default_hosted_template(kind, model, effort, "Default lead template"),
         );
     } else {
         for spec in accounts {
@@ -637,7 +651,7 @@ pub fn build_minimal_settings(
                     "invalid --account '{spec}': expected KIND=NAME or KIND=NAME:MODEL"
                 ))
             })?;
-            let (canonical_kind, default_model) = canonical_provider_kind(kind_raw)?;
+            let (canonical_kind, default_model, effort) = canonical_provider_kind(kind_raw)?;
             let (name, model) = match rest.split_once(':') {
                 Some((n, m)) => {
                     if m.trim().is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -666,6 +680,7 @@ pub fn build_minimal_settings(
                 default_hosted_template(
                     canonical_kind,
                     model,
+                    effort,
                     &format!("{name} ({canonical_kind})"),
                 ),
             );
@@ -708,29 +723,39 @@ pub fn build_minimal_settings(
     };
 
     validate_hosted_settings(&settings)?;
+    admit_templates(&settings, None)?;
     Ok(settings)
 }
 
-fn canonical_provider_kind(kind: &str) -> Result<(&'static str, &'static str), OpsError> {
+/// The account kind that `kind` names, the model its template gets unless the
+/// user names one, and its effort where the route requires one.
+fn canonical_provider_kind(
+    kind: &str,
+) -> Result<(&'static str, &'static str, Option<&'static str>), OpsError> {
     match kind {
-        "openai" => Ok(("openai", "gpt-5.4")),
-        "codex" | "chatgpt" => Ok(("codex", "gpt-5.4")),
-        "anthropic" => Ok(("anthropic", "claude-sonnet-4-6")),
-        "claude" => Ok(("claude", "claude-sonnet-4-6")),
-        "grok" | "supergrok" | "xai-oauth" => Ok(("grok", "grok-4")),
-        "xai-api" => Ok(("xai-api", "grok-4")),
-        "openrouter" => Ok(("openrouter", "openai/gpt-5.4")),
+        "openai" => Ok(("openai", "gpt-5.6-luna", Some("low"))),
+        "codex" | "chatgpt" => Ok(("codex", "gpt-5.6-luna", None)),
+        "anthropic" => Ok(("anthropic", "claude-sonnet-5-5", Some("low"))),
+        "claude" => Ok(("claude", "claude-sonnet-5-5", None)),
+        "grok" | "supergrok" | "xai-oauth" => Ok(("grok", "grok-4.6", None)),
+        "xai-api" => Ok(("xai-api", "grok-4.6", Some("low"))),
+        "openrouter" => Ok(("openrouter", "openai/gpt-5.6-luna", None)),
         _ => Err(OpsError::InvalidRequest(format!(
             "unsupported account kind '{kind}' (expected one of: openai, codex, anthropic, claude, grok, xai-api, openrouter)"
         ))),
     }
 }
 
-fn default_hosted_template(account: &str, model: &str, description: &str) -> HostedTemplate {
+fn default_hosted_template(
+    account: &str,
+    model: &str,
+    effort: Option<&str>,
+    description: &str,
+) -> HostedTemplate {
     HostedTemplate {
         account: account.to_owned(),
         model: model.to_owned(),
-        effort: None,
+        effort: effort.map(str::to_owned),
         processing_tier: None,
         composition: CompositionSelection::Direct,
         protocol: ProtocolSelection::Auto,
@@ -1231,6 +1256,172 @@ mod tests {
         assert!(!doctor.host_running);
     }
 
+    /// Settings whose one template, `lead`, is of `kind` with `effort`.
+    fn with_effort(kind: &str, effort: Option<&str>) -> HostedSettings {
+        let principal = ["alice@example.test".to_owned()];
+        let mut settings = build_minimal_settings(&principal, &[format!("{kind}=lead")]).unwrap();
+        settings.templates.get_mut("lead").unwrap().effort = effort.map(str::to_owned);
+        settings
+    }
+
+    #[test]
+    fn a_template_with_an_effort_its_route_never_sends_is_refused() {
+        for (kind, admitted, refused) in [
+            ("codex", "low medium high xhigh max", "none ultra"),
+            ("claude", "low medium high xhigh max", "none ultra"),
+            ("grok", "low medium high xhigh", "none max ultra"),
+            ("grok=lead:grok-4.5", "low medium high", "xhigh"),
+            ("openrouter", "low medium high xhigh max ultra", "none"),
+        ] {
+            let (kind, model) = kind.split_once("=lead:").unwrap_or((kind, ""));
+            let admits = |effort| {
+                let mut settings = with_effort(kind, effort);
+                if !model.is_empty() {
+                    settings.templates.get_mut("lead").unwrap().model = model.to_owned();
+                }
+                admit_templates(&settings, None).is_ok()
+            };
+            assert!(admits(None), "{kind} {model}");
+            for effort in admitted.split(' ') {
+                assert!(admits(Some(effort)), "{kind} {model} {effort}");
+            }
+            for effort in refused.split(' ') {
+                assert!(!admits(Some(effort)), "{kind} {model} {effort}");
+            }
+        }
+    }
+
+    /// A template that was stored before its route's table changed blocks no
+    /// other change, and only that one passes.
+    #[test]
+    fn a_template_the_host_has_already_is_refused_only_once_it_changes() {
+        let stored = with_effort("openai", Some("ultra"));
+        assert!(admit_templates(&stored, None).is_err());
+        let admits = |change: &dyn Fn(&mut HostedSettings)| {
+            let mut settings = stored.clone();
+            change(&mut settings);
+            admit_templates(&settings, Some(&stored)).is_ok()
+        };
+        let lead = |settings: &mut HostedSettings, change: &dyn Fn(&mut HostedTemplate)| {
+            change(settings.templates.get_mut("lead").unwrap());
+        };
+        assert!(admits(&|settings| settings
+            .principals
+            .push("bob".to_owned())));
+        assert!(admits(&|settings| lead(settings, &|lead| {
+            lead.description = "Other".to_owned();
+        })));
+        // Another binding with the same fault.
+        assert!(!admits(&|settings| lead(settings, &|lead| {
+            lead.effort = None;
+        })));
+        assert!(!admits(&|settings| lead(settings, &|lead| {
+            assert_ne!(lead.model, "gpt-6.2-sol");
+            lead.model = "gpt-6.2-sol".to_owned();
+        })));
+        // The same binding with another fault.
+        assert!(!admits(&|settings| lead(settings, &|lead| {
+            lead.processing_tier = Some("priority".to_owned());
+        })));
+        // The same template under another name.
+        assert!(!admits(&|settings| {
+            let lead = settings.templates["lead"].clone();
+            settings.templates.insert("second".to_owned(), lead);
+        }));
+    }
+
+    /// Settings with `unused`, a template whose model its route does not have,
+    /// and `helper`, which works and spawns it. The default profile and `other`
+    /// start from `lead` and reach neither.
+    fn with_unused() -> HostedSettings {
+        let principal = ["alice@example.test".to_owned()];
+        let accounts = ["lead", "helper", "unused"].map(|name| format!("openai={name}"));
+        let mut settings = build_minimal_settings(&principal, &accounts).unwrap();
+        settings.templates.get_mut("unused").unwrap().model = "gpt-5.4".to_owned();
+        settings.templates.get_mut("helper").unwrap().spawns = vec!["unused".to_owned()];
+        settings.default_profile.working_set.clear();
+        let other = settings.default_profile.clone();
+        settings.profiles.insert("other".to_owned(), other);
+        settings
+    }
+
+    #[test]
+    fn a_broken_template_the_host_has_is_refused_once_a_profile_newly_reaches_it() {
+        type Change = fn(&mut HostedSettings);
+        let default: [Change; 5] = [
+            |settings| settings.default_profile.root = Some("unused".to_owned()),
+            |settings| settings.default_profile.root = Some("helper".to_owned()),
+            |settings| settings.default_profile.working_set = vec!["unused".to_owned()],
+            |settings| settings.default_profile.working_set = vec!["helper".to_owned()],
+            |settings| {
+                // Two spawns away, with one of them back to where it started.
+                let lead = settings.templates.get_mut("lead").unwrap();
+                lead.spawns = vec!["helper".to_owned()];
+                let helper = settings.templates.get_mut("helper").unwrap();
+                helper.spawns.push("lead".to_owned());
+            },
+        ];
+        let named: [Change; 2] = [
+            |settings| {
+                let other = settings.profiles.get_mut("other").unwrap();
+                other.working_set = vec!["helper".to_owned()];
+            },
+            |settings| {
+                let mut profile = settings.default_profile.clone();
+                profile.root = Some("helper".to_owned());
+                settings.profiles.insert("new".to_owned(), profile);
+            },
+        ];
+        let fault = "template `unused`: model is not a reviewed OpenAI Platform model";
+        for (at, change) in default.iter().chain(&named).enumerate() {
+            let mut stored = with_unused();
+            let mut settings = stored.clone();
+            change(&mut settings);
+            let refused = admit_templates(&settings, Some(&stored)).unwrap_err();
+            assert!(refused.to_string().contains(fault), "{at}: {refused}");
+            // Where it was so already, other edits pass.
+            change(&mut stored);
+            settings.principals = vec!["bob@example.test".to_owned()];
+            assert_eq!(admit_templates(&settings, Some(&stored)).unwrap(), [fault]);
+        }
+        // Another way to it is nothing new for the same profile, unless that
+        // makes it the root, but is for another profile.
+        let other_root: Change = |settings| {
+            settings.profiles.get_mut("other").unwrap().root = Some("unused".to_owned());
+        };
+        for (held, change, passes) in [
+            (default[3], default[2], true),
+            (default[3], default[0], false),
+            (default[0], default[2], true),
+            (default[3], named[0], false),
+            (default[3], named[1], false),
+            (named[0], other_root, false),
+        ] {
+            let mut stored = with_unused();
+            held(&mut stored);
+            let mut settings = stored.clone();
+            change(&mut settings);
+            assert_eq!(admit_templates(&settings, Some(&stored)).is_ok(), passes);
+        }
+        // That it is the default's root already makes it no other's.
+        let mut stored = with_unused();
+        default[0](&mut stored);
+        named[0](&mut stored);
+        let mut settings = stored.clone();
+        other_root(&mut settings);
+        assert!(admit_templates(&settings, Some(&stored)).is_err());
+    }
+
+    #[test]
+    fn a_new_tier_on_a_broken_template_is_checked() {
+        let stored = with_unused();
+        let mut settings = stored.clone();
+        let unused = settings.templates.get_mut("unused").unwrap();
+        unused.processing_tier = Some("priority".to_owned());
+        assert!(admit_templates(&settings, Some(&stored)).is_err());
+        assert!(admit_templates(&settings, Some(&settings)).is_ok());
+    }
+
     #[test]
     fn build_minimal_settings_validates_with_core_and_rejects_bad_inputs() {
         let default_doc = build_minimal_settings(&["alice@example.test".to_owned()], &[]).unwrap();
@@ -1272,6 +1463,34 @@ mod tests {
         assert_eq!(multi.templates["oauth"].account, "grok");
         let serialized = serde_json::to_string(&multi).unwrap();
         assert_eq!(validate_hosted_settings_json(&serialized).unwrap(), multi);
+        // Only the live catalog of these two tells which models they have.
+        let reviewed = &multi.templates["lead"].model;
+        assert_eq!(multi.templates["helper"].model, *reviewed);
+        assert_eq!(
+            multi.templates["router"].model,
+            format!("openai/{reviewed}")
+        );
+
+        // A template that no session could start from is refused.
+        for (account, reason) in [
+            ("openai", "`lead`: model is not a reviewed OpenAI Platform"),
+            ("anthropic", "`lead`: model is not a reviewed Anthropic API"),
+            ("claude", "`lead`: model is not an enrolled Claude"),
+            ("xai-api", "`lead`: model is not a reviewed xAI API"),
+            ("grok", "`lead`: model is not an enrolled Grok"),
+        ] {
+            let spec = format!("{account}=lead:gpt-5.4");
+            let refused = build_minimal_settings(&["alice@example.test".to_owned()], &[spec]);
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains(reason), "{refused}");
+        }
+        let mut no_effort = multi.clone();
+        no_effort.templates.get_mut("reviewer").unwrap().effort = None;
+        let refused = admit_templates(&no_effort, None).unwrap_err().to_string();
+        assert!(
+            refused.contains("`reviewer`: this route requires a template effort"),
+            "{refused}"
+        );
 
         // Duplicate principals, reserved template names, and unknown account kinds are refused.
         assert!(
