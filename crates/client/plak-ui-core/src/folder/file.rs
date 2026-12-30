@@ -154,6 +154,7 @@ pub struct File {
     /// The lines to read.
     wanted: usize,
     stage: Stage,
+    version: usize,
 }
 
 impl File {
@@ -164,6 +165,7 @@ impl File {
             error: None,
             wanted,
             stage: Stage::Anew(None),
+            version: 0,
         }
     }
 
@@ -184,6 +186,12 @@ impl File {
     /// Whether [`File::content`] is all of it.
     pub fn whole(&self) -> bool {
         self.shown.as_ref().is_some_and(|part| part.next.is_none())
+    }
+
+    /// Another number once the file on the machine is known to be no more what
+    /// is shown, and again once that is replaced.
+    pub fn version(&self) -> usize {
+        self.version
     }
 
     /// Why the last read failed, until one works.
@@ -228,7 +236,7 @@ impl File {
     }
 
     /// Takes the answer to [`File::request`], and tells whether it changed
-    /// what is shown.
+    /// what is shown, or its version.
     pub(super) fn answered(&mut self, answer: &Result<Body, NoAnswer>) -> bool {
         let stage = std::mem::replace(&mut self.stage, Stage::Failed);
         let read = match answer {
@@ -238,13 +246,24 @@ impl File {
                 if matches!(stage, Stage::On) =>
             {
                 self.stage = Stage::Anew(None);
-                return false;
+                self.version += 1;
+                return true;
             }
             Err(error) => Err(error.to_string()),
         };
+        // Each says that the file is no more what was read of it.
+        let gone = matches!(
+            answer,
+            Err(NoAnswer::Unread(
+                WorkspaceReadError::NotFound
+                    | WorkspaceReadError::NotRegularFile
+                    | WorkspaceReadError::FileTooLarge
+            ))
+        );
         let (page, bytes) = match read {
             Ok(read) => read,
             Err(error) => {
+                self.version += usize::from(gone);
                 if let Stage::Anew(Some(part)) = stage
                     && self.shown.is_none()
                 {
@@ -260,7 +279,8 @@ impl File {
                 let same = self.shown.as_ref();
                 let same = same.is_some_and(|part| part.revision == page.revision);
                 self.stage = if same { Stage::On } else { Stage::Anew(None) };
-                failed
+                self.version += usize::from(!same);
+                failed || !same
             }
             Stage::Anew(part) => {
                 let part = match part {
@@ -275,6 +295,7 @@ impl File {
                     self.stage = Stage::Anew(Some(part));
                     return failed;
                 }
+                self.version += usize::from(self.shown.is_some());
                 self.shown = Some(part);
                 self.stage = Stage::On;
                 true
