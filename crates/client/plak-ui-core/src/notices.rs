@@ -63,6 +63,9 @@ pub(crate) struct Notices {
     /// What happened, until the wait ends.
     untold: BTreeMap<String, News>,
     wait: Option<Ticket>,
+    /// What was asked to tell last of each session since the user last looked
+    /// at it. The answer can take as long as they like.
+    asked: BTreeMap<String, News>,
     /// What was told of each session since the user last looked at it, as it
     /// was then, and when.
     told: BTreeMap<String, Vec<(Arc<Session>, u64)>>,
@@ -87,6 +90,7 @@ impl Notices {
         let first = !std::mem::replace(&mut self.listed, true);
         for (id, before) in changed {
             let Some(session) = sessions.get(&id) else {
+                self.asked.remove(&id);
                 self.told.remove(&id);
                 continue;
             };
@@ -105,6 +109,7 @@ impl Notices {
     pub fn seen(&mut self, open: Option<&str>) {
         if let Some(open) = open.filter(|_| self.looking) {
             self.untold.remove(open);
+            self.asked.remove(open);
             self.told.remove(open);
         }
     }
@@ -118,25 +123,21 @@ impl Notices {
         let untold = std::mem::take(&mut self.untold);
         for news in [News::NeedsYou, News::Finished] {
             let ids = untold.iter().filter(|(_, of)| **of == news);
-            let notice = self.fresh(news, ids.map(|(id, _)| &**id), sessions, now);
-            out.changes.extend(notice.map(Change::AskToTell));
+            let Some(notice) = self.fresh(news, ids.map(|(id, _)| &**id), sessions, now) else {
+                continue;
+            };
+            let ids = notice.sessions.iter().map(|of| of.row.session.clone());
+            self.asked.extend(ids.map(|id| (id, news)));
+            out.changes.push(Change::AskToTell(notice));
         }
         true
     }
 
-    /// Tells what is still so of `notice`, unless the user has it in sight: the
-    /// `open` session. Only what is told here counts as told.
-    pub fn tell(
-        &mut self,
-        notice: &Notice,
-        open: Option<&str>,
-        sessions: &Sessions,
-        now: u64,
-        out: &mut Out,
-    ) {
-        let seen = open.filter(|_| self.looking);
+    /// Tells what is still so of `notice`, but nothing of a session the user
+    /// looked at since it was asked. Only what is told here counts as told.
+    pub fn tell(&mut self, notice: &Notice, sessions: &Sessions, now: u64, out: &mut Out) {
         let ids = notice.sessions.iter().map(|session| &*session.row.session);
-        let ids = ids.filter(|id| Some(*id) != seen);
+        let ids = ids.filter(|id| self.asked.get(*id) == Some(&notice.news));
         let Some(notice) = self.fresh(notice.news, ids, sessions, now) else {
             return;
         };

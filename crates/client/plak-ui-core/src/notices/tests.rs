@@ -281,6 +281,30 @@ fn what_changed_while_the_system_asked_the_user_is_told_as_it_is_now() {
 }
 
 #[test]
+fn what_the_user_saw_before_they_allowed_it_is_not_told() {
+    for (change, news) in [
+        (idle(), News::Finished),
+        (needs("approval_needed"), News::NeedsYou),
+    ] {
+        let mut ui = Ui::new(&[("a", busy()), ("b", busy())]);
+        ui.say("a", change.clone());
+        ui.say("b", change.clone());
+        let asks = ui.asks();
+        // They look at it, and away again.
+        ui.act(Action::Open("a".into()));
+        ui.act(Action::Look(true));
+        ui.act(Action::Look(false));
+        assert_eq!(ui.tell(asks.clone()), one(news, "b"));
+        // The same happens once more, which they did not see.
+        ui.say("a", busy());
+        ui.say("a", change);
+        assert_eq!(ui.tell(asks.clone()), [], "not before its own wait");
+        let later = ui.asks();
+        assert_eq!(ui.tell([asks, later].concat()), one(news, "a"));
+    }
+}
+
+#[test]
 fn nothing_is_told_of_the_session_the_user_looks_at() {
     let mut ui = Ui::new(&[("a", busy()), ("b", busy())]);
     ui.act(Action::Open("a".into()));
