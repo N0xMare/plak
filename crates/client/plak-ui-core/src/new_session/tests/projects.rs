@@ -303,11 +303,12 @@ fn a_machine_without_the_project_clones_it_unless_a_clone_is_in_the_way() {
         calls(&client.apply(Action::ConfirmFolder(path), NOW))
     };
     let saves = confirm(&mut client);
-    let [(_, save)] = &saves[..] else {
+    let [(_, save), ..] = &saves[..] else {
         panic!("{saves:?}");
     };
-    // It would clone while the folder is on its way.
-    assert!(client.new_session().plan().clones && !starts(&mut client));
+    let old = "/work/old/plak";
+    assert_eq!(planned(&client), ("tars3", Some(old), false));
+    assert!(!starts(&mut client));
     let to = format!("/api/projects/{PLAK}");
     assert_eq!((save.method, &save.path), ("PUT", &to));
     assert_eq!(save.revision.as_deref(), Some("4"));
@@ -320,8 +321,32 @@ fn a_machine_without_the_project_clones_it_unless_a_clone_is_in_the_way() {
     let list = fail(&mut client, &saves, NoAnswer::Refused("taken".into()));
     tell(&mut client, &list, "/api/projects", projects());
     assert_eq!(client.new_session().not_saved(), Some("taken"));
-    assert_eq!(found(&client), ["/work/old/plak"]);
+    assert_eq!(found(&client), [old]);
+    // What was asked for stays, in place of a clone elsewhere.
+    let gone = vec![Gone::Folder(old.into())];
+    assert_eq!(client.new_session().plan().gone, gone);
+    assert_eq!(planned(&client), ("tars3", Some(old), false));
+    assert!(!starts(&mut client));
+    // Nor does it start in the folder that another device gave it.
+    let mut other = projects();
+    let theirs = json!({"runner_id": "tars3-id", "path": "/work/theirs"});
+    let folders = other["projects"][1]["folders"].as_array_mut().unwrap();
+    folders.push(theirs);
+    let asked = calls(&client.apply(Action::LoadNewSession, NOW));
+    tell(&mut client, &asked, "/api/projects", other);
+    assert_eq!(client.new_session().plan().gone, gone);
+    assert!(!starts(&mut client));
+    // Only when the user picks again.
+    let again = ("tars3", Some("/work/theirs"), true);
+    picks(&mut client, Pick::Machine("tars3-id".into()));
+    assert_eq!(planned(&client), again);
+    assert_eq!(client.new_session().not_saved(), None);
+    let asked = calls(&client.apply(Action::LoadNewSession, NOW));
+    tell(&mut client, &asked, "/api/projects", projects());
     let saves = confirm(&mut client);
+    // It would clone while the folder is on its way.
+    picks(&mut client, Pick::Machine("tars3-id".into()));
+    assert!(client.new_session().plan().clones && !starts(&mut client));
     tell(&mut client, &saves, &to, stored(&saves[0].1));
     assert_eq!(planned(&client), ("tars3", Some("/work/old/plak"), true));
     let plan = client.new_session().plan();

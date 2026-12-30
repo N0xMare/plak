@@ -76,6 +76,9 @@ pub enum Gone {
     /// Also while [`Plan::saving`].
     Project(String),
     Machine(String),
+    /// The project's main folder on the machine is not this one. Also while
+    /// [`Plan::saving`].
+    Folder(String),
     Profile(String),
     /// It is not ready.
     Account(String),
@@ -173,6 +176,8 @@ pub struct FoundFolder {
 struct Picks {
     base: Option<Base>,
     machine: Option<PickedMachine>,
+    /// The main folder that the project is to have on that machine.
+    folder: Option<String>,
     profile: Option<String>,
     /// By kind.
     accounts: BTreeMap<String, String>,
@@ -282,10 +287,14 @@ impl NewSession {
         &self.projects
     }
 
-    /// Why the picked project was not saved.
+    /// Why the picked project or its folder was not saved, until the host has
+    /// it or something else is picked.
     pub fn not_saved(&self) -> Option<&str> {
+        let missing = |gone: &Gone| matches!(gone, Gone::Project(_) | Gone::Folder(_));
         match &self.picks.base {
-            Some(Base::Project { id, .. }) => self.projects.refused(id),
+            Some(Base::Project { id, .. }) if self.plan.gone.iter().any(missing) => {
+                self.projects.refused(id)
+            }
             _ => None,
         }
     }
@@ -406,9 +415,9 @@ impl NewSession {
                     name: id.clone(),
                     runner_id: id,
                 });
-                self.picks.machine = Some(PickedMachine::Named(named));
+                self.pick_machine(PickedMachine::Named(named));
             }
-            Pick::AnyMachine => self.picks.machine = Some(PickedMachine::Any),
+            Pick::AnyMachine => self.pick_machine(PickedMachine::Any),
             Pick::Profile(id) => self.picks.profile = Some(id),
             Pick::Account(choice) => {
                 self.picks.accounts.insert(choice.kind, choice.account);
@@ -421,8 +430,20 @@ impl NewSession {
     fn pick_base(&mut self, base: Base) {
         self.picks.base = Some(base);
         self.picks.machine = None;
+        self.picks.folder = None;
         self.start = None;
         self.changed = true;
+    }
+
+    fn pick_machine(&mut self, machine: PickedMachine) {
+        self.picks.machine = Some(machine);
+        self.picks.folder = None;
+    }
+
+    /// Picks the main folder that is being saved for the picked project.
+    fn pick_place(&mut self, place: Place) {
+        self.picks.machine = Some(PickedMachine::Named(place.runner));
+        self.picks.folder = Some(place.path);
     }
 
     /// What the user picked, else what was used last.
@@ -460,10 +481,11 @@ impl NewSession {
             return;
         }
         let name = repository.directory().to_owned();
-        let machine = place.as_ref().map(|place| place.runner.clone());
-        let id = self.projects.add(repository, place, out);
+        let id = self.projects.add(repository, place.clone(), out);
         self.pick_base(Base::Project { id, name });
-        self.picks.machine = machine.map(PickedMachine::Named);
+        if let Some(place) = place {
+            self.pick_place(place);
+        }
     }
 
     pub(crate) fn confirm_folder(&mut self, path: String, out: &mut Out) {
@@ -473,13 +495,10 @@ impl NewSession {
         if let (Some(project), Some(runner)) = (&self.plan.project, &self.plan.runner) {
             let (id, name) = (project.id.clone(), project.name.clone());
             let runner = runner.clone();
-            let place = Place {
-                runner: runner.clone(),
-                path,
-            };
-            self.projects.confirm(&id, place, out);
+            let place = Place { runner, path };
+            self.projects.confirm(&id, place.clone(), out);
             self.pick_base(Base::Project { id, name });
-            self.picks.machine = Some(PickedMachine::Named(runner));
+            self.pick_place(place);
         }
     }
 
@@ -905,6 +924,14 @@ impl NewSession {
                 }
             }
             _ => {}
+        }
+        if let (Some(row), Some(project), Some(asked)) = (chosen, project, &self.picks.folder)
+            && main(project, &row.runner) != Some(asked)
+        {
+            plan.gone.push(Gone::Folder(asked.clone()));
+            plan.path = Some(asked.clone());
+            plan.clones = false;
+            plan.sharing = sharing(row, asked);
         }
         plan
     }
