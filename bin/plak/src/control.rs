@@ -332,13 +332,18 @@ pub async fn archive(out: &Out, host: Option<&str>, args: ArchiveArgs) -> Result
 
 fn queue_object(item: &QueueItem) -> Value {
     json!({"id": item.id, "revision": item.revision, "text": item.text,
-        "images": item.images.len(), "rejected": item.rejected})
+        "images": item.image_count, "rejected": item.rejected})
 }
 
 fn queue_line(at: usize, item: &QueueItem) -> String {
     let rejected = if item.rejected { " rejected" } else { "" };
+    let images = match item.image_count {
+        0 => String::new(),
+        1 => "  [1 image]".to_owned(),
+        count => format!("  [{count} images]"),
+    };
     format!(
-        "{}  {}{rejected}  {}",
+        "{}  {}{rejected}  {}{images}",
         at + 1,
         item.id,
         one_line(&item.text, 100)
@@ -736,6 +741,26 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
 mod tests {
     use super::*;
     use plakd_wire_types::v14::TurnMark;
+
+    #[test]
+    fn a_queued_message_tells_how_many_images_it_has() {
+        let mut item = QueueItem {
+            id: "a".to_owned(),
+            revision: 1,
+            rejected: false,
+            text: String::new(),
+            images: Vec::new(),
+            truncated: false,
+            image_count: 2,
+        };
+        assert_eq!(queue_line(0, &item), "1  a    [2 images]");
+        assert_eq!(queue_object(&item)["images"], 2);
+        "look".clone_into(&mut item.text);
+        item.image_count = 1;
+        assert_eq!(queue_line(0, &item), "1  a  look  [1 image]");
+        item.image_count = 0;
+        assert_eq!(queue_line(0, &item), "1  a  look");
+    }
 
     /// Past an elision a closing mark whose opener was dropped names no
     /// length, rather than one measured from an older span in the kept head.

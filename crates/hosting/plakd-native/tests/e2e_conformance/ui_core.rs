@@ -19,7 +19,7 @@ use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::accounts::SECOND;
+use super::accounts::{SECOND, picture};
 use super::*;
 
 /// How long the host sends nothing once it waits for the test.
@@ -1075,6 +1075,64 @@ async fn e2e_ui_core_sends_images_and_gives_refused_ones_back() {
     let message = app.client.messages(&id).next().unwrap();
     assert_eq!((&*message.text, &message.images), ("again", &images));
     assert_eq!(app.said().len(), 1);
+    stack.shutdown().await;
+}
+
+/// A message with only an image shows as sent in both clients, and the model
+/// gets the image without the name of its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_message_with_only_an_image_settles_and_never_names_its_file() {
+    const CHIP: &str = "[image: png 1x1 1 KB]";
+    let stack = E2eStack::start().await;
+    let (mut control, id, node) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    let picture_alone = |steer| Action::Send {
+        text: String::new(),
+        images: vec![picture()],
+        steer,
+    };
+    let settled = |app: &App| app.messages().next().is_none();
+    app.act(picture_alone(false));
+    app.until("prompt", settled).await;
+    app.until("reply", |app| app.replied("echo ")).await;
+
+    // One is queued behind a turn, and one steers it.
+    app.send("follow pictures", false);
+    app.until("tool", tool_runs).await;
+    app.act(picture_alone(false));
+    app.until("queue", |app| app.queue() == [""]).await;
+    app.act(picture_alone(true));
+    fs::write(stack.workspace.join("pictures"), "").unwrap();
+    app.until("messages", |app| {
+        let last = app.entries().last();
+        let answered =
+            matches!(last, Some(Entry::Row { key, .. }) if app.row(*key).text() == Some("echo "));
+        settled(app) && app.said().len() == 4 && answered && !app.running()
+    })
+    .await;
+    assert_eq!(app.said(), [CHIP, "follow pictures", CHIP, CHIP]);
+
+    // The page can cut a long row in the line of its image.
+    let long = "x".repeat(24 * 1024 - 4);
+    let mut view = control.attach(&node).await.unwrap();
+    for (text, reply) in [("", "echo ".to_owned()), (&long, format!("echo {long}"))] {
+        let images = vec![picture()];
+        let sent = control.submit(&mut view, Mode::Prompt, text.to_owned(), images);
+        let sent = Some((sent.await.unwrap(), Until::Ended));
+        let deadline = Some(Instant::now() + LIMIT);
+        let ended = control.wait(&mut view, sent, deadline, &mut |_| {}).await;
+        let ended = ended.unwrap();
+        assert!(matches!(ended.outcome, Outcome::Ended { .. }), "{ended:?}");
+        let settled = control.settle(&mut view, &ended).await;
+        assert_eq!(settled.text, Some(reply));
+    }
+
+    let requests = stack.gateway.state.accounts.requests();
+    let bodies: Vec<_> = requests.iter().map(|it| it.body.to_string()).collect();
+    let last = bodies.last().unwrap();
+    assert_eq!(last.matches("data:image/png").count(), 5);
+    let name = picture().name;
+    assert!(bodies.iter().all(|body| !body.contains(&name)));
     stack.shutdown().await;
 }
 

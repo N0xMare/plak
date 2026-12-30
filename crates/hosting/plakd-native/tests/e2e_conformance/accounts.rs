@@ -20,11 +20,11 @@ pub(super) struct Accounts {
 }
 
 #[derive(Clone, Debug)]
-struct Relayed {
+pub(super) struct Relayed {
     account: String,
     at_ms: u64,
     refused: bool,
-    body: Value,
+    pub(super) body: Value,
 }
 
 impl Relayed {
@@ -71,7 +71,7 @@ impl Accounts {
         })
     }
 
-    fn requests(&self) -> Vec<Relayed> {
+    pub(super) fn requests(&self) -> Vec<Relayed> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -351,7 +351,7 @@ pub(super) const SECOND: &str = "openai/second";
 /// The header of a one pixel PNG, which is as far as anyone here looks.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
 
-fn picture() -> DraftImage {
+pub(super) fn picture() -> DraftImage {
     DraftImage {
         name: "plan.png".to_owned(),
         media_type: "image/png".to_owned(),

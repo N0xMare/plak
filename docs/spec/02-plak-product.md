@@ -388,11 +388,11 @@ A session without an override is listed with a generated title: the start
 of its first message on one line, cut at a word (`listed_title` in
 `crates/hosting/plakd-core/src/hosted/product/mod.rs`). The text redactor
 ([04 §5](04-security-and-boundaries.md#5-redaction)) reads the whole message
-before the cut. A fork or an import takes the title from the first message it
-carries, without its image chips. The title costs no model call, later
-messages do not change it, and clearing the override lists it again. An export
-carries only the override, so `import-all` never turns a generated title into
-one.
+before the cut. A fork or an import takes the title from the first message
+it carries, without its image chips. A first message of images alone gives
+no title. The title costs no model call, later messages do not change it,
+and clearing the override lists it again. An export carries only the
+override, so `import-all` never turns a generated title into one.
 
 Archive sets or clears the archive override. It is reversible, starts and
 stops no work and repeats as a no-op. Directory reads omit archived
@@ -962,10 +962,12 @@ attachment loss accounting.
   `unsupported` without effect (section 4.8, "Not hosted"). A submission
   (prompt, follow-up or steer) requires a client draft id, a canonical UUID;
   Home binds it to the exact text and image digest, and a reuse with
-  different input is refused. Home knows the id for as long as the session
-  exists, so the same request gets the first one's answer however late it
-  comes and also once the session is archived. An archived session refuses
-  a new one. Stops, closes and interrupts are known for a day.
+  different input is refused. One with images can have no text; the model
+  gets the images and never the names of their files. Home knows the id
+  for as long as the session exists, so the same request gets the first
+  one's answer however late it comes and also once the session is
+  archived. An archived session refuses a new one. Stops, closes and
+  interrupts are known for a day.
 - **The session directory.** Home serves every session of the home by id on
   one connection, which holds at most one node attachment and one directory
   watch. `list_sessions` reads Home's directory index, newest first, with
