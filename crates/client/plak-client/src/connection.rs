@@ -1325,7 +1325,11 @@ mod tests {
                 }
                 ids.push(id);
             }
-            // The page of the second request comes after the third.
+            // A message that is no page does not end the wait for one, and the
+            // page of the second request comes after the third.
+            peer.send(json!({"frame":"news"})).await;
+            peer.send(json!({"frame":"event","attachment":1,"seq":2,"news":1}))
+                .await;
             for (id, row) in [(ids[1], (9, "nine")), (ids[2], (19, "nineteen"))] {
                 peer.frame(&history(id, 0, true, 0, &[row])).await;
             }
@@ -1797,6 +1801,23 @@ mod tests {
             () = host => unreachable!("the host serves until the wait ends"),
         };
         assert_eq!(told, (ended(TurnPhase::Failed, true), None, true));
+    }
+
+    /// The refusal comes right after a message that the client cannot read.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_that_cannot_be_read_does_not_hold_a_refusal_up() {
+        let caps = &[v14::ROW_ORIGINS];
+        let (outcome, waited, _) = outcome_and_view(caps, 0, async |peer, _| {
+            peer.frame(&sent(newest(2, 3, &[(4, "theirs")]))).await;
+            peer.frame(&busy(2, false)).await;
+            let request = asked(peer, "older_history").await;
+            peer.send(json!({"frame":"event","attachment":1,"seq":3,"news":1}))
+                .await;
+            refuse(peer, &request).await;
+        })
+        .await;
+        assert!(matches!(outcome, Err(Error::Refused(_))), "{outcome:?}");
+        assert_eq!(waited, Duration::ZERO);
     }
 
     /// The host does not say that another device deleted a queued prompt.

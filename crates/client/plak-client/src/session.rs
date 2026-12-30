@@ -532,8 +532,10 @@ impl Connection {
         let deadline = Instant::now() + ATTACH_WAIT;
         while !view.paged || view.busy.is_none() {
             self.read_into(view, Some(deadline), "the first page")
-                .await?
-                .ok_or_else(|| unreadable("the first page"))?;
+                .await?;
+            if view.outdated() && !view.paged {
+                return Err(unreadable("the first page"));
+            }
         }
         Ok(())
     }
@@ -659,7 +661,7 @@ impl Connection {
                 Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
                 other => other?,
             };
-            unread |= (frame.as_ref()).is_none_or(|it| match observed(it, view.attachment) {
+            unread |= (frame.as_ref()).is_some_and(|it| match observed(it, view.attachment) {
                 Some(SessionObservation::SetBusy(busy)) => !busy,
                 Some(SessionObservation::TurnLifecycle(turn)) => turn.phase != TurnPhase::Admitted,
                 _ => false,
@@ -808,10 +810,10 @@ impl Connection {
         }
     }
 
-    /// Reads one frame into `view` by `deadline`, if any; `None` when a page
-    /// the view waits for was unreadable. Other unreadable messages are passed
-    /// over. A frame that ends the view's attachment is an error. Meanwhile it
-    /// sees the view's resync through, whether or not a message arrives.
+    /// Reads one message into `view` by `deadline`, if any; `None` when it was
+    /// unreadable. A frame that ends the view's attachment is an error.
+    /// Meanwhile it sees the view's resync through, whether or not a message
+    /// arrives.
     async fn read_into(
         &mut self,
         view: &mut View,
@@ -846,10 +848,8 @@ impl Connection {
                     }
                     Event::Skipped(skipped) => {
                         (self.report)(&skipped);
-                        if view.skipped(&skipped) {
-                            return Ok(None);
-                        }
-                        (None, Effect::Ignored)
+                        view.skipped(&skipped);
+                        return Ok(None);
                     }
                 },
                 () = until(deadline) => return Err(Error::Timeout(what)),
@@ -925,9 +925,10 @@ impl Connection {
         }
         let deadline = Instant::now() + ATTACH_WAIT;
         while view.loading_older() {
-            self.read_into(view, Some(deadline), "an older page")
-                .await?
-                .ok_or_else(|| unreadable("an older page"))?;
+            let read = self.read_into(view, Some(deadline), "an older page");
+            if read.await?.is_none() && !view.loading_older() {
+                return Err(unreadable("an older page"));
+            }
         }
         Ok(())
     }
