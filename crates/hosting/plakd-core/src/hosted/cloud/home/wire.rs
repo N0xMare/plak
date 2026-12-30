@@ -689,33 +689,16 @@ fn submit(
             media_type: image.media_type.clone(),
         })
         .collect();
-    let has_images = !images.is_empty();
-    let text_body = if draft.text.trim().is_empty() && has_images {
-        images
-            .iter()
-            .map(|img| {
-                let label = if img.name.trim().is_empty() {
-                    img.media_type.as_str()
-                } else {
-                    img.name.trim()
-                };
-                format!("[image: {label}]")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        draft.text
-    };
     Ok(Request::Submit {
         attachment,
         client_id,
         request: SubmitSession {
             request_id: client_id.to_string(),
             tree_id: String::new(),
-            text: text_body,
+            text: draft.text,
             mode,
             target_turn_id: None,
-            has_images,
+            has_images: !images.is_empty(),
             images_digest: None,
             mail: None,
         },

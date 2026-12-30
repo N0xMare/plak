@@ -1285,7 +1285,7 @@ async fn a_submission_takes_its_uploaded_chunks_in_order_and_shows_the_accepted_
             request.request_id.as_str(),
             request.text.as_str()
         ),
-        (TREE, DRAFT, "[image: shot.png]")
+        (TREE, DRAFT, "")
     );
     assert!(request.has_images && request.target_turn_id.is_none());
     assert_eq!(images[0].bytes, b"\x89PNG!");
