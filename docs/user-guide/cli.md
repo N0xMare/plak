@@ -77,6 +77,12 @@ plak wait 9f2c --timeout 30m
 however it ends. `--request-id UUID` makes only session creation idempotent.
 Rerunning `run` with the same ID can submit the prompt again.
 
+`new` and `run` exit 7 when the host has not finished the session within a few
+seconds. The session may exist already. The message gives the
+`--request-id UUID` that asks for the same session again; without it the
+command makes another. `fork` exits 7 too and has no such ID: look in
+`plak ls` before you fork again.
+
 A plain `send` to a busy session exits 3 without sending anything; `--queue`
 and `--steer` wait for the turn the prompt joins. A prompt the session
 refuses before its turn starts exits 3 with the host's notice.
@@ -149,10 +155,11 @@ paired under the same name and the workspace still allowed.
 revision prunes that revision, so Home refuses the import. Verify the restore
 before deleting the last tree that keeps the revision alive.
 
-`plak import` exits 0 both when it prints the new session ID and when Home
-has only reserved the tree. In the latter case it warns with the tree ID
-(`pending` with `tree_id` in JSON). Check `plak ls` before retrying:
-importing twice creates two sessions.
+`plak import` prints the new session ID and exits 0. When the host does not
+list the session yet, it exits 7 and warns with the tree ID (`pending` with
+`tree_id` in JSON). The session may exist already, and importing twice creates
+two, so do not repeat the import. The session's line in `plak ls --json` has
+the same `tree_id` once the host lists it.
 
 ### Fleet migration
 
@@ -173,6 +180,13 @@ records skipped IDs in `manifest.json`), includes archived sessions unless
 target host, refuses to overwrite existing target settings unless
 `--overwrite-settings` (or `--skip-settings`) is passed, and reapplies each
 created session's title and archive state over wire protocol 14.
+
+When the host does not list one of the sessions yet, `import-all` goes on with
+the others, reports every result and exits 7. It warns with that session's tree
+ID, which finds it in `plak ls --json` as after `plak import`. **Do not run
+`import-all` again**: it would import every session a second time. The title and
+archived state of such a session are not restored, so set them with
+`plak rename` and `plak archive`.
 
 The host sends a session's queue, empty or not, when a client attaches, so
 `plak queue` answers at once.
@@ -289,4 +303,4 @@ refused, and the command to try next. With `--json` it is also a
 | 4 | The turn was interrupted or stopped |
 | 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; running out of time stops nothing in the session, whose ID is printed. Also when the host did not answer a request within 60 seconds |
 | 6 | Could not connect or authenticate; nothing was sent |
-| 7 | Outcome unknown: the prompt may have been delivered, or the host does not say how it ended; do not resend it, read `plak log SESSION` |
+| 7 | Outcome unknown: the prompt may have been delivered, or the host does not say how it ended; do not resend it, read `plak log SESSION`. Also when a new session, a fork or an import may exist already |

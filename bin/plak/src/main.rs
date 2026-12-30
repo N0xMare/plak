@@ -243,27 +243,35 @@ impl Failure {
         self
     }
 
-    /// A write can take effect before its answer arrives. Dial errors and
-    /// explicit refusals still have a known outcome.
+    /// A write can take effect before its answer arrives, and the host may
+    /// answer that it does not know yet. Dial errors and other refusals still
+    /// have a known outcome.
     pub fn after_send(what: &str, error: &Error) -> Self {
         let mut failure = Self::from_error(what, error);
-        if matches!(
-            error,
+        let unknown = match error {
+            Error::Refused(refusal) => refusal.pending() || refusal.unknown(),
             Error::Socket(_)
-                | Error::Closed(_)
-                | Error::Timeout(_)
-                | Error::Decode(_)
-                | Error::Protocol(_)
-                | Error::Http {
-                    status: 500..=599,
-                    ..
-                }
-        ) {
+            | Error::Closed(_)
+            | Error::Timeout(_)
+            | Error::Decode(_)
+            | Error::Protocol(_)
+            | Error::Http {
+                status: 500..=599, ..
+            } => true,
+            _ => false,
+        };
+        if unknown {
             failure.exit = Exit::Unknown;
             failure.hint = None;
-            failure
+            // Such a refusal may say so itself.
+            if !failure
                 .message
-                .push_str("; outcome unknown, check before retrying");
+                .contains(plakd_wire_types::wire::OUTCOME_UNKNOWN)
+            {
+                failure
+                    .message
+                    .push_str("; outcome unknown, check before retrying");
+            }
         }
         failure
     }
@@ -563,6 +571,35 @@ mod tests {
                 .with_create_id(id);
         assert_eq!(failure.exit, super::Exit::Unknown);
         assert!(failure.message.contains(&format!("--request-id {id}")));
+    }
+
+    /// The host's words for a creation it has not finished: to a client that
+    /// knows them, and to any other.
+    #[test]
+    fn a_creation_the_host_has_not_finished_reports_the_id_for_recovery() -> serde_json::Result<()>
+    {
+        use super::{Error, Exit, Failure};
+        let id = uuid::Uuid::new_v4();
+        let refused = |refusal| {
+            let refusal = serde_json::from_value(refusal)?;
+            Ok(Error::Refused(plak_client::Refusal(refusal)))
+        };
+        let unavailable = |detail| {
+            refused(serde_json::json!({"refusal": "session_unavailable", "detail": detail}))
+        };
+        for unfinished in [
+            refused(serde_json::json!({"refusal": "creation_pending"}))?,
+            unavailable(plakd_wire_types::wire::OUTCOME_UNKNOWN)?,
+        ] {
+            let failure = Failure::after_send("create", &unfinished).with_create_id(id);
+            assert_eq!(failure.exit, Exit::Unknown);
+            let message = failure.message;
+            assert!(message.contains(&format!("--request-id {id}")), "{message}");
+            assert_eq!(message.matches("outcome unknown").count(), 1, "{message}");
+        }
+        let refusal = Failure::after_send("create", &unavailable("no such machine")?);
+        assert_eq!(refusal.with_create_id(id).exit, Exit::Refused);
+        Ok(())
     }
 
     #[test]

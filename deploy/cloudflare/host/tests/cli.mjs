@@ -584,6 +584,11 @@ const restored = cli(["import", `${work}/backup.json`]);
 expectExit(restored, 0, "import");
 const restoredId = restored.stdout.trim();
 check(/^[0-9a-f-]{36}$/.test(restoredId) && restoredId !== backedUp, "import prints the new session", restored);
+// A pending import names only its tree, so the list must say whose it is.
+const restoredAgain = cli(["import", `${work}/backup.json`, "--json"]).lines()[0];
+check(cli(["ls", "--json"]).lines().some(row => row.tree_id === restoredAgain.tree_id
+    && row.session === restoredAgain.session), "ls names the tree of an import", restoredAgain);
+expectExit(cli(["rm", restoredAgain.session]), 0, "rm the second import");
 // The restored root answers from its seeded history after its source is gone.
 expectExit(cli(["send", restoredId, "after restore"]), 0, "send to the restored session");
 const restoredLog = await logShows(restoredId, "> after restore\necho after restore\n");

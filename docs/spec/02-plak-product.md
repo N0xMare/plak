@@ -695,7 +695,9 @@ change that read a request body. The routes are owned by
   {kind: "pending", tree_id}` while the new tree has not acknowledged its
   genesis or Home does not list the session yet (section 4.4), `409` with
   the refusal, `413` for an empty or oversized body and `422` for a document
-  this home cannot read.
+  this home cannot read. An import has no request id, so sending it again
+  makes a second session. After `202` a client finds the session by the tree
+  of its directory row, which `plak ls --json` prints as `tree_id`.
 - `PUT /admin/test/runner-pins/<name>` stages a runner pin without pairing
   proof. It exists only when the deployment enables `HOME_TEST_HOOKS`;
   `check-config.py` refuses that variable outside the `preview` environment.
@@ -1803,8 +1805,9 @@ offline (`--dry-run` plans without contacting a host), pushes settings unless
 `--skip-settings` is set (requiring `--overwrite-settings` when the target
 already has settings), imports each session through `/admin/import` into the
 matching home, and reapplies title and archive metadata over wire protocol 14.
-Other clients are maintained independently and
-speak wire protocol 14 (section 4.4); a deployment may serve an
+A session whose import is pending (section 3.1) gets neither, and the command
+reports its tree and an unknown outcome. Other clients are maintained
+independently and speak wire protocol 14 (section 4.4); a deployment may serve an
 operator-supplied web build behind the same ingress (section 4.5).
 
 The host keeps catalog construction, attachment eligibility, settings,

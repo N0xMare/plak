@@ -110,6 +110,16 @@ fn an_export_never_replaces_an_existing_file() -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+/// Warns that a pending import may have made its session, so that nobody does
+/// `again`.
+pub fn may_exist(tree: &str, again: &str) -> String {
+    format!(
+        "the session may exist already (tree {tree}), but the host does not list it yet; do not \
+         {again}, which would make a second one: plak ls --json shows its tree_id once it is \
+         listed"
+    )
+}
+
 pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<Exit, Failure> {
     let document = std::fs::read(&args.file)
         .map_err(|error| Failure::usage(format!("read {}: {error}", args.file.display())))?;
@@ -133,12 +143,9 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
         None => {
             if out.json {
                 out.object(&json!({"type": "pending", "tree_id": tree}));
-            } else {
-                out.warn(&format!(
-                    "the host reserved the session (tree {tree}) but has not created it yet; \
-                     it appears in plak ls once it has"
-                ));
             }
+            out.warn(&may_exist(tree, "import it again"));
+            return Ok(Exit::Unknown);
         }
     }
     Ok(Exit::Completed)
