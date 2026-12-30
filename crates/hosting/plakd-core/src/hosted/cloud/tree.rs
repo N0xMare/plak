@@ -347,7 +347,7 @@ pub enum TopologyTool {
 }
 
 /// A committed line feed page and the exact bounded reads it depends on.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LineFacts {
     /// Feed page in canonical sequence order.
     pub records: Vec<FeedRecord>,
@@ -378,10 +378,25 @@ pub struct LineFacts {
     /// each to the session once per message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// The reply that the turn whose terminal is among the records ended
+    /// without. The feed holds none of its text, so only this page has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<UnfinishedReply>,
     /// Whether the line sends records again when the tree answers with a
     /// [`FactsGap`]. An older line does not, so the tree never asks it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resends: bool,
+}
+
+/// What a model reply had said when its turn ended without it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UnfinishedReply {
+    /// The turn.
+    pub turn: String,
+    /// The reply's id, which its live text names too.
+    pub reply: String,
+    /// Its text, bounded.
+    pub text: String,
 }
 
 /// One step of a nested call a line's Code Mode cell made. A step may be

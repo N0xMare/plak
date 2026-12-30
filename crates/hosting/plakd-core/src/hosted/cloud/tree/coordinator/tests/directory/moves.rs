@@ -916,25 +916,11 @@ fn a_prompt_of_an_older_build_sent_again_shows_its_mail_as_mail() {
 /// tree drops each command as soon as its turn ends.
 fn sends_again(older: Option<u8>) {
     const RECORD: &str = "hosted:framed-mail";
-    use crate::orchestration::protocol::{AttemptId, MessagePurpose};
 
     let pruned = older.is_none();
     let mut session = Session::new();
     tool(&session.tree, 1, "spawn", spawn());
     session.sent = 1;
-    let child = line_object(&line_for_node(ID, "c1").unwrap());
-    let find = |session: &Session, seq: i64, words: &str| {
-        let mut finding = mail_to(ID, words);
-        finding.purpose = Some(MessagePurpose::Finding);
-        let call = TopologyCall {
-            call: format!("finding-{seq}"),
-            attempt: Some(AttemptId::new("c1", 1)),
-            tool: TopologyTool::MessageAgent(finding),
-            nested: false,
-        };
-        let call = TreeRequest::Topology(call);
-        send(&session.tree, &child, seq, call, 2_500);
-    };
     let fill = |tree: &mut ProductAgentTree| {
         for n in tree.commands().len()..3_072 {
             let old = format!("old-{n}");
@@ -949,7 +935,7 @@ fn sends_again(older: Option<u8>) {
     if pruned {
         store.update_with(|_, tree| fill(tree)).unwrap();
     }
-    find(&session, 1, "the cache is stale");
+    session.finds(1, "the cache is stale");
     let prompt = root_submission("a-prompt", "check it");
     send(&session.tree, "home", 2, prompt, 3_000);
 
@@ -1012,7 +998,7 @@ fn sends_again(older: Option<u8>) {
         if n < 3 {
             assert_eq!(session.continue_at_reset(i64::from(n) + 2, n), "accepted");
             let next = ["the docs too", "the tests"][usize::from(n) - 1];
-            find(&session, i64::from(n) + 1, next);
+            session.finds(i64::from(n) + 1, next);
         }
         command = format!("continue:{}", turn(n));
     }

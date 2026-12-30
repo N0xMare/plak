@@ -30,6 +30,7 @@ use super::*;
 
 mod directory;
 mod origins;
+mod unfinished;
 mod user_mail;
 mod vcs;
 
@@ -328,13 +329,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         1,
         TreeRequest::Facts(LineFacts {
             records: vec![admission],
-            reads: vec![],
-            cell_answers: Vec::new(),
-            nested_calls: Vec::new(),
-            presentation: None,
-            timing: None,
-            notices: Vec::new(),
-            resends: false,
+            ..LineFacts::default()
         }),
         130,
     );
@@ -447,12 +442,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             },
             ReadValue::Terminal(TerminalRead::Other),
         )],
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
-        presentation: None,
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -660,12 +650,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
             TreeRequest::Facts(LineFacts {
                 records,
                 reads,
-                cell_answers: Vec::new(),
-                nested_calls: Vec::new(),
-                presentation: None,
-                timing: None,
-                notices: Vec::new(),
-                resends: false,
+                ..LineFacts::default()
             }),
             100 + seq,
         )
@@ -958,13 +943,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
     let tree = reopen(dir, 20);
     let fact = TreeRequest::Facts(LineFacts {
         records: vec![created],
-        reads: vec![],
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
-        presentation: None,
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -1064,13 +1043,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
             seq,
             TreeRequest::Facts(LineFacts {
                 records,
-                reads: vec![],
-                cell_answers: Vec::new(),
-                nested_calls: Vec::new(),
-                presentation: None,
-                timing: None,
-                notices: Vec::new(),
-                resends: false,
+                ..LineFacts::default()
             }),
             20 + seq,
         )
@@ -1640,13 +1613,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
                 }],
             ),
         ],
-        reads: vec![],
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
-        presentation: None,
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -2021,12 +1988,7 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
     TreeRequest::Facts(LineFacts {
         records: vec![feed(node, seq, facts)],
         reads,
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
-        presentation: None,
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     })
 }
 
@@ -4000,14 +3962,8 @@ fn a_lines_notices_post_one_session_warning_each_per_message() {
     };
     let page = |texts: &[&str]| {
         TreeRequest::Facts(LineFacts {
-            records: Vec::new(),
-            reads: Vec::new(),
-            cell_answers: Vec::new(),
-            nested_calls: Vec::new(),
-            presentation: None,
-            timing: None,
             notices: texts.iter().map(|text| (*text).to_owned()).collect(),
-            resends: false,
+            ..LineFacts::default()
         })
     };
     let broken = "skill not listed: skill /w/.agents/skills/broken front matter is not closed";
@@ -4573,12 +4529,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                     ReadValue::Call(CallRead::NotRetained),
                 ),
             ],
-            cell_answers: Vec::new(),
-            nested_calls: Vec::new(),
-            presentation: None,
-            timing: None,
-            notices: Vec::new(),
-            resends: false,
+            ..LineFacts::default()
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -5000,9 +4951,6 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
         step,
     };
     let cells = TreeRequest::Facts(LineFacts {
-        records: Vec::new(),
-        reads: Vec::new(),
-        cell_answers: Vec::new(),
         nested_calls: vec![
             step(
                 1,
@@ -5028,9 +4976,7 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
             ),
         ],
         presentation: Some("code-mode-js".to_owned()),
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     });
     let receipt = send(&tree, &root, 2, cells, 101);
     assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));

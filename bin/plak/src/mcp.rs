@@ -41,7 +41,8 @@ const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11
 const INSTRUCTIONS: &str = "Plak runs agent turns in sessions on paired machines. \
 plak_run starts a session with a prompt; plak_send prompts an existing one. A call returns \
 within its wait (at most 50 s): a turn still going returns state \"running\", so call plak_wait \
-until state is \"idle\", which carries the outcome and final text. Never resend a prompt after \
+until state is \"idle\", which carries the outcome and the last text. Check the outcome: the \
+text of a turn that did not complete can be cut short. Never resend a prompt after \
 a timeout or an error: the turn may be running, so check plak_wait or plak_list first. \
 plak_read pages the transcript, plak_stop interrupts, plak_catalog lists machines, profiles \
 and accounts. An error is one line naming the host's refusal and what to try next. Delete, \

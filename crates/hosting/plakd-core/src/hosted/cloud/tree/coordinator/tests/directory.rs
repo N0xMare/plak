@@ -1,6 +1,7 @@
 //! The session list's row, from line facts through the tree's projection and
 //! Home's revision fence to the wire.
 
+use plakd_wire_types::views::transcript::NoticeTone;
 use plakous::agent::AgentErrorKind;
 use plakous::model::ModelErrorKind;
 
@@ -8,6 +9,7 @@ use super::*;
 use crate::hosted::cloud::home::{HistoryToolCall, HistoryToolReply, Home, wire};
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::OperatorNotice;
+use crate::orchestration::protocol::{AttemptId, MessagePurpose};
 
 mod moves;
 
@@ -510,7 +512,84 @@ fn reset(n: u8, resets_at: u64) -> TreeRequest {
     TreeRequest::LimitReset { turn, resets_at }
 }
 
+/// The reply that a limit broke off, the limit, the same request once more and
+/// its reply stand apart, also after a restart. What a sub-agent found
+/// meanwhile comes with the request that is sent again, and no model gets the
+/// broken off reply.
+#[test]
+fn a_reply_after_a_limit_stands_apart_from_what_the_limit_broke_off() {
+    use crate::hosted::cloud::tree::coordinator::tests::unfinished::{breaks_off, transcript};
+
+    let mut session = Session::new();
+    tool(&session.tree, 1, "spawn", spawn());
+    session.sent = 1;
+    let first = root_submission("first", "hello");
+    send(&session.tree, "home", 2, first, 3_000);
+    let mut sent = session.started(3_000);
+    sent.retain(|effect| effect.root.is_some());
+    let [start] = &sent[..] else {
+        panic!("not one start: {sent:?}")
+    };
+    session.fact(3_000, accepted("first", turn(1)));
+    session.records = 3;
+    session.send(
+        3_001,
+        user_mail::heard(ID, 2, turn(1), false, &start.command.text),
+    );
+    session.send(3_002, breaks_off(ID, 3, "first", turn(1), quota()));
+    session.send(3_003, reset(1, 100));
+    session.tree = reopen(session.dir.path(), 3_004);
+    session.finds(1, "the docs are stale");
+    assert_eq!(session.continue_at_reset(3, 1), "accepted");
+    let mut sent = session.started(100_000);
+    sent.retain(|effect| effect.root.is_some());
+    let [again] = &sent[..] else {
+        panic!("not sent again once: {sent:?}")
+    };
+    let (command, text) = (&again.command.command_id, &again.command.text);
+    assert!(text.contains("the docs are stale"), "{text}");
+    assert!(!text.contains("Half"), "{text}");
+    session.fact(101_000, accepted(command, turn(2)));
+    session.send(101_001, user_mail::heard(ID, 5, turn(2), false, text));
+    let whole = says_and_ends(ID, 6, command, turn(2), "Half a reply, and the rest.");
+    session.send(102_000, whole);
+
+    let rows = transcript(&session.tree, ID);
+    let [
+        TranscriptRow::User { text: first, .. },
+        TranscriptRow::Assistant { text: half },
+        TranscriptRow::Notice(limit),
+        TranscriptRow::User { text: again, .. },
+        TranscriptRow::Notice(mail),
+        TranscriptRow::Assistant { text: whole },
+    ] = &rows[..]
+    else {
+        panic!("{rows:?}")
+    };
+    assert_eq!([first, again], ["hello", "hello"]);
+    assert_eq!(half, "Half a reply");
+    assert_eq!(limit.tone, NoticeTone::Error);
+    assert_eq!(mail.text, "finding · #c1 · the docs are stale");
+    assert_eq!(whole, "Half a reply, and the rest.");
+    session.tree = reopen(session.dir.path(), 102_001);
+    assert_eq!(transcript(&session.tree, ID), rows);
+}
+
 impl Session {
+    /// c1's call `seq` tells the root what it found.
+    fn finds(&self, seq: i64, words: &str) {
+        let mut finding = mail_to(ID, words);
+        finding.purpose = Some(MessagePurpose::Finding);
+        let call = TreeRequest::Topology(TopologyCall {
+            call: format!("finding-{seq}"),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::MessageAgent(finding),
+            nested: false,
+        });
+        let child = line_object(&line_for_node(ID, "c1").unwrap());
+        send(&self.tree, &child, seq, call, 2_500);
+    }
+
     /// Sends the user's `request` about the root's account as Home does.
     fn ask(&self, seq: i64, request: RootAccountRequest) -> Value {
         let request = TreeRequest::RootAccount(request);

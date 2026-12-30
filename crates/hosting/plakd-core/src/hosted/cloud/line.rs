@@ -44,7 +44,7 @@ use super::tree::{
     CreatedLine, FactsGap, HeldInput, HistorySeed, HoldOutcome, LineControl, LineFacts,
     MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS,
     MAX_LINE_NOTICES, MovedSession, NestedCallFact, TopologyCall, TopologyReply, TopologyTool,
-    TreeRequest,
+    TreeRequest, UnfinishedReply,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
@@ -2143,8 +2143,9 @@ pub fn record_created<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()>
 /// branch. The call identities whose answers the line's cells stored ride
 /// ahead of the records, at most [`MAX_LINE_FACT_ANSWERS`] per message.
 /// Each message names the line's `presentation` once it has one, and the
-/// one with the active turn's terminal carries `timing` with the terminal's
-/// commit as its end. Returns how many records and how many of
+/// one with the active turn's terminal carries the timing in `end` with the
+/// terminal's commit as its end, and the reply that turn left unfinished,
+/// unless they do not fit together. Returns how many records and how many of
 /// `cell_answers` were queued.
 ///
 /// # Errors
@@ -2155,7 +2156,7 @@ pub fn publish_feed<S: Sql>(
     reads: &ReadCache,
     cell_answers: &[String],
     presentation: Option<&str>,
-    timing: Option<&TurnTiming>,
+    end: Option<(&TurnTiming, Option<&UnfinishedReply>)>,
     now: i64,
 ) -> Result<(usize, usize)> {
     let state = require_state(protocol)?;
@@ -2173,14 +2174,9 @@ pub fn publish_feed<S: Sql>(
         .find(|record| record.header().seq.get() > seq)
         .is_some_and(|record| record.header().seq.get() == seq + 1);
     let empty_batch = || LineFacts {
-        records: Vec::new(),
-        reads: Vec::new(),
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
         presentation: presentation.map(str::to_owned),
-        timing: None,
-        notices: Vec::new(),
         resends,
+        ..LineFacts::default()
     };
     let mut batch = empty_batch();
     let mut bytes = 0;
@@ -2198,6 +2194,7 @@ pub fn publish_feed<S: Sql>(
             continue;
         }
         let mut ended = None;
+        let mut left = None;
         if header.branch_id == genesis.branch_id() {
             let checkpoint = match header.change {
                 FeedChange::Created { genesis, .. } => Some(genesis),
@@ -2232,7 +2229,8 @@ pub fn publish_feed<S: Sql>(
                 } if Some(command_id.as_str()) == active => {
                     fact = Some(TurnFact::Terminal);
                     incomplete = !matches!(outcome, FeedTurnOutcome::Completed { .. });
-                    ended = timing.cloned().map(|mut timing| {
+                    left = end.and_then(|end| end.1).filter(|_| incomplete);
+                    ended = end.map(|end| end.0.clone()).map(|mut timing| {
                         timing.push(TurnMark {
                             phase: TimingPhase::TurnEnded,
                             at_ms: header.committed_at_ms,
@@ -2251,7 +2249,13 @@ pub fn publish_feed<S: Sql>(
                 Some((request, value))
             })
             .collect();
-        let size = serde_json::to_vec(record)?.len() + serde_json::to_vec(&record_reads)?.len();
+        let mut size = serde_json::to_vec(record)?.len() + serde_json::to_vec(&record_reads)?.len();
+        // The terminal goes either way.
+        if let Some(reply) = left {
+            let reply = serde_json::to_vec(reply)?.len();
+            left = left.filter(|_| size + reply <= FACTS_BYTES);
+            size += if left.is_some() { reply } else { 0 };
+        }
         if !batch.records.is_empty()
             && (batch.records.len() == FACTS_RECORDS
                 || batch.reads.len() + record_reads.len() > MAX_LINE_FACT_READS
@@ -2270,6 +2274,9 @@ pub fn publish_feed<S: Sql>(
         bytes += size;
         if ended.is_some() {
             batch.timing = ended;
+        }
+        if left.is_some() {
+            batch.unfinished = left.cloned();
         }
         batch.records.push(rebased(record, state.feed_base()));
         batch.reads.extend(record_reads);
@@ -2307,6 +2314,12 @@ pub fn publish_feed<S: Sql>(
     Ok((queued, answered))
 }
 
+/// Whether `record` ends the turn that `command` started.
+fn ends_turn(record: &FeedRecord, command: &str) -> bool {
+    let ends = |fact: &FeedFact| matches!(fact, FeedFact::TurnTerminal { command_id, .. } if command_id.as_str() == command);
+    record.facts().iter().any(ends)
+}
+
 /// `record` where the session's feed continues past `base`.
 fn rebased(record: &FeedRecord, base: u64) -> FeedRecord {
     let mut header = *record.header();
@@ -2337,14 +2350,10 @@ pub fn publish_cells<S: Sql>(
         return Ok((0, 0));
     }
     let request = TreeRequest::Facts(LineFacts {
-        records: Vec::new(),
-        reads: Vec::new(),
         cell_answers: cell_answers.to_vec(),
         nested_calls: nested.to_vec(),
         presentation: presentation.map(str::to_owned),
-        timing: None,
-        notices: Vec::new(),
-        resends: false,
+        ..LineFacts::default()
     });
     enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS)?;
     Ok((nested.len(), cell_answers.len()))
@@ -2424,14 +2433,8 @@ fn publish_notices<S: Sql>(
     }
     let state = require_state(protocol)?;
     let request = TreeRequest::Facts(LineFacts {
-        records: Vec::new(),
-        reads: Vec::new(),
-        cell_answers: Vec::new(),
-        nested_calls: Vec::new(),
-        presentation: None,
-        timing: None,
         notices,
-        resends: false,
+        ..LineFacts::default()
     });
     match enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS) {
         Ok(()) | Err(Error::MessageIdInUse) => Ok(()),

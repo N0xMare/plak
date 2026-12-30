@@ -38,6 +38,14 @@ pub(super) fn script(users: &str, prompt: &str, calls: usize) -> Option<ScriptSt
     }
 }
 
+/// What a turn cut short shows of the model. Some of these turns still tell it
+/// of the lost command. They end without its reply, whose text stays for the
+/// reader.
+fn unfinished(stack: &E2eStack) -> Option<String> {
+    let asked = stack.gateway.state.accounts.requests().len();
+    (asked > 1).then(|| format!("echo {PROMPT}"))
+}
+
 /// How often the command started.
 pub(super) fn ran(stack: &E2eStack) -> usize {
     fs::read_to_string(stack.workspace.join("ran")).map_or(0, |ran| ran.lines().count())
@@ -116,7 +124,7 @@ async fn e2e_a_turn_cut_short_by_its_runner_says_so_and_the_next_message_runs() 
     let mut view = conn.attach(&node).await.unwrap();
     let (phase, ()) = tokio::join!(turn(&mut conn, &mut view, PROMPT), cut_short(&mut stack, 1));
     assert_eq!(phase, TurnPhase::RecoveryRequired);
-    assert_eq!(shown(&stack, &node).await, (1, None));
+    assert_eq!(shown(&stack, &node).await, (1, unfinished(&stack)));
     assert!(needs_recovery(&mut conn).await);
 
     assert_eq!(turn(&mut conn, &mut view, NEXT).await, TurnPhase::Completed);
@@ -153,7 +161,7 @@ async fn e2e_a_recovery_closes_a_turn_cut_short_by_its_runner() {
         assert!(Instant::now() < deadline, "the recovery changed nothing");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(shown(&stack, &node).await, (1, None));
+    assert_eq!(shown(&stack, &node).await, (1, unfinished(&stack)));
     assert_eq!(turn(&mut conn, &mut view, NEXT).await, TurnPhase::Completed);
     let after = shown(&stack, &node).await;
     assert_eq!(after, (1, Some(REPLY.to_owned())));

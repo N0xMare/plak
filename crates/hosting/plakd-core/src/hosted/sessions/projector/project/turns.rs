@@ -1,10 +1,12 @@
 use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 
+use plakd_wire_types::v14::RowOrigin;
+
 use super::{
-    Anchored, FeedCancelCause, FeedTurnOutcome, NoticeScope, PauseCause, ProjectError,
-    ProjectedAbandonment, ReadRequest, ReadValue, RowKey, TerminalRead, TranscriptProjector,
-    TranscriptRow, abandoned_turn_operator_detail, abandoned_turn_operator_line,
-    completed_tool_state, record_checkpoint,
+    Anchored, FeedCancelCause, FeedTurnOutcome, Lane, NoticeScope, Origin, PauseCause,
+    ProjectError, ProjectedAbandonment, ROUND_PROSE_ORDINAL, ReadRequest, ReadValue, RowKey,
+    TerminalRead, TranscriptProjector, TranscriptRow, abandoned_turn_operator_detail,
+    abandoned_turn_operator_line, completed_tool_state, record_checkpoint,
 };
 
 impl TranscriptProjector<'_> {
@@ -42,6 +44,10 @@ impl TranscriptProjector<'_> {
         }
         self.settle_turn_calls(&turn, interrupted, completed);
         let anchor = self.seq();
+        if !completed && outcome != FeedTurnOutcome::Refused {
+            let reply = open_turn.as_ref().and_then(|turn| turn.attempt.as_deref());
+            self.unfinished_reply(&turn, reply);
+        }
         match outcome {
             FeedTurnOutcome::Completed {
                 finish: plakous::model::FinishReason::Length,
@@ -119,6 +125,34 @@ impl TranscriptProjector<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The text of `reply`, the last that `turn` asked for, unless the turn's
+    /// history has it. Its key is of the record before the terminal, where a
+    /// round's prose goes, so the rows of the terminal have the same keys
+    /// with and without it.
+    fn unfinished_reply(&mut self, turn: &str, reply: Option<&str>) {
+        let Some(left) = self
+            .reads
+            .unfinished()
+            .filter(|left| left.turn == turn && Some(left.reply.as_str()) == reply)
+        else {
+            return;
+        };
+        let origin = Origin::of(RowOrigin::Reply(left.reply.clone()));
+        let stored = self.views.origins.iter().any(|(key, from)| {
+            let row = self.views.rows.get(key);
+            *from == origin && matches!(row, Some(TranscriptRow::Assistant { .. }))
+        });
+        if !stored {
+            let key = RowKey::new(
+                self.seq().saturating_sub(1),
+                Lane::Runtime,
+                ROUND_PROSE_ORDINAL,
+            );
+            self.replace(key, TranscriptRow::assistant(left.text.as_str()));
+            self.name(key, Some(origin));
+        }
     }
 
     fn project_last_terminal(&mut self, turn: &str, command_id: &str, outcome: FeedTurnOutcome) {

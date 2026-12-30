@@ -13,6 +13,7 @@ pub use node::{RunnerDisplay, SessionNode};
 pub use plakd_wire_types::views::transcript::{NoticeScope, ThinkingRow, ToolItem, TranscriptRow};
 pub(crate) use transcript::bound_row;
 pub(crate) use transcript::image_chip;
+pub(crate) use transcript::{TRANSCRIPT_TRUNCATION_MARKER, json_tail};
 
 /// Product transcript is a bounded UI/read-model projection, never canonical
 /// conversation or recovery authority.

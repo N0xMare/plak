@@ -22,6 +22,7 @@ use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 mod origins;
 #[cfg(test)]
 mod perf_commit;
+mod unfinished;
 mod wake_continuation;
 
 fn uuid(n: u64) -> String {

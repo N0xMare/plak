@@ -17,6 +17,8 @@ use crate::hosted::cloud::tree::TopologyTool;
 use crate::hosted::cloud::{Expectations, Receipt, Settlement};
 use crate::hosted::product::line_object;
 
+mod unfinished;
+
 /// A host whose first delivery waits on a gate the test controls.
 struct FakeHost {
     db: NativeDatabase,
@@ -43,6 +45,8 @@ struct FakeHost {
     /// Deliveries left to fail.
     failing: Cell<u32>,
     delivery_failures: Cell<u32>,
+    /// The line gets no further than its first live text until the turn ends.
+    stuck: Cell<bool>,
 }
 
 impl LineHost for FakeHost {
@@ -159,8 +163,13 @@ impl LineHost for FakeHost {
 
     fn report(&self, _: &str) {}
 
-    fn cut(&self, _: LineCut) -> LocalFuture<'_, ()> {
-        Box::pin(async {})
+    fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()> {
+        let stuck = self.stuck.get() && cut == LineCut::Streaming;
+        Box::pin(async move {
+            if stuck {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     fn wake_flush(&self) {
@@ -211,6 +220,7 @@ fn actor_with(
         configures: Cell::new(0),
         failing: Cell::new(0),
         delivery_failures: Cell::new(0),
+        stuck: Cell::new(false),
     };
     let actor = LineActor::new(host, object, sessions);
     let envelope = Envelope {
@@ -801,17 +811,13 @@ fn projected(
 
 fn views(actor: &LineActor<FakeHost>) -> crate::hosted::sessions::projector::SessionViews {
     use crate::hosted::cloud::tree::TreeRequest;
-    use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
+    use crate::hosted::sessions::projector::{self, ProductIntents, SessionViews};
     let mut views = SessionViews::empty();
     for body in actor.host().bodies.borrow().iter() {
         let Ok(TreeRequest::Facts(facts)) = serde_json::from_value(body.clone()) else {
             continue;
         };
-        let mut reads = ReadCache::default();
-        for (request, value) in facts.reads {
-            reads.insert(request, value);
-        }
-        views = projector::project(views, &ProductIntents::default(), &facts.records, &reads)
+        views = projector::project(views, &ProductIntents::default(), &facts.records, &facts)
             .unwrap()
             .views;
     }

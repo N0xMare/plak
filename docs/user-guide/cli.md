@@ -94,6 +94,9 @@ turn, so it changes nothing here. A session with a prompt that the host cannot
 start yet is not idle: `wait` follows that prompt, and exits as `run` does for
 its turn, with 3 when it was refused and 4 when it was withdrawn.
 
+The answer of a turn that did not complete is the last text the model wrote in
+it, which can be half a reply. The exit code and `outcome` say so.
+
 Progress (each tool call, each subagent event, and a model request waiting for
 an account slot) goes to stderr only on a terminal or with `-v`. A prompt that
 the host cannot start yet, such as one on an account that nobody signed in to,

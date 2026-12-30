@@ -19,7 +19,7 @@ use plakd_wire_types::wire::{ClientDraftId, NodeAddress};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::accounts::{SECOND, picture};
+use super::accounts::{SECOND, picture, restart};
 use super::*;
 
 /// How long the host sends nothing once it waits for the test.
@@ -106,8 +106,8 @@ struct App {
     /// The messages that must show exactly once from now on.
     once: Vec<String>,
     failed: Vec<(Control, String)>,
-    /// Its turn is being stopped or cut short, and the host never stores the
-    /// reply that it began.
+    /// The text of a reply may go: the host asks for it again, or does not
+    /// tell this device which row it became.
     stops: bool,
 }
 
@@ -834,13 +834,7 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     // Either stops the turn, which pauses the queue until one resumes it.
     apps[1].control(Control::Stop);
     let paused = |app: &App| app.client.open().unwrap().queue().unwrap().paused;
-    for app in &mut apps {
-        app.stops = true;
-    }
     both(&mut apps, "stop", |app| !app.running() && paused(app)).await;
-    for app in &mut apps {
-        app.stops = false;
-    }
     hold.release_now();
     assert_eq!(apps[0].queue(), ["two", "three"]);
     apps[0].once.clear();
@@ -932,10 +926,8 @@ async fn e2e_ui_core_stops_a_turn_and_its_background_processes_apart() {
     app.send("work", false);
     held(&stack).await;
     app.until("turn", App::running).await;
-    app.stops = true;
     app.control(Control::Stop);
     app.until("stop", |app| !app.running()).await;
-    app.stops = false;
     hold.release_now();
     while app.step().await {}
     assert_eq!(processes().await, 1);
@@ -1701,7 +1693,6 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
     app.send("work", false);
     held(&stack).await;
     app.until("turn", App::running).await;
-    (app.stops, other.stops) = (true, true);
     app.control(Control::Stop);
     app.until("stop", |app| !app.running()).await;
     stack.gateway.state.hold.release_now();
@@ -1769,11 +1760,9 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_during_a_wait_and_takes_that_back
     fs::write(stack.workspace.join("relief.flag"), "").unwrap();
     app.until("held turn", |app| app.queue().len() == 1).await;
     app.control(Control::ResumeQueue);
-    app.stops = true;
     recovery::cut_short(&mut stack, 1).await;
     app.until("need", |app| app.client.recovery().is_some())
         .await;
-    app.stops = false;
     assert_eq!(app.standing(), waits);
 
     app.act(Action::Recover);
@@ -1883,6 +1872,115 @@ async fn e2e_ui_core_drops_the_text_of_a_reply_that_is_asked_for_again() {
             assert!(timeout(LIMIT, wait).await.is_ok(), "{}", shown(app));
             while app.step().await {}
             assert_eq!(shown(app), reply);
+        }
+    }
+    stack.shutdown().await;
+}
+
+/// The user stops a turn, the root's and a sub-agent's, in the middle of a
+/// reply. What the reply said stays on every device, above the mark that says
+/// the turn was stopped: on one that watched, one that connects again and one
+/// that is new, also after the host starts again. The model's next request
+/// does not have it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_keeps_what_a_stopped_reply_said() {
+    let settings = subagents_settings_json(&["alice@example.test"], false);
+    let mut stack = E2eStack::start_with(WorkspaceInit::Git, settings).await;
+    let state = Arc::clone(&stack.gateway.state);
+    let (_, session, node) = session(&stack).await;
+    for (sub_agent, prompt, half) in [(false, "work", "echo "), (true, "pair up", "Readi")] {
+        let marked = |app: &App| {
+            let client = &app.client;
+            let open = if sub_agent {
+                client.agents().open()
+            } else {
+                client.open()
+            };
+            let open = open.unwrap();
+            matches!(open.entries().unwrap().last(), Some(Entry::Row { key, .. })
+                if *open.show(*key).unwrap().row == TranscriptRow::Interrupted)
+        };
+        let shown = |app: &App| replies_in(app, sub_agent).join("|");
+        let watch = |app: &mut App| {
+            if sub_agent {
+                app.act(Action::Agent(AgentAction::Open("c1".to_owned())));
+            }
+        };
+        // The last device is not told which reply a row is.
+        let mut devices = Vec::new();
+        for caps in [plak_ui_core::CAPS, plak_ui_core::CAPS, &["agent_updates"]] {
+            let mut app = App::open(&stack.client_host, &session).await;
+            app.stops = caps != plak_ui_core::CAPS;
+            app.cut();
+            app.connect_with(caps).await;
+            devices.push(app);
+        }
+        if sub_agent {
+            devices[0].send(prompt, false);
+            for app in &mut devices {
+                app.until("sub-agent", |app| app.replied("told: ")).await;
+                watch(app);
+                app.until("sub-agent's command", |app| {
+                    let open = app.client.agents().open();
+                    let last = open.and_then(|open| open.entries()?.last());
+                    matches!(last, Some(Entry::Group(group)) if group.latest.is_some())
+                })
+                .await;
+            }
+        }
+        state.hold.arm();
+        if sub_agent {
+            fs::write(stack.workspace.join("go"), "").unwrap();
+        } else {
+            devices[0].send(prompt, false);
+        }
+        for app in &mut devices {
+            app.until("first text", |app| shown(app) == half).await;
+        }
+        if sub_agent {
+            let mut control = Connection::open(&stack.client_host, "e2e").await.unwrap();
+            let view = control.attach(&node).await.unwrap();
+            let agent_id = "c1".to_owned();
+            let stop = SessionIntent::InterruptTopologyNode { agent_id };
+            control.control(&view, stop).await.unwrap();
+        } else {
+            devices[1].control(Control::Stop);
+        }
+        for app in &mut devices {
+            // At no time is it gone or there twice.
+            let wait = async {
+                while !marked(app) {
+                    app.step().await;
+                    assert_eq!(shown(app), half);
+                }
+            };
+            assert!(timeout(LIMIT, wait).await.is_ok(), "{}", shown(app));
+        }
+        state.hold.release_now();
+
+        devices[1].cut();
+        devices[1].connect().await;
+        devices.push(App::open(&stack.client_host, &session).await);
+        watch(devices.last_mut().unwrap());
+        for app in &mut devices {
+            while app.step().await {}
+            assert!(marked(app) && shown(app) == half, "{}", shown(app));
+        }
+        drop(devices);
+
+        restart(&mut stack).await;
+        let mut late = App::open(&stack.client_host, &session).await;
+        watch(&mut late);
+        late.until("the stored transcript", |app| {
+            shown(app) == half && marked(app)
+        })
+        .await;
+        if !sub_agent {
+            late.send("and on", false);
+            late.until("reply", |app| app.replied("echo and on")).await;
+            assert_eq!(rows(&late), ["work", "echo ", "-", "and on", "echo and on"]);
+            let next = state.accounts.requests().pop().unwrap().body.to_string();
+            assert!(next.contains("and on") && !next.contains("echo"), "{next}");
         }
     }
     stack.shutdown().await;

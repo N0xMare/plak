@@ -1137,7 +1137,7 @@ fn only_the_page_with_the_active_turns_terminal_carries_its_timing() {
                 &ReadCache::default(),
                 &[],
                 None,
-                Some(&timing),
+                Some((&timing, None)),
                 10,
             )
         });
@@ -1156,6 +1156,59 @@ fn only_the_page_with_the_active_turns_terminal_carries_its_timing() {
         serde_json::json!({"marks": [{"phase": "admitted", "at_ms": 5},
             {"phase": "turn_ended", "at_ms": 9}], "elided": 0})
     );
+}
+
+/// The page with the turn's end carries what the turn left unfinished, at most
+/// as much as a page takes. The end goes without what does not fit beside it,
+/// and that of a turn that completed left nothing.
+#[test]
+fn a_turns_end_carries_its_unfinished_reply_within_a_page() {
+    let reply = UnfinishedReply {
+        turn: TURN_ID.to_owned(),
+        reply: "r".to_owned(),
+        text: "\u{1}".repeat(40_000),
+    };
+    let filler = |bytes: usize| serde_json::json!({"session_created": {"operation_id": "x".repeat(bytes), "seeded": false}});
+    let failed = terminal_fact("cmd-1")[0].clone();
+    let completed = completed_fact("cmd-1")[0].clone();
+    // Records with this much beside the end or before it: the pages, by
+    // whether they have the end and the reply.
+    for (end, beside, before, pages) in [
+        (&failed, 0, 0, &[(true, true)][..]),
+        (
+            &failed,
+            0,
+            FACTS_BYTES - 200_000,
+            &[(false, false), (true, true)],
+        ),
+        (&failed, FACTS_BYTES - 200_000, 0, &[(true, false)]),
+        (&completed, 0, 0, &[(true, false)]),
+    ] {
+        let line = open_with_turn("cmd-1");
+        let records = [
+            record(&line, 2, serde_json::json!([filler(before)])),
+            record(&line, 3, serde_json::json!([filler(beside), end])),
+            record(&line, 4, serde_json::json!([])),
+        ];
+        line.tx(|p| {
+            let reads = ReadCache::default();
+            let end = (&TurnTiming::default(), Some(&reply));
+            publish_feed(p, &records, &reads, &[], None, Some(end), 10)
+        });
+        let sent = line.tx(|p| p.pending(TREE, 32));
+        let sent: Vec<_> = sent
+            .iter()
+            .filter(|envelope| envelope.body.get("records").is_some())
+            .map(|envelope| {
+                assert!(envelope.body.to_string().len() <= FACTS_BYTES + 1_000);
+                let has_end = envelope.body["records"]
+                    .to_string()
+                    .contains("turn_terminal");
+                (has_end, envelope.body.get("unfinished").is_some())
+            })
+            .collect();
+        assert_eq!(sent, pages, "{beside} {before}");
+    }
 }
 
 #[test]

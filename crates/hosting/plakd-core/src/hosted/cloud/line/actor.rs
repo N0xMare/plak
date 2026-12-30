@@ -10,6 +10,7 @@
 
 mod activity;
 mod effects;
+mod unfinished;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -26,12 +27,14 @@ use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::agent::NormalizedModelEventKind;
 use plakous::agent::{
     Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, CompactionEventOutcome,
-    ControlErrorKind, TurnCommand, TurnControl, TurnEvents,
+    ControlErrorKind, EventDelivery, TurnCommand, TurnControl, TurnEventError, TurnEvents,
 };
 use plakous::construction::AgentBuilderSessionExt as _;
 use plakous::model::{ModelEvent, TurnId};
 use plakous::runner::protocol::LineOwner;
-use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq, FeedSubscription};
+use plakous::sessions::feed::{
+    FeedCursor, FeedPage, FeedPageRequest, FeedRecord, FeedSeq, FeedSubscription,
+};
 use plakous::sessions::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CompactReason,
     CompactSessionOutcome, CompactSessionRequest, CreateSessionOutcome, OpenSessionOutcome,
@@ -47,8 +50,8 @@ use super::{
 };
 use crate::hosted::cloud::runner::{Link, LinkError, RunnerBusy, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
-use crate::hosted::cloud::tree::NestedCallFact;
 use crate::hosted::cloud::tree::{HistorySeed, HoldOutcome, LineDeltas, TreeProjection};
+use crate::hosted::cloud::tree::{NestedCallFact, UnfinishedReply};
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
 };
@@ -360,6 +363,13 @@ pub struct LineActor<H: LineHost> {
     live_after: Cell<Option<u64>>,
     /// The id of the current model response, which the feed gives its rows.
     live_reply: RefCell<Option<String>>,
+    /// What the current model response has said.
+    reply: RefCell<unfinished::Reply>,
+    /// The command whose turn's terminal is not published yet: the events
+    /// before it can still be unread, and the tree takes a terminal once.
+    held: RefCell<Option<String>>,
+    /// What the turn that just ended had said of the reply it ended without.
+    unfinished: RefCell<Option<UnfinishedReply>>,
     /// How many of the user's stops of processes are on their way, and how many
     /// ended here. A read of the runner that one overlaps can miss its end.
     pub(in crate::hosted::cloud::line) user_stops: Cell<(u32, u64)>,
@@ -441,6 +451,24 @@ impl Drop for Flushing<'_> {
     }
 }
 
+/// Holds the terminal of one turn back until this is dropped.
+struct Held<'a>(&'a RefCell<Option<String>>);
+
+impl<'a> Held<'a> {
+    fn new<H: LineHost>(line: &'a LineActor<H>, command: &str) -> Self {
+        line.reply.take();
+        line.unfinished.take();
+        line.held.replace(Some(command.to_owned()));
+        Self(&line.held)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
 /// State shared across live event forwarding and post-turn event draining.
 #[derive(Default)]
 struct LiveForwardState {
@@ -499,6 +527,9 @@ impl<H: LineHost> LineActor<H> {
             live_begun: Cell::new(false),
             live_after: Cell::new(None),
             live_reply: RefCell::default(),
+            reply: RefCell::default(),
+            held: RefCell::default(),
+            unfinished: RefCell::default(),
             user_stops: Cell::new((0, 0)),
             kept_acks: RefCell::default(),
             feed_base: Cell::new(0),
@@ -1278,6 +1309,8 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
+    /// Publishes the committed records the tree has not got. The terminal of
+    /// the turn that is [held](Self::held) waits, and what follows it.
     async fn publish_feed(&self) -> Result<()> {
         let _gate = self.publish_gate.lock().await;
         let Some(state) = self.state()? else {
@@ -1297,7 +1330,7 @@ impl<H: LineHost> LineActor<H> {
             ));
             request.max_records = page_size;
             let page = self.sessions().feed_page(request).await.map_err(failure)?;
-            let records = match page {
+            let mut records = match page {
                 FeedPage::Records { records, .. } => records,
                 // The tree asked for records the feed no longer has. It
                 // refuses the rest, which stops the node.
@@ -1307,6 +1340,11 @@ impl<H: LineHost> LineActor<H> {
                 }
                 _ => return Err(Error::Protocol("unknown line feed page")),
             };
+            let held = self.held.borrow().as_ref().and_then(|command| {
+                let ends = |record: &FeedRecord| super::ends_turn(record, command);
+                records.iter().position(ends)
+            });
+            records.truncate(held.unwrap_or(records.len()));
             let Some(last) = records.last() else {
                 break;
             };
@@ -1322,7 +1360,7 @@ impl<H: LineHost> LineActor<H> {
             .map_err(failure)?;
             let now = self.host.now_ms();
             let (_, published) = self.transaction(|protocol| {
-                let timing = self.timing.borrow();
+                let (timing, unfinished) = (self.timing.borrow(), self.unfinished.borrow());
                 let active = state
                     .turn
                     .as_ref()
@@ -1333,7 +1371,7 @@ impl<H: LineHost> LineActor<H> {
                     &reads,
                     &self.cell_answers.borrow(),
                     presentation,
-                    active.then_some(&timing.1),
+                    active.then_some((&timing.1, unfinished.as_ref())),
                     now,
                 )
             })?;
@@ -1368,9 +1406,12 @@ impl<H: LineHost> LineActor<H> {
                     }
                 }
             }
+            if held.is_some() {
+                break;
+            }
         }
-        // Every committed record is queued, so each step's cell already has
-        // its row; a page without records carries the steps.
+        // Every record a cell's call has a row from is queued; a page without
+        // records carries the steps.
         while !self.nested_calls.borrow().is_empty() {
             let sent = self.cells_sent.get() + 1;
             let msg_id = format!(
@@ -1575,6 +1616,7 @@ impl<H: LineHost> LineActor<H> {
             }
             (_, Some(turn_id)) => turn_id,
         };
+        let held = Held::new(self, &turn.command);
         let turn_text = turn_id.to_string();
         self.live_pending.borrow_mut().clear();
         self.live_segment.set(0);
@@ -1654,6 +1696,11 @@ impl<H: LineHost> LineActor<H> {
             self.send_wait(&state.tree, &turn_text, None);
         }
         self.end_activity(&state.tree);
+        // Every event of the turn is read, so its terminal can go.
+        let reply = self.live_reply.borrow().clone();
+        self.unfinished
+            .replace(self.reply.take().unfinished(&turn_text, reply));
+        drop(held);
         self.publish_feed().await?;
         if !self.published_fact(&turn.command)? {
             // No terminal is committed: the driver lost ownership. Reopen and
@@ -2088,12 +2135,25 @@ impl<H: LineHost> LineActor<H> {
         turn: &str,
         allow_cut: bool,
     ) {
-        while let Ok(event) = events.recv().await {
+        loop {
+            let event = match events.recv_delivery().await {
+                Ok(EventDelivery::Event(event)) => event,
+                Ok(_) => {
+                    self.reply.borrow_mut().mark_lost();
+                    continue;
+                }
+                Err(TurnEventError::Closed) => break,
+                Err(_) => {
+                    self.reply.borrow_mut().mark_lost();
+                    break;
+                }
+            };
             self.record_turn_event(event.kind(), &mut live.first);
             self.activity.observe(&event);
             if matches!(event.kind(), AgentEventKind::ModelStarted) {
                 self.live_after
                     .set(event.feed_seq().map(|seq| seq.get() + self.feed_base.get()));
+                self.reply.take();
                 self.live_reply
                     .replace(event.attempt_id().map(|id| id.to_string()));
             }
@@ -2125,9 +2185,11 @@ impl<H: LineHost> LineActor<H> {
                     event: Some(event), ..
                 } => match event.as_ref() {
                     ModelEvent::TextDelta(delta) => delta,
-                    ModelEvent::Retry(retry)
-                        if retry.output_discarded() && live.sent_at.is_some() =>
-                    {
+                    ModelEvent::Retry(retry) if retry.output_discarded() => {
+                        self.reply.take();
+                        if live.sent_at.is_none() {
+                            continue;
+                        }
                         self.live_pending.borrow_mut().clear();
                         self.live_segment.set(self.live_segment.get() + 1);
                         self.live_begun.set(false);
@@ -2147,6 +2209,7 @@ impl<H: LineHost> LineActor<H> {
                 }
                 _ => continue,
             };
+            self.reply.borrow_mut().push(delta.bytes());
             if allow_cut && !live.streamed {
                 self.host.cut(LineCut::Streaming).await;
                 live.streamed = true;

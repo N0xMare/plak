@@ -340,7 +340,7 @@ async fn session(stack: &E2eStack, conn: &mut Connection) -> wire::NodeAddress {
 }
 
 /// Stops the host and starts it again on the same state and address.
-async fn restart(stack: &mut E2eStack) {
+pub(super) async fn restart(stack: &mut E2eStack) {
     let host = stack.host.take().unwrap();
     host.drain(Duration::from_secs(10), true).await.unwrap();
     stack.host = Some(NativeHost::start(stack.host_cfg.clone()).await.unwrap());

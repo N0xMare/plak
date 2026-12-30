@@ -77,7 +77,16 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
     let payload = limit
         .saturating_sub(overhead)
         .saturating_sub(TRANSCRIPT_TRUNCATION_MARKER.len() + 2);
-    let mut remaining = payload;
+    *text = format!(
+        "{TRANSCRIPT_TRUNCATION_MARKER}\n{}",
+        json_tail(text, payload)
+    );
+    row
+}
+
+/// The end of `text` that takes at most `bytes` inside a JSON string.
+pub(crate) fn json_tail(text: &str, bytes: usize) -> &str {
+    let mut remaining = bytes;
     let mut start = text.len();
     for (offset, ch) in text.char_indices().rev() {
         let Some(next) = remaining.checked_sub(json_char_bytes(ch)) else {
@@ -86,8 +95,7 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
         remaining = next;
         start = offset;
     }
-    *text = format!("{TRANSCRIPT_TRUNCATION_MARKER}\n{}", &text[start..]);
-    row
+    &text[start..]
 }
 
 fn json_char_bytes(ch: char) -> usize {

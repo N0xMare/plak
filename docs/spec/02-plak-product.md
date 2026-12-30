@@ -494,17 +494,44 @@ resurrection.
 
 **Row provenance.** Each persisted field has exactly one source: (a) a feed
 record including its commit stamp, (b) a bounded checkpoint read, (c) an
-intent join, or (d) an anchored host notice in the product lane. A
-live-only field is absent from persistence and every rebuild. Root and
-child rows share canonical order and assembly for prose, image chips,
-visible reasoning, mail and calls; adapters own ordering, lineage, process
-subjects, compaction identity and stamps. Hidden reasoning adds no display
-boundary. Streamed partial output and thinking elapsed time are live only.
-Interrupted output restores only its marker. Assistant text and visible
-reasoning follow committed history, keyed at the round's completed provider
-decision before its calls. User text comes from committed prompt history;
-time comes only from the exact accepted submission. Steering rows come from
-application, never acceptance.
+intent join, (d) an anchored host notice in the product lane, or (e) the
+unfinished reply that a Line sends with a turn's terminal (below). A
+live-only field is absent from persistence and every rebuild. Root and child
+rows share canonical order and assembly for prose, image chips, visible
+reasoning, mail and calls; adapters own ordering, lineage, process subjects,
+compaction identity and stamps. Hidden reasoning adds no display boundary.
+Streamed partial output and thinking elapsed time are live only, apart from
+an unfinished reply. Assistant text and visible reasoning follow committed
+history, keyed at the round's completed provider decision before its calls.
+User text comes from committed prompt history; time comes only from the
+exact accepted submission. Steering rows come from application, never
+acceptance.
+
+**Unfinished replies.** A turn that ends without its last reply, because the
+user stopped it, an account reached its limit, the provider failed or a
+command's outcome is unknown, keeps the text of that reply for the reader.
+The runtime commits none of it, so the feed does not have it, and neither
+the session's model nor a parent agent is ever told it: a sub-agent's result
+is only what a completed turn said. The Line holds the turn's terminal back
+until it has read the turn's last text, and sends both in one page. It sends
+only the text since the reply's last start, at most its last 256 KiB as JSON
+behind the truncation marker, and none when it lost any of it or when the
+terminal's record leaves no room for it. The terminal always goes. The
+projector takes the text for an `Assistant` row that names its reply, before
+the row that tells how the turn ended, unless the history has that reply. A
+completed or refused turn keeps none. The text is not authority. In these
+cases it is lost, and every other row stays the same, apart from what the
+transcript bound drops:
+
+- The Line stops before it queued the page: a crash during the reply, or
+  between the turn's end and that commit. The marker comes from the feed.
+- The Tree applies the terminal from another page: a rebuild from the feed,
+  or a Line that sends its records again.
+- A Tree of an older build ignores the text and shows only the marker, and
+  does not gain it later.
+
+An export and a fork carry it like any other row, within their bounds. An
+automatic turn after an account limit is a new turn with its own rows below.
 
 Tools take identity, lineage, exposed name and subject from operation facts
 (or the committed call block before preparation); absent subjects use the
@@ -540,10 +567,10 @@ Redact and bound on write and on every read. New bounds apply to older rows
 on read without schema change, rebuild or write; recorded size changes only
 on rewrite.
 
-The pure projector sees ordered feed facts, the intent snapshot and bounded
-read-only facade checkpoints, not clock, configuration, environment or live
-events (chapter 01 sections 5.11 and 12). It reads the page before intents
-and skips applied facts. A missing required read refuses the page. Commit
+The pure projector sees ordered feed facts, the intent snapshot, bounded
+read-only facade checkpoints and the page's unfinished reply, not clock,
+configuration, environment or live events (chapter 01 sections 5.11 and 12).
+It reads the page before intents and skips applied facts. A missing required read refuses the page. Commit
 changed views and the cursor by CAS; retry a busy or moved cursor without
 publishing uncommitted data. Sibling facts only advance the cursor unless
 branching here. Inherit notices strictly below the branch. The same
@@ -551,9 +578,10 @@ projector handles live line facts, open, recovery and rebuild. Emit only
 newly settled or changed calls. Streaming does not wait on projection.
 
 **Rebuild from empty.** With a complete feed and checkpoints, rebuild equals
-incremental projection, including sealed reasoning. Recurse through source
-lineage and notices strictly before the branch, then branch and target
-facts. If a checkpoint was pruned, try the entry identity at head; missing
+incremental projection, including sealed reasoning, except for the text of
+unfinished replies and what the transcript bound keeps beside it. Recurse
+through source lineage and notices strictly before the branch, then branch
+and target facts. If a checkpoint was pruned, try the entry identity at head; missing
 means earlier output was not retained. A behind-retention rebuild seeds only
 its branch's current head and bounded tail, adds a leading truncation mark
 and restarts counters from the floor. Retained activity cannot precede or
@@ -562,8 +590,10 @@ from the create operation proves creation.
 
 **Ordering product rows against runtime rows.** The immutable `RowKey` is
 anchor, lane and ordinal. Runtime rows use the deriving sequence, runtime
-lane and row order; replacing a call keeps that key. Notices use the applied
-cursor, product lane and store counter. A notice follows what its author
+lane and row order; replacing a call keeps that key. An unfinished reply
+takes the prose position of the sequence before its turn's terminal, so the
+terminal's rows have the same keys with and without it. Notices use the
+applied cursor, product lane and store counter. A notice follows what its author
 could see, before later facts, even on rebuild. Keys, not call ids,
 distinguish committed rows. Truncated calls leave tombstones until turn end;
 a late result cannot restore or recount them.
@@ -1644,8 +1674,10 @@ format cut. The credential gateway and runners stay on owner machines.
   each applied once with a stored receipt. A repeated create must carry the
   same immutable identity. A command id is remembered for the line's life.
   Committed feed records go back to the tree as `TreeRequest::Facts` with
-  the projector reads they need, bounded per message. Live text goes
-  straight to Home as latest-wins batches, coalesced in time and bytes, with
+  the projector reads they need, bounded per message. The page with a turn's
+  terminal can carry the reply that the turn left unfinished (section 2.6).
+  Live text goes straight to Home as latest-wins batches, coalesced in time
+  and bytes, with
   the rest when the turn settles. So does a model request's wait for a slot
   in its account's request budget, in its own revision sequence: Home keeps
   each line's latest wait and sends an attachment of that turn

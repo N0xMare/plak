@@ -16,6 +16,8 @@ use plakous::sessions::{
     AgentSessions, AgentSessionsError, SessionTranscriptItem, SessionTranscriptPart,
 };
 
+use crate::hosted::cloud::tree::{LineFacts, UnfinishedReply};
+
 /// What a call read names.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum CallTarget {
@@ -214,6 +216,22 @@ pub enum ReadValue {
 pub trait ProjectorReads {
     /// The value of a read, when it was performed.
     fn read(&self, request: &ReadRequest) -> Option<&ReadValue>;
+
+    /// What the turn that ends among the records had said of the reply it
+    /// ended without.
+    fn unfinished(&self) -> Option<&UnfinishedReply> {
+        None
+    }
+}
+
+impl ProjectorReads for LineFacts {
+    fn read(&self, request: &ReadRequest) -> Option<&ReadValue> {
+        self.reads.read(request)
+    }
+
+    fn unfinished(&self) -> Option<&UnfinishedReply> {
+        self.unfinished.as_ref()
+    }
 }
 
 /// Reads performed by Line before publication.

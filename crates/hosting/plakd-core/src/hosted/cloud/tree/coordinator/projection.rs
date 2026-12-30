@@ -200,7 +200,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return encode(cursor);
         }
         let mut nudges = Vec::new();
-        let mut projection = match projector::project(views, &intents, records, &facts.reads) {
+        let mut projection = match projector::project(views, &intents, records, facts) {
             Ok(projection) => projection,
             Err(error) => {
                 return fact_fault(
