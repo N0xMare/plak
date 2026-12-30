@@ -1639,6 +1639,38 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     stack.shutdown().await;
 }
 
+/// A limit stops a prompt whose turn first told the model of an ended process.
+/// The other account is sent the user's words again, not asked to go on with
+/// them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_sends_a_prompt_again_that_followed_a_process_notice() {
+    let stack = E2eStack::start().await;
+    let accounts = &stack.gateway.state.accounts;
+    accounts.others.lock().unwrap().push(SECOND);
+    let mut app = stopped_turn_and_process(&stack, false).await;
+    let resets_at = accounts.limit(GATEWAY_ACCOUNT, 3600);
+    app.send("sum it up", false);
+    let limited = Standing::Limited {
+        resets_at: Some(resets_at),
+    };
+    app.until("limit", |app| app.standing() == limited).await;
+    let from = accounts.requests().len();
+    app.decide(AccountStep::Move(SECOND.to_owned()));
+    app.until("reply on the other account", |app| {
+        app.free_on(SECOND) && !app.running() && accounts.requests().len() > from
+    })
+    .await;
+    assert_eq!(app.account().problem(), None);
+    let said = ["follow process", "work", "sum it up", "sum it up"];
+    assert_eq!(app.said(), said);
+    let asked = asked(&stack, from);
+    let [(text, 1)] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert!(text.starts_with("sum it up"), "{text}");
+    stack.shutdown().await;
+}
+
 /// A decision that never reached the host stays in doubt while things stand as
 /// they did, and is forgotten once another device went on with something else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

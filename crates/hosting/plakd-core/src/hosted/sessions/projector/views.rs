@@ -123,7 +123,8 @@ pub struct LastRootTurn {
     /// History was committed after its prompt segment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub committed_after_prompt: bool,
-    /// Its first history segment, the prompt's place, was applied.
+    /// Its prompt segment was applied. The host's notices of ended processes
+    /// can come before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_seen: bool,
 }

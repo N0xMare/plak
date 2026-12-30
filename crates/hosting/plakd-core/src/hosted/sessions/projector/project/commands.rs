@@ -184,12 +184,14 @@ impl TranscriptProjector<'_> {
         segment: Kind,
         chunks: Option<Vec<&[ReadItem]>>,
     ) {
-        let first = self
+        // The host's notes of ended processes can come before the prompt.
+        let unprompted = self
             .views
             .state
             .last_root_turn
             .as_ref()
             .is_some_and(|last| turn_id == Some(&last.turn_id) && !last.history_seen);
+        let first = unprompted && segment == Kind::RecentIntent;
         let mut prompt = None;
         let mut committed =
             chunks.is_none() || !matches!(segment, Kind::Conversation | Kind::RecentIntent);
@@ -197,13 +199,13 @@ impl TranscriptProjector<'_> {
             .and_then(|turn| self.views.state.open_turns.get(turn))
             .and_then(|turn| self.intents.submission(&turn.command_id))
             .map(|submission| submission.submitted_at_ms);
-        // The turn's first segment is its prompt.
+        // The message that the prompt is.
         let prompted = self
             .views
             .state
             .last_root_turn
             .as_ref()
-            .filter(|_| first && segment == Kind::RecentIntent)
+            .filter(|_| first)
             .and_then(|last| message(&last.command_id, &last.turn_id));
         let reply = self.reply(turn_id);
         // The command that opened the turn, whose text is its first item.
@@ -275,7 +277,7 @@ impl TranscriptProjector<'_> {
                 self,
                 ordinal,
                 sent_at_ms,
-                first && segment == Kind::RecentIntent && index == 0,
+                first && index == 0,
                 mail,
                 |this, row| match (row, round_anchor) {
                     // Of a reply's other rows none streamed.
@@ -304,10 +306,8 @@ impl TranscriptProjector<'_> {
         if let Some(last) = &mut self.views.state.last_root_turn {
             if first {
                 last.history_seen = true;
-                if segment == Kind::RecentIntent {
-                    last.prompt = prompt;
-                }
-            } else {
+                last.prompt = prompt;
+            } else if !unprompted {
                 last.committed_after_prompt |= committed;
             }
         }

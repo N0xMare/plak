@@ -128,6 +128,47 @@ fn a_row_names_the_message_it_shows_or_refuses() {
     );
 }
 
+/// What the host says of ended processes can come before the prompt, in the
+/// record that starts the turn or in one of its own. The row of the prompt
+/// still names its message, and its words are what a limit sends again.
+#[test]
+fn a_prompt_after_a_notice_names_its_message() {
+    for apart in [false, true] {
+        let mut feed = Feed::new();
+        let notice = ReadItem {
+            harness_authored: true,
+            ..text_item(ReadActor::User, "[harness]\n<process_notice id=\"p1\">")
+        };
+        let turn = Some(id(TURN));
+        let (noted, note) =
+            feed.history(turn, HistorySegmentKind::Steering, vec![notice], Vec::new());
+        let words = vec![text_item(ReadActor::User, "go")];
+        let (prompted, prompt) =
+            feed.history(turn, HistorySegmentKind::RecentIntent, words, Vec::new());
+        let start = root_accepted(&uuid(50), id(TURN), 1, TurnOrigin::UserPrompt);
+        let reads = |items| Reads {
+            items,
+            ..Reads::default()
+        };
+        if apart {
+            feed.advance(vec![start, noted], reads(vec![(1, note)]));
+            feed.advance(vec![prompted], reads(vec![(0, prompt)]));
+        } else {
+            let items = vec![(1, note), (2, prompt)];
+            feed.advance(vec![start, noted, prompted], reads(items));
+        }
+        let named = ("go".to_owned(), message(50));
+        assert_eq!(origins(&feed).last(), Some(&named), "apart={apart}");
+        let last = |feed: &Feed| project_all(feed).views.state.last_root_turn.unwrap();
+        let read = last(&feed);
+        assert_eq!(read.prompt.as_deref(), Some("go"));
+        assert!(read.history_seen && !read.committed_after_prompt);
+        let reply = vec![text_item(ReadActor::Assistant, "Looking.")];
+        feed.append(turn, HistorySegmentKind::Conversation, reply, Vec::new());
+        assert!(last(&feed).committed_after_prompt);
+    }
+}
+
 /// A host wake is no message of the user's.
 #[test]
 fn a_wake_names_no_message() {
