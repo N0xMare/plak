@@ -3,7 +3,7 @@
 use super::cells;
 use crate::hosted::cloud::sql::{
     self,
-    Bind::{Null, Text},
+    Bind::{I64, Null, Text},
     Sql,
 };
 use plakous::sessions::SessionLocator;
@@ -157,21 +157,35 @@ const SETTLED_CHILD_OPEN_TURNS: &str = concat!(
     " AND (?1 IS NULL OR c.tree_id=?1)"
 );
 
+/// The first ordinal of a host's row in a child's transcript: after every row
+/// its anchor's record derives, the round's prose included.
+pub(crate) const HOST_ORDINAL: u32 = 3 << 30;
+
+/// Deletes the views of settled children that still hold an open turn, but
+/// for the host's own rows: no record of the feed brings those back.
 pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> Result<(), sql::Error> {
     for row in cells::scan(tx, SETTLED_CHILD_OPEN_TURNS, &[Text(tree)])? {
         let id = cells::text(tx, &row, 0)?;
+        tx.run(
+            "DELETE FROM transcript_rows WHERE session_id=?1 AND ordinal<?2",
+            &[Text(&id), I64(HOST_ORDINAL.into())],
+        )?;
         for table in VIEW_TABLES {
-            tx.run(
-                &format!("DELETE FROM {table} WHERE session_id=?1"),
-                &[Text(&id)],
-            )?;
+            if table != "transcript_rows" {
+                tx.run(
+                    &format!("DELETE FROM {table} WHERE session_id=?1"),
+                    &[Text(&id)],
+                )?;
+            }
             let owner = format!("{table}:{id}");
             let prefix = format!("{owner}:");
             // ';' immediately follows ':' in the owner index's binary order.
             let end = format!("{owner};");
             tx.run(
-                "DELETE FROM tree_cell_chunks WHERE owner=?1 OR (owner>=?2 AND owner<?3)",
-                &[Text(&owner), Text(&prefix), Text(&end)],
+                "DELETE FROM tree_cell_chunks WHERE (owner=?1 OR (owner>=?2 AND owner<?3))
+                 AND owner NOT IN (SELECT 'transcript_rows:'||session_id||':'||anchor||':'||lane||':'||ordinal
+                     FROM transcript_rows WHERE session_id=?4)",
+                &[Text(&owner), Text(&prefix), Text(&end), Text(&id)],
             )?;
         }
     }

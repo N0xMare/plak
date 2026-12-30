@@ -881,7 +881,8 @@ A read-only child transcript can fall back to an unsaved fold on a busy or
 full projection write. The fallback does not advance the saved cursor.
 A child conversation whose node has no active turn and is not sealing, or
 whose node is gone, saves no open turn: such a fold is served unsaved, and
-each tree save deletes its views that still hold one.
+each tree save deletes its views that still hold one, but for the host's own
+rows, which no feed record brings back.
 
 ### 14.1 Reopen
 

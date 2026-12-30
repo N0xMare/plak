@@ -7,19 +7,30 @@ use super::{
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{Lane, RowKey, SessionViewState, ViewWrites};
 use crate::orchestration::tree::NodeRecord;
+use plakd_wire_types::views::presentation::row_bytes;
 use plakous::sessions::{SessionLocator, feed::FeedSeq};
 
+/// The cursor and state of a conversation's views. Discarded views of a child
+/// can have left the host's own rows, which then wait before its first record.
 pub(in super::super) fn view_state(
     tx: &impl Sql,
     id: &str,
 ) -> Result<Option<(FeedSeq, SessionViewState)>> {
     let row = tx.optional(concat!("SELECT ",sql_i64!("applied_seq"),",state FROM projector_cursors LEFT JOIN session_views USING (session_id) WHERE session_id=?1"), &[Text(id)], |row| Ok(row.clone()))?;
-    row.map(|row| {
+    if let Some(row) = row {
         let cursor = FeedSeq::new(unsigned(&row, 0)?);
         let state = decode(&cells::text(tx, &row, 1)?)?;
-        Ok((cursor, state))
-    })
-    .transpose()
+        return Ok(Some((cursor, state)));
+    }
+    let left = transcript(tx, id)?;
+    Ok((!left.is_empty()).then(|| {
+        let state = SessionViewState {
+            row_bytes: left.values().map(|row| row_bytes(row) as u64).sum(),
+            nested_revision: left.len() as u64,
+            ..SessionViewState::default()
+        };
+        (FeedSeq::ZERO, state)
+    }))
 }
 
 pub(in super::super) fn call_preview(
