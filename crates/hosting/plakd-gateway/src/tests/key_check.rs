@@ -10,8 +10,9 @@ use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
 use super::home;
+use crate::address::GatewayAddress;
 use crate::tests::fixture::GatewayFixture;
-use crate::{admin, client};
+use crate::{FailureKind, admin, client};
 
 const GOOD: &str = "synthetic-accepted-key";
 const BAD: &str = "synthetic-refused-key";
@@ -99,4 +100,15 @@ fn key_check_reports_each_credential_and_fails_when_one_is_refused() {
             "openai/none: no key or login is stored\n".to_owned()
         )
     );
+}
+
+#[test]
+fn key_set_asks_for_no_key_while_the_gateway_does_not_answer() {
+    let (dir, _) = home();
+    let address = GatewayAddress::Unix(dir.path().join("admin.sock"));
+    let (mut typed, mut asked) = (GOOD.as_bytes(), Vec::new());
+    let failure = admin::key_set(&address, "openai", &mut typed, &mut asked).unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::GatewayUnavailable);
+    assert_eq!(typed, GOOD.as_bytes());
+    assert_eq!(String::from_utf8(asked).unwrap(), "");
 }

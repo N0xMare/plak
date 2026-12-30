@@ -937,7 +937,8 @@ fn settings_init_get_push_and_cas_412() {
     assert_eq!(pushed["revision"], 2);
     assert_eq!(pushed["etag"], "\"2\"");
 
-    // settings push - reads from stdin and advances to rev 3.
+    // settings push - reads from stdin what settings get prints, and advances to rev 3.
+    let printed = home.run(&["settings", "get"]);
     let mut child = home
         .command(&["settings", "push", "-", "--json"])
         .stdin(Stdio::piped())
@@ -949,7 +950,7 @@ fn settings_init_get_push_and_cas_412() {
         .stdin
         .take()
         .unwrap()
-        .write_all(serde_json::to_string(&doc).unwrap().as_bytes())
+        .write_all(printed.as_bytes())
         .unwrap();
     let stdin_out = success(child.wait_with_output().unwrap());
     let stdin_json: Value = serde_json::from_str(&stdin_out).unwrap();

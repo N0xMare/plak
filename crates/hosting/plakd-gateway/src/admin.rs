@@ -239,6 +239,8 @@ pub fn key_set(
     stdin: &mut dyn io::BufRead,
     stderr: &mut dyn Write,
 ) -> Result<()> {
+    // A gateway that does not answer says so before the operator types a key.
+    listed_accounts(address)?;
     write!(stderr, "API key for {account} (input hidden): ")
         .map_err(|_| Failure::new("stderr failed"))?;
     stderr.flush().map_err(|_| Failure::new("stderr failed"))?;

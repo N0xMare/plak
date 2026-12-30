@@ -900,20 +900,25 @@ fn a_limit_of_an_older_host_sends_only_a_turn_it_is_sure_of() {
 /// where the root goes on, or whether the first command is still stored.
 #[test]
 fn a_prompt_sent_again_after_a_limit_still_shows_its_mail_as_mail() {
-    sends_again(true);
+    sends_again(None);
 }
 
-/// Nor when a build that kept no such record ran the turns before.
+/// Nor when a build that keeps no such record ran the turns before, or those
+/// after the first.
 #[test]
 fn a_prompt_of_an_older_build_sent_again_shows_its_mail_as_mail() {
-    sends_again(false);
+    sends_again(Some(1));
+    sends_again(Some(2));
 }
 
-/// With `pruned` the tree drops each command as soon as its turn ends. Else it
-/// has them all, and forgets which mail the prompt came with.
-fn sends_again(pruned: bool) {
+/// The turns from `older` on run on a build that leaves the record of the
+/// prompt's mail as it was, and the tree holds every command. Without it, the
+/// tree drops each command as soon as its turn ends.
+fn sends_again(older: Option<u8>) {
+    const RECORD: &str = "hosted:framed-mail";
     use crate::orchestration::protocol::{AttemptId, MessagePurpose};
 
+    let pruned = older.is_none();
     let mut session = Session::new();
     tool(&session.tree, 1, "spawn", spawn());
     session.sent = 1;
@@ -969,6 +974,8 @@ fn sends_again(pruned: bool) {
         (3, "the tests"),
     ] {
         let due = i64::from(n) * 100_000 - 100_000;
+        let tree = session.tree.store.load(ID).unwrap().unwrap();
+        let record = tree.rows().operations().get(RECORD).cloned();
         let mut sent = session.started(due.max(3_000));
         sent.extend(session.started(due.max(3_000) + 1));
         sent.retain(|effect| effect.root.is_some());
@@ -988,11 +995,17 @@ fn sends_again(pruned: bool) {
 
         session.fact(ms + 2, ended(&command, turn(n), quota()));
         assert_eq!(stored(&session, &command).is_none(), pruned);
-        if !pruned {
-            let forget = "DELETE FROM agent_operations WHERE operation_id='hosted:framed-mail'";
+        if older.is_some_and(|first| n >= first) {
+            let put_back = |tree: &mut ProductAgentTree| {
+                assert_ne!(tree.operations().get(RECORD), record.as_ref());
+                match record {
+                    Some(record) => tree.put_hosted_operation(record),
+                    None => tree.remove_hosted_operation(RECORD),
+                }
+                Ok(())
+            };
             let store = &session.tree.store;
-            let changed = store.update_with(|tx, _| Ok(tx.run(forget, &[])?));
-            assert_eq!(changed.unwrap(), 1);
+            store.update_with(|_, tree| put_back(tree)).unwrap();
             session.tree = reopen(session.dir.path(), due + 5_002);
         }
         session.send(ms + 3, reset(n, u64::from(n) * 100));

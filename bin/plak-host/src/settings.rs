@@ -39,7 +39,8 @@ pub enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Fetch the current Home settings and `ETag` over `admin.sock`.
+    /// Fetch the current Home settings over `admin.sock`, as `push` takes them.
+    /// The `ETag` goes to stderr.
     Get {
         #[command(flatten)]
         config: Config,
@@ -143,7 +144,7 @@ pub async fn run(action: Action) -> Result<()> {
                     })
                 );
             } else {
-                println!("etag: {etag}");
+                eprintln!("etag: {etag}");
                 println!("{}", serde_json::to_string_pretty(&doc)?);
             }
         }
