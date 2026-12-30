@@ -79,13 +79,14 @@ sudo -u plakgw -H plak-gateway key check openai
 
 ## 4. Start the host
 
-Make the host's files, and give it a key for the gateway:
+Make the host's files, and give it a key for the gateway. `--relay` names the
+accounts that it may use; repeat it for each that you added:
 
 ```sh
 sudo -u plakhost -H plak-host init --listen 127.0.0.1:8787 --web-origin http://127.0.0.1:8787 \
   --deployment private --gateway-url http://127.0.0.1:8181
 sudo -u plakgw -H plak-gateway caller add host --source 127.0.0.1/32 \
-  --key-out /var/lib/plakgw/.plak/host.key
+  --relay openai --key-out /var/lib/plakgw/.plak/host.key
 sudo install -o plakhost -g plakhost -m 600 /var/lib/plakgw/.plak/host.key \
   /var/lib/plakhost/.plak/host/gateway.key
 sudo rm /var/lib/plakgw/.plak/host.key

@@ -53,7 +53,8 @@ It prints the token once. Enter it with the address, which is
 `http://127.0.0.1:8787` when the host runs on the same machine as in
 [Plak on one Linux machine](one-linux-machine.md). Give each device a name and
 token of its own, so that you can revoke a lost one with
-`plak-host token revoke <name>`.
+`plak-host token revoke <name>`. Whoever sees the token can use it, so clear the
+terminal afterwards, and revoke a token that others saw.
 
 Hosts that `plak host add` saved on this machine need no new token: choose one
 of them in the first window.
