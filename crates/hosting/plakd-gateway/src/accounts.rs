@@ -30,6 +30,7 @@ use tokio::sync::oneshot;
 
 use crate::audit::Audit;
 use crate::auth::Principal;
+use crate::dispatch::login_allowed;
 use crate::login_log::LoginLog;
 use crate::server_config::ServerConfig;
 
@@ -160,14 +161,6 @@ impl Attempt {
     }
 }
 
-#[derive(Debug)]
-struct DeviceOutcome {
-    result: Result<NativeAuthStatus, NativeSubscriptionError>,
-    retired: bool,
-    effects: bool,
-    recovery_restored: bool,
-}
-
 enum DeviceEffects {
     Native(plakous::subscriptions::NativeLoginEffects),
     #[cfg(test)]
@@ -193,7 +186,8 @@ impl DeviceEffects {
 }
 
 struct DeviceLogin {
-    result: oneshot::Receiver<DeviceOutcome>,
+    /// Its last answer, once it ended.
+    result: oneshot::Receiver<AdminResponse>,
     effects: DeviceEffects,
     running: std::sync::Weak<()>,
     task: tokio::task::AbortHandle,
@@ -210,18 +204,14 @@ impl Drop for DeviceLogin {
 }
 
 impl DeviceLogin {
-    fn outcome(&mut self, attempt: &UuidText) -> Option<AdminResponse> {
-        Some(match self.result.try_recv() {
-            Ok(done) => completed(
-                attempt.clone(),
-                done.result,
-                done.retired,
-                done.effects,
-                done.recovery_restored,
-            ),
-            Err(oneshot::error::TryRecvError::Closed) => refused(AdminRefusal::OutcomeUnknown {}),
-            Err(oneshot::error::TryRecvError::Empty) => return None,
-        })
+    fn outcome(&mut self) -> Option<AdminResponse> {
+        match self.result.try_recv() {
+            Ok(response) => Some(response),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                Some(refused(AdminRefusal::OutcomeUnknown {}))
+            }
+            Err(oneshot::error::TryRecvError::Empty) => None,
+        }
     }
 }
 
@@ -282,8 +272,14 @@ impl AttemptBook {
         });
     }
 
-    /// `owner`'s logins that go on, then those that ended unseen.
-    fn report(&mut self, owner: &Principal, seen: &[UuidText]) -> Vec<LoginRow> {
+    /// `owner`'s logins that go on, then those that ended unseen, on the
+    /// accounts it `may` sign in to.
+    fn report(
+        &mut self,
+        owner: &Principal,
+        seen: &[UuidText],
+        may: impl Fn(&GatewayAccount) -> bool,
+    ) -> Vec<LoginRow> {
         self.expire();
         // One nobody polled is over all the same, and its account free again.
         let log = &self.log;
@@ -298,7 +294,7 @@ impl AttemptBook {
         let pending = self
             .entries
             .iter()
-            .filter(|attempt| attempt.owner == *owner);
+            .filter(|attempt| attempt.owner == *owner && may(&attempt.account));
         let mut logins: Vec<_> = pending
             .map(|attempt| LoginRow {
                 attempt: attempt.id.clone(),
@@ -306,7 +302,7 @@ impl AttemptBook {
                 phase: attempt.phase(),
             })
             .collect();
-        logins.extend(self.log.report(owner, seen));
+        logins.extend(self.log.report(owner, seen, may));
         logins
     }
 
@@ -466,7 +462,10 @@ impl GatewayAccounts {
                 .login_offer(caller, scopes, account)
                 .unwrap_or_else(refused),
             AdminRequest::LoginReport { seen } => AdminResponse::LoginReport {
-                logins: self.attempts.report(caller, &seen),
+                logins: self.attempts.report(caller, &seen, |account| {
+                    caller.is_local_admin()
+                        || scopes.is_some_and(|scopes| login_allowed(scopes, account))
+                }),
             },
             AdminRequest::LoginStart {
                 account,
@@ -946,19 +945,14 @@ impl GatewayAccounts {
                     let result = pending.complete().await;
                     let response = completed(
                         attempt.clone(),
-                        result.clone(),
+                        result,
                         retired,
                         task_effects.may_have_started(),
                         task_effects.recovery_restored(),
                     );
                     log.settle(&attempt, &owner, &signed_in, &response);
                     drop(reservation);
-                    let _ = tx.send(DeviceOutcome {
-                        result,
-                        retired,
-                        effects: task_effects.may_have_started(),
-                        recovery_restored: task_effects.recovery_restored(),
-                    });
+                    let _ = tx.send(response);
                 });
                 task.abort_handle()
             }) else {
@@ -1139,11 +1133,7 @@ impl GatewayAccounts {
         let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
-        if let Some(outcome) = found
-            .device
-            .as_mut()
-            .and_then(|device| device.outcome(attempt))
-        {
+        if let Some(outcome) = found.device.as_mut().and_then(DeviceLogin::outcome) {
             let _ = self.attempts.take_for(caller, attempt);
             return outcome;
         }
@@ -1158,7 +1148,7 @@ impl GatewayAccounts {
             return refused(AdminRefusal::AttemptUnknown {});
         }
         if let Some(device) = found.device.as_mut() {
-            if let Some(outcome) = device.outcome(attempt) {
+            if let Some(outcome) = device.outcome() {
                 let _ = self.attempts.take_for(caller, attempt);
                 return outcome;
             }
@@ -1166,7 +1156,7 @@ impl GatewayAccounts {
                 device.task.abort();
                 return self.cancelled(caller, attempt);
             }
-            if let Some(outcome) = device.outcome(attempt) {
+            if let Some(outcome) = device.outcome() {
                 let _ = self.attempts.take_for(caller, attempt);
                 return outcome;
             }
@@ -1503,6 +1493,17 @@ mod tests {
                 )
                 .unwrap()
         }
+
+        /// The completion of `attempt` begins, and goes on until the answer is
+        /// dropped.
+        pub(crate) fn seed_completion(
+            &mut self,
+            owner: &Principal,
+            attempt: &UuidText,
+        ) -> std::sync::Arc<()> {
+            let attempt = self.attempts.get_mut_for(owner, attempt).unwrap();
+            attempt.reserve_completion()
+        }
     }
 
     fn attempt_id() -> UuidText {
@@ -1624,14 +1625,7 @@ mod tests {
                             s.replace_selected_login(&baseline, record)
                         })
                         .await;
-                    let _ = tx.send(DeviceOutcome {
-                        result: res
-                            .map(|_| NativeAuthStatus::Ready)
-                            .map_err(|_| NativeSubscriptionError::LoginPersistence),
-                        retired: false,
-                        effects: true,
-                        recovery_restored: false,
-                    });
+                    drop((tx, res));
                     drop(reservation);
                     let _ = done_tx.send(());
                 });
@@ -1844,9 +1838,10 @@ mod tests {
                 Instant::now() + crate::worker::WORKER_WAIT,
                 &Principal::LocalAdmin,
                 None,
-                AdminRequest::List {}
+                AdminRequest::List {},
+                || Ok(()),
             ),
-            AdminResponse::Accounts { .. }
+            Ok(AdminResponse::Accounts { .. })
         ));
         release.send(()).unwrap();
         assert_eq!(reply.wait(), refused(AdminRefusal::ProviderRejected {}));
@@ -2099,13 +2094,8 @@ mod tests {
                 false,
             )
             .unwrap();
-        send.send(DeviceOutcome {
-            result: Ok(NativeAuthStatus::Ready),
-            retired: false,
-            effects: true,
-            recovery_restored: false,
-        })
-        .unwrap();
+        send.send(progress(attempt.clone(), LoginPhase::Succeeded))
+            .unwrap();
         assert_eq!(
             accounts.login_cancel(&Principal::LocalAdmin, &attempt),
             progress(attempt, LoginPhase::Succeeded)

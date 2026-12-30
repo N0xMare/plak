@@ -2,7 +2,7 @@
 //! names it and its caller can still read it when nobody waited for the answer
 //! or the answer was lost.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use plakous::gateway::protocol::admin::{AdminRefusal, AdminResponse, LoginPhase, LoginRow};
@@ -99,8 +99,7 @@ impl LoginLog {
         let Some(end) = LoginEnd::of(response) else {
             return;
         };
-        let mut ended = lock(&self.ended);
-        ended.retain(|login| login.at.elapsed() < LOGIN_LIFETIME);
+        let mut ended = self.ended();
         if ended.iter().any(|login| login.row.attempt == *attempt) {
             return;
         }
@@ -138,9 +137,16 @@ impl LoginLog {
         });
     }
 
+    /// Those that are not over for longer than [`LOGIN_LIFETIME`].
+    fn ended(&self) -> MutexGuard<'_, Vec<Ended>> {
+        let mut ended = lock(&self.ended);
+        ended.retain(|login| login.at.elapsed() < LOGIN_LIFETIME);
+        ended
+    }
+
     /// Who started `attempt`, and for which account, when it ended.
     pub(crate) fn info(&self, attempt: &UuidText) -> Option<(Principal, GatewayAccount)> {
-        lock(&self.ended)
+        self.ended()
             .iter()
             .find(|login| login.row.attempt == *attempt)
             .map(|login| (login.owner.clone(), login.row.account.clone()))
@@ -148,22 +154,39 @@ impl LoginLog {
 
     /// How `owner`'s `attempt` ended, as its last answer told.
     pub(crate) fn response(&self, owner: &Principal, attempt: &UuidText) -> Option<AdminResponse> {
-        lock(&self.ended)
+        self.ended()
             .iter()
             .find(|login| login.row.attempt == *attempt && login.owner == *owner)
             .map(|login| login.end.response(attempt))
     }
 
-    /// `owner`'s ended logins it took no note of before, or in `seen`.
-    pub(crate) fn report(&self, owner: &Principal, seen: &[UuidText]) -> Vec<LoginRow> {
-        let mut ended = lock(&self.ended);
-        for login in ended.iter_mut().filter(|login| login.owner == *owner) {
+    /// `owner`'s ended logins it took no note of before, or in `seen`, on the
+    /// accounts it `may` sign in to.
+    pub(crate) fn report(
+        &self,
+        owner: &Principal,
+        seen: &[UuidText],
+        may: impl Fn(&GatewayAccount) -> bool,
+    ) -> Vec<LoginRow> {
+        let mut ended = self.ended();
+        let mut told = Vec::new();
+        for login in ended.iter_mut() {
+            if login.owner != *owner || !may(&login.row.account) {
+                continue;
+            }
             login.seen |= seen.contains(&login.row.attempt);
+            if !login.seen {
+                told.push(login.row.clone());
+            }
         }
-        ended
-            .iter()
-            .filter(|login| login.owner == *owner && !login.seen)
-            .map(|login| login.row.clone())
-            .collect()
+        told
+    }
+
+    /// Lets every end be `by` older.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: std::time::Duration) {
+        for login in lock(&self.ended).iter_mut() {
+            login.at -= by;
+        }
     }
 }

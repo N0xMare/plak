@@ -87,7 +87,7 @@ account again. A login as a different provider account is refused
 machine.
 
 `rotate` replaces a caller's key and prints the new one. `rm` revokes the
-caller.
+caller. Both end the sign-ins that the caller has open.
 
 ### Signing in from an app
 
@@ -103,8 +103,10 @@ plak-gateway caller login my-host --off          # take it away again
 The host keeps its key and what else it may do. It still cannot sign out,
 refresh by force, set keys, or add or remove accounts, and a signed-in account
 can only be renewed as the same provider account. Taking the permission away
-ends the sign-ins that are open. `audit` shows each sign-in with its account,
-its caller and how it ended, never its link or code.
+ends the sign-ins that are open, and so do `caller rm`, `caller rotate` and
+`disable`. One that the gateway is already finishing may still sign in. `audit`
+shows each sign-in with its account, its caller and how it ended, never its link
+or code.
 
 Everyone with a device token of that host can then sign in to those accounts
 while they are empty, and an agent that can read such a token can too. Every

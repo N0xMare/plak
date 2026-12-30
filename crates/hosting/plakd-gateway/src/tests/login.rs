@@ -288,7 +288,13 @@ fn changed_scopes_keep_the_key_and_end_the_logins_they_no_longer_allow() {
     assert_eq!(give(&[]), "relay:*,admin:codex");
     let open = told(&codex, "codex", LoginPhase::AwaitingInput);
     let ended = told(&claude, "claude", LoginPhase::Cancelled);
-    assert_eq!(report(&state, &key, vec![]), [open, ended]);
+    // It is told of no account it may not sign in to, and takes no note there.
+    let seen = vec![claude.clone()];
+    assert_eq!(report(&state, &key, seen), std::slice::from_ref(&open));
+    give(&["claude"]);
+    assert_eq!(report(&state, &key, vec![]), [open.clone(), ended]);
+    assert_eq!(report(&state, &key, vec![claude]), [open]);
+    give(&[]);
     assert_eq!(
         audited(&state, &paths, "login"),
         [["app", "claude", "cancelled"].map(str::to_owned)]
@@ -340,8 +346,9 @@ fn an_ended_login_is_audited_once_and_told_until_it_is_seen() {
     for n in 2..200 {
         log.settle(&id(n), &owner, &claude, &failed);
     }
+    let every = |_: &GatewayAccount| true;
     let phases = |seen: &[UuidText]| {
-        let told = log.report(&owner, seen);
+        let told = log.report(&owner, seen, every);
         let of = |phase| told.iter().filter(|login| login.phase == phase).count();
         (of(LoginPhase::Succeeded), of(LoginPhase::Failed))
     };
@@ -352,7 +359,184 @@ fn an_ended_login_is_audited_once_and_told_until_it_is_seen() {
     assert_eq!(log.response(&owner, &first), Some(signed_in(&first)));
     assert_eq!(log.response(&owner, &id(199)), Some(failed));
     assert_eq!(log.response(&Principal::LocalAdmin, &first), None);
-    assert_eq!(log.report(&Principal::LocalAdmin, &[]).len(), 0);
+    assert_eq!(log.report(&Principal::LocalAdmin, &[], every).len(), 0);
+
+    // Nothing is told of it later, also when no other login ended since.
+    log.age(crate::accounts::LOGIN_LIFETIME);
+    assert_eq!(log.info(&first), None);
+    assert_eq!(log.response(&owner, &first), None);
+    assert_eq!(phases(&[]), (0, 0));
+}
+
+/// The account worker is busy until the answer is dropped.
+fn busy(state: &Arc<GatewayState>) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel();
+    state.accounts.post(move |_| {
+        let _ = wait.recv();
+    });
+    release
+}
+
+/// The worker may only get to it when the permission is back. The login that
+/// was withdrawn is over all the same, and no other is.
+#[test]
+fn a_withdrawn_login_ends_also_when_the_permission_is_back_at_once() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let scopes = "relay:*,login:claude,login:codex";
+    let key = mint(&state, "app", scopes, "127.0.0.1");
+    let other = mint(&state, "other", scopes, "127.0.0.1");
+    let ask = |request: &AdminRequest| admin(&state, &local(), None, request);
+    let switch = |target: DisableTarget| {
+        let cut = false;
+        let on = AdminRequest::Disable {
+            target: target.clone(),
+            cut,
+        };
+        assert_eq!(ask(&on), AdminResponse::Disabled {});
+        let off = AdminRequest::Enable { target };
+        assert_eq!(ask(&off), AdminResponse::Enabled {});
+    };
+    let permission = || {
+        give(&state, "app", &[]);
+        give(&state, "app", &["claude", "codex"]);
+    };
+    let one = || {
+        switch(DisableTarget::Caller {
+            caller: caller("app"),
+        });
+    };
+    let claude = || {
+        switch(DisableTarget::Account {
+            account: account("claude"),
+        });
+    };
+    let all = || switch(DisableTarget::All {});
+    let (over, open) = (LoginPhase::Cancelled, LoginPhase::AwaitingInput);
+    let changes: [(&str, &dyn Fn(), LoginPhase); 4] = [
+        ("permission", &permission, open),
+        ("caller", &one, open),
+        ("account", &claude, open),
+        ("all", &all, over),
+    ];
+    for (name, change, theirs_is) in changes {
+        let mine = seed(&state, "app", "claude");
+        let theirs = seed(&state, "other", "codex");
+        let release = busy(&state);
+        change();
+        drop(release);
+        for (key, attempt, on, end) in [
+            (&key, &mine, "claude", over),
+            (&other, &theirs, "codex", theirs_is),
+        ] {
+            assert_eq!(
+                report(&state, key, vec![]),
+                [told(attempt, on, end)],
+                "{name}"
+            );
+            let cancel = AdminRequest::LoginCancel {
+                attempt: attempt.clone(),
+            };
+            admin(&state, &tcp("127.0.0.1"), Some(key), &cancel);
+            report(&state, key, vec![attempt.clone()]);
+        }
+    }
+}
+
+/// Whoever had the old key may have opened them.
+#[test]
+fn a_rotated_key_ends_the_logins_of_its_caller() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let scopes = "relay:*,login:*";
+    let old = mint(&state, "app", scopes, "127.0.0.1");
+    let other = mint(&state, "other", scopes, "127.0.0.1");
+    let [open, begun] = ["claude", "codex"].map(|on| seed(&state, "app", on));
+    let theirs = seed(&state, "other", "grok");
+    let (owner, attempt) = (Principal::Caller(caller("app")), begun.clone());
+    let completion = state
+        .accounts
+        .run(move |accounts| accounts.seed_completion(&owner, &attempt))
+        .unwrap();
+    let rotate = AdminRequest::CallerRotate {
+        caller: caller("app"),
+    };
+    let AdminResponse::CallerKeyIssued { key, .. } = admin(&state, &local(), None, &rotate) else {
+        panic!("expected a new key");
+    };
+    assert_eq!(
+        report(&state, key.expose(), vec![]),
+        [
+            told(&begun, "codex", LoginPhase::Exchanging),
+            told(&open, "claude", LoginPhase::Cancelled),
+        ]
+    );
+    drop(completion);
+    assert_eq!(
+        report(&state, &other, vec![]),
+        [told(&theirs, "grok", LoginPhase::AwaitingInput)]
+    );
+    assert_eq!(call(&state, &old, &start("claude")).status, 401);
+}
+
+/// It would open one that nothing ends any more.
+#[test]
+fn a_login_admitted_before_its_permission_went_does_not_start_after() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let start_as = |key: &str, change: &AdminRequest| {
+        let key = CallerKey::parse(key).unwrap();
+        let admitted = state.callers.lock().unwrap().authenticate(&key).cloned();
+        let admitted = admitted.unwrap();
+        admin(&state, &local(), None, change);
+        dispatch::serve_authed(
+            &state,
+            &Principal::Caller(admitted.caller.clone()),
+            Some(&admitted),
+            (PROTOCOL_VERSION, Endpoint::Admin),
+            &call::encode(&start("claude")).unwrap(),
+            std::time::Instant::now(),
+        )
+    };
+    let app = || caller("app");
+    let key = mint(&state, "app", "relay:*,login:claude", "127.0.0.1");
+    // Another caller's change is none of its business.
+    mint(&state, "other", "relay:*,login:claude", "127.0.0.1");
+    let others = AdminRequest::CallerRemove {
+        caller: caller("other"),
+    };
+    assert!(start_as(&key, &others).is_ok());
+    let rotate = AdminRequest::CallerRotate { caller: app() };
+    let denied = Err(GatewayRefusal::ScopeDenied {});
+    assert_eq!(start_as(&key, &rotate), denied);
+
+    for (id, change) in [
+        (
+            "off",
+            AdminRequest::CallerLogin {
+                caller: caller("off"),
+                accounts: vec![],
+            },
+        ),
+        (
+            "rm",
+            AdminRequest::CallerRemove {
+                caller: caller("rm"),
+            },
+        ),
+        (
+            "disabled",
+            AdminRequest::Disable {
+                target: DisableTarget::Caller {
+                    caller: caller("disabled"),
+                },
+                cut: false,
+            },
+        ),
+    ] {
+        let key = mint(&state, id, "relay:*,login:claude", "127.0.0.1");
+        assert_eq!(start_as(&key, &change), denied, "{id}");
+    }
 }
 
 /// A command of protocol 3 cannot read `login`, so its rows tell what else the

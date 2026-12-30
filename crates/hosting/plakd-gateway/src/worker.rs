@@ -119,20 +119,26 @@ impl AccountWorker {
             })
     }
 
+    /// Runs `request`, unless `still` refuses it when its turn comes: what
+    /// `caller` may do can change while it waits.
     pub(crate) fn call(
         &self,
         deadline: Instant,
         caller: &Principal,
         scopes: Option<&ScopeSet>,
         request: AdminRequest,
-    ) -> AdminResponse {
+        still: impl FnOnce() -> Result<(), GatewayRefusal> + Send + 'static,
+    ) -> Result<AdminResponse, GatewayRefusal> {
         let caller = caller.clone();
         let scopes = scopes.cloned();
-        self.run_until(deadline, move |accounts| {
-            accounts.call(&caller, scopes.as_ref(), request)
-        })
-        .map(crate::accounts::AccountReply::wait)
-        .unwrap_or_else(|refusal| AdminResponse::Refused { refusal })
+        let ran = self.run_until(deadline, move |accounts| {
+            still()?;
+            Ok(accounts.call(&caller, scopes.as_ref(), request))
+        });
+        match ran {
+            Ok(reply) => reply.map(crate::accounts::AccountReply::wait),
+            Err(refusal) => Ok(AdminResponse::Refused { refusal }),
+        }
     }
 
     pub(crate) fn attempt_info(
@@ -312,9 +318,10 @@ mod tests {
                 None,
                 AdminRequest::Status {
                     accounts: Vec::new()
-                }
+                },
+                || Ok(()),
             ),
-            AdminResponse::Status { .. }
+            Ok(AdminResponse::Status { .. })
         ));
         thread.close();
         assert!(thread.join_until(Instant::now() + Duration::from_secs(2)));
@@ -323,11 +330,12 @@ mod tests {
                 Instant::now() + WORKER_WAIT,
                 &Principal::LocalAdmin,
                 None,
-                AdminRequest::List {}
+                AdminRequest::List {},
+                || Ok(()),
             ),
-            AdminResponse::Refused {
+            Ok(AdminResponse::Refused {
                 refusal: AdminRefusal::Unavailable {}
-            }
+            })
         );
     }
 }

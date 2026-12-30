@@ -165,6 +165,13 @@ impl Callers {
         Some(&self.records[index].scopes)
     }
 
+    /// The scopes that go now with the key `read` was authenticated by.
+    pub(crate) fn scopes_now(&self, read: &CallerRecord) -> Option<&ScopeSet> {
+        let index = self.live_index(&read.caller).ok()?;
+        let now = &self.records[index];
+        (now.secret_sha256 == read.secret_sha256).then_some(&now.scopes)
+    }
+
     pub(crate) fn remove(&mut self, caller: &CallerId) -> Result<(), CallerError> {
         let index = self.live_index(caller)?;
         let mut next = self.records.clone();

@@ -12,6 +12,7 @@ use plakous::gateway::protocol::call;
 use plakous::gateway::protocol::envelope::RelayEnvelope;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshRequest};
 use plakous::gateway::protocol::refusal::GatewayRefusal;
+use plakous::gateway::protocol::scope::ScopeSet;
 use plakous::gateway::protocol::{GatewayAccount, UuidText};
 use plakous::gateway::server::{
     DeliveryEvent, GatewayService, Injection, Peer as ServerPeer, RelayOutcome, RelayRecord,
@@ -21,6 +22,7 @@ use plakous::gateway::server::{
 use super::account_limit::TicketKey;
 use super::audit::{AuditEvent, stamp};
 use super::auth::{self, Peer, Principal};
+use super::callers::CallerRecord;
 use super::custody::{self, local_custody};
 use super::dispatch::{self, CallHold, GatewayState, decode, encode};
 use plakd_accounts::home::AccountHome;
@@ -35,7 +37,13 @@ pub(crate) struct ProductGateway {
 pub(crate) struct Authed {
     started: std::time::Instant,
     principal: Principal,
-    scopes: Option<plakous::gateway::protocol::scope::ScopeSet>,
+    record: Option<CallerRecord>,
+}
+
+impl Authed {
+    fn scopes(&self) -> Option<&ScopeSet> {
+        self.record.as_ref().map(|record| &record.scopes)
+    }
 }
 
 struct RelayCutGuard {
@@ -104,10 +112,10 @@ impl GatewayService for ProductGateway {
             }
             None => None,
         };
-        let (principal, scopes) = {
+        let (principal, record) = {
             let callers = dispatch::lock(&self.state.callers);
             let (principal, record) = auth::authenticate_key(&callers, &map_peer(peer), presented)?;
-            (principal, record.map(|record| record.scopes.clone()))
+            (principal, record.cloned())
         };
         // Every relay, facts and refresh path checks the switch again; the
         // local administrator's admin calls are decided per verb.
@@ -119,7 +127,7 @@ impl GatewayService for ProductGateway {
         Ok(Authed {
             started,
             principal,
-            scopes,
+            record,
         })
     }
 
@@ -131,7 +139,7 @@ impl GatewayService for ProductGateway {
         dispatch::gate_relay(
             &self.state,
             &principal.principal,
-            principal.scopes.as_ref(),
+            principal.scopes(),
             account,
         )?;
         Ok(match &principal.principal {
@@ -219,7 +227,7 @@ impl GatewayService for ProductGateway {
             dispatch::gate_relay(
                 &self.state,
                 &principal.principal,
-                principal.scopes.as_ref(),
+                principal.scopes(),
                 &envelope.account,
             )?;
             Ok(injection
@@ -311,7 +319,7 @@ impl ProductGateway {
             dispatch::gate_relay(
                 &self.state,
                 &principal.principal,
-                principal.scopes.as_ref(),
+                principal.scopes(),
                 account,
             )?;
             facts.extend(self.one_facts(version, account).await?);
@@ -360,7 +368,7 @@ impl ProductGateway {
         dispatch::gate_relay(
             &self.state,
             &principal.principal,
-            principal.scopes.as_ref(),
+            principal.scopes(),
             &request.account,
         )?;
         let account = request.account.clone();
@@ -406,7 +414,7 @@ impl ProductGateway {
         let request = AdminRequest::Refresh {
             account: account.clone(),
         };
-        let scopes = principal.scopes.as_ref();
+        let scopes = principal.scopes();
         dispatch::gate_admin(
             &self.state,
             &principal.principal,
@@ -438,7 +446,7 @@ impl ProductGateway {
         dispatch::gate_admin(
             &self.state,
             &principal.principal,
-            principal.scopes.as_ref(),
+            principal.scopes(),
             &request,
             account,
         )?;
@@ -458,11 +466,11 @@ impl ProductGateway {
         let state = Arc::clone(&self.state);
         let started = principal.started;
         let inner = principal.principal.clone();
-        let scopes = principal.scopes.clone();
+        let record = principal.record.clone();
         let body = body.to_vec();
         tokio::task::spawn_blocking(move || {
             let call = (version, endpoint);
-            dispatch::serve_authed(&state, &inner, scopes.as_ref(), call, &body, started)
+            dispatch::serve_authed(&state, &inner, record.as_ref(), call, &body, started)
         })
         .await
         .map_err(|_| GatewayRefusal::Internal {})?
