@@ -15,7 +15,8 @@ use plakd_wire_types::v14::{
     QueueItem,
 };
 use plakd_wire_types::views::transcript::{
-    Lane, RowKey, TranscriptPatch, TranscriptRow, TranscriptScope,
+    Lane, PROMPT_NOT_ADMITTED, PROMPT_WITHDRAWN, RowKey, TranscriptPatch, TranscriptRow,
+    TranscriptScope,
 };
 use plakd_wire_types::wire::{self, NodeAddress};
 
@@ -28,10 +29,6 @@ const LIVE_START: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 const RESYNC_PAUSE: Duration = Duration::from_secs(10);
 /// The start of the line a message's row has for each of its images.
 const IMAGE: &str = "[image: ";
-/// The lead of the host's notice for a prompt the session refused.
-pub(crate) const NOT_ADMITTED: &str = "prompt was not admitted";
-/// The lead of the host's notice for a prompt withdrawn before it started.
-pub(crate) const WITHDRAWN: &str = "prompt was withdrawn before it started";
 /// What the notice for a refused message says of its mode, if anything.
 const REFUSED_MODES: [(&str, Mode); 3] = [
     ("another turn is running", Mode::Prompt),
@@ -163,16 +160,28 @@ impl Row {
         own == text || text.is_empty() && before_images(own) == Some(0)
     }
 
-    /// Why the host dropped a message it had accepted, when this is its notice
-    /// for one that can have been sent as `mode`. The notice names no message.
+    /// The text of a notice that starts with `lead`.
+    pub(crate) fn notice(&self, lead: &str) -> Option<&str> {
+        match &self.row {
+            TranscriptRow::Notice(notice) => Some(&*notice.text).filter(|it| it.starts_with(lead)),
+            _ => None,
+        }
+    }
+
+    /// Why the host dropped a message it had accepted, when this is its notice.
+    /// Such a message started no turn: the notice is not about the turn whose
+    /// rows it stands in.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        self.notice(PROMPT_NOT_ADMITTED)
+            .or_else(|| self.notice(PROMPT_WITHDRAWN))
+    }
+
+    /// [`Row::refusal`] of a message that can have been sent as `mode`. The
+    /// notice names no message.
     pub fn refuses(&self, mode: Mode) -> Option<&str> {
-        let TranscriptRow::Notice(notice) = &self.row else {
-            return None;
-        };
-        let text = notice.text.as_str();
-        let refusal = text.starts_with(NOT_ADMITTED) || text.starts_with(WITHDRAWN);
+        let text = self.refusal()?;
         let of = REFUSED_MODES.iter().find(|(why, _)| text.contains(why));
-        (refusal && of.is_none_or(|(_, of)| *of == mode)).then_some(text)
+        of.is_none_or(|(_, of)| *of == mode).then_some(text)
     }
 
     /// The row with `text` as its body.
@@ -361,9 +370,6 @@ pub struct View {
     /// The latest `set_busy`.
     pub busy: Option<bool>,
     pub(crate) turn: Option<String>,
-    /// Whether a queue edit was sent on this attachment and its verdict, which
-    /// names only the message, did not come.
-    pub(crate) undecided: bool,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
     /// The recorded usage of the attached agent and those below it.
@@ -400,7 +406,6 @@ impl View {
             outdated: false,
             busy: None,
             turn: None,
-            undecided: false,
             queue: None,
             session_usage: None,
             queued: None,

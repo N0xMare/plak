@@ -5,6 +5,7 @@
 use plakd_wire_types::projects::Repository;
 use plakd_wire_types::vcs::{VcsCall, VcsError};
 use plakd_wire_types::views::presentation::ActivityKind;
+use plakd_wire_types::views::transcript::PROMPT_NOT_ADMITTED;
 
 use super::vcs::Ran;
 use super::{Database, ProductAgentTree, Result, TreeCoordinator, encode, rows, topology_error};
@@ -120,8 +121,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TranscriptRow::error(
                     NoticeScope::Turn,
                     format!(
-                        "{}: the repository was not cloned; start a new session to try again",
-                        crate::hosted::projection_text::PROMPT_NOT_ADMITTED
+                        "{PROMPT_NOT_ADMITTED}: the repository was not cloned; start a new session to try again"
                     ),
                 ),
             )?;

@@ -173,6 +173,9 @@ pub struct Connection {
     /// The request for the older page a view waits for, and its answer while
     /// that is still to come.
     pub(crate) older: Option<(u64, Option<Pending>)>,
+    /// The attachment on which a queue edit was sent whose verdict, which names
+    /// only the message, did not come.
+    pub(crate) undecided: Option<u64>,
 }
 
 impl Connection {
@@ -230,6 +233,7 @@ impl Connection {
             resync: None,
             resync_at: None,
             older: None,
+            undecided: None,
         })
     }
 
@@ -1339,6 +1343,15 @@ mod tests {
         caps: &[&str],
         then: impl AsyncFnOnce(&mut Peer, String),
     ) -> (Outcome, Duration) {
+        let (outcome, waited, _) = outcome_and_view(caps, then).await;
+        (outcome, waited)
+    }
+
+    /// [`outcome`], and the view as it left it.
+    async fn outcome_and_view(
+        caps: &[&str],
+        then: impl AsyncFnOnce(&mut Peer, String),
+    ) -> (Outcome, Duration, View) {
         let welcome = json!({"frame":"welcome","proto":14,"binary_id":"host",
             "extension":null,"host_generation":1,"state_key":"k","caps":caps});
         let (near, far) = tokio::io::duplex(1 << 16);
@@ -1348,6 +1361,7 @@ mod tests {
         let mut view = attach(&mut connection, &mut peer, first).await;
         let host = async {
             let request = accept(&mut peer, 1).await;
+            assert_eq!(request["op"]["intent"]["kind"], "prompt");
             let id = request["op"]["client_id"].as_str().unwrap();
             then(&mut peer, id.to_owned()).await;
             while let Some(ping) = peer.read().await {
@@ -1362,7 +1376,7 @@ mod tests {
             let end = Some(start + Duration::from_secs(60));
             let ended = connection.wait(&mut view, sent, end, &mut |_| {}).await;
             drop(connection);
-            (ended.unwrap().outcome, start.elapsed())
+            (ended.unwrap().outcome, start.elapsed(), view)
         };
         tokio::join!(client, host).0
     }
@@ -1371,7 +1385,8 @@ mod tests {
     /// between two of its reads: that of the later turn.
     #[tokio::test(start_paused = true)]
     async fn a_turn_that_ended_with_a_later_one_ends_its_wait() {
-        let (outcome, waited) = outcome(&[v14::ROW_ORIGINS], async |peer, id| {
+        let caps = &[v14::ROW_ORIGINS];
+        let (outcome, waited, view) = outcome_and_view(caps, async |peer, id| {
             let rows = [(1, "hello"), (2, "go on"), (3, "done"), (4, "go on")];
             let mut page = newest(4, 0, &rows);
             let other = "00000000-0000-4000-8000-000000000001";
@@ -1398,6 +1413,81 @@ mod tests {
             seen: false,
         };
         assert_eq!((outcome, waited), (done, Duration::ZERO));
+        assert_eq!(texts(&view), ["hello", "go on", "done", "go on"]);
+    }
+
+    /// The newest page of a long turn starts behind its prompt and shares no
+    /// row with the page before, so it replaces it.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_too_long_for_a_page_still_ends_its_wait() {
+        // Its own end, a later turn's, or only that the session is idle. Its own
+        // is known also when the rows before the page cannot be read.
+        let ends = [Some("t1"), Some("t2"), None];
+        for (end, lost) in ends
+            .map(|end| (end, false))
+            .into_iter()
+            .chain([(Some("t1"), true)])
+        {
+            let caps = &[v14::ROW_ORIGINS];
+            let (outcome, waited, view) = outcome_and_view(caps, async |peer, id| {
+                let prompt = |page: &mut v14::Baseline| {
+                    page.items[1].row.0 = TranscriptRow::user("go on");
+                    page.items[1].origin = v14::RowOrigin::message(&id);
+                    page.items[1].turn = Some("t1".into());
+                };
+                let mut page = newest(2, 0, &[(1, "hello"), (2, "go on")]);
+                prompt(&mut page);
+                peer.frame(&sent(page)).await;
+                let page = newest(3, 3, &[(4, "more"), (5, "done")]);
+                peer.frame(&sent(page)).await;
+                if let Some(turn) = end {
+                    let end = SessionObservation::TurnLifecycle(TurnLifecycle {
+                        turn_id: turn.into(),
+                        phase: TurnPhase::Failed,
+                        model_error_kind: None,
+                        http_status: None,
+                        usage_limit: None,
+                    });
+                    peer.frame(&event(2, v14::Observation::unchanged(end).unwrap()))
+                        .await;
+                } else {
+                    peer.frame(&busy(2, false)).await;
+                }
+                let request = asked(peer, "older_history").await;
+                if lost {
+                    let refused = json!({"refused":{"refusal":"cursor_expired"}});
+                    peer.send(json!({"frame":"response","id":request["id"],"outcome":refused}))
+                        .await;
+                    return;
+                }
+                peer.answer(&request, json!({"answer":"history_started"}))
+                    .await;
+                let id = request["id"].as_u64().unwrap();
+                let rows = [(1, "hello"), (2, "go on"), (3, "half")];
+                let mut older = history(id, 0, true, 0, &rows);
+                if let HostFrame::Draft(frame) = &mut older
+                    && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
+                {
+                    items[1].row.0 = TranscriptRow::user("go on");
+                    // What only a row before the page tells.
+                    items[2].row.0 = TranscriptRow::Interrupted;
+                }
+                peer.frame(&older).await;
+            })
+            .await;
+            let own = end == Some("t1");
+            let ended = Outcome::Ended {
+                phase: if own {
+                    TurnPhase::Failed
+                } else {
+                    TurnPhase::Cancelled
+                },
+                model_error_kind: None,
+                seen: own,
+            };
+            assert_eq!((outcome, waited), (ended, Duration::ZERO), "{end:?}");
+            assert_eq!(view.rows().count(), if lost { 2 } else { 5 }, "{end:?}");
+        }
     }
 
     /// The host does not say that another device deleted a queued prompt.
@@ -1529,6 +1619,8 @@ mod tests {
                 // After a word in time the attachment serves the next one.
                 for applied in [false, true] {
                     accept(&mut peer, 2).await;
+                    // The word on the old attachment can come as late as this.
+                    peer.send(on(1, &verdict(!applied))).await;
                     peer.send(on(2, &verdict(applied))).await;
                 }
             };

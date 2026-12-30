@@ -70,7 +70,7 @@ async fn shown(stack: &E2eStack, node: &wire::NodeAddress) -> (usize, Option<Str
 }
 
 /// Whether the session list says that the only session needs a recovery.
-async fn needs_recovery(conn: &mut Connection) -> bool {
+pub(super) async fn needs_recovery(conn: &mut Connection) -> bool {
     let sessions = conn.sessions(false).await.unwrap();
     assert_eq!(sessions.len(), 1);
     let needed =

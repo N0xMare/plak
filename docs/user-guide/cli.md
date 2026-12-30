@@ -82,8 +82,9 @@ and `--steer` wait for the turn the prompt joins. A prompt the session
 refuses before its turn starts exits 3 with the host's notice.
 
 `wait` on an idle session reports how the last turn ended as its rows show
-it: an interruption exits 4 and an error notice 1. An outcome the rows do not
-show, such as a turn that needs recovery, exits 0.
+it: an interruption exits 4, and an error notice or a turn that needs recovery
+exits 1. Anything else exits 0. A prompt that was refused started no turn, so
+it changes nothing here.
 
 Progress (each tool call, each subagent event, and a model request waiting
 for an account slot) goes to stderr only on a terminal or with `-v`. If the

@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use plakd_wire_types::views::transcript::TURN_RECOVERED;
 use plakous::agent::AgentError;
 
 pub(crate) const COMPACT_NO_ELIGIBLE_RANGE_DETAIL: &str =
@@ -59,9 +60,7 @@ pub(crate) fn redacted_job_command(command: &str) -> String {
 /// one of these is true of a cut, and each says only its own thing: a
 /// workspace warning over a command that provably never started would teach
 /// the operator to skip the warning that matters.
-pub(crate) const fn abandoned_turn_operator_line(
-    report: &plakous::agent::AbandonedTurnReport,
-) -> &'static str {
+pub(crate) fn abandoned_turn_operator_line(report: &plakous::agent::AbandonedTurnReport) -> String {
     abandoned_turn_operator_detail(
         report.claim(),
         report.cause(),
@@ -70,47 +69,48 @@ pub(crate) const fn abandoned_turn_operator_line(
     )
 }
 
-pub(crate) const fn abandoned_turn_operator_detail(
+pub(crate) fn abandoned_turn_operator_detail(
     claim: plakous::agent::AbandonedTurnClaim,
     cause: plakous::agent::AbandonmentCause,
     tool_round_completed: bool,
     model_round_completed: bool,
-) -> &'static str {
-    if tool_round_completed && matches!(claim, plakous::agent::AbandonedTurnClaim::RunningTool) {
-        return "plakd: recovered an interrupted turn; its tool round completed before the next \
-                model request, but a process it started has an unknown outcome; completed tool \
-                results were kept; check the workspace before carrying on";
-    }
-    match (claim, cause) {
+) -> String {
+    let detail = match (claim, cause) {
+        (plakous::agent::AbandonedTurnClaim::RunningTool, _) if tool_round_completed => {
+            "its tool round completed before the next model request, but a process it started \
+             has an unknown outcome; completed tool results were kept; check the workspace \
+             before carrying on"
+        }
         (plakous::agent::AbandonedTurnClaim::ToolRoundCompleted, _) if !model_round_completed => {
-            "plakd: recovered an interrupted turn; its tool round completed, but the turn was \
+            "its tool round completed, but the turn was \
              interrupted before the next model request; completed tool results were kept"
         }
         (plakous::agent::AbandonedTurnClaim::ToolRoundCompleted, _) => {
-            "plakd: recovered an interrupted turn; its last round completed, but the turn was \
+            "its last round completed, but the turn was \
              interrupted before the next model request; completed work was kept"
         }
         (plakous::agent::AbandonedTurnClaim::RunningTool, _) => {
-            "plakd: recovered an interrupted turn; a tool may have changed this workspace; \
+            "a tool may have changed this workspace; \
              it is not retried - check the workspace before carrying on"
         }
         (plakous::agent::AbandonedTurnClaim::ModelRequest, _) => {
-            "plakd: recovered an interrupted turn; its model request may have been processed \
+            "its model request may have been processed \
              and billed; nothing from it was kept"
         }
         (plakous::agent::AbandonedTurnClaim::CompactionNotApplied, _) => {
-            "plakd: recovered an interrupted turn; compaction was not applied (it may have been \
+            "compaction was not applied (it may have been \
              billed) and the conversation is unchanged"
         }
         (_, plakous::agent::AbandonmentCause::ProcessLost) => {
-            "plakd: recovered an interrupted turn; exact evidence proves its pending work \
+            "exact evidence proves its pending work \
              never started, so nothing after that boundary ran"
         }
         _ => {
-            "plakd: recovered an interrupted turn; nothing it asked for had started, so nothing \
+            "nothing it asked for had started, so nothing \
              ran and nothing was changed"
         }
-    }
+    };
+    format!("{TURN_RECOVERED}; {detail}")
 }
 
 /// Occupancy figures on a Compact row (`199.7k`, `400`).
@@ -299,16 +299,6 @@ pub(crate) fn operator_facing_render(
 /// Recovery notice for a completed root whose accepted steering never reached history.
 pub const RECOVERED_COMPLETED_STEERING_NOTICE: &str =
     "plakd: recovered the completed turn; queued steering was not applied and is not retried";
-
-/// The lead of every definite admission refusal's line, live and projected.
-pub(crate) const PROMPT_NOT_ADMITTED: &str = "prompt was not admitted";
-
-/// The lead of the notice for a root prompt whose line retries a transient
-/// configure or open failure before it can start the turn.
-pub(crate) const PROMPT_WAITING: &str = "prompt has not started";
-
-/// The notice for a root prompt the operator interrupted before it started.
-pub(crate) const PROMPT_WITHDRAWN: &str = "prompt was withdrawn before it started";
 
 /// The clause an abandonment's recovery line appends when it settled
 /// accepted steering unapplied.
