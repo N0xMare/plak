@@ -1796,6 +1796,8 @@ fn the_job_watch_stops_once_its_jobs_outlive_their_runtime_cap() {
     local(async {
         let fixture = Fixture::new();
         let (actor, _) = fixture.activate();
+        // The runner accepts the owner the watch reads for.
+        actor.dispatch(&fixture.call(1, "call-1")).await.unwrap();
         watch_one(&actor);
         let since = actor.host().now.get();
         actor.host().now.set(since + line::jobs::WATCH_MAX_AGE_MS);
@@ -1803,12 +1805,21 @@ fn the_job_watch_stops_once_its_jobs_outlive_their_runtime_cap() {
             actor.job_watch().await.unwrap(),
             line::jobs::Watched::Waiting
         );
+        assert_eq!(watched(&actor), [1]);
         actor
             .host()
             .now
             .set(since + line::jobs::WATCH_MAX_AGE_MS + 1);
         assert_eq!(actor.job_watch().await.unwrap(), line::jobs::Watched::Idle);
         assert_eq!(watched(&actor), Vec::<u32>::new());
+        assert!(
+            actor
+                .host()
+                .reports
+                .borrow()
+                .iter()
+                .any(|report| report.contains("outlived their runtime cap"))
+        );
     });
 }
 

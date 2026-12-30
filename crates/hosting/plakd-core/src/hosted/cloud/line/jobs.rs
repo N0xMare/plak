@@ -213,8 +213,10 @@ impl<H: LineHost> LineActor<H> {
                 .report("line job watch: the watched jobs outlived their runtime cap");
             return self.stop_watching();
         }
-        // A running turn's session reports its own jobs to the model.
-        let busy = self.state()?.is_some_and(|state| state.turn.is_some());
+        // A running turn's session reports its own jobs to the model. A held
+        // follow-up on a paused queue is not running.
+        let running = |state: &super::LineState| state.turn.as_ref().is_some_and(|turn| !turn.held);
+        let busy = self.state()?.is_some_and(|state| running(&state));
         let terminals = if busy && !stopped {
             Ok(Some(Vec::new()))
         } else {
@@ -250,6 +252,7 @@ impl<H: LineHost> LineActor<H> {
         let by_user = JobStatus::Stopped {
             reason: StopReason::User,
         };
+        let mut ended_watched = false;
         let watched = self.transaction(|protocol| {
             for job in ended.iter().filter(|job| job.status == by_user) {
                 super::publish_user_stop(protocol, job, now)?;
@@ -258,44 +261,83 @@ impl<H: LineHost> LineActor<H> {
             // The kept acknowledgements go out below. The next read finds none.
             record.user_stopped &= !told || unacked;
             record.watch_failures = failures;
-            // A turn took the end of a job that is watched no longer.
+            let state = super::state(protocol)?;
+            let turn_running = state.as_ref().is_some_and(running);
+            let owner_matches = record.accepted.as_ref() == Some(&owner);
+            // A turn took the end of a job that is watched no longer, and one
+            // that began while the runner answered tells the model.
             let fresh: Vec<u32> = numbers
                 .into_iter()
-                .filter(|number| !busy && record.watched.contains(number))
+                .filter(|number| {
+                    !turn_running
+                        && owner_matches
+                        && record.watched.contains(number)
+                        && !record.woken.contains(number)
+                })
                 .collect();
-            if fresh.is_empty() || !super::queue_fits(protocol.sql(), None, WAKE_PROMPT)? {
-                let waits = !record.watched.is_empty() || record.user_stopped;
-                let delay = if fresh.is_empty() {
-                    delay
-                } else {
-                    WATCH_FIRST_MS
-                };
-                record.watch_ms = if waits { delay } else { 0 };
-                if waits {
-                    journal::arm_job_watch(protocol, now + delay)?;
-                }
-                journal::set_host(protocol, &record)?;
-                return Ok(if waits {
-                    Watched::Waiting
-                } else {
+            ended_watched = !fresh.is_empty();
+            let waiting = |record: &journal::HostRecord| {
+                if record.watched.is_empty() && !record.user_stopped {
                     Watched::Idle
+                } else {
+                    Watched::Waiting
+                }
+            };
+            let retired = state.as_ref().is_none_or(|state| {
+                matches!(
+                    state.phase,
+                    super::Phase::Closing
+                        | super::Phase::Closed
+                        | super::Phase::SeedRefused
+                        | super::Phase::Refused
+                )
+            });
+            if retired && !fresh.is_empty() {
+                // An uncreated, closing, closed, or refused line cannot admit a
+                // wake turn; drop ended jobs so its runner lease can release.
+                record.watched.retain(|number| !fresh.contains(number));
+                restart_watch(protocol, &mut record, now)?;
+                return Ok(waiting(&record));
+            }
+            let can_wake = state.as_ref().is_some_and(|state| {
+                !state.paused
+                    && matches!(state.phase, super::Phase::Open | super::Phase::Holding(_))
+            });
+            let fits = !fresh.is_empty()
+                && can_wake
+                && super::queue_fits(protocol.sql(), None, WAKE_PROMPT)?;
+            if fits {
+                let command = wake_command(&owner, &fresh);
+                let admitted = admit_host_wake(protocol, &command, WAKE_PROMPT, now)?;
+                // `can_wake` holds, so `Ok(false)` means `command` was already admitted.
+                record.woken.extend(&fresh);
+                record.watched.retain(|number| !fresh.contains(number));
+                restart_watch(protocol, &mut record, now)?;
+                return Ok(if admitted {
+                    Watched::Woke
+                } else {
+                    waiting(&record)
                 });
             }
-            record.woken.extend(&fresh);
-            record.watched.retain(|number| !fresh.contains(number));
-            restart_watch(protocol, &mut record, now)?;
-            // A wasm32 session follows no job events: the wake turn reopens the
-            // session, which reads the line's jobs from the runner first. Only
-            // the drive releases it, between its steps.
-            self.reopen_before_next_turn();
-            let command = wake_command(&owner, &fresh);
-            let admitted = admit_host_wake(protocol, &command, WAKE_PROMPT, now)?;
-            Ok(if admitted {
-                Watched::Woke
+            let status = waiting(&record);
+            let delay = if !fresh.is_empty() && can_wake && !fits {
+                WATCH_FIRST_MS
             } else {
-                Watched::Waiting
-            })
+                delay
+            };
+            record.watch_ms = if status == Watched::Waiting { delay } else { 0 };
+            if status == Watched::Waiting {
+                journal::arm_job_watch(protocol, now + delay)?;
+            }
+            journal::set_host(protocol, &record)?;
+            Ok(status)
         })?;
+        // A warm or wasm32 session follows no job events while idle: reopening
+        // before the next turn reads ended jobs from the runner, whether a wake
+        // turn or the user's next turn runs first.
+        if ended_watched {
+            self.reopen_before_next_turn();
+        }
         if told && unacked {
             self.send_kept_acks(&owner).await?;
         }

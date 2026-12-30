@@ -29,7 +29,7 @@ pub(super) struct Relayed {
 
 impl Relayed {
     /// The user messages the model was sent.
-    fn users(&self) -> Vec<String> {
+    pub(super) fn users(&self) -> Vec<String> {
         let input = self.body["input"].as_array().unwrap();
         input
             .iter()

@@ -965,6 +965,76 @@ fn rows(app: &App) -> Vec<&str> {
     rows.collect()
 }
 
+/// Each request since the first `from`: the last thing the user or the host
+/// said in it, and how many notices of ended processes it holds.
+fn asked(stack: &E2eStack, from: usize) -> Vec<(String, usize)> {
+    let requests = stack.gateway.state.accounts.requests().split_off(from);
+    let said = requests.iter().map(|request| {
+        let users = request.users();
+        let notice = |text: &&String| text.contains("<process_notice");
+        let notices = users.iter().filter(notice).count();
+        (users.last().unwrap().clone(), notices)
+    });
+    said.collect()
+}
+
+/// A session whose user stopped a turn, and then the process it had left
+/// running, with the message `next` queued behind the turn if `holds`.
+async fn stopped_turn_and_process(stack: &E2eStack, holds: bool) -> App {
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    app.send("follow process", false);
+    app.until("reply", |app| app.replied("started")).await;
+    hold.arm();
+    app.send("work", false);
+    held(stack).await;
+    app.until("turn", App::running).await;
+    if holds {
+        app.send("next", false);
+        app.until("queued message", |app| app.queue() == ["next"])
+            .await;
+    }
+    app.control(Control::Stop);
+    app.until("stop", |app| !app.running()).await;
+    hold.release_now();
+    app.control(Control::StopProcesses);
+    app.until("stopped process", |app| rows(app).contains(&STOPPED[1]))
+        .await;
+    app
+}
+
+/// A process ends after the user stopped a turn. Its end queues nothing, and
+/// the model is told of it once with the next turn that runs, whether that
+/// message was held in the paused queue or sent fresh afterward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_tells_the_model_once_of_a_process_that_ended_after_a_stop() {
+    let stack = E2eStack::start().await;
+    for holds in [false, true] {
+        let from = stack.gateway.state.accounts.requests().len();
+        let mut app = stopped_turn_and_process(&stack, holds).await;
+        if holds {
+            app.control(Control::ResumeQueue);
+        } else {
+            while app.step().await {}
+            assert_eq!(app.queue(), [""; 0]);
+            app.send("next", false);
+        }
+        app.until("reply", |app| app.replied("echo next") && !app.running())
+            .await;
+        app.send("last", false);
+        app.until("last reply", |app| app.replied("echo last"))
+            .await;
+        let asked = asked(&stack, from);
+        let asked: Vec<_> = asked.iter().map(|(text, n)| (&**text, *n)).collect();
+        let first = ("follow process", 0);
+        let expected = [first, first, ("work", 0), ("next", 1), ("last", 1)];
+        assert_eq!(asked, expected, "holds={holds}");
+        assert_eq!(app.failed, []);
+    }
+    stack.shutdown().await;
+}
+
 /// The user stops a background process while no turn runs. Its end starts a
 /// turn, and every device says above it what the user stopped, without the
 /// secret in its command. So does one that opens the session later.
@@ -1731,8 +1801,8 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
     stack.shutdown().await;
 }
 
-/// A job that ends while the user waits for the reset leaves a turn that the
-/// user lets go. Cut short, it needs a recovery and the wait goes on: the user
+/// The user waits for the reset and lets the queue go on. A job that ends then
+/// starts a turn. Cut short, it needs a recovery and the wait goes on: the user
 /// can take that back while the recovery is under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ui_core_recovers_a_turn_cut_short_during_a_wait_and_takes_that_back() {
@@ -1757,9 +1827,13 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_during_a_wait_and_takes_that_back
     .await;
 
     state.accounts.limit(GATEWAY_ACCOUNT, 0);
-    fs::write(stack.workspace.join("relief.flag"), "").unwrap();
-    app.until("held turn", |app| app.queue().len() == 1).await;
     app.control(Control::ResumeQueue);
+    app.until("resumed queue", |app| {
+        let queue = app.client.open().unwrap().queue();
+        queue.is_some_and(|queue| !queue.paused)
+    })
+    .await;
+    fs::write(stack.workspace.join("relief.flag"), "").unwrap();
     recovery::cut_short(&mut stack, 1).await;
     app.until("need", |app| app.client.recovery().is_some())
         .await;

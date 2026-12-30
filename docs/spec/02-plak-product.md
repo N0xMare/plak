@@ -1408,7 +1408,9 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   also across a restart; a read that a stop overlaps does not count. Until then
   it keeps back the acknowledgement of a job whose end a turn took, for with it
   the runner forgets who stopped the job. It sends that after the notice, and
-  again until the runner took it. No turn waits for either.
+  again until the runner took it. No turn waits for either. While the Line's
+  queue is paused a job's end wakes no turn: the next one that runs tells the
+  model of it.
 
 **Local workerd mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The

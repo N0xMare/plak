@@ -1195,6 +1195,133 @@ fn a_restart_during_a_stop_does_not_forget_it() {
     });
 }
 
+/// Waits until the runner retains `count` ended jobs for `actor`.
+async fn wait_kept(actor: &LineActor<Host>, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while kept(actor).await != count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {count} ended jobs"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Another turn arrives while the runner's answer to the job watch is on its
+/// way — either still active when the answer lands, or already finished. In
+/// neither case does the answer admit a wake turn; while active, the watch is
+/// kept armed with `watched` intact.
+#[test]
+fn an_end_that_races_a_turn_does_not_wake_the_line() {
+    for finished in [false, true] {
+        local(async move {
+            let (line, actor, number) = line_with_a_job("true", [said("1")]).await;
+            actor.watch_jobs(vec![number]).unwrap();
+            wait_kept(&actor, 1).await;
+            actor.drop_session().await;
+            drop(actor);
+            let actor = line.activate(process_tools(&line));
+            let (asked, asks) = oneshot::channel();
+            let mut asked = Some(asked);
+            line.fixture
+                .runner
+                .passes
+                .replace(Some(Box::new(move |frame| {
+                    if matches!(frame, HostFrame::JobTerminals { .. }) {
+                        let _ = asked.take().map(|asked| asked.send(()));
+                    }
+                    true
+                })));
+            let watch = Box::pin(actor.job_watch());
+            let watch = match select(watch, asks).await {
+                Either::Left((watched, _)) => panic!("no read: {watched:?}"),
+                Either::Right((_, watch)) => watch,
+            };
+            line.submit(&actor, "cmd-2", "go on");
+            if finished {
+                actor.drive().await;
+                assert!(actor.state().unwrap().unwrap().turn.is_none());
+                assert_eq!(watch.await.unwrap(), Watched::Idle);
+                assert!(actor.state().unwrap().unwrap().turn.is_none());
+            } else {
+                assert_eq!(watch.await.unwrap(), Watched::Waiting);
+                let turn = actor.state().unwrap().unwrap().turn.unwrap();
+                assert_eq!(turn.command, "cmd-2");
+                assert_eq!(actor.queue().unwrap().items, []);
+                let record = actor.transaction(|p| journal::host(p)).unwrap();
+                assert_eq!(record.watched, [number]);
+                assert!(record.woken.is_empty(), "{record:?}");
+                let now = actor.host().now_ms();
+                actor.host().now.set(now + line::jobs::WATCH_CAP_MS);
+                assert!(actor.take_alarm().unwrap().job_watch);
+            }
+        });
+    }
+}
+
+/// A paused line admits no wake for an ended job, whether or not a follow-up is
+/// held in the queue: it keeps the job in `watched` (not `woken`), keeps the
+/// watch armed, and marks the warm session to reopen. Resuming without a held
+/// follow-up wakes immediately; resuming a held follow-up lets that turn
+/// consume the ended job without a separate wake turn.
+#[test]
+fn a_paused_line_keeps_its_watch_until_resumed_or_taken_by_the_next_turn() {
+    for holds in [false, true] {
+        local(async move {
+            let (line, actor, number) = line_with_a_job("true", [said("1")]).await;
+            actor.watch_jobs(vec![number]).unwrap();
+            wait_kept(&actor, 1).await;
+            if holds {
+                line.submit(&actor, "cmd-2", "held prompt");
+            }
+            actor
+                .transaction(|p| {
+                    p.sql()
+                        .run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
+                    Ok(())
+                })
+                .unwrap();
+            let state = actor.state().unwrap().unwrap();
+            assert!(state.paused);
+            if holds {
+                assert!(state.turn.as_ref().is_some_and(|t| t.held));
+            }
+            assert!(actor.holds_session());
+
+            assert_eq!(actor.job_watch().await.unwrap(), Watched::Waiting);
+            let record = actor.transaction(|p| journal::host(p)).unwrap();
+            assert_eq!(record.watched, [number], "holds={holds}: {record:?}");
+            assert!(record.woken.is_empty(), "holds={holds}: {record:?}");
+            let state = actor.state().unwrap().unwrap();
+            assert_eq!(
+                state.turn.as_ref().map(|t| (t.command.as_str(), t.held)),
+                holds.then_some(("cmd-2", true))
+            );
+            let now = actor.host().now_ms();
+            actor.host().now.set(now + line::jobs::WATCH_CAP_MS);
+            assert!(actor.take_alarm().unwrap().job_watch, "holds={holds}");
+
+            assert!(actor.edit_queue(&line::QueueEdit::Resume).unwrap());
+            if holds {
+                actor.drive().await;
+                let state = actor.state().unwrap().unwrap();
+                assert!(state.turn.is_none(), "{state:?}");
+                let record = actor.transaction(|p| journal::host(p)).unwrap();
+                assert!(record.watched.is_empty(), "{record:?}");
+                assert!(record.woken.is_empty(), "{record:?}");
+                assert_eq!(kept(&actor).await, 0);
+            } else {
+                assert!(actor.take_alarm().unwrap().job_watch);
+                assert_eq!(actor.job_watch().await.unwrap(), Watched::Woke);
+                let record = actor.transaction(|p| journal::host(p)).unwrap();
+                assert!(record.watched.is_empty(), "{record:?}");
+                assert_eq!(record.woken, [number]);
+                assert!(actor.state().unwrap().unwrap().turn.is_some());
+            }
+        });
+    }
+}
+
 /// The user's stop starts while the runner answers a read, which does not show
 /// the process ended, or fails as the last one the watch allows. The line reads
 /// again.

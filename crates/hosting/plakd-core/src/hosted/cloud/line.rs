@@ -2707,10 +2707,12 @@ pub fn admit_host_wake<S: Sql>(
         |_| Ok(()),
     )?;
     // A job that ends while the line settles for an account move keeps its
-    // wake, which refuses the hold.
+    // wake, which refuses the hold. A paused line gets none: the user's next
+    // prompt tells the model of the job.
     if known.is_some()
-        || state(protocol)?
-            .is_none_or(|state| !matches!(state.phase, Phase::Open | Phase::Holding(_)))
+        || state(protocol)?.is_none_or(|state| {
+            state.paused || !matches!(state.phase, Phase::Open | Phase::Holding(_))
+        })
     {
         return Ok(false);
     }
@@ -3055,6 +3057,9 @@ pub fn edit_queue<S: Sql>(
         QueueEdit::Resume => {
             tx.run("DELETE FROM line_drain", &[])?;
             arm_drive(protocol, now)?;
+            if !runner::host(protocol)?.watched.is_empty() {
+                runner::arm_job_watch(protocol, now)?;
+            }
             return Ok(true);
         }
         QueueEdit::SignedIn => return end_backoff(protocol, now),
