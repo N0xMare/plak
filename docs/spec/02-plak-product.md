@@ -410,6 +410,12 @@ for a Tree refused under a format cut (section 4.8), which erases only
 itself. If that request fails, the session stays deleted and the object
 storage is kept.
 
+A line that has not ended yet refuses to be erased, and the tree asks it
+again when a backoff runs out. Whatever wakes the tree before then makes it
+ask too, and a refusal then keeps the time already set: only a wait that ran
+out lengthens the next one. That time lives in the activation, so the first
+refusal after the tree starts again also counts.
+
 ### 2.6 Intents, views, and the projector
 
 Plakous alone decides what ran (chapter 01 section 5.11). The session

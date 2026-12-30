@@ -704,6 +704,42 @@ async fn forget_waits_for_vcs_retries_busy_line_and_erases_storage() {
 }
 
 #[tokio::test]
+async fn an_early_alarm_asks_a_closing_line_again_without_lengthening_the_wait() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (actor, state) = open_actor(1_000);
+            let (stream, create) = create_envelope(1);
+            actor.deliver(&stream, &[create], 0).await.unwrap();
+            actor.alarm().await.unwrap();
+            yield_tasks().await;
+            assert!(actor.close_for_delete().await.unwrap());
+            assert_eq!(actor.forget().await.unwrap(), ForgetReply::Forgetting);
+
+            state.borrow_mut().forget_replies = (0..8).map(|_| Ok(false)).collect();
+            let alarm_at = async |now| {
+                state.borrow_mut().now_ms = now;
+                actor.alarm().await.unwrap();
+                yield_tasks().await;
+                (state.borrow().forget_calls.len(), state.borrow().alarm)
+            };
+            assert_eq!(alarm_at(2_000).await, (1, Some(4_000)));
+            for asked in 2..=6 {
+                assert_eq!(alarm_at(2_001).await, (asked, Some(4_000)));
+            }
+            // The wait ran out, so the next one is longer.
+            assert_eq!(alarm_at(4_000).await, (7, Some(8_000)));
+            assert_eq!(alarm_at(7_999).await, (8, Some(8_000)));
+            assert!(!state.borrow().erased);
+
+            // The line has ended: an early alarm erases at once.
+            assert_eq!(alarm_at(7_999).await, (9, None));
+            assert!(state.borrow().erased);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn forgetting_tree_clamps_distant_timer_to_forget_retry_window() {
     let local = tokio::task::LocalSet::new();
     local
