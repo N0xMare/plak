@@ -6,7 +6,7 @@
 //! open, and keeps nothing but the time it stops asking.
 
 use plakd_wire_types::sign_in::{
-    AttemptRequest, CompleteRequest, OfferRequest, Refusal, Refused, StartRequest,
+    AttemptRequest, CompleteRequest, OfferRequest, Progress, Refusal, Refused, StartRequest, State,
 };
 use plakous::gateway::protocol::admin::LoginPhase;
 use serde::Serialize;
@@ -35,7 +35,7 @@ impl<P: HomePlatform> HomeActor<P> {
         let invalid = || Ok(HomeResponse::empty(400));
         let body = body.unwrap_or_default();
         let now = self.now();
-        let progress = match step {
+        let (attempt, pasted) = match step {
             "offer" => {
                 let Some(OfferRequest { account }) = read(body) else {
                     return invalid();
@@ -64,21 +64,25 @@ impl<P: HomePlatform> HomeActor<P> {
                 let Some(request) = read::<CompleteRequest>(body) else {
                     return invalid();
                 };
-                sign_ins
-                    .complete(&request.attempt, &request.pasted, now)
-                    .await
+                (request.attempt, Some(request.pasted))
             }
             "poll" | "cancel" => {
                 let Some(AttemptRequest { attempt }) = read(body) else {
                     return invalid();
                 };
-                if step == "poll" {
-                    sign_ins.poll(&attempt, now).await
-                } else {
-                    sign_ins.cancel(&attempt, now).await
-                }
+                (attempt, None)
             }
             _ => return Ok(HomeResponse::empty(404)),
+        };
+        // The gateway is not asked for one that this host did not give out.
+        let Some(attempt) = sign_ins.unseal(&attempt, now) else {
+            let state = State::Unknown;
+            return reply(Ok(Progress { state }));
+        };
+        let progress = match pasted {
+            Some(pasted) => sign_ins.complete(&attempt, &pasted).await,
+            None if step == "poll" => sign_ins.poll(&attempt).await,
+            None => sign_ins.cancel(&attempt).await,
         };
         // The device that signed in need not wait for the next look to tell
         // the others.

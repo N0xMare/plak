@@ -75,7 +75,7 @@ outside the caller key's `--relay` scope.
 | `compatibility confirmation was declined; nothing was sent to <account>` | Run `login` again and answer `y`. |
 | `<account> is not a subscription account` | `login` is for `codex`, `claude` and `grok`; use `key set` for API accounts. |
 | `the login attempt expired` | A device-code login was not approved in time. Run `login` again. |
-| `callers.json: scope capability is unknown` | A caller has a permission that this older gateway does not know. Start the newer build, run `plak-gateway caller login <id> --off`, then start the older one. |
+| `callers.json: scope capability is unknown` | A caller has a permission that this older gateway does not know. Start the newer build, run `plak-gateway caller login <id> --off` for each caller that its `caller list` shows with `login:`, then start the older one. |
 | `account removal was not confirmed; nothing changed` | Type the account name exactly, or pass `--yes`. |
 
 ### Subscription credential states

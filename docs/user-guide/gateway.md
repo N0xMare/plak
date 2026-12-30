@@ -87,7 +87,7 @@ account again. A login as a different provider account is refused
 machine.
 
 `rotate` replaces a caller's key and prints the new one. `rm` revokes the
-caller.
+caller. Both end the sign-ins that the caller has open.
 
 ### Signing in from an app
 
@@ -103,8 +103,14 @@ plak-gateway caller login my-host --off          # take it away again
 The host keeps its key and what else it may do. It still cannot sign out,
 refresh by force, set keys, or add or remove accounts, and a signed-in account
 can only be renewed as the same provider account. Taking the permission away
-ends the sign-ins that are open. `audit` shows each sign-in with its account,
-its caller and how it ended, never its link or code.
+ends the sign-ins that are open, and so do `caller rm`, `caller rotate` and
+`disable`. One that the gateway is already finishing may still sign in. `audit`
+shows each sign-in with its account, its caller and how it ended, never its link
+or code.
+
+To start a sign-in accepts the account's compatibility notice, and that stays
+when the sign-in is then given up or fails. A login that only waited for a new
+notice can be used again from then on.
 
 Everyone with a device token of that host can then sign in to those accounts
 while they are empty, and an agent that can read such a token can too. Every
@@ -114,8 +120,10 @@ you a sign-in of its own and keep the login, so allow it only for a host you
 trust.
 
 Before you go back to a gateway older than this permission (protocol 4), run
-`caller login <id> --off` for each caller that has it. An older gateway does not
-start with it.
+`caller login <id> --off` for each caller that `caller list` shows with
+`login:`. An older gateway does not start with it. Revoked callers never have
+it. An older `plak-gateway caller list` works with this gateway, but does not
+show the permission.
 
 ## Kill switch and drain
 

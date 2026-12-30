@@ -360,6 +360,7 @@ impl std::fmt::Display for super::callers::CallerError {
         match self {
             Self::Exists => formatter.write_str("caller exists"),
             Self::Unknown => formatter.write_str("caller unknown"),
+            Self::ScopeLimit => formatter.write_str("caller holds too many scopes"),
             Self::Write(error) => error.fmt(formatter),
             Self::Io(message) | Self::Malformed(message) => formatter.write_str(message),
         }

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use plakous::gateway::protocol::TextError;
 use plakous::gateway::protocol::admin::CallerRow;
-use plakous::gateway::protocol::scope::{CallerId, CallerKey, ScopeSet, SourceNet};
+use plakous::gateway::protocol::scope::{AccountGlob, CallerId, CallerKey, ScopeSet, SourceNet};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
@@ -43,6 +43,7 @@ struct Stored {
 pub(crate) enum CallerError {
     Exists,
     Unknown,
+    ScopeLimit,
     Io(String),
     Write(WriteError),
     Malformed(String),
@@ -75,10 +76,26 @@ impl Callers {
                 .map(decode_stored)
                 .collect::<Result<Vec<_>, _>>()?
         };
-        Ok(Self {
+        let mut callers = Self {
             path: path.to_path_buf(),
             records,
-        })
+        };
+        // A build before protocol 4 reads the revoked ones too, and does not
+        // start with one that kept `login`.
+        let mut next = callers.records.clone();
+        let revoked = next
+            .iter_mut()
+            .filter(|record| record.revoked_at_unix_ms.is_some());
+        let mut kept = false;
+        for record in revoked {
+            let without = record.scopes.without_login();
+            kept |= without != record.scopes;
+            record.scopes = without;
+        }
+        if kept {
+            callers.store(next)?;
+        }
+        Ok(callers)
     }
 
     pub(crate) fn add(
@@ -121,16 +138,25 @@ impl Callers {
         Ok(key)
     }
 
-    /// Replaces the scopes of a live caller, whose key stays.
-    pub(crate) fn set_scopes(
+    /// Lets a live caller sign in to `accounts` too, or to none any more when
+    /// there are none. Its key and other scopes stay. The change is to what it
+    /// holds now, so another change at the same time is not undone.
+    pub(crate) fn set_login(
         &mut self,
         caller: &CallerId,
-        scopes: ScopeSet,
-    ) -> Result<(), CallerError> {
+        accounts: Vec<AccountGlob>,
+    ) -> Result<ScopeSet, CallerError> {
         let index = self.live_index(caller)?;
+        let held = &self.records[index].scopes;
+        let scopes = if accounts.is_empty() {
+            held.without_login()
+        } else {
+            held.with_login(accounts).ok_or(CallerError::ScopeLimit)?
+        };
         let mut next = self.records.clone();
-        next[index].scopes = scopes;
-        self.store(next)
+        next[index].scopes = scopes.clone();
+        self.store(next)?;
+        Ok(scopes)
     }
 
     /// The scopes of a live caller.
@@ -139,10 +165,18 @@ impl Callers {
         Some(&self.records[index].scopes)
     }
 
+    /// The scopes that go now with the key `read` was authenticated by.
+    pub(crate) fn scopes_now(&self, read: &CallerRecord) -> Option<&ScopeSet> {
+        let index = self.live_index(&read.caller).ok()?;
+        let now = &self.records[index];
+        (now.secret_sha256 == read.secret_sha256).then_some(&now.scopes)
+    }
+
     pub(crate) fn remove(&mut self, caller: &CallerId) -> Result<(), CallerError> {
         let index = self.live_index(caller)?;
         let mut next = self.records.clone();
         next[index].revoked_at_unix_ms = Some(now_ms());
+        next[index].scopes = next[index].scopes.without_login();
         self.store(next)
     }
 
@@ -170,12 +204,18 @@ impl Callers {
         })
     }
 
-    pub(crate) fn rows(&self) -> Vec<CallerRow> {
+    /// Every caller, for a reader of protocol `version`. One before 4 knows no
+    /// `login`, and is told what else a caller may do.
+    pub(crate) fn rows(&self, version: u16) -> Vec<CallerRow> {
+        let told = |scopes: &ScopeSet| match version {
+            ..4 => scopes.without_login(),
+            _ => scopes.clone(),
+        };
         self.records
             .iter()
             .map(|record| CallerRow {
                 caller: record.caller.clone(),
-                scopes: record.scopes.clone(),
+                scopes: told(&record.scopes),
                 sources: record.sources.clone(),
                 issued_at_unix_ms: record.issued_at_unix_ms,
                 revoked_at_unix_ms: record.revoked_at_unix_ms,

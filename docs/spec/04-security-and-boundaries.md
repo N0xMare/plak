@@ -429,9 +429,12 @@ offering, starting, completing, polling, cancelling and reporting logins of
 the accounts it names; every other admin call refuses it, and it creates no
 named account. Local admin gives and takes it without changing the caller's
 key. Pending attempts bind both
-principal and account. Narrowed scopes, a removed caller and a kill switch end
-the pending attempts they no longer permit, unless their completion has begun. List/status are scope-filtered; self-disable
-requires matching scope.
+principal and account. Narrowed scopes, a removed caller, a rotated key and a
+kill switch end the pending attempts they no longer permit, unless their
+completion has begun. What they end is settled when they are applied, whatever
+is permitted later, and a start admitted before them opens none after. A rotated
+key ends every attempt of its caller. List, status and login reports are
+scope-filtered; self-disable requires matching scope.
 
 Each product host requires a reachable gateway; Unix must match the
 exclusive holder's advertised socket for that home. Startup retries and

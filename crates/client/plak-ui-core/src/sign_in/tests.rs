@@ -370,6 +370,31 @@ fn a_pasted_code_signs_in_and_the_account_is_read_again() {
     assert_eq!(host.client.sign_in("claude"), None);
 }
 
+/// To start it accepted the notice, which may be all that the login lacked.
+#[test]
+fn an_account_is_read_again_however_its_sign_in_ended() {
+    let read = |host: &Host| {
+        let mut calls = host.asked.iter();
+        calls.any(|(_, call)| call.path == "/api/gateway/account/claude")
+    };
+    for end in ["cancelled", "expired", "refused", "other_account"] {
+        let mut host = Host::with(&["claude"]);
+        host.opens("claude", paste(CLAUDE));
+        host.asked.clear();
+        host.signs(SignInAction::Cancel("claude".into()));
+        assert!(!read(&host), "{end}");
+        host.says("cancel", state(end));
+        assert!(read(&host), "{end}");
+    }
+    let mut host = Host::with(&["claude"]);
+    host.says("offer", offer("r1"));
+    host.signs(SignInAction::Start("claude".into()));
+    host.asked.retain(|(_, call)| call.path.ends_with("start"));
+    host.says("start", refused("unavailable"));
+    assert_eq!(*host.sign_in("claude"), unopened(Refusal::Unavailable));
+    assert!(read(&host));
+}
+
 #[test]
 fn the_user_closes_one_that_is_over() {
     let mut host = Host::with(&["claude"]);

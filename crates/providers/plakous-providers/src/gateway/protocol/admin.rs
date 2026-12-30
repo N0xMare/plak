@@ -14,7 +14,7 @@
 
 use crate::gateway::protocol::account::GatewayAccount;
 use crate::gateway::protocol::facts::AccountFacts;
-use crate::gateway::protocol::scope::{CallerId, ScopeSet, SourceNet};
+use crate::gateway::protocol::scope::{AccountGlob, CallerId, ScopeSet, SourceNet};
 use crate::gateway::protocol::secret::SecretText;
 use crate::gateway::protocol::text::{BoundedText, UuidText};
 
@@ -156,12 +156,13 @@ pub enum AdminRequest {
         /// The caller.
         caller: CallerId,
     },
-    /// Replace a caller's scopes and keep its key; local administrator only.
-    CallerScopes {
+    /// Let a caller sign in to more accounts, or to none any more, and keep
+    /// its key and other scopes; local administrator only.
+    CallerLogin {
         /// The caller.
         caller: CallerId,
-        /// All the scopes its key has from now on.
-        scopes: ScopeSet,
+        /// The accounts to add; none takes the permission away.
+        accounts: Vec<AccountGlob>,
     },
     /// Revoke a caller; local administrator only.
     CallerRemove {
@@ -298,6 +299,8 @@ pub enum AdminRefusal {
     CallerExists {},
     /// No such caller.
     CallerUnknown {},
+    /// The caller would hold more scopes than one key may.
+    ScopeLimit {},
 }
 
 /// One caller, without its key.
@@ -407,7 +410,7 @@ pub enum AdminResponse {
         /// Every caller, revoked ones included.
         callers: Vec<CallerRow>,
     },
-    /// A caller's scopes were replaced.
+    /// The answer to [`AdminRequest::CallerLogin`].
     CallerChanged {
         /// The caller.
         caller: CallerId,

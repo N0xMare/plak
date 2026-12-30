@@ -12,12 +12,12 @@ use plakous::gateway::protocol::admin::{AdminRefusal, AdminRequest, AdminRespons
 use plakous::gateway::protocol::call::{self, CallError};
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshReply, RefreshRequest};
 use plakous::gateway::protocol::refusal::GatewayRefusal;
-use plakous::gateway::protocol::scope::{CallerId, Capability, ScopeSet, SourceNet};
+use plakous::gateway::protocol::scope::{AccountGlob, CallerId, Capability, ScopeSet, SourceNet};
 use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
 use super::audit::{Audit, AuditEvent};
 use super::auth::Principal;
-use super::callers::{CallerError, Callers};
+use super::callers::{CallerError, CallerRecord, Callers};
 use super::flags::Flags;
 use super::server_config::ServerConfig;
 use super::worker::AccountWorker;
@@ -128,14 +128,15 @@ impl Drop for CallHold {
 pub(crate) fn serve_authed(
     state: &Arc<GatewayState>,
     principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    endpoint: Endpoint,
+    record: Option<&CallerRecord>,
+    (version, endpoint): (u16, Endpoint),
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
     if endpoint == Endpoint::Admin {
-        return admin(state, principal, scopes, body, started);
+        return admin(state, principal, record, version, body, started);
     }
+    let scopes = record.map(|record| &record.scopes);
     let _hold = CallHold::acquire(state, principal)?;
     if let Some(blocked) = killed(state, principal) {
         audit(
@@ -181,11 +182,16 @@ fn release_caller(state: &GatewayState, principal: &Principal) {
 fn admin(
     state: &Arc<GatewayState>,
     principal: &Principal,
-    scopes: Option<&ScopeSet>,
+    record: Option<&CallerRecord>,
+    version: u16,
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
     let call: AdminRequest = decode(body)?;
+    if version < 4 && since_v4(&call) {
+        return Err(GatewayRefusal::EnvelopeInvalid {});
+    }
+    let scopes = record.map(|record| &record.scopes);
     let _hold = CallHold::admin(state, principal, &call)?;
     let verb = admin_verb(&call);
     // Resolve pending-login attempt ownership and account before scope & flag
@@ -263,23 +269,11 @@ fn admin(
             scopes,
             sources,
         } => caller_add(state, &caller, &scopes, &sources),
-        AdminRequest::CallerList {} => caller_list(state),
+        AdminRequest::CallerList {} => caller_list(state, version),
         AdminRequest::CallerRotate { caller } => caller_rotate(state, &caller),
-        AdminRequest::CallerScopes { caller, scopes } => {
-            let response = caller_scopes(state, caller, scopes);
-            stop_refused_logins(state);
-            response
-        }
-        AdminRequest::CallerRemove { caller } => {
-            let response = caller_remove(state, &caller);
-            stop_refused_logins(state);
-            response
-        }
-        AdminRequest::Disable { target, cut } => {
-            let response = disable(state, &target, cut);
-            stop_refused_logins(state);
-            response
-        }
+        AdminRequest::CallerLogin { caller, accounts } => caller_login(state, caller, accounts),
+        AdminRequest::CallerRemove { caller } => caller_remove(state, &caller),
+        AdminRequest::Disable { target, cut } => disable(state, &target, cut),
         AdminRequest::Enable { target } => enable(state, &target),
         AdminRequest::Drain {} => {
             state.draining.store(true, Ordering::Relaxed);
@@ -287,11 +281,23 @@ fn admin(
             state.shutdown.notify_one();
             AdminResponse::Draining {}
         }
-        other => filter_admin_response(
-            principal,
-            scopes,
-            state.accounts.call(deadline, principal, scopes, other),
-        ),
+        other => {
+            let starts = matches!(other, AdminRequest::LoginStart { .. });
+            let starts = account.clone().filter(|_| starts);
+            let (held, owner, record) = (Arc::clone(state), principal.clone(), record.cloned());
+            let still = move || {
+                starts.map_or(Ok(()), |account| {
+                    may_start_login(&held, &owner, record.as_ref(), &account)
+                })
+            };
+            let answer = state
+                .accounts
+                .call(deadline, principal, scopes, other, still);
+            match answer {
+                Ok(response) => filter_admin_response(principal, scopes, response),
+                Err(refusal) => return deny(account.as_ref(), refusal),
+            }
+        }
     };
     let error = match &response {
         AdminResponse::Refused { refusal } => refusal_name(refusal),
@@ -423,7 +429,7 @@ fn admin_scope(
         AdminRequest::CallerAdd { .. }
         | AdminRequest::CallerList {}
         | AdminRequest::CallerRotate { .. }
-        | AdminRequest::CallerScopes { .. }
+        | AdminRequest::CallerLogin { .. }
         | AdminRequest::CallerRemove { .. }
         | AdminRequest::Enable { .. }
         | AdminRequest::Drain {} => None,
@@ -448,26 +454,71 @@ fn admin_scope(
     }
 }
 
+/// Whether `request` is one that protocol 4 added.
+fn since_v4(request: &AdminRequest) -> bool {
+    match request {
+        AdminRequest::LoginOffer { .. }
+        | AdminRequest::LoginReport { .. }
+        | AdminRequest::CallerLogin { .. } => true,
+        AdminRequest::CallerAdd { scopes, .. } => scopes.without_login() != *scopes,
+        _ => false,
+    }
+}
+
 /// Whether `scopes` permit signing in to `account`.
-fn login_allowed(scopes: &ScopeSet, account: &GatewayAccount) -> bool {
+pub(crate) fn login_allowed(scopes: &ScopeSet, account: &GatewayAccount) -> bool {
     scopes.allows(Capability::Login, account) || scopes.allows(Capability::Admin, account)
 }
 
-/// Ends the pending logins whose caller may no longer finish them. A device
-/// login would otherwise complete by itself. It does not wait for the account
-/// worker, which must not delay a kill switch.
-fn stop_refused_logins(state: &Arc<GatewayState>) {
-    let held = Arc::clone(state);
+/// Refuses a login whose caller lost the right to start it after the call was
+/// admitted. The account worker asks right before it opens the login, so that
+/// what is withdrawn later finds the login in the book.
+fn may_start_login(
+    state: &GatewayState,
+    principal: &Principal,
+    record: Option<&CallerRecord>,
+    account: &GatewayAccount,
+) -> Result<(), GatewayRefusal> {
+    if let Some(refusal) = blocked(state, principal, Some(account)) {
+        return Err(refusal);
+    }
+    let Some(record) = record else {
+        return Ok(());
+    };
+    lock(&state.callers)
+        .scopes_now(record)
+        .filter(|scopes| login_allowed(scopes, account))
+        .map(|_| ())
+        .ok_or(GatewayRefusal::ScopeDenied {})
+}
+
+/// Ends the pending logins of callers that `ends` names. A device login would
+/// otherwise complete by itself. It does not wait for the account worker,
+/// which must not delay a kill switch, so `ends` holds what was withdrawn and
+/// never asks for the state: that may be another one when the worker gets to
+/// it. Call it under the lock of what changed, to keep the order of changes.
+fn end_logins(
+    state: &GatewayState,
+    ends: impl Fn(&CallerId, &GatewayAccount) -> bool + Send + 'static,
+) {
     state.accounts.post(move |accounts| {
-        accounts.retain_logins(|owner, account| {
-            let Principal::Caller(caller) = owner else {
-                return true;
-            };
-            blocked(&held, owner, Some(account)).is_none()
-                && lock(&held.callers)
-                    .scopes(caller)
-                    .is_some_and(|scopes| login_allowed(scopes, account))
+        accounts.retain_logins(|owner, account| match owner {
+            Principal::LocalAdmin => true,
+            Principal::Caller(caller) => !ends(caller, account),
         });
+    });
+}
+
+/// Ends the pending logins that `caller` may not finish with what it holds
+/// now, whether or not its last change was reported as saved.
+fn end_withdrawn_logins(state: &GatewayState, callers: &Callers, caller: &CallerId) {
+    let left = callers.scopes(caller).cloned();
+    let caller = caller.clone();
+    end_logins(state, move |owner, account| {
+        *owner == caller
+            && !left
+                .as_ref()
+                .is_some_and(|scopes| login_allowed(scopes, account))
     });
 }
 
@@ -486,11 +537,7 @@ fn disable_scope(
     target: &DisableTarget,
 ) -> Option<GatewayRefusal> {
     let has_any_admin = scopes.scopes().iter().any(|scope| {
-        scope.capability == Capability::Admin
-            && matches!(
-                scope.accounts,
-                plakous::gateway::protocol::scope::AccountGlob::Any
-            )
+        scope.capability == Capability::Admin && matches!(scope.accounts, AccountGlob::Any)
     });
     match target {
         DisableTarget::Account { account } if scopes.allows(Capability::Admin, account) => None,
@@ -601,33 +648,55 @@ fn caller_add(
 fn caller_refusal(error: CallerError) -> AdminResponse {
     refused_admin(match error {
         CallerError::Unknown => AdminRefusal::CallerUnknown {},
+        CallerError::ScopeLimit => AdminRefusal::ScopeLimit {},
         CallerError::Write(WriteError::Published(_)) => AdminRefusal::OutcomeUnknown {},
         _ => AdminRefusal::Unavailable {},
     })
 }
 
-fn caller_list(state: &GatewayState) -> AdminResponse {
+fn caller_list(state: &GatewayState, version: u16) -> AdminResponse {
     AdminResponse::Callers {
-        callers: lock(&state.callers).rows(),
+        callers: lock(&state.callers).rows(version),
     }
 }
 
+/// A key may be replaced because it leaked, so the logins of whoever had it end
+/// too.
 fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
-    match lock(&state.callers).rotate(caller) {
+    let mut callers = lock(&state.callers);
+    let rotated = callers.rotate(caller);
+    if matches!(
+        rotated,
+        Ok(_) | Err(CallerError::Write(WriteError::Published(_)))
+    ) {
+        let rotated = caller.clone();
+        end_logins(state, move |owner, _| *owner == rotated);
+    }
+    match rotated {
         Ok(key) => issued(caller.clone(), &key.expose()),
         Err(error) => caller_refusal(error),
     }
 }
 
-fn caller_scopes(state: &GatewayState, caller: CallerId, scopes: ScopeSet) -> AdminResponse {
-    match lock(&state.callers).set_scopes(&caller, scopes.clone()) {
-        Ok(()) => AdminResponse::CallerChanged { caller, scopes },
+fn caller_login(
+    state: &GatewayState,
+    caller: CallerId,
+    accounts: Vec<AccountGlob>,
+) -> AdminResponse {
+    let mut callers = lock(&state.callers);
+    let changed = callers.set_login(&caller, accounts);
+    end_withdrawn_logins(state, &callers, &caller);
+    match changed {
+        Ok(scopes) => AdminResponse::CallerChanged { caller, scopes },
         Err(error) => caller_refusal(error),
     }
 }
 
 fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
-    match lock(&state.callers).remove(caller) {
+    let mut callers = lock(&state.callers);
+    let removed = callers.remove(caller);
+    end_withdrawn_logins(state, &callers, caller);
+    match removed {
         Ok(()) => AdminResponse::CallerRemoved {
             caller: caller.clone(),
         },
@@ -641,11 +710,18 @@ fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
 fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResponse {
     let saved = {
         let mut flags = lock(&state.flags);
-        match target {
+        let saved = match target {
             DisableTarget::All {} => flags.disable_all(),
             DisableTarget::Account { account } => flags.disable_account(account.clone()),
             DisableTarget::Caller { caller } => flags.disable_caller(caller.clone()),
-        }
+        };
+        let target = target.clone();
+        end_logins(state, move |owner, on| match &target {
+            DisableTarget::All {} => true,
+            DisableTarget::Account { account } => on == account,
+            DisableTarget::Caller { caller } => owner == caller,
+        });
+        saved
     };
     if cut {
         for relay in lock(&state.relays)
@@ -777,7 +853,7 @@ fn admin_verb(request: &AdminRequest) -> &'static str {
         AdminRequest::CallerAdd { .. } => "caller_add",
         AdminRequest::CallerList {} => "caller_list",
         AdminRequest::CallerRotate { .. } => "caller_rotate",
-        AdminRequest::CallerScopes { .. } => "caller_scopes",
+        AdminRequest::CallerLogin { .. } => "caller_login",
         AdminRequest::CallerRemove { .. } => "caller_remove",
         AdminRequest::Drain {} => "drain",
     }
@@ -810,7 +886,7 @@ fn local_only(request: &AdminRequest) -> bool {
         AdminRequest::CallerAdd { .. }
             | AdminRequest::CallerList {}
             | AdminRequest::CallerRotate { .. }
-            | AdminRequest::CallerScopes { .. }
+            | AdminRequest::CallerLogin { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Enable { .. }
             | AdminRequest::Drain {}

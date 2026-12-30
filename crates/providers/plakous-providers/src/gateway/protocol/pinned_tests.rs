@@ -31,7 +31,7 @@ use crate::gateway::protocol::frame::{
 use crate::gateway::protocol::header::{RequestHeader, WireHeader};
 use crate::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use crate::gateway::protocol::resume::{Attach, Cancelled, Reserve, Transmission};
-use crate::gateway::protocol::scope::{CallerId, ScopeSet, SourceNet};
+use crate::gateway::protocol::scope::{AccountGlob, CallerId, ScopeSet, SourceNet};
 use crate::gateway::protocol::{
     BoundedText, GatewayAccount, HexDigest, PROTOCOL_VERSION, SUPPORTED_VERSIONS, SecretText,
     UuidText, VersionsReply,
@@ -224,7 +224,7 @@ const fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::CallerAdd { .. } => "caller_add",
         AdminRequest::CallerList {} => "caller_list",
         AdminRequest::CallerRotate { .. } => "caller_rotate",
-        AdminRequest::CallerScopes { .. } => "caller_scopes",
+        AdminRequest::CallerLogin { .. } => "caller_login",
         AdminRequest::CallerRemove { .. } => "caller_remove",
         AdminRequest::Drain {} => "drain",
     }
@@ -311,9 +311,11 @@ fn request_samples() -> Vec<AdminRequest> {
         AdminRequest::LoginReport {
             seen: vec![uuid(ATTEMPT)],
         },
-        AdminRequest::CallerScopes {
+        AdminRequest::CallerLogin {
             caller: caller(),
-            scopes: ScopeSet::parse("relay:*,login:claude").unwrap(),
+            accounts: ["claude", "codex/*"]
+                .map(|text| AccountGlob::parse(text).unwrap())
+                .into(),
         },
     ]
 }
@@ -322,7 +324,7 @@ fn request_samples() -> Vec<AdminRequest> {
 fn new_in_v4(name: &str) -> bool {
     matches!(
         name,
-        "login_offer" | "login_report" | "caller_scopes" | "caller_changed"
+        "login_offer" | "login_report" | "caller_login" | "caller_changed" | "scope_limit"
     )
 }
 
@@ -371,6 +373,7 @@ const fn admin_refusal_name(refusal: &AdminRefusal) -> &'static str {
         AdminRefusal::LocalAdminRequired {} => "local_admin_required",
         AdminRefusal::CallerExists {} => "caller_exists",
         AdminRefusal::CallerUnknown {} => "caller_unknown",
+        AdminRefusal::ScopeLimit {} => "scope_limit",
     }
 }
 
@@ -395,6 +398,7 @@ fn admin_refusal_samples() -> Vec<AdminRefusal> {
         AdminRefusal::LocalAdminRequired {},
         AdminRefusal::CallerExists {},
         AdminRefusal::CallerUnknown {},
+        AdminRefusal::ScopeLimit {},
     ]
 }
 
@@ -772,7 +776,11 @@ fn json_lines(version: u16) -> String {
         );
     }
     for response in response_samples() {
-        if version == 3 && new_in_v4(response_name(&response)) {
+        let name = match &response {
+            AdminResponse::Refused { refusal } => admin_refusal_name(refusal),
+            _ => response_name(&response),
+        };
+        if version == 3 && new_in_v4(name) {
             continue;
         }
         let mut label = format!("admin.response.{}", response_name(&response));
@@ -889,7 +897,7 @@ fn every_variant_has_a_pinned_sample() {
         .iter()
         .map(admin_refusal_name)
         .collect();
-    assert_eq!(admin_refusals.len(), 17);
+    assert_eq!(admin_refusals.len(), 18);
     let phases: BTreeSet<_> = LOGIN_PHASES.into_iter().map(login_phase_name).collect();
     assert_eq!(phases.len(), 9);
     let frames = frame_samples();

@@ -15,7 +15,9 @@ use crate::gateway::protocol::frame::{
 };
 use crate::gateway::protocol::header::{HeaderError, RequestHeader, WireHeader};
 use crate::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
-use crate::gateway::protocol::scope::{CallerId, CallerKey, Capability, ScopeSet, SourceNet};
+use crate::gateway::protocol::scope::{
+    AccountGlob, CallerId, CallerKey, Capability, ScopeSet, SourceNet,
+};
 use crate::gateway::protocol::{
     BoundedText, Endpoint, GatewayAccount, HexDigest, MAX_LABEL_BYTES, SUPPORTED_VERSIONS,
     SecretText, UuidText, audit_label, negotiate,
@@ -632,9 +634,11 @@ fn scopes_parse_canonically_and_match_accounts() {
         "relay:*,relay:*",
         "relay:*/*",
         "relay:* ",
+        "login:claude,login:codex",
     ] {
         assert!(ScopeSet::parse(bad).is_err(), "{bad:?}");
     }
+    assert!(AccountGlob::parse("claude,admin:*").is_err());
     let many = (0..17)
         .map(|index| format!("relay:k{index}"))
         .collect::<Vec<_>>();

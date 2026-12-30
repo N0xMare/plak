@@ -1428,7 +1428,10 @@ exhaustion as pre-dispatch busy.
 flags. A caller key is scoped to source networks and to relay, admin and
 login account sets. A build that does not know a stored scope refuses the
 registry and does not start, so an operator takes `login` away
-(`caller login <id> --off`) before a downgrade past v4. Audit records bounded metadata, never headers, bodies,
+(`caller login <id> --off`) before a downgrade past v4. A revoked caller
+keeps no `login`, and a v3 caller list omits it. The gateway applies a change
+of `login` to the scopes it holds, so concurrent changes do not undo each
+other. Audit records bounded metadata, never headers, bodies,
 queries, keys, tokens or pastes (chapter 04 section 2.11); a hosted
 line's relays carry an untrusted label naming its tree and agent, which
 the relay's audit line records. Local
@@ -1518,6 +1521,7 @@ gateway that gave the host the `login` scope for it. DTOs, refusals and states
 are in `crates/hosting/plakd-wire-types/src/sign_in.rs`; a refusal is `422`
 with its code, and one for want of the scope names the caller to permit.
 `offer` returns the compatibility notice the user accepts by starting, `start`
+records that acceptance, whatever becomes of the login, and returns
 the provider's page, the short code where there is one, the time left and an
 attempt. Chapter 04 section 3.6 owns what the attempt binds. An attempt of
 another user, a changed or an expired one is `unknown`, as is a login the

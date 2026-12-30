@@ -9,7 +9,9 @@ use plakous::gateway::protocol::call;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest};
 use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use plakous::gateway::protocol::scope::{CallerId, CallerKey, ScopeSet, SourceNet};
-use plakous::gateway::protocol::{Endpoint, GatewayAccount, KEY_HEADER, VERSIONS_PATH};
+use plakous::gateway::protocol::{
+    Endpoint, GatewayAccount, KEY_HEADER, PROTOCOL_VERSION, VERSIONS_PATH,
+};
 use plakous::gateway::server::Peer as ServerPeer;
 
 use super::accounts::GatewayAccounts;
@@ -217,7 +219,7 @@ fn admin(
     let response = handle(
         state,
         peer,
-        &request("POST", &Endpoint::Admin.path(3), key, body),
+        &request("POST", &Endpoint::Admin.path(PROTOCOL_VERSION), key, body),
     );
     assert_eq!(
         response.status,
@@ -1634,7 +1636,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &state,
         &caller_principal,
         None,
-        Endpoint::Admin,
+        (PROTOCOL_VERSION, Endpoint::Admin),
         &call::encode(&AdminRequest::List {}).unwrap(),
         std::time::Instant::now(),
     );
@@ -1664,7 +1666,7 @@ fn assert_sync_failure(state: &Arc<GatewayState>, request: &AdminRequest) {
         state,
         &super::auth::Principal::LocalAdmin,
         None,
-        Endpoint::Admin,
+        (PROTOCOL_VERSION, Endpoint::Admin),
         &call::encode(request).unwrap(),
         std::time::Instant::now(),
     )
@@ -1815,7 +1817,7 @@ fn failed_writes_keep_disables_but_roll_back_enables_and_caller_changes() {
             )
             .is_err()
     );
-    assert_eq!(callers.rows().len(), 1);
+    assert_eq!(callers.rows(PROTOCOL_VERSION).len(), 1);
     assert!(callers.rotate(&caller).is_err());
     assert!(
         callers.authenticate(&initial_key).is_some(),

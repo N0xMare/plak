@@ -40,11 +40,11 @@ async fn opened(script: &Script, user: &str, secret: u8) -> Challenge {
 async fn only_the_user_who_started_a_sign_in_can_name_it_and_only_for_a_time() {
     let script = Script::default();
     let own = opened(&script, "ann", 1).await.attempt;
-    let gateway_calls = || script.calls.lock().unwrap().len();
     let (first, second) = (key(1), key(2));
     let ann = SignIns::new(&script, &first, "ann");
     script.reply(200, progress("awaiting_input"));
-    let polled = ann.poll(&own, NOW + 1).await.unwrap();
+    let named = ann.unseal(&own, NOW + 1).unwrap();
+    let polled = ann.poll(&named).await.unwrap();
     assert_eq!(polled.state, State::Waiting);
     assert_eq!(
         script.calls.lock().unwrap()[1],
@@ -61,7 +61,6 @@ async fn only_the_user_who_started_a_sign_in_can_name_it_and_only_for_a_time() {
     assert_ne!(later, named);
     let bob = SignIns::new(&script, &first, "bob");
     let rotated = SignIns::new(&script, &second, "ann");
-    let asked = gateway_calls();
     for (sign_ins, attempt, at) in [
         (&bob, text.clone(), NOW),
         (&rotated, text.clone(), NOW),
@@ -71,16 +70,8 @@ async fn only_the_user_who_started_a_sign_in_can_name_it_and_only_for_a_time() {
         (&ann, LOGIN.to_owned(), NOW),
         (&ann, String::new(), NOW),
     ] {
-        let attempt = Secret::new(attempt);
-        for answer in [
-            sign_ins.poll(&attempt, at).await,
-            sign_ins.cancel(&attempt, at).await,
-            sign_ins.complete(&attempt, &Secret::new("x"), at).await,
-        ] {
-            assert_eq!(answer.unwrap().state, State::Unknown);
-        }
+        assert_eq!(sign_ins.unseal(&Secret::new(attempt), at), None);
     }
-    assert_eq!(gateway_calls(), asked, "the gateway is not asked");
 }
 
 /// A name and a number that run into each other do not pass for another.
@@ -101,22 +92,23 @@ async fn an_answer_that_is_lost_is_never_told_as_a_failure() {
     let own = opened(&script, "ann", 1).await.attempt;
     let key = key(1);
     let ann = SignIns::new(&script, &key, "ann");
+    let own = ann.unseal(&own, NOW).unwrap();
     let pasted = Secret::new("synthetic");
 
     // Not even an end: the sign-in may go on, so the app asks again.
     script.reply(200, json!("cut"));
-    let lost = ann.complete(&own, &pasted, NOW).await.unwrap_err();
+    let lost = ann.complete(&own, &pasted).await.unwrap_err();
     assert_eq!(lost.error, Refusal::GatewayUnavailable);
     // The gateway took the paste before, and tells how that went.
     script.reply(200, admin_refusal("attempt_unknown"));
     script.reply(200, progress("exchanging"));
-    let again = ann.complete(&own, &pasted, NOW).await.unwrap();
+    let again = ann.complete(&own, &pasted).await.unwrap();
     assert_eq!(again.state, State::Finishing);
     // It restarted since, and nobody can tell.
     for _ in 0..2 {
         script.reply(200, admin_refusal("attempt_unknown"));
     }
-    let gone = ann.cancel(&own, NOW).await.unwrap();
+    let gone = ann.cancel(&own).await.unwrap();
     assert_eq!(gone.state, State::Unknown);
 
     for (answer, expected) in [
@@ -134,12 +126,19 @@ async fn an_answer_that_is_lost_is_never_told_as_a_failure() {
         (admin_refusal("attempt_limit"), Err(Refusal::TooSoon)),
     ] {
         script.reply(200, answer.clone());
-        let told = ann.poll(&own, NOW).await;
+        let told = ann.poll(&own).await;
         let told = told
             .map(|progress| progress.state)
             .map_err(|refused| refused.error);
         assert_eq!(told, expected, "{answer}");
     }
+
+    // The permission was taken away meanwhile, which ends the login unless it
+    // was about to finish.
+    let denied = json!({"gateway_error": {"code": "scope_denied"}});
+    script.reply(403, denied);
+    let gone = ann.poll(&own).await.unwrap();
+    assert_eq!(gone.state, State::Unknown);
 
     script.reply(200, json!("cut"));
     let start = ann.start("claude", "notice", NOW).await.unwrap_err();
