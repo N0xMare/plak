@@ -4125,6 +4125,64 @@ async fn a_client_that_reconnects_gets_the_queue_its_line_holds() {
     assert_eq!(queues(peer_sent(&sockets, other)), ["held"]);
 }
 
+/// The queue can change while an attach reads it, and other lines can push the
+/// change out before the read answers. The client gets the change, never the
+/// queue from before it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_that_changes_while_a_client_attaches_is_the_one_it_gets() {
+    let sockets = sockets(json!({"generation": "1", "checked": "1", "node": null}));
+    project_listed(&sockets);
+    let host = sockets.host();
+    host.tree.replace(Some((1, BTreeMap::new())));
+    let mark = |seq: u64| json!({"generation": "2", "seq": seq});
+    let push = |tree: &str, line: &str, seq: u64, id: &str| {
+        let view = queue_view(&[(id, 1, id)]).to_string();
+        sockets
+            .queue_changed(tree, line, &mark(seq).to_string(), &view)
+            .unwrap()
+    };
+    let push_out = |seq: u64| {
+        for n in 0..64 {
+            push(
+                &format!("tree:other{n}"),
+                &format!("other{n}"),
+                seq,
+                "other",
+            );
+        }
+    };
+    let tree = format!("tree:{TREE}");
+    let mut read = queue_view(&[("earlier", 1, "earlier")]);
+    read["mark"] = mark(10);
+    host.answer("queue", Some(read));
+    host.queue_waits.set(true);
+    let attach = json!({"op": "attach", "node": {"tree_id": TREE, "agent_id": TREE}});
+    let attaches = async {
+        sockets.message(&0, Some(request(1, &attach))).await;
+    };
+    let changes = async {
+        while !host
+            .object_reads
+            .borrow()
+            .iter()
+            .any(|read| read.0 == "queue")
+        {
+            host.sleep(0).await;
+        }
+        assert_eq!(push(&tree, "l1", 11, "current"), "applied");
+        push_out(1);
+        host.queue_waits.set(false);
+    };
+    tokio::join!(attaches, changes);
+    settle(&sockets).await;
+    assert_eq!(queues(sent(&sockets)), ["current"]);
+
+    // Home keeps it for the read alone: later it goes as any other does.
+    assert_eq!(push(&tree, "l1", 9, "late"), "unchanged");
+    push_out(2);
+    assert_eq!(push(&tree, "l1", 9, "late"), "applied");
+}
+
 /// The first message of each queue among `frames`.
 fn queues(frames: Vec<Vec<Value>>) -> Vec<Value> {
     let shown = frames

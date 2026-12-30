@@ -1538,7 +1538,9 @@ format cut. The credential gateway and runners stay on owner machines.
   bounded number of lines. An attachment records the place of the queue it
   was shown, so an older one never replaces it. Home reads the line when a
   client attaches, for a queue it no longer holds, and when a queue comes
-  while it holds none of that line, as that one can be late.
+  while it holds none of that line, as that one can be late. While it reads a
+  line it never drops that line's queue, so a slow answer cannot replace a
+  newer one.
   What the turn does now goes the same way, in a third sequence and at most
   ten times a second (chapter 03 section 16).
   A baseline sent to a root's attachment during a reply, for the attach, a
