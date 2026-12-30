@@ -22,7 +22,10 @@ Wire DTOs belong in `plakd-wire-types`.
 The repository-only `plak-client` crate (under `crates/client/`) owns the
 client side of the wire: host configuration, credentials, connections and the
 session API. `bin/plak` is the command line over it, argument parsing and
-output only. No terminal or web UI is shipped here.
+output only. The repository-only `plak-ui-core` crate (also under
+`crates/client/`) owns the headless state rules shared by external UIs (no
+drawing, socket or clock), depending only on `plak-client` and
+`plakd-wire-types`. No terminal or web UI is shipped here.
 The repository-only `plakd-runner` host crate owns the runner machine: its
 home, daemon, edge uplink and `git`/`jj` workspaces. `bin/plak-runner` is the
 standalone runner binary over it, with no provider or Code Mode crate.

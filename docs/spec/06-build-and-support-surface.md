@@ -64,10 +64,14 @@ grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The facade's private coding menus
 may use packs; its prompt module depends on neither packs nor the coding
 menus. Product selection stays in the product. The facade re-exports no host
-authority. The host layer includes protocol contracts, `plakd-core`
-(hosted execution, orchestration and the tree store) and `plakd-native`
-(the native platform shell).
-The core has no supported Rust API or dependency on an executable package.
+authority. The host layer holds the repository-only host and client libraries:
+protocol contracts (`plakd-wire-types`), `plakd-core` (hosted execution,
+orchestration and the tree store), `plakd-native` (the native platform shell),
+`plakd-accounts`, `plakd-runner`, `plakd-gateway`, `plak-client` (the client
+side of the wire), and `plak-ui-core` (headless client state shared by UIs,
+depending only on `plak-client` and `plakd-wire-types`).
+None of these libraries supplies a supported Rust API or depends on an
+executable package.
 
 `plakd-wire-types` owns the host wire and the product DTOs it carries,
 without runtime, store or configuration dependencies, so the runner and
