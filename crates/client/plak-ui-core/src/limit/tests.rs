@@ -494,81 +494,148 @@ fn lose(app: &mut App, ticket: Ticket, how: usize) {
     };
 }
 
+/// `step` as asked for when things stood as in `stood`, its answer lost and the
+/// next states told, in either order, and in the end on a new connection.
+fn lost(stood: &Value, step: &AccountStep, told: &[Value], how: usize, told_first: bool) -> App {
+    let mut app = App::open();
+    app.tell(stood.clone());
+    let (ticket, _) = app.step(step.clone());
+    let (before, after) = if told_first {
+        (told, &told[told.len() - 1..])
+    } else {
+        (&[][..], told)
+    };
+    for told in before {
+        app.tell(told.clone());
+    }
+    lose(&mut app, ticket, how);
+    if how == 2 {
+        app.connect(&[v14::ROOT_ACCOUNT_CAP]);
+        app.attach();
+    }
+    for told in after {
+        app.tell(told.clone());
+    }
+    app
+}
+
+/// Every way to lose an answer, before and after the next state.
+fn losses() -> impl Iterator<Item = (usize, bool)> {
+    (0..3).flat_map(|how| [(how, true), (how, false)])
+}
+
 #[test]
-fn a_step_that_the_host_showed_before_its_answer_was_lost_is_not_in_doubt() {
+fn a_step_that_happened_or_was_replaced_is_not_in_doubt_when_its_answer_is_lost() {
+    let limited = || limit(json!({}));
     let waits = || limit(json!({"continue_at": RESET}));
     let later = || limit(json!({"turn_id": "later"}));
-    let two = || json!({"account": "claude/two"});
-    for (stood, step, shown) in [
-        (limit(json!({})), AccountStep::Wait, waits()),
+    let on = |account| json!({"account": account});
+    let moving = || json!({"moving_to": "claude/two"});
+    let two = || move_to("claude/two");
+    for (stood, step, told) in [
+        (limited(), AccountStep::Wait, waits()),
         // The reset was over, so it went on at once, and met the next limit.
-        (limit(json!({})), AccountStep::Wait, json!({})),
-        (limit(json!({})), AccountStep::Wait, later()),
-        (waits(), AccountStep::Cancel, limit(json!({}))),
+        (limited(), AccountStep::Wait, json!({})),
+        (limited(), AccountStep::Wait, later()),
+        (limited(), AccountStep::Wait, on("claude/three")),
+        (waits(), AccountStep::Cancel, limited()),
         (waits(), AccountStep::Cancel, json!({})),
-        (limit(json!({})), move_to("claude/two"), two()),
-        (json!({}), move_to("claude/two"), two()),
-        (
-            limit(json!({})),
-            move_to("claude/two"),
-            json!({"moving_to": "claude/two"}),
-        ),
+        (limited(), two(), on("claude/two")),
+        (limited(), two(), moving()),
+        (json!({}), two(), on("claude/two")),
+        (json!({}), two(), moving()),
+        // Another device went on with something else.
+        (limited(), two(), json!({})),
+        (limited(), two(), later()),
+        (limited(), two(), on("claude/three")),
+        (json!({}), two(), later()),
     ] {
-        for how in 0..3 {
-            let mut app = App::open();
-            app.tell(stood.clone());
-            let (ticket, _) = app.step(step.clone());
-            app.tell(shown.clone());
-            lose(&mut app, ticket, how);
-            assert_eq!(app.problem(), None, "{step:?} {shown} {how}");
-            if how == 2 {
-                app.connect(&[v14::ROOT_ACCOUNT_CAP]);
-                app.attach();
-                app.tell(shown.clone());
-                assert_eq!(app.problem(), None, "{step:?} {shown}");
-            }
+        for (how, first) in losses() {
+            let app = lost(&stood, &step, std::slice::from_ref(&told), how, first);
+            assert_eq!(app.problem(), None, "{step:?} {told} {how} {first}");
         }
     }
 }
 
 #[test]
-fn a_step_that_the_host_did_not_show_stays_in_doubt_when_its_answer_is_lost() {
+fn a_step_that_the_host_did_not_show_stays_in_doubt_whatever_else_changes() {
     let waits = limit(json!({"continue_at": RESET}));
     // The same again, and with a change that says nothing about the step.
     let others = json!({"alternatives": []});
-    let waits_later = json!({"alternatives": [], "continue_at": RESET + 5});
+    let waits_on = json!({"alternatives": [], "continue_at": RESET});
+    let waits_later = json!({"continue_at": RESET + 5});
     let elsewhere = json!({"moving_to": "claude/three"});
     for (stood, step, told) in [
         (limit(json!({})), AccountStep::Wait, limit(others.clone())),
+        (waits.clone(), AccountStep::Cancel, limit(waits_on)),
         (waits, AccountStep::Cancel, limit(waits_later)),
         (limit(json!({})), move_to("claude/two"), limit(others)),
         (json!({}), move_to("claude/two"), elsewhere),
     ] {
         for told in [&stood, &told] {
-            for how in 0..3 {
-                let mut app = App::open();
-                app.tell(stood.clone());
-                let (ticket, _) = app.step(step.clone());
-                app.tell(told.clone());
-                lose(&mut app, ticket, how);
+            for (how, first) in losses() {
+                let app = lost(&stood, &step, std::slice::from_ref(told), how, first);
                 let doubt = Some((step.clone(), Cause::Unanswered));
-                assert_eq!(app.problem(), doubt, "{told} {how}");
+                assert_eq!(app.problem(), doubt, "{told} {how} {first}");
             }
         }
     }
 }
 
 #[test]
-fn a_move_that_the_host_gave_up_before_its_answer_was_lost_stays_given_up() {
-    for how in 0..3 {
-        let mut app = App::limited(json!({}));
-        let (ticket, _) = app.step(move_to("claude/two"));
-        app.tell(json!({"moving_to": "claude/two"}));
-        app.tell(limit(json!({})));
-        lose(&mut app, ticket, how);
-        let given_up = Some((move_to("claude/two"), Cause::GivenUp));
-        assert_eq!(app.problem(), given_up, "{how}");
+fn a_move_that_the_host_gave_up_is_told_so_when_its_answer_is_lost() {
+    let given_up = Some((move_to("claude/two"), Cause::GivenUp));
+    let stood = limit(json!({}));
+    let told = [json!({"moving_to": "claude/two"}), stood.clone()];
+    for (how, first) in losses() {
+        let app = lost(&stood, &move_to("claude/two"), &told, how, first);
+        assert_eq!(app.problem(), given_up, "{how} {first}");
     }
+}
+
+#[test]
+fn a_step_in_doubt_that_is_asked_for_again_stays_so_until_its_answer() {
+    let waits = limit(json!({"continue_at": RESET}));
+    let doubt = Some((AccountStep::Cancel, Cause::Unanswered));
+    let again = || {
+        let mut app = App::limited(json!({"continue_at": RESET}));
+        let (ticket, _) = app.step(AccountStep::Cancel);
+        lose(&mut app, ticket, 0);
+        let (ticket, _) = app.step(AccountStep::Cancel);
+        app.tell(waits.clone());
+        assert_eq!(app.problem(), doubt);
+        (app, ticket)
+    };
+    let (mut app, ticket) = again();
+    app.answer(ticket, Ok(accepted()));
+    assert_eq!(app.problem(), None);
+    let (mut app, ticket) = again();
+    app.answer(ticket, Err(NoAnswer::Refused("no".into())));
+    let refused = Some((AccountStep::Cancel, Cause::Refused("no".into())));
+    assert_eq!(app.problem(), refused);
+    let (mut app, ticket) = again();
+    lose(&mut app, ticket, 2);
+    assert_eq!(app.problem(), doubt);
+}
+
+#[test]
+fn a_problem_tells_what_its_step_was_about() {
+    let refused = || Err(NoAnswer::Refused("no".into()));
+    let mut app = App::limited(json!({}));
+    let seen = app.account().seen();
+    let (ticket, _) = app.step(move_to("claude/two"));
+    app.tell(json!({}));
+    app.answer(ticket, refused());
+    assert_eq!(app.account().problem().unwrap().seen, seen);
+    assert_ne!(app.account().seen(), seen);
+    // Given up, and another turn ended since then.
+    let mut app = App::limited(json!({}));
+    let mut moving = limit(json!({}));
+    moving["moving_to"] = json!("claude/two");
+    app.tell(moving);
+    app.tell(json!({}));
+    assert_eq!(app.account().problem().unwrap().seen, seen);
+    assert_ne!(app.account().seen(), seen);
 }
 
 #[test]

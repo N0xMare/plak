@@ -354,6 +354,14 @@ impl App {
         self.act(Action::Account(step, seen));
     }
 
+    /// [`App::decide`], which never reaches the host.
+    fn lose(&mut self, step: AccountStep) {
+        self.net = Net::Dead;
+        self.decide(step);
+        self.net = Net::Fine;
+        assert!(self.account().busy());
+    }
+
     /// [`App::decide`], which the host does, while its answer is lost. That is
     /// no doubt about what it showed, also after the connection is cut.
     async fn decide_late(&mut self, step: AccountStep) {
@@ -1457,6 +1465,74 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     })
     .await;
     assert_eq!(app.account().problem(), None);
+    stack.shutdown().await;
+}
+
+/// A decision that never reached the host stays in doubt while things stand as
+/// they did, and is forgotten once another device went on with something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_forgets_a_lost_step_only_once_something_replaced_it() {
+    let stack = E2eStack::start().await;
+    let accounts = &stack.gateway.state.accounts;
+    accounts.others.lock().unwrap().push(SECOND);
+    let (_control, session, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &session).await;
+    let mut other = App::open(&stack.client_host, &session).await;
+    // The other turn is told before the connection ends, or after it.
+    for told_first in [true, false] {
+        let resets_at = accounts.limit(GATEWAY_ACCOUNT, 3600);
+        app.send("one", false);
+        let limited = Standing::Limited {
+            resets_at: Some(resets_at),
+        };
+        app.until("limit", |app| app.standing() == limited).await;
+        app.lose(AccountStep::Move(SECOND.to_owned()));
+        let seen = app.account().seen();
+        if !told_first {
+            app.cut();
+        }
+        accounts.limit(GATEWAY_ACCOUNT, 0);
+        other.send("two", false);
+        other
+            .until("another turn", |app| {
+                app.said().last() == Some(&"two") && app.free_on(GATEWAY_ACCOUNT) && !app.running()
+            })
+            .await;
+        if told_first {
+            app.until("the other turn", |app| {
+                app.account().seen() != seen && app.replied("echo two") && !app.running()
+            })
+            .await;
+            app.cut();
+        }
+        app.connect().await;
+        assert!(app.free_on(GATEWAY_ACCOUNT));
+        assert_eq!(app.account().problem(), None, "{told_first}");
+    }
+
+    let resets_at = accounts.limit(GATEWAY_ACCOUNT, 3600);
+    app.send("three", false);
+    app.until("limit", |app| {
+        matches!(app.standing(), Standing::Limited { .. })
+    })
+    .await;
+    app.decide(AccountStep::Wait);
+    let waits = Standing::Waits { until: resets_at };
+    app.until("wait", |app| {
+        !app.account().busy() && app.standing() == waits
+    })
+    .await;
+    app.lose(AccountStep::Cancel);
+    app.cut();
+    // Only the accounts that it could move to change.
+    accounts.others.lock().unwrap().clear();
+    app.connect().await;
+    assert_eq!(app.standing(), waits);
+    let problem = app.account().problem().unwrap();
+    assert_eq!(
+        (&problem.step, &problem.cause),
+        (&AccountStep::Cancel, &Cause::Unanswered)
+    );
     stack.shutdown().await;
 }
 
