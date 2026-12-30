@@ -1623,6 +1623,46 @@ fn notices_and_imported_rows_merge_by_anchor() {
     assert!(transcript[2].0.anchor > 1);
 }
 
+/// A sub-agent's notice shares the lane of its feed's rows. Wherever it is
+/// added, it takes no row's place, also none a later record gives the round
+/// before it, and follows every row of the records applied by then.
+#[test]
+fn a_notice_among_a_sub_agents_rows_takes_no_rows_place() {
+    let (feed, _) = tool_round();
+    let plain = project_all(&feed).views;
+    for applied in 0..=feed.records.len() {
+        let (before, after) = feed.records.split_at(applied);
+        let mut views = project(SessionViews::empty(), &feed.intents, before, &feed.reads)
+            .unwrap()
+            .views;
+        let cursor = views.cursor;
+        let mut writes = ViewWrites::new(cursor);
+        for text in ["first", "second"] {
+            let row = TranscriptRow::warning(NoticeScope::Session, text);
+            append_notice(&mut views, row, &mut writes);
+        }
+        let notices: Vec<_> = writes.touched.keys().copied().collect();
+        let mut views = project(views, &feed.intents, after, &feed.reads)
+            .unwrap()
+            .views;
+        let shown: Vec<_> = views
+            .rows
+            .iter()
+            .filter(|(key, _)| **key > notices[0] && key.anchor <= cursor.get())
+            .map(|(_, row)| row.clone())
+            .collect();
+        assert_eq!(
+            shown,
+            [TranscriptRow::warning(NoticeScope::Session, "second")],
+            "after record {applied}"
+        );
+        views
+            .rows
+            .retain(|key, _| !notices.contains(key) || *key == RowKey::TRUNCATION);
+        assert_eq!(views.rows, plain.rows, "after record {applied}");
+    }
+}
+
 /// K4 open issue (g): the transcript bound counts the product-lane rows
 /// (notices and imported rows) anchored before each record, so a session
 /// projected record by record, seeing each notice once it was written,
@@ -1680,12 +1720,9 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
     assert!(bytes <= crate::hosted::sessions::MAX_TRANSCRIPT_BYTES);
 }
 
-/// K4 open issue (b): a tool round streams its prose before its tools run,
-/// and its response reaches history only with the results. The round's
-/// prose is keyed at the record of its provider decision, so it precedes
-/// the round's tool rows as it did live.
-#[test]
-fn a_tool_round_keys_its_prose_at_its_provider_decision() {
+/// A turn's tool round, whose prose reaches history only with its results,
+/// and the position of the round's provider decision.
+fn tool_round() -> (Feed, u64) {
     let mut feed = Feed::new();
     let turn_id: TurnId = id(feed.fresh());
     feed.begin_turn(
@@ -1732,6 +1769,16 @@ fn a_tool_round_keys_its_prose_at_its_provider_decision() {
         ])],
         vec![(call, bash_read(Some(LS_ARGUMENTS), Some((true, "a.rs"))))],
     );
+    (feed, decision)
+}
+
+/// K4 open issue (b): a tool round streams its prose before its tools run,
+/// and its response reaches history only with the results. The round's
+/// prose is keyed at the record of its provider decision, so it precedes
+/// the round's tool rows as it did live.
+#[test]
+fn a_tool_round_keys_its_prose_at_its_provider_decision() {
+    let (feed, decision) = tool_round();
     let views = project_all(&feed).views;
     let order: Vec<(u64, &str)> = views
         .rows
