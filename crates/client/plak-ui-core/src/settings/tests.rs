@@ -692,6 +692,13 @@ fn a_save_keeps_no_profile_from_starting_that_could() {
         all["templates"]["scout"]["account"] = json!(account);
         all["templates"]["scout"]["tools"] = json!(["web_search"]);
     }
+    /// What the host has, the part that is changed and how, and its problem.
+    type Case<'a> = (
+        fn(&mut Value),
+        &'a Part,
+        Sets,
+        Option<(&'static str, &'static str)>,
+    );
     const LOCAL: Sets = &[("/account", &["openai-compat"]), ("/effort", &[""])];
     const NO_SERVER: Sets = &[
         ("/openai_compat/base_url", &[""]),
@@ -700,7 +707,7 @@ fn a_save_keeps_no_profile_from_starting_that_could() {
     const BLOCKS: Sets = &[("/tools/web_search_blocked_domains", &["b.org"])];
     const MORE: Sets = &[("/tools/web_search_max_uses", &["6"])];
     let (host, lead, scout) = (Part::Host, template("lead"), template("scout"));
-    let cases: [(fn(&mut Value), &Part, Sets, Option<(&str, &str)>); 15] = [
+    let cases: [Case<'_>; 15] = [
         (|_| {}, &lead, LOCAL, Some(("/account", "no address"))),
         (|all| compat(all, "spare"), &lead, LOCAL, None),
         (

@@ -363,7 +363,9 @@ impl Controls {
             return;
         };
         let asked = self.asked.remove(at);
-        if !applied {
+        if applied {
+            asked.done(out);
+        } else {
             // The host sends the queue as it is before it refuses.
             let mut items = open
                 .and_then(Open::queue)
@@ -376,8 +378,6 @@ impl Controls {
                 CHANGED
             };
             out.fail(asked.session, asked.control, reason.into());
-        } else {
-            asked.done(out);
         }
     }
 }
