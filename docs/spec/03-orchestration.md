@@ -380,7 +380,9 @@ Drop the copy base, not independent retained candidate pins. Failed automatic
 prune restores prior status and faults the root, not closed nodes; retry on
 reopen. An old discarding row whose occupants closed can be retried once per
 process. Already absent Git directory and registration count as removed;
-remove only the owned branch.
+discard removes only a provably owned copy directory under the launch
+checkout (never a symlinked, redirected or foreign directory) and only the
+owned branch.
 
 ### 4.8 `list_machines`
 

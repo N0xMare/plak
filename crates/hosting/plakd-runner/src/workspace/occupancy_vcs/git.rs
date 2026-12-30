@@ -108,7 +108,16 @@ fn capture_tracked(
 /// path, so a missing directory is also compared through the real path of its
 /// deepest existing ancestor.
 pub(super) fn git_worktree_registered(launch: &Path, path: &Path) -> Result<bool, VcsError> {
-    let listed = git_run(launch, &["worktree", "list", "--porcelain", "-z"])
+    git_worktree_registered_within(launch, path, GIT_WRITE_TIMEOUT)
+}
+
+/// [`git_worktree_registered`] bounded by an explicit remaining timeout budget.
+pub(super) fn git_worktree_registered_within(
+    launch: &Path,
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<bool, VcsError> {
+    let listed = git_run_within(launch, &["worktree", "list", "--porcelain", "-z"], timeout)
         .ok()
         .filter(|output| output.status.success())
         .ok_or_else(|| {
@@ -723,21 +732,43 @@ pub(super) fn strip_git_environment(command: &mut Command) {
 
 /// A `git` step that changes a copy, bounded by [`GIT_WRITE_TIMEOUT`].
 pub(super) fn git_run(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
-    let mut command = git_command(cwd);
-    command.args(args);
-    output_within(command, GIT_WRITE_TIMEOUT)
+    git_run_within(cwd, args, GIT_WRITE_TIMEOUT)
 }
 
-pub(super) fn git_run_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> std::io::Result<Output> {
+/// [`git_run`] bounded by an explicit remaining timeout budget.
+pub(super) fn git_run_within(
+    cwd: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Output, std::io::Error> {
     let mut command = git_command(cwd);
     command.args(args);
-    capture_output(command, GIT_WRITE_TIMEOUT, Some(input), usize::MAX)
+    output_within(command, timeout)
+}
+
+pub(super) fn git_run_stdin_within(
+    cwd: &Path,
+    args: &[&str],
+    input: &[u8],
+    timeout: std::time::Duration,
+) -> std::io::Result<Output> {
+    let mut command = git_command(cwd);
+    command.args(args);
+    capture_output(command, timeout, Some(input), usize::MAX)
 }
 
 /// A `git` read, bounded by [`GIT_QUERY_TIMEOUT`]. It takes no optional locks,
 /// so a status poll never contends with the agent's own `git`.
 pub fn git_query(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
-    git_query_stdin(cwd, args, None)
+    git_query_stdin_within(cwd, args, None, GIT_QUERY_TIMEOUT)
+}
+
+pub(super) fn git_query_within(
+    cwd: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Output, std::io::Error> {
+    git_query_stdin_within(cwd, args, None, timeout)
 }
 
 pub(super) fn git_query_stdin(
@@ -745,9 +776,18 @@ pub(super) fn git_query_stdin(
     args: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<Output, std::io::Error> {
+    git_query_stdin_within(cwd, args, stdin, GIT_QUERY_TIMEOUT)
+}
+
+fn git_query_stdin_within(
+    cwd: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<Output, std::io::Error> {
     let mut command = git_command(cwd);
     command.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-    capture_output(command, GIT_QUERY_TIMEOUT, stdin, usize::MAX)
+    capture_output(command, timeout, stdin, usize::MAX)
 }
 
 /// `git` with the snapshot's temp index bound. Every index-writing step of

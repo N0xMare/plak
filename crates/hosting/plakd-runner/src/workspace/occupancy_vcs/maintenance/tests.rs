@@ -93,3 +93,92 @@ fn target_trim_never_follows_a_symlink_or_removes_secret_content() {
     assert!(!super::trim_disposable_target(repo.path()).unwrap());
     assert!(outside.path().join("sentinel").exists());
 }
+
+#[test]
+fn check_reclaimable_refuses_embedded_repo_and_symlink_in_target() {
+    let repo = target_fixture();
+    git_commit(repo.path(), ".gitignore");
+    let nested = repo.path().join("target/nested");
+    std::fs::create_dir(&nested).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&nested)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(nested.join(".env"), "SECRET=1\n").unwrap();
+    let error = super::check_reclaimable(repo.path(), None).unwrap_err();
+    assert_eq!(
+        error.reclamation_refusal,
+        Some(super::ReclamationRefusal::StaticCoverage)
+    );
+
+    let linked = target_fixture();
+    git_commit(linked.path(), ".gitignore");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::remove_dir_all(linked.path().join("target")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), linked.path().join("target")).unwrap();
+    let error = super::check_reclaimable(linked.path(), None).unwrap_err();
+    assert_eq!(
+        error.reclamation_refusal,
+        Some(super::ReclamationRefusal::StaticCoverage)
+    );
+
+    // Embedded `.jj` inside `target/` must also be refused by both checks.
+    let nested_jj = target_fixture();
+    git_commit(nested_jj.path(), ".gitignore");
+    let jj_dir = nested_jj.path().join("target/nested/.jj");
+    std::fs::create_dir_all(&jj_dir).unwrap();
+    std::fs::write(jj_dir.join("repo"), "synthetic").unwrap();
+    let error = super::check_reclaimable(nested_jj.path(), None).unwrap_err();
+    assert_eq!(
+        error.reclamation_refusal,
+        Some(super::ReclamationRefusal::StaticCoverage)
+    );
+    assert!(!super::trim_disposable_target(nested_jj.path()).unwrap());
+    assert!(jj_dir.join("repo").is_file());
+
+    // A tracked `Target` symlink (uppercase T) must not trigger a false positive
+    // on case-insensitive filesystems such as macOS APFS.
+    let case_repo = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(case_repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(case_repo.path().join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(case_repo.path().join("README.md"), "hello\n").unwrap();
+    std::os::unix::fs::symlink("README.md", case_repo.path().join("Target")).unwrap();
+    git_commit(case_repo.path(), ".");
+    super::check_reclaimable(case_repo.path(), None).unwrap();
+}
+
+fn git_commit(repo: &std::path::Path, file: &str) {
+    for args in [
+        &["add", file][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}

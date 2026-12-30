@@ -42,8 +42,9 @@ use git::{
     parse_merge_tree_conflicts, stderr_excerpt, strip_git_environment,
 };
 use git::{
-    ensure_plak_mint_excludes, git_adopt, git_ahead_behind, git_branch, git_run, git_snapshot,
-    git_worktree_dirty, git_worktree_registered, reclaim_orphan_worktree, unmint_git_dest,
+    GIT_WRITE_TIMEOUT, ensure_plak_mint_excludes, git_adopt, git_ahead_behind, git_branch, git_run,
+    git_run_within, git_snapshot, git_worktree_dirty, git_worktree_registered,
+    git_worktree_registered_within, reclaim_orphan_worktree, unmint_git_dest,
 };
 pub(super) use git::{is_secret_git_path, secret_fileset};
 #[cfg(test)]
@@ -308,10 +309,312 @@ fn wait_bounded_while(
     }
 }
 
+/// Presence of a verified physical copy directory under `{launch}/.plak/{subdir}/{id}`.
+pub(super) enum CopyPresence {
+    /// The copy directory does not exist (nor does a symlink in its place).
+    Absent(PathBuf),
+    /// A real, non-symlink directory strictly inside non-symlink `.plak/{subdir}`.
+    Dir(PathBuf),
+}
+
+/// Verifies that `path` addresses `{launch}/.plak/{subdir}/{id}` without
+/// traversing any symlink below `launch` (at `.plak`, `.plak/{subdir}`, or `{id}`).
+pub(super) fn verified_copy_path(
+    launch: &Path,
+    subdir: &str,
+    id: &str,
+    path: &Path,
+) -> Result<CopyPresence, VcsError> {
+    let recovery = |detail: &str| VcsError::new(VcsErrorKind::RecoveryRequired, detail);
+    let launch_real = launch
+        .canonicalize()
+        .map_err(|_| recovery("launch checkout could not be resolved; retained"))?;
+    let expected_name = std::ffi::OsStr::new(id);
+    let expected_subdir = std::ffi::OsStr::new(subdir);
+    let expected_plak = std::ffi::OsStr::new(".plak");
+    let path_launch = path
+        .file_name()
+        .filter(|name| *name == expected_name)
+        .and_then(|_| path.parent())
+        .filter(|parent| parent.file_name() == Some(expected_subdir))
+        .and_then(Path::parent)
+        .filter(|grandparent| grandparent.file_name() == Some(expected_plak))
+        .and_then(Path::parent)
+        .ok_or_else(|| recovery("copy path is outside .plak copy layout; retained"))?;
+    if path_launch.canonicalize().ok().as_ref() != Some(&launch_real) {
+        return Err(recovery(
+            "copy path does not belong to the launch checkout; retained",
+        ));
+    }
+    let plak_dir = launch_real.join(".plak");
+    let root_dir = plak_dir.join(subdir);
+    let expected = root_dir.join(id);
+    for (dir, label) in [
+        (
+            &plak_dir,
+            "copy parent .plak is redirected or not a directory; retained",
+        ),
+        (
+            &root_dir,
+            "copy root is redirected or not a directory; retained",
+        ),
+    ] {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CopyPresence::Absent(expected));
+            }
+            Ok(_) | Err(_) => return Err(recovery(label)),
+        }
+    }
+    match std::fs::symlink_metadata(&expected) {
+        Ok(meta) if meta.is_dir() => Ok(CopyPresence::Dir(expected)),
+        Ok(_) => Err(recovery(
+            "copy path is a symlink or not a directory; retained",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(CopyPresence::Absent(expected))
+        }
+        Err(_) => Err(recovery("copy path could not be inspected; retained")),
+    }
+}
+
+/// Removes everything inside `root` except an optional top-level entry (such as
+/// `.git` or `.jj`) without following symlinks and within `deadline`. Keeping
+/// the metadata entry until last preserves ownership proof if deletion fails
+/// partway through.
+pub(super) fn remove_dir_contents_except(
+    root: &Path,
+    keep_top_entry: Option<&std::ffi::OsStr>,
+    deadline: std::time::Instant,
+) -> Result<(), VcsError> {
+    let recovery = |detail: String| VcsError::new(VcsErrorKind::RecoveryRequired, detail);
+    let check_budget = || {
+        if std::time::Instant::now() >= deadline {
+            Err(VcsError::new(
+                VcsErrorKind::RecoveryRequired,
+                "copy directory removal exceeded its time budget; retained",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check_budget()?;
+    if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return Err(recovery(
+            "copy directory disappeared or became a symlink during removal".into(),
+        ));
+    }
+    // Post-order stack: `(path, children_expanded, is_root)`.
+    let mut stack = vec![(root.to_path_buf(), false, true)];
+    while let Some((dir, expanded, is_root)) = stack.pop() {
+        check_budget()?;
+        if expanded {
+            if !is_root {
+                std::fs::remove_dir(&dir)
+                    .map_err(|error| recovery(format!("remove copy subdirectory: {error}")))?;
+            }
+            continue;
+        }
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Err(recovery(
+                "copy subdirectory became a symlink during removal".into(),
+            ));
+        }
+        stack.push((dir.clone(), true, is_root));
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|error| recovery(format!("list copy directory: {error}")))?;
+        for entry in entries {
+            check_budget()?;
+            let entry =
+                entry.map_err(|error| recovery(format!("read copy directory entry: {error}")))?;
+            if is_root && keep_top_entry.is_some_and(|keep| entry.file_name().as_os_str() == keep) {
+                continue;
+            }
+            let entry_path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|error| recovery(format!("inspect copy entry: {error}")))?;
+            if kind.is_dir() {
+                stack.push((entry_path, false, false));
+            } else {
+                std::fs::remove_file(&entry_path)
+                    .map_err(|error| recovery(format!("remove copy entry: {error}")))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes a verified directory and all of its contents without following
+/// symlinks, within `deadline`.
+pub(super) fn remove_dir_within(dir: &Path, deadline: std::time::Instant) -> Result<(), VcsError> {
+    remove_dir_contents_except(dir, None, deadline)?;
+    if std::time::Instant::now() >= deadline {
+        return Err(VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "copy directory removal exceeded its time budget; retained",
+        ));
+    }
+    std::fs::remove_dir(dir).map_err(|error| {
+        VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            format!("remove copy directory: {error}"),
+        )
+    })
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CopyGitMarker {
+    Absent,
+    OwnedWorktree,
+    Foreign,
+}
+
+fn read_small_regular_file(path: &Path) -> Option<String> {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Read as _;
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if file.take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Inspects `{expected}/.git` without following symlinks to prove whether it is
+/// a worktree pointer targeting `{common_real}/worktrees/<name>` for `expected`
+/// itself. When the admin directory still exists, its `gitdir` back-pointer
+/// must resolve to `{expected}/.git`; when Git already dropped the admin
+/// directory after an earlier failed removal, the admin directory name must
+/// match `expected`'s own basename (`id` or `<id><ascii_digits>`).
+fn inspect_copy_git_marker(expected: &Path, common_real: &Path) -> CopyGitMarker {
+    let marker = expected.join(".git");
+    match std::fs::symlink_metadata(&marker) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return CopyGitMarker::Absent,
+        Ok(meta) if meta.is_file() => {}
+        _ => return CopyGitMarker::Foreign,
+    }
+    let Some(text) = read_small_regular_file(&marker) else {
+        return CopyGitMarker::Foreign;
+    };
+    let Some(target) = text
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("gitdir: ")
+        .filter(|target| !target.is_empty())
+    else {
+        return CopyGitMarker::Foreign;
+    };
+    let Some(resolved) = normalize_without_symlinks(&expected.join(target)) else {
+        return CopyGitMarker::Foreign;
+    };
+    let Some(wt_name) = resolved.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return CopyGitMarker::Foreign;
+    };
+    let under_worktrees = resolved
+        .parent()
+        .filter(|parent| parent.file_name() == Some(std::ffi::OsStr::new("worktrees")))
+        .and_then(Path::parent)
+        .is_some_and(|common| common == common_real);
+    if !under_worktrees {
+        return CopyGitMarker::Foreign;
+    }
+    match std::fs::symlink_metadata(&resolved) {
+        Ok(meta) if meta.is_dir() => {
+            let Some(back_text) = read_small_regular_file(&resolved.join("gitdir")) else {
+                return CopyGitMarker::Foreign;
+            };
+            let back_target = back_text.trim_end_matches(['\r', '\n']);
+            if back_target.is_empty() {
+                return CopyGitMarker::Foreign;
+            }
+            if normalize_without_symlinks(&resolved.join(back_target)).as_deref()
+                == Some(marker.as_path())
+            {
+                CopyGitMarker::OwnedWorktree
+            } else {
+                CopyGitMarker::Foreign
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(expected_id) = expected.file_name().and_then(std::ffi::OsStr::to_str) else {
+                return CopyGitMarker::Foreign;
+            };
+            let matches_name = wt_name
+                .strip_prefix(expected_id)
+                .is_some_and(|suffix| suffix.bytes().all(|byte| byte.is_ascii_digit()));
+            if matches_name {
+                CopyGitMarker::OwnedWorktree
+            } else {
+                CopyGitMarker::Foreign
+            }
+        }
+        _ => CopyGitMarker::Foreign,
+    }
+}
+
+/// Lexically resolves an absolute path, refusing any existing component that is
+/// a symlink. Allows missing trailing components (e.g., a deleted admin dir).
+fn normalize_without_symlinks(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                if !at.pop() {
+                    return None;
+                }
+            }
+            std::path::Component::CurDir => continue,
+            _ => at.push(part),
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(at)
+}
+
 /// Unmints the copy. `refs/plak/*/candidates/*` is deliberately untouched: the
 /// worktree and its `plak/<tree8>/<agent_id>` branch go, the sealed commit stays reachable
 /// through its pin.
 pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), VcsError> {
+    unmint_copy_within(launch, path, namespace, GIT_WRITE_TIMEOUT)
+}
+
+fn unmint_copy_within(
+    launch: &Path,
+    path: &Path,
+    namespace: &str,
+    budget: std::time::Duration,
+) -> Result<(), VcsError> {
+    let deadline = std::time::Instant::now() + budget;
+    let remaining = || -> Result<std::time::Duration, VcsError> {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            Err(VcsError::new(
+                VcsErrorKind::RecoveryRequired,
+                "workspace unmint exceeded its time budget; retained",
+            ))
+        } else {
+            Ok(left)
+        }
+    };
     let agent_id = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -325,46 +628,108 @@ pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), Vc
             "copy belongs to another tree; retained",
         ));
     }
-    match SessionVcs::of_copy(path)? {
+    let kind = copy_layout_kind(path).ok_or_else(|| {
+        VcsError::mint_unavailable("copy path is outside .plak copy layout; retained")
+    })?;
+    remaining()?;
+    match kind {
         SessionVcs::Jj => {
-            jj::forget(launch, path, namespace)?;
+            jj::forget_within(launch, path, namespace, deadline)?;
         }
         SessionVcs::Git => {
-            let common = pins::common(launch)?;
+            let common = pins::common_within(launch, remaining()?)?;
             if copy_namespace_owner(&common, agent_id)?.0 != namespace {
                 return Err(VcsError::mint_unavailable(
                     "copy namespace owner differs; retained",
                 ));
             }
             let _namespace_guard = reserve_copy_namespace(&common, namespace)?;
-            let path_text = path.display().to_string();
-            // A copy whose directory and registration are both gone was
-            // already removed, by an earlier attempt or by hand; only its
-            // branch may remain, and `git worktree remove` refuses the path.
-            let directory_gone = std::fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-            if !directory_gone || git_worktree_registered(launch, path)? {
-                let output = git_run(
-                    launch,
-                    &["worktree", "remove", "-f", "-f", path_text.as_str()],
+            let common_real = common.canonicalize().map_err(|_| {
+                VcsError::new(
+                    VcsErrorKind::RecoveryRequired,
+                    "Git common directory could not be resolved; retained",
                 )
-                .map_err(|_| {
-                    VcsError::new(
-                        VcsErrorKind::RecoveryRequired,
-                        "Git worktree removal could not run",
-                    )
-                })?;
-                if !output.status.success() {
-                    return Err(VcsError::new(
-                        VcsErrorKind::RecoveryRequired,
-                        "Git worktree removal failed; directory or registration remains",
-                    ));
+            })?;
+            let presence = verified_copy_path(launch, "worktrees", agent_id, path)?;
+            let expected = match &presence {
+                CopyPresence::Absent(path) | CopyPresence::Dir(path) => path.as_path(),
+            };
+            let registered = git_worktree_registered_within(launch, expected, remaining()?)?;
+            match presence {
+                CopyPresence::Dir(ref dir) => {
+                    let marker = inspect_copy_git_marker(dir, &common_real);
+                    match (registered, marker) {
+                        (_, CopyGitMarker::Foreign) => {
+                            return Err(VcsError::new(
+                                VcsErrorKind::RecoveryRequired,
+                                "copy directory holds foreign git metadata; retained",
+                            ));
+                        }
+                        (false, CopyGitMarker::Absent) => {
+                            return Err(VcsError::new(
+                                VcsErrorKind::RecoveryRequired,
+                                "unregistered copy directory has no ownership proof; retained",
+                            ));
+                        }
+                        (true, CopyGitMarker::OwnedWorktree) => {
+                            // Remove worktree contents (including any embedded `.git`
+                            // repositories) while keeping `{dir}/.git` until Git drops
+                            // the registration, so a partial failure never loses proof.
+                            remove_dir_contents_except(
+                                dir,
+                                Some(std::ffi::OsStr::new(".git")),
+                                deadline,
+                            )?;
+                            remove_registered_worktree(launch, dir, remaining()?)?;
+                        }
+                        (true, CopyGitMarker::Absent) => {
+                            // Registration in `launch` proves ownership even if `.git`
+                            // was deleted; empty and remove the folder before dropping
+                            // the registration so `git worktree remove` does not stall
+                            // on missing-`.git` validation.
+                            remove_dir_within(dir, deadline)?;
+                            remove_registered_worktree(launch, dir, remaining()?)?;
+                        }
+                        (false, CopyGitMarker::OwnedWorktree) => {
+                            // Git already dropped the registration on an earlier failed
+                            // removal, while `{dir}/.git` still proves ownership.
+                            remove_dir_contents_except(
+                                dir,
+                                Some(std::ffi::OsStr::new(".git")),
+                                deadline,
+                            )?;
+                            remaining()?;
+                            std::fs::remove_file(dir.join(".git")).map_err(|_| {
+                                VcsError::new(
+                                    VcsErrorKind::RecoveryRequired,
+                                    "owned copy .git file could not be removed",
+                                )
+                            })?;
+                            std::fs::remove_dir(dir).map_err(|_| {
+                                VcsError::new(
+                                    VcsErrorKind::RecoveryRequired,
+                                    "owned copy directory could not be removed",
+                                )
+                            })?;
+                        }
+                    }
                 }
+                CopyPresence::Absent(ref dir) if registered => {
+                    remove_registered_worktree(launch, dir, remaining()?)?;
+                }
+                CopyPresence::Absent(_) => {}
+            }
+            if git_worktree_registered_within(launch, expected, remaining()?)? {
+                return Err(VcsError::new(
+                    VcsErrorKind::RecoveryRequired,
+                    "Git worktree registration remains after removal",
+                ));
             }
             let reference = format!("refs/heads/{branch}");
-            let present = git_run(
+            let present = git_run_within(
                 launch,
                 &["show-ref", "--verify", "--quiet", reference.as_str()],
+                remaining()?,
             )
             .map_err(|_| {
                 VcsError::new(
@@ -374,12 +739,13 @@ pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), Vc
             })?;
             if present.status.success() {
                 let removed =
-                    git_run(launch, &["branch", "-D", branch.as_str()]).map_err(|_| {
-                        VcsError::new(
-                            VcsErrorKind::RecoveryRequired,
-                            "worktree removed but branch cleanup could not run",
-                        )
-                    })?;
+                    git_run_within(launch, &["branch", "-D", branch.as_str()], remaining()?)
+                        .map_err(|_| {
+                            VcsError::new(
+                                VcsErrorKind::RecoveryRequired,
+                                "worktree removed but branch cleanup could not run",
+                            )
+                        })?;
                 if !removed.status.success() {
                     return Err(VcsError::new(
                         VcsErrorKind::RecoveryRequired,
@@ -392,12 +758,39 @@ pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), Vc
                     "worktree removed but branch presence is uncertain",
                 ));
             }
-            pins::update_reserved(
+            pins::update_reserved_within(
                 launch,
                 &[(pins::reference(namespace, "bases", logical_agent), None)],
                 false,
+                remaining()?,
             )?;
         }
+    }
+    Ok(())
+}
+
+fn remove_registered_worktree(
+    launch: &Path,
+    expected: &Path,
+    timeout: std::time::Duration,
+) -> Result<(), VcsError> {
+    let path_text = expected.display().to_string();
+    let output = git_run_within(
+        launch,
+        &["worktree", "remove", "-f", "-f", path_text.as_str()],
+        timeout,
+    )
+    .map_err(|_| {
+        VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "Git worktree removal could not run",
+        )
+    })?;
+    if !output.status.success() {
+        return Err(VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "Git worktree removal failed; directory or registration remains",
+        ));
     }
     Ok(())
 }

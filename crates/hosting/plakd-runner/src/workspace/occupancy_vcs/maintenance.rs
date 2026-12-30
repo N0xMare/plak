@@ -58,6 +58,12 @@ pub fn check_reclaimable(path: &Path, sealed: Option<&super::VcsSnapshot>) -> Re
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
     {
+        if name.ends_with(b"/") {
+            return Err(VcsError::reclamation_refused(
+                ReclamationRefusal::StaticCoverage,
+                "nested repository content is not covered by normal sealing; workspace retained",
+            ));
+        }
         let relative = Path::new(std::ffi::OsStr::from_bytes(name));
         if super::is_secret_git_path(&String::from_utf8_lossy(name)) {
             return Err(VcsError::reclamation_refused(
@@ -83,6 +89,21 @@ pub fn check_reclaimable(path: &Path, sealed: Option<&super::VcsSnapshot>) -> Re
             ReclamationRefusal::StaticCoverage,
             "ignored content is not covered by normal sealing; workspace retained",
         ));
+    }
+    if has_exact_target_entry(path)? {
+        let target = path.join("target");
+        if let Ok(meta) = std::fs::symlink_metadata(&target)
+            && (meta.file_type().is_symlink()
+                || (meta.file_type().is_dir()
+                    && contains_repository(&target).map_err(|_| {
+                        VcsError::mint_unavailable("nested repository inspection failed")
+                    })?))
+        {
+            return Err(VcsError::reclamation_refused(
+                ReclamationRefusal::StaticCoverage,
+                "nested repository or linked target is not covered by normal sealing; workspace retained",
+            ));
+        }
     }
     // A staged version that differs from the working tree is independent work.
     // A normal seal captures only the working tree, not that second version.
@@ -112,11 +133,7 @@ pub fn check_reclaimable(path: &Path, sealed: Option<&super::VcsSnapshot>) -> Re
 /// Removes only the exact root build cache after proving every leaf disposable.
 /// The caller has fenced the copy with a reclamation intent and stopped its jobs.
 pub fn trim_disposable_target(path: &Path) -> Result<bool, VcsError> {
-    // On case-insensitive filesystems, path.join("target") may resolve Target.
-    if !std::fs::read_dir(path)
-        .map_err(|_| VcsError::mint_unavailable("target entry inspection failed"))?
-        .any(|entry| entry.is_ok_and(|entry| entry.file_name().as_bytes() == b"target"))
-    {
+    if !has_exact_target_entry(path)? {
         return Ok(false);
     }
     let target = path.join("target");
@@ -173,10 +190,24 @@ pub fn trim_disposable_target(path: &Path) -> Result<bool, VcsError> {
     Ok(true)
 }
 
+/// Exact-case check so case-insensitive filesystems do not match `Target` as `target`.
+fn has_exact_target_entry(path: &Path) -> Result<bool, VcsError> {
+    let entries = std::fs::read_dir(path)
+        .map_err(|_| VcsError::mint_unavailable("target entry inspection failed"))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|_| VcsError::mint_unavailable("target entry inspection failed"))?;
+        if entry.file_name().as_bytes() == b"target" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn contains_repository(path: &Path) -> std::io::Result<bool> {
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
-        if entry.file_name().as_bytes() == b".git"
+        if matches!(entry.file_name().as_bytes(), b".git" | b".jj")
             || entry.file_type()?.is_dir() && contains_repository(&entry.path())?
         {
             return Ok(true);

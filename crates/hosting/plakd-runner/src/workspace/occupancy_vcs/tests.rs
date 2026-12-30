@@ -1915,6 +1915,209 @@ fn unmint_of_an_already_removed_copy_drops_only_its_branch() {
 }
 
 #[test]
+fn unmint_recovers_from_partial_failure_dropped_registration_and_embedded_repo() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = git_repo();
+    let launch = repo.path();
+    let ns = digest_text("fixture");
+
+    // 1. Partial deletion failure (read-only subdir) keeps `.git` and registration
+    //    so retry after restoring permissions completes cleanly.
+    let c1 = mint_worktree_from(launch, "c1", launch, WorkspaceMode::Fork, None).unwrap();
+    let ro = c1.path.join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::write(ro.join("locked.txt"), "keep\n").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let err = unmint_copy(launch, &c1.path, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(c1.path.join(".git").is_file(), "ownership marker retained");
+    assert!(git_worktree_registered(launch, &c1.path).unwrap());
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+    unmint_copy(launch, &c1.path, &ns).unwrap();
+    assert!(!c1.path.exists());
+    assert!(!git_worktree_registered(launch, &c1.path).unwrap());
+
+    // 2. Pre-existing stuck state where Git already dropped the worktree
+    //    registration after a failed removal while directory + `.git` remain.
+    let c2 = mint_worktree_from(launch, "c2", launch, WorkspaceMode::Fork, None).unwrap();
+    let ro2 = c2.path.join("ro");
+    std::fs::create_dir(&ro2).unwrap();
+    std::fs::write(ro2.join("locked.txt"), "keep\n").unwrap();
+    std::fs::set_permissions(&ro2, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let raw = git_run(
+        launch,
+        &["worktree", "remove", "-f", "-f", c2.path.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(!raw.status.success());
+    assert!(!git_worktree_registered(launch, &c2.path).unwrap());
+    assert!(c2.path.exists());
+    std::fs::set_permissions(&ro2, std::fs::Permissions::from_mode(0o700)).unwrap();
+    unmint_copy(launch, &c2.path, &ns).unwrap();
+    assert!(!c2.path.exists());
+    assert!(
+        !git_run(
+            launch,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", c2.branch.as_ref().unwrap()),
+            ],
+        )
+        .unwrap()
+        .status
+        .success()
+    );
+
+    // 3. Copy containing an embedded `.git` repo inside a subdirectory unmints cleanly.
+    let c3 = mint_worktree_from(launch, "c3", launch, WorkspaceMode::Fork, None).unwrap();
+    let embedded = c3.path.join("vendor/sub");
+    std::fs::create_dir_all(&embedded).unwrap();
+    git_in(&embedded, &["init", "-q"]);
+    std::fs::write(embedded.join("lib.rs"), "pub fn x() {}\n").unwrap();
+    unmint_copy(launch, &c3.path, &ns).unwrap();
+    assert!(!c3.path.exists());
+    assert!(!git_worktree_registered(launch, &c3.path).unwrap());
+
+    // 4. Registered copy whose `.git` file was deleted still unmints cleanly.
+    let c4 = mint_worktree_from(launch, "c4", launch, WorkspaceMode::Fork, None).unwrap();
+    std::fs::remove_file(c4.path.join(".git")).unwrap();
+    unmint_copy(launch, &c4.path, &ns).unwrap();
+    assert!(!c4.path.exists());
+    assert!(!git_worktree_registered(launch, &c4.path).unwrap());
+
+    // 5. Exhausted time budget stops without deleting the copy.
+    let c5 = mint_worktree_from(launch, "c5", launch, WorkspaceMode::Fork, None).unwrap();
+    let timed_out =
+        unmint_copy_within(launch, &c5.path, &ns, std::time::Duration::ZERO).unwrap_err();
+    assert_eq!(timed_out.kind, VcsErrorKind::RecoveryRequired);
+    assert!(c5.path.join("SEED.txt").is_file());
+    unmint_copy(launch, &c5.path, &ns).unwrap();
+}
+
+#[test]
+fn unmint_refuses_foreign_folders_foreign_repos_and_redirected_parents() {
+    let repo = git_repo();
+    let launch = repo.path();
+    let ns = digest_text("fixture");
+    // Establish the namespace ownership record.
+    let seed = mint_worktree_from(launch, "seed", launch, WorkspaceMode::Fork, None).unwrap();
+    unmint_copy(launch, &seed.path, &ns).unwrap();
+
+    let worktrees = launch.join(".plak/worktrees");
+    std::fs::create_dir_all(&worktrees).unwrap();
+    let tree8 = &ns[..8];
+
+    // 1. Plain unregistered foreign directory at `.plak/worktrees/<tree8>-f1`.
+    let foreign_dir = worktrees.join(format!("{tree8}-f1"));
+    std::fs::create_dir(&foreign_dir).unwrap();
+    std::fs::write(foreign_dir.join("important.txt"), "do not delete\n").unwrap();
+    let err = unmint_copy(launch, &foreign_dir, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(foreign_dir.join("important.txt").is_file());
+
+    // 2. Foreign standalone Git repository placed at `.plak/worktrees/<tree8>-f2`.
+    let foreign_repo = worktrees.join(format!("{tree8}-f2"));
+    std::fs::create_dir(&foreign_repo).unwrap();
+    git_in(&foreign_repo, &["init", "-q"]);
+    std::fs::write(foreign_repo.join("foreign.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &foreign_repo, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(foreign_repo.join("foreign.txt").is_file());
+
+    // 3. Foreign worktree pointing to another repository.
+    let other_repo = git_repo();
+    let foreign_wt = worktrees.join(format!("{tree8}-f3"));
+    git_in(
+        other_repo.path(),
+        &["worktree", "add", "--detach", foreign_wt.to_str().unwrap()],
+    );
+    std::fs::write(foreign_wt.join("other.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &foreign_wt, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(foreign_wt.join("other.txt").is_file());
+
+    // 4. Symlinked copy entry pointing to an outside directory.
+    let outside = tempdir().unwrap();
+    let outside_dir = outside.path().join("target");
+    std::fs::create_dir(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("precious.txt"), "keep\n").unwrap();
+    let symlink_copy = worktrees.join(format!("{tree8}-f4"));
+    std::os::unix::fs::symlink(&outside_dir, &symlink_copy).unwrap();
+    let err = unmint_copy(launch, &symlink_copy, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(outside_dir.join("precious.txt").is_file());
+
+    // 5. Redirected `.plak/worktrees` symlink pointing outside.
+    let launch2 = git_repo();
+    let seed2 = mint_worktree_from(
+        launch2.path(),
+        "seed",
+        launch2.path(),
+        WorkspaceMode::Fork,
+        None,
+    )
+    .unwrap();
+    unmint_copy(launch2.path(), &seed2.path, &ns).unwrap();
+    let redirected_root = tempdir().unwrap();
+    let victim = redirected_root.path().join(format!("{tree8}-f5"));
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::write(victim.join("victim.txt"), "keep\n").unwrap();
+    std::fs::remove_dir_all(launch2.path().join(".plak/worktrees")).unwrap();
+    std::os::unix::fs::symlink(
+        redirected_root.path(),
+        launch2.path().join(".plak/worktrees"),
+    )
+    .unwrap();
+    let err = unmint_copy(
+        launch2.path(),
+        &launch2
+            .path()
+            .join(".plak/worktrees")
+            .join(format!("{tree8}-f5")),
+        &ns,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(victim.join("victim.txt").is_file());
+
+    // 6. Forged `.git` file copied from another live worktree of `launch`.
+    let live = mint_worktree_from(launch, "live", launch, WorkspaceMode::Fork, None).unwrap();
+    let forged_live = worktrees.join(format!("{tree8}-forged"));
+    std::fs::create_dir(&forged_live).unwrap();
+    std::fs::copy(live.path.join(".git"), forged_live.join(".git")).unwrap();
+    std::fs::write(forged_live.join("precious.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &forged_live, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(forged_live.join("precious.txt").is_file());
+    assert!(live.path.join("SEED.txt").is_file());
+    assert!(git_worktree_registered(launch, &live.path).unwrap());
+    unmint_copy(launch, &live.path, &ns).unwrap();
+
+    // 7. Forged `.git` file pointing to a missing admin dir for a different name.
+    let common_real = pins::common(launch).unwrap().canonicalize().unwrap();
+    let forged_missing = worktrees.join(format!("{tree8}-forged2"));
+    std::fs::create_dir(&forged_missing).unwrap();
+    std::fs::write(
+        forged_missing.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            common_real
+                .join("worktrees")
+                .join(format!("{tree8}-other"))
+                .display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(forged_missing.join("keep.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &forged_missing, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(forged_missing.join("keep.txt").is_file());
+}
+
+#[test]
 fn remint_reclaims_only_the_missing_locked_worktree() {
     let repo = git_repo();
     let launch = repo.path();

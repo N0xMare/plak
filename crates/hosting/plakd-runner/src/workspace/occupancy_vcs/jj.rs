@@ -167,6 +167,17 @@ fn jj<S: AsRef<OsStr>>(
     write: bool,
     args: impl IntoIterator<Item = S>,
 ) -> Result<Vec<u8>, VcsError> {
+    let timeout = if write { WRITE_TIMEOUT } else { QUERY_TIMEOUT };
+    jj_within(cwd, write, args, timeout)
+}
+
+/// [`jj`] bounded by an explicit remaining timeout budget.
+fn jj_within<S: AsRef<OsStr>>(
+    cwd: &Path,
+    write: bool,
+    args: impl IntoIterator<Item = S>,
+    timeout: Duration,
+) -> Result<Vec<u8>, VcsError> {
     let config_home = super::private_scratch()
         .map_err(|error| refused(format!("JJ scratch directory: {error}")))?;
     let mut command = Command::new(executable()?);
@@ -186,8 +197,8 @@ fn jj<S: AsRef<OsStr>>(
         command.arg("--config").arg(setting);
     }
     command.args(args);
-    let timeout = if write { WRITE_TIMEOUT } else { QUERY_TIMEOUT };
-    let output = super::git::capture_output(command, timeout, None, OUTPUT_LIMIT);
+    let step_limit = if write { WRITE_TIMEOUT } else { QUERY_TIMEOUT };
+    let output = super::git::capture_output(command, timeout.min(step_limit), None, OUTPUT_LIMIT);
     drop(config_home);
     let output = output.map_err(|error| {
         if write {
@@ -444,6 +455,15 @@ impl Repo {
         text(jj(&self.root, write, args)?)
     }
 
+    fn jj_within<S: AsRef<OsStr>>(
+        &self,
+        write: bool,
+        args: impl IntoIterator<Item = S>,
+        timeout: Duration,
+    ) -> Result<String, VcsError> {
+        text(jj_within(&self.root, write, args, timeout)?)
+    }
+
     /// Exactly one commit for `revset`, read without snapshotting.
     fn commit(&self, revset: &str) -> Result<Commit, VcsError> {
         let listed = self.jj(
@@ -606,8 +626,16 @@ impl Repo {
     }
 
     fn read_pin(&self, reference: &str) -> Result<Option<String>, VcsError> {
+        self.read_pin_within(reference, super::git::GIT_QUERY_TIMEOUT)
+    }
+
+    fn read_pin_within(
+        &self,
+        reference: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, VcsError> {
         super::pins::check_name(reference)?;
-        let output = super::git_query(
+        let output = super::git::git_query_within(
             &self.git_dir,
             &[
                 &self.git_dir_arg()?,
@@ -617,6 +645,7 @@ impl Repo {
                 "--end-of-options",
                 &format!("{reference}^{{commit}}"),
             ],
+            timeout.min(super::git::GIT_QUERY_TIMEOUT),
         )
         .map_err(|error| refused(format!("provenance ref could not be read: {error}")))?;
         match output.status.code() {
@@ -633,7 +662,22 @@ impl Repo {
         refs: &[(String, Option<&str>)],
         create_only: bool,
     ) -> Result<(), VcsError> {
-        super::pins::update_reserved_in(&self.git_dir, &[&self.git_dir_arg()?], refs, create_only)
+        self.update_pins_within(refs, create_only, WRITE_TIMEOUT)
+    }
+
+    fn update_pins_within(
+        &self,
+        refs: &[(String, Option<&str>)],
+        create_only: bool,
+        timeout: Duration,
+    ) -> Result<(), VcsError> {
+        super::pins::update_reserved_in_within(
+            &self.git_dir,
+            &[&self.git_dir_arg()?],
+            refs,
+            create_only,
+            timeout.min(WRITE_TIMEOUT),
+        )
     }
 
     /// Abandons visible commits by change id; already hidden ones are skipped.
@@ -1107,7 +1151,17 @@ pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Re
             let entry = entry.map_err(unreadable)?;
             let relative = directory.join(entry.file_name());
             let kind = entry.file_type().map_err(unreadable)?;
-            // A directory or special file holds no bytes of its own.
+            // A directory or special file holds no bytes of its own, except a
+            // nested `.git` or `.jj` marker which indicates an embedded
+            // repository that JJ sealing does not cover.
+            let file_name = entry.file_name();
+            if file_name == OsStr::new(".git")
+                || (file_name == OsStr::new(".jj") && relative != Path::new(".jj"))
+            {
+                return Err(uncovered(
+                    "nested repository content is not covered by sealing; workspace retained",
+                ));
+            }
             if kind.is_dir() {
                 if relative != Path::new(".jj") {
                     directories.push(relative);
@@ -1140,6 +1194,11 @@ pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Re
                     "secret content is not covered by sealing; workspace retained",
                 ));
             }
+            if kind.is_symlink() && relative == Path::new("target") {
+                return Err(uncovered(
+                    "untracked content is not covered by sealing; workspace retained",
+                ));
+            }
             if !relative.starts_with("target") {
                 return Err(uncovered(
                     "untracked content is not covered by sealing; workspace retained",
@@ -1160,7 +1219,32 @@ pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Re
 
 /// Forgets the copy's workspace, abandons its unused frozen base, removes
 /// the directory, then drops the base pin. Candidate pins are untouched.
+#[cfg(test)]
 pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), VcsError> {
+    forget_within(
+        launch,
+        path,
+        namespace,
+        std::time::Instant::now() + WRITE_TIMEOUT,
+    )
+}
+
+pub(super) fn forget_within(
+    launch: &Path,
+    path: &Path,
+    namespace: &str,
+    deadline: std::time::Instant,
+) -> Result<(), VcsError> {
+    let remaining = || -> Result<Duration, VcsError> {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            Err(recovery(
+                "workspace unmint exceeded its time budget; retained",
+            ))
+        } else {
+            Ok(left)
+        }
+    };
     let id = path
         .file_name()
         .and_then(OsStr::to_str)
@@ -1172,27 +1256,36 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
             "copy belongs to another namespace; retained",
         ));
     }
+    remaining()?;
     let launch = Repo::open(launch)?;
-    let present = path.symlink_metadata().is_ok();
-    if present {
-        let copy = Repo::open(path)?;
+    let presence = super::verified_copy_path(&launch.root, "workspaces", id, path)?;
+    if let super::CopyPresence::Dir(ref dir) = presence {
+        if !dir
+            .join(".jj")
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            return Err(recovery(
+                "copy directory has no local .jj identity; retained",
+            ));
+        }
+        let copy = Repo::open(dir)?;
         if !launch.same_repo(&copy) {
             return Err(recovery("copy no longer belongs to the launch repository"));
-        }
-        let expected = launch.root.join(".plak/workspaces").join(id);
-        if copy.root.canonicalize().ok() != expected.canonicalize().ok() {
-            return Err(recovery(
-                "copy path differs from the launch registration; retained",
-            ));
         }
     }
     let _lock = launch.lock()?;
     let _namespace = super::reserve_copy_namespace(&launch.git_dir, namespace)
         .map_err(|error| recovery(error.detail))?;
+    // Remove worktree contents before forgetting the workspace while keeping
+    // `{dir}/.jj`, so a partial failure never strands an unprovable directory.
+    if let super::CopyPresence::Dir(ref dir) = presence {
+        super::remove_dir_contents_except(dir, Some(OsStr::new(".jj")), deadline)?;
+    }
     let name = super::copy_names(tree8, agent).jj_workspace;
     let base_ref = super::copy_base_ref(namespace, agent);
-    let base = launch.read_pin(&base_ref)?;
-    let registered = parse_paths(&launch.jj(
+    let base = launch.read_pin_within(&base_ref, remaining()?)?;
+    let registered = parse_paths(&launch.jj_within(
         false,
         [
             "--ignore-working-copy",
@@ -1201,10 +1294,11 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
             "-T",
             "json(name) ++ \"\\n\"",
         ],
+        remaining()?,
     )?)?
     .contains(&name);
     if registered {
-        launch.jj(
+        launch.jj_within(
             true,
             [
                 "--ignore-working-copy",
@@ -1212,13 +1306,14 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
                 "forget",
                 name.as_str(),
             ],
+            remaining()?,
         )?;
     }
     if let Some(base) = base {
         // Only a visible frozen base nothing builds on any more is abandoned.
         let revset = exact(&base)?;
         let frozen = launch
-            .jj(
+            .jj_within(
                 false,
                 [
                     "--ignore-working-copy",
@@ -1229,10 +1324,11 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
                     "-T",
                     "description.first_line()",
                 ],
+                remaining()?,
             )
             .map_err(|error| recovery(format!("forgotten workspace base: {}", error.detail)))?;
         if frozen.starts_with("plak base ") {
-            launch.jj(
+            launch.jj_within(
                 true,
                 [
                     "--ignore-working-copy",
@@ -1240,15 +1336,15 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
                     "--ignore-immutable",
                     &revset,
                 ],
+                remaining()?,
             )?;
         }
     }
-    if present {
-        std::fs::remove_dir_all(path)
-            .map_err(|error| recovery(format!("remove forgotten workspace directory: {error}")))?;
+    if let super::CopyPresence::Dir(ref dir) = presence {
+        super::remove_dir_within(dir, deadline)?;
     }
     launch
-        .update_pins(&[(base_ref, None)], false)
+        .update_pins_within(&[(base_ref, None)], false, remaining()?)
         .map_err(|error| {
             recovery(format!(
                 "remove forgotten workspace base pin: {}",

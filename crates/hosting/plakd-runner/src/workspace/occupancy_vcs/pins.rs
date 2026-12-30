@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::{VcsError, git_query, namespace};
+use super::{VcsError, namespace};
 
 pub(super) fn landing(
     request: &super::AdoptRequest<'_>,
@@ -38,8 +38,19 @@ pub(super) fn reference(namespace: &str, family: &str, id: &str) -> String {
 }
 
 pub(super) fn common(path: &Path) -> Result<PathBuf, VcsError> {
-    let output = git_query(path, &["rev-parse", "--git-common-dir"])
-        .map_err(|error| VcsError::seal_failed(error.to_string()))?;
+    common_within(path, super::git::GIT_QUERY_TIMEOUT)
+}
+
+pub(super) fn common_within(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<PathBuf, VcsError> {
+    let output = super::git::git_query_within(
+        path,
+        &["rev-parse", "--git-common-dir"],
+        timeout.min(super::git::GIT_QUERY_TIMEOUT),
+    )
+    .map_err(|error| VcsError::seal_failed(error.to_string()))?;
     if !output.status.success() {
         return Err(VcsError::seal_failed("cannot locate provenance repository"));
     }
@@ -65,6 +76,16 @@ pub(super) fn update_reserved(
     update_reserved_in(path, &[], refs, create_only)
 }
 
+/// [`update_reserved`] bounded by an explicit remaining timeout budget.
+pub(super) fn update_reserved_within(
+    path: &Path,
+    refs: &[(String, Option<&str>)],
+    create_only: bool,
+    timeout: std::time::Duration,
+) -> Result<(), VcsError> {
+    update_reserved_in_within(path, &[], refs, create_only, timeout)
+}
+
 /// Refuses a provenance ref name Git could read as revision syntax.
 pub(super) fn check_name(name: &str) -> Result<(), VcsError> {
     if name.starts_with("refs/plak/")
@@ -87,6 +108,17 @@ pub(super) fn update_reserved_in(
     refs: &[(String, Option<&str>)],
     create_only: bool,
 ) -> Result<(), VcsError> {
+    update_reserved_in_within(path, global, refs, create_only, super::GIT_WRITE_TIMEOUT)
+}
+
+/// [`update_reserved_in`] bounded by an explicit remaining timeout budget.
+pub(super) fn update_reserved_in_within(
+    path: &Path,
+    global: &[&str],
+    refs: &[(String, Option<&str>)],
+    create_only: bool,
+    timeout: std::time::Duration,
+) -> Result<(), VcsError> {
     let mut transaction = String::from("start\n");
     for (name, commit) in refs {
         if name.bytes().any(|byte| byte.is_ascii_whitespace())
@@ -107,7 +139,7 @@ pub(super) fn update_reserved_in(
     transaction.push_str("prepare\ncommit\n");
     let mut args = global.to_vec();
     args.extend(["update-ref", "--stdin"]);
-    let output = super::git::git_run_stdin(path, &args, transaction.as_bytes())
+    let output = super::git::git_run_stdin_within(path, &args, transaction.as_bytes(), timeout)
         .map_err(|error| VcsError::seal_failed(error.to_string()))?;
     if !output.status.success() {
         let names = refs

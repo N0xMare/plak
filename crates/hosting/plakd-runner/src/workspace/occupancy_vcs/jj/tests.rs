@@ -745,3 +745,84 @@ fn a_copy_holding_unsealed_work_is_refused_and_untouched() {
         );
     }
 }
+
+#[test]
+fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dirs() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !jj_available() {
+        return;
+    }
+    let root = ignoring_repo();
+    // 1. Embedded `.git` or `.jj` inside `target/` is refused by `check_reclaimable`.
+    let nested_copy = mint(root.path(), "emb", None).unwrap();
+    let target_sub = nested_copy.path.join("target/nested");
+    std::fs::create_dir_all(&target_sub).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&target_sub)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let err = super::check_reclaimable(&nested_copy.path, None).unwrap_err();
+    assert_eq!(
+        err.reclamation_refusal,
+        Some(ReclamationRefusal::StaticCoverage)
+    );
+    std::fs::remove_dir_all(&target_sub).unwrap();
+    std::fs::create_dir_all(nested_copy.path.join("target/nested_jj/.jj")).unwrap();
+    let err = super::check_reclaimable(&nested_copy.path, None).unwrap_err();
+    assert_eq!(
+        err.reclamation_refusal,
+        Some(ReclamationRefusal::StaticCoverage)
+    );
+    forget(root.path(), "emb").unwrap();
+    assert!(!nested_copy.path.exists());
+
+    // 2. Exhausted budget refuses immediately without deleting files; partial
+    //    deletion failure keeps `.jj` intact so retry succeeds.
+    let child = mint(root.path(), "retry", None).unwrap();
+    let expired = super::forget_within(
+        root.path(),
+        &child.path,
+        &namespace(),
+        std::time::Instant::now(),
+    )
+    .unwrap_err();
+    assert_eq!(expired.kind, VcsErrorKind::RecoveryRequired);
+    assert!(child.path.join("SEED.txt").is_file());
+    let ro = child.path.join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::write(ro.join("locked.txt"), "keep\n").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(forget(root.path(), "retry").is_err());
+    assert!(child.path.join(".jj").is_dir(), "ownership marker retained");
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+    forget(root.path(), "retry").unwrap();
+    assert!(!child.path.exists());
+
+    // 3. Foreign directory (even with a symlinked `.jj` pointing to launch) is refused.
+    let foreign = root
+        .path()
+        .join(".plak/workspaces")
+        .join(copy_names(&namespace()[..8], "foreign").dir);
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join("precious.txt"), "keep\n").unwrap();
+    std::os::unix::fs::symlink(root.path().join(".jj"), foreign.join(".jj")).unwrap();
+    assert!(forget(root.path(), "foreign").is_err());
+    assert!(foreign.join("precious.txt").is_file());
+    std::fs::remove_dir_all(&foreign).unwrap();
+
+    // 4. Redirected `.plak/workspaces` symlink is refused.
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside
+        .path()
+        .join(copy_names(&namespace()[..8], "redir").dir);
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::write(victim.join("victim.txt"), "keep\n").unwrap();
+    std::fs::remove_dir_all(root.path().join(".plak/workspaces")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join(".plak/workspaces")).unwrap();
+    assert!(forget(root.path(), "redir").is_err());
+    assert!(victim.join("victim.txt").is_file());
+}
