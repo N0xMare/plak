@@ -137,7 +137,12 @@ impl App {
 
     /// Connects and waits until the transcript follows the host.
     async fn connect(&mut self) {
-        let mut connection = Connection::open_with(&self.host, "ui-core", plak_ui_core::CAPS)
+        self.connect_with(plak_ui_core::CAPS).await;
+    }
+
+    /// Without `caps` the host is like one from before them.
+    async fn connect_with(&mut self, caps: &'static [&'static str]) {
+        let mut connection = Connection::open_with(&self.host, "ui-core", caps)
             .await
             .unwrap();
         connection.watch(false).await.unwrap();
@@ -754,6 +759,8 @@ async fn e2e_ui_core_sends_queues_steers_and_stops_on_two_devices() {
     // An edit whose answer is lost is done all the same, and what the host
     // says of it is not taken for that on the next change.
     apps[0].failed.clear();
+    // The refusal can come before the edit it lost to.
+    apps[0].until("edit", |app| app.queue()[0] == "uno").await;
     let (one, revision) = apps[0].queued("uno");
     let text = "eins".to_owned();
     let changes = [
@@ -1017,6 +1024,78 @@ async fn e2e_ui_core_gives_a_refused_message_back_that_another_device_sent_too()
     };
     assert!(reason.contains("another turn is running"), "{reason}");
     assert_eq!(other.messages().count(), 0);
+    stack.shutdown().await;
+}
+
+/// A host that names no message leaves the app to guess by the words. A guess
+/// holds only for its turn, and not once the host names messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_drops_what_it_guessed_on_a_host_that_names_no_message() {
+    let stack = E2eStack::start().await;
+    let hold = &stack.gateway.state.hold;
+    let (_control, id, _) = session(&stack).await;
+    let [mut app, mut other] = two(&stack, &id).await;
+    app.cut();
+    app.connect_with(&[]).await;
+
+    // Two turns go by while the app is away.
+    app.send("red", false);
+    let answer = timeout(LIMIT, app.answers.recv()).await.unwrap().unwrap();
+    app.act(answer);
+    app.cut();
+    other
+        .until("reply", |app| app.replied("echo red") && !app.running())
+        .await;
+    other.send("blue", false);
+    other
+        .until("reply", |app| app.replied("echo blue") && !app.running())
+        .await;
+    app.connect_with(&[]).await;
+    assert_eq!(
+        (app.said(), app.messages().count()),
+        (vec!["red", "blue"], 0)
+    );
+
+    // A third device's prompt is refused, which has nothing to do with "red".
+    while other.step().await {}
+    let mut third = App::open(&stack.client_host, &id).await;
+    let refused = |app: &App| {
+        let mut messages = app.client.messages(app.session());
+        messages.any(|message| matches!(message.state, SendState::Refused { .. }))
+    };
+    hold.arm();
+    other.send("busy", false);
+    held(&stack).await;
+    third.send("too late", false);
+    third.until("refusal", refused).await;
+    hold.release_now();
+    app.until("reply", |app| app.replied("echo busy") && !app.running())
+        .await;
+    while app.step().await {}
+    assert_eq!(app.messages().collect::<Vec<_>>(), []);
+
+    // Now this device's is, while the other's with the same words runs.
+    while other.step().await {}
+    hold.arm();
+    other.send("same", false);
+    held(&stack).await;
+    app.send("same", false);
+    let message = app.client.messages(&id).next().unwrap().id;
+    let answer = timeout(LIMIT, app.answers.recv()).await.unwrap().unwrap();
+    app.act(answer);
+    app.until("the other's row", |app| app.said().contains(&"same"))
+        .await;
+    app.cut();
+    hold.release_now();
+    other
+        .until("reply", |app| app.replied("echo same") && !app.running())
+        .await;
+
+    app.connect().await;
+    let mine: Vec<_> = app.client.messages(&id).collect();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!((mine[0].id, &*mine[0].text), (message, "same"));
+    assert!(refused(&app), "{mine:?}");
     stack.shutdown().await;
 }
 

@@ -723,6 +723,180 @@ fn a_taken_message_is_shown_once_by_a_host_that_names_none() {
     assert_eq!(app.outbox(), []);
 }
 
+const LATE: &str = "the turn it steers is no longer running";
+
+impl App {
+    /// Sends `text`, which the host takes.
+    fn taken(&mut self, text: &str, steer: bool) -> ClientDraftId {
+        self.act(send(text, steer));
+        let (_, id, ticket) = self.sent();
+        self.answer(ticket, Ok(accepted()));
+        id
+    }
+
+    fn fate(&self, id: ClientDraftId) -> Option<&SendState> {
+        let mut messages = self.client.messages("a");
+        Some(&messages.find(|message| message.id == id)?.state)
+    }
+}
+
+/// What was guessed on a host that names no message counts no more once it
+/// does: the row was another device's, and the refusal is of this message.
+#[test]
+fn a_guess_does_not_hide_a_refusal_that_names_the_message() {
+    for refused_before in [false, true] {
+        let mut app = App::idle(&[]);
+        app.turn(1, "t", true);
+        let id = app.taken("same", true);
+        let theirs = item(1, TranscriptRow::steer("same"));
+        app.act(page(1, 2, 0, std::slice::from_ref(&theirs)));
+        assert_eq!(app.outbox(), []);
+        if refused_before {
+            app.turn(1, "t", false);
+            app.act(page(1, 3, 0, &[theirs.clone(), dropped(2, LATE)]));
+            assert!(matches!(app.fate(id), Some(SendState::Unsure { .. })));
+        }
+        app.act(lost());
+        app.client.caps = App::naming().client.caps;
+        app.again(2, &[theirs, of(id, dropped(2, LATE))]);
+        assert!(matches!(app.fate(id), Some(SendState::Refused { .. })));
+    }
+}
+
+/// Where the host names no message, a refusal is of one that can still be
+/// refused then. An old one that shows does not come back, and is not kept.
+#[test]
+fn a_refusal_brings_no_message_of_an_older_turn_back() {
+    // Two turns went by while this device was away. A third runs when another
+    // device's prompt is refused, before this one is back or after that.
+    let rows = [
+        user(1, "red"),
+        reply(2, "ok"),
+        user(3, "blue"),
+        reply(4, "ok"),
+        user(5, "busy"),
+        dropped(6, BUSY),
+    ];
+    for back in [3, 4, 5, 6] {
+        let mut app = App::idle(&[]);
+        app.taken("red", false);
+        app.act(lost());
+        app.again(2, &rows[..back]);
+        assert_eq!(app.outbox(), []);
+        app.turn(2, "busy", true);
+        app.act(page(2, 3, 0, &rows));
+        assert_eq!(app.outbox(), []);
+        assert!(app.client.outboxes.is_empty());
+    }
+
+    // The last of many steers comes too late. The turns before it are over
+    // also when no row says how they began.
+    for prompts in [true, false] {
+        many_steers(prompts);
+    }
+}
+
+fn many_steers(prompts: bool) {
+    let mut app = App::idle(&[]);
+    let mut rows = Vec::new();
+    for n in 0..12 {
+        let turn = format!("t{n}");
+        app.turn(1, &turn, true);
+        if prompts {
+            rows.push(user(n * 3 + 1, &format!("go{n}")));
+        }
+        app.act(page(1, n * 2 + 2, 0, &rows));
+        let text = format!("steer{n}");
+        app.taken(&text, true);
+        rows.push(item(n * 3 + 2, TranscriptRow::steer(&text)));
+        rows.push(reply(n * 3 + 3, "ok"));
+        app.act(page(1, n * 2 + 3, 0, &rows));
+        app.turn(1, &turn, false);
+        assert_eq!(app.outbox(), []);
+        let kept = app.client.outboxes.values().next().unwrap();
+        assert!(kept.held.len() <= 1 && kept.told.len() <= 1, "{kept:?}");
+    }
+    app.turn(1, "last", true);
+    let id = app.taken("too late", true);
+    app.turn(1, "last", false);
+    if prompts {
+        rows.push(user(37, "go"));
+    }
+    rows.push(dropped(38, LATE));
+    app.act(page(1, 40, 0, &rows));
+    assert_eq!(app.client.messages("a").count(), 1);
+    assert!(matches!(app.fate(id), Some(SendState::Refused { .. })));
+}
+
+/// A refusal that can be of the message leaves it in doubt, whatever turns
+/// come after that.
+#[test]
+fn a_refusal_in_time_keeps_a_message_in_doubt() {
+    let doubt = |app: &App, id| matches!(app.fate(id), Some(SendState::Unsure { .. }));
+    // The turn of the prompt that shows runs.
+    let mut app = App::idle(&[]);
+    let id = app.taken("same", false);
+    let mut rows = vec![user(1, "same")];
+    app.act(page(1, 2, 0, &rows));
+    app.turn(1, "t", true);
+    assert_eq!(app.outbox(), []);
+    rows.push(dropped(2, BUSY));
+    app.act(page(1, 3, 0, &rows));
+    assert!(doubt(&app, id));
+    app.turn(1, "t", false);
+    rows.extend([user(3, "next"), dropped(4, BUSY), user(5, "more")]);
+    app.act(page(1, 4, 0, &rows));
+    assert!(doubt(&app, id));
+    // Also when the host sends only the end of the transcript.
+    app.act(lost());
+    app.again(2, &rows[3..]);
+    assert!(doubt(&app, id));
+
+    // So it is for one whose row can be among those not loaded yet.
+    for older in [1, 0] {
+        let mut app = App::idle(&[]);
+        let id = app.taken("ran", false);
+        app.act(lost());
+        app.again(2, &[]);
+        app.act(page(2, 3, older, &[user(5, "busy"), dropped(6, BUSY)]));
+        let (wait, _) = app.waits.pop().unwrap();
+        app.act(Action::Waited(wait));
+        assert_eq!(doubt(&app, id), older > 0);
+    }
+
+    // The queued turn after the one it steers can run before the refusal
+    // comes. Once that is over, another steer can come too late for it, and
+    // the one after can run already.
+    for (in_time, third) in [(true, false), (false, false), (false, true)] {
+        let mut app = App::idle(&[]);
+        app.turn(1, "t", true);
+        let id = app.taken("same", true);
+        let mut rows = vec![item(1, TranscriptRow::steer("same"))];
+        app.act(page(1, 2, 0, &rows));
+        app.act(lifecycle(1, "t", false));
+        rows.push(user(2, "queued"));
+        app.act(page(1, 3, 0, &rows));
+        app.act(lifecycle(1, "queued", true));
+        assert_eq!(app.outbox(), []);
+        if third {
+            app.act(lifecycle(1, "queued", false));
+            rows.push(user(3, "third"));
+            app.act(page(1, 4, 0, &rows));
+            app.act(lifecycle(1, "third", true));
+        } else if !in_time {
+            app.turn(1, "queued", false);
+        }
+        rows.push(dropped(4, LATE));
+        app.act(page(1, 5, 0, &rows));
+        assert_eq!(doubt(&app, id), in_time);
+        app.turn(1, "queued", false);
+        rows.push(user(5, "next"));
+        app.act(page(1, 6, 0, &rows));
+        assert_eq!(doubt(&app, id), in_time);
+        assert_eq!(app.client.outboxes.is_empty(), !in_time);
+    }
+}
+
 #[test]
 fn each_session_keeps_its_messages_while_another_is_open() {
     let mut app = App::idle(&[]);
