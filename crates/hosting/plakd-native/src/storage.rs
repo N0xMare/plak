@@ -96,9 +96,14 @@ struct OpenStores {
     erased: BTreeMap<PathBuf, Instant>,
 }
 
+/// Whether what happened at `at` still counts as lately.
+fn lately(at: Instant) -> bool {
+    at.elapsed() < ERASED_KEPT
+}
+
 impl OpenStores {
     fn note_erased(&mut self, db_path: PathBuf) {
-        self.erased.retain(|_, at| at.elapsed() < ERASED_KEPT);
+        self.erased.retain(|_, at| lately(*at));
         self.erased.insert(db_path, Instant::now());
     }
 }
@@ -183,7 +188,7 @@ impl ActorStoreManager {
             return StoreFile::Present;
         }
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if open.erased.contains_key(&path) {
+        if open.erased.get(&path).is_some_and(|at| lately(*at)) {
             StoreFile::Erased
         } else {
             StoreFile::Missing
@@ -752,6 +757,13 @@ mod tests {
         assert!(!manager.line_dir_path("line-1").unwrap().exists());
         assert_eq!(manager.store_file(&tree_1), StoreFile::Erased);
         assert_eq!(manager.store_file(&line_1), StoreFile::Erased);
+        // Nothing else was erased since, and the time is up.
+        let long_ago = Instant::now().checked_sub(ERASED_KEPT).unwrap();
+        for at in manager.open.lock().unwrap().erased.values_mut() {
+            *at = long_ago;
+        }
+        assert_eq!(manager.store_file(&tree_1), StoreFile::Missing);
+        assert_eq!(manager.store_file(&line_1), StoreFile::Missing);
 
         // A file somebody else removed is not taken for an erased one.
         drop(manager.open_tree("tree-2").unwrap());
