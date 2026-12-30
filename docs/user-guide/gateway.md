@@ -114,8 +114,10 @@ you a sign-in of its own and keep the login, so allow it only for a host you
 trust.
 
 Before you go back to a gateway older than this permission (protocol 4), run
-`caller login <id> --off` for each caller that has it. An older gateway does not
-start with it.
+`caller login <id> --off` for each caller that `caller list` shows with
+`login:`. An older gateway does not start with it. Revoked callers never have
+it. An older `plak-gateway caller list` works with this gateway, but does not
+show the permission.
 
 ## Kill switch and drain
 

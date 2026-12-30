@@ -5,8 +5,8 @@
 //! key's scopes and the source networks it may arrive from. A scope list is
 //! comma-separated `<capability>:<accounts>`, such as `relay:*,admin:codex/*`,
 //! where `<accounts>` is `*`, `<kind>/*` (the kind's default and named
-//! accounts) or one exact account. A key holds `relay` unless `admin` or
-//! `login` is granted explicitly; a same-UID peer on the gateway's own socket is the
+//! accounts) or one exact account. A key holds `relay` unless `admin` is granted
+//! explicitly, and `login` only beside one of them; a same-UID peer on the gateway's own socket is the
 //! local administrator and needs no key.
 
 use std::fmt;
@@ -160,7 +160,10 @@ impl Capability {
 }
 
 /// Which accounts a scope covers.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub enum AccountGlob {
     /// Every account.
     Any,
@@ -171,6 +174,21 @@ pub enum AccountGlob {
 }
 
 impl AccountGlob {
+    /// Parses `*`, `<kind>/*` or one exact account.
+    ///
+    /// # Errors
+    /// Refuses a malformed kind or account.
+    pub fn parse(text: &str) -> Result<Self, TextError> {
+        if text == "*" {
+            return Ok(Self::Any);
+        }
+        match text.strip_suffix("/*") {
+            Some(kind) if is_segment(kind) => Ok(Self::Kind(kind.to_owned())),
+            Some(_) => Err(TextError::new("scope account kind is malformed")),
+            None => GatewayAccount::new(text).map(Self::Exact),
+        }
+    }
+
     /// Whether `account` is covered.
     #[must_use]
     pub fn matches(&self, account: &GatewayAccount) -> bool {
@@ -179,6 +197,30 @@ impl AccountGlob {
             Self::Kind(kind) => account.kind() == kind,
             Self::Exact(exact) => exact == account,
         }
+    }
+}
+
+impl fmt::Display for AccountGlob {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Any => formatter.write_str("*"),
+            Self::Kind(kind) => write!(formatter, "{kind}/*"),
+            Self::Exact(account) => write!(formatter, "{account}"),
+        }
+    }
+}
+
+impl TryFrom<String> for AccountGlob {
+    type Error = TextError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<AccountGlob> for String {
+    fn from(value: AccountGlob) -> Self {
+        value.to_string()
     }
 }
 
@@ -193,16 +235,12 @@ pub struct Scope {
 
 impl fmt::Display for Scope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let capability = self.capability.name();
-        match &self.accounts {
-            AccountGlob::Any => write!(formatter, "{capability}:*"),
-            AccountGlob::Kind(kind) => write!(formatter, "{capability}:{kind}/*"),
-            AccountGlob::Exact(account) => write!(formatter, "{capability}:{account}"),
-        }
+        write!(formatter, "{}:{}", self.capability.name(), self.accounts)
     }
 }
 
-/// A caller key's scopes, kept in canonical sorted order.
+/// A caller key's scopes, kept in canonical sorted order. One of them is not
+/// `login`, so that something is left of them without it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ScopeSet(Vec<Scope>);
@@ -212,7 +250,8 @@ impl ScopeSet {
     ///
     /// # Errors
     /// Refuses an empty list, more than [`MAX_SCOPES`] scopes, an unknown
-    /// capability, a malformed account pattern and a repeated scope.
+    /// capability, a malformed account pattern, a repeated scope and `login`
+    /// alone.
     pub fn parse(text: &str) -> Result<Self, TextError> {
         let mut scopes = text
             .split(',')
@@ -225,7 +264,36 @@ impl ScopeSet {
         if scopes.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(TextError::new("scope list repeats a scope"));
         }
+        if scopes
+            .iter()
+            .all(|scope| scope.capability == Capability::Login)
+        {
+            return Err(TextError::new("scope list holds login alone"));
+        }
         Ok(Self(scopes))
+    }
+
+    /// These with the permission to sign in to `accounts` too, or none when
+    /// they are more than [`MAX_SCOPES`].
+    #[must_use]
+    pub fn with_login(&self, accounts: Vec<AccountGlob>) -> Option<Self> {
+        let mut scopes = self.0.clone();
+        scopes.extend(accounts.into_iter().map(|accounts| Scope {
+            capability: Capability::Login,
+            accounts,
+        }));
+        scopes.sort();
+        scopes.dedup();
+        (scopes.len() <= MAX_SCOPES).then_some(Self(scopes))
+    }
+
+    /// These without the permission to sign in, which no build before protocol
+    /// 4 can read.
+    #[must_use]
+    pub fn without_login(&self) -> Self {
+        let kept = self.0.iter();
+        let kept = kept.filter(|scope| scope.capability != Capability::Login);
+        Self(kept.cloned().collect())
     }
 
     /// Whether any scope permits `capability` on `account`.
@@ -253,17 +321,9 @@ fn parse_scope(text: &str) -> Result<Scope, TextError> {
         "login" => Capability::Login,
         _ => return Err(TextError::new("scope capability is unknown")),
     };
-    let accounts = match accounts {
-        "*" => AccountGlob::Any,
-        _ => match accounts.strip_suffix("/*") {
-            Some(kind) if is_segment(kind) => AccountGlob::Kind(kind.to_owned()),
-            Some(_) => return Err(TextError::new("scope account kind is malformed")),
-            None => AccountGlob::Exact(GatewayAccount::new(accounts)?),
-        },
-    };
     Ok(Scope {
         capability,
-        accounts,
+        accounts: AccountGlob::parse(accounts)?,
     })
 }
 

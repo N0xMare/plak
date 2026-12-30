@@ -12,7 +12,7 @@ use plakous::gateway::protocol::admin::{AdminRefusal, AdminRequest, AdminRespons
 use plakous::gateway::protocol::call::{self, CallError};
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshReply, RefreshRequest};
 use plakous::gateway::protocol::refusal::GatewayRefusal;
-use plakous::gateway::protocol::scope::{CallerId, Capability, ScopeSet, SourceNet};
+use plakous::gateway::protocol::scope::{AccountGlob, CallerId, Capability, ScopeSet, SourceNet};
 use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
 use super::audit::{Audit, AuditEvent};
@@ -129,12 +129,12 @@ pub(crate) fn serve_authed(
     state: &Arc<GatewayState>,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
-    endpoint: Endpoint,
+    (version, endpoint): (u16, Endpoint),
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
     if endpoint == Endpoint::Admin {
-        return admin(state, principal, scopes, body, started);
+        return admin(state, principal, scopes, version, body, started);
     }
     let _hold = CallHold::acquire(state, principal)?;
     if let Some(blocked) = killed(state, principal) {
@@ -182,10 +182,14 @@ fn admin(
     state: &Arc<GatewayState>,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
+    version: u16,
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
     let call: AdminRequest = decode(body)?;
+    if version < 4 && since_v4(&call) {
+        return Err(GatewayRefusal::EnvelopeInvalid {});
+    }
     let _hold = CallHold::admin(state, principal, &call)?;
     let verb = admin_verb(&call);
     // Resolve pending-login attempt ownership and account before scope & flag
@@ -263,10 +267,10 @@ fn admin(
             scopes,
             sources,
         } => caller_add(state, &caller, &scopes, &sources),
-        AdminRequest::CallerList {} => caller_list(state),
+        AdminRequest::CallerList {} => caller_list(state, version),
         AdminRequest::CallerRotate { caller } => caller_rotate(state, &caller),
-        AdminRequest::CallerScopes { caller, scopes } => {
-            let response = caller_scopes(state, caller, scopes);
+        AdminRequest::CallerLogin { caller, accounts } => {
+            let response = caller_login(state, caller, accounts);
             stop_refused_logins(state);
             response
         }
@@ -423,7 +427,7 @@ fn admin_scope(
         AdminRequest::CallerAdd { .. }
         | AdminRequest::CallerList {}
         | AdminRequest::CallerRotate { .. }
-        | AdminRequest::CallerScopes { .. }
+        | AdminRequest::CallerLogin { .. }
         | AdminRequest::CallerRemove { .. }
         | AdminRequest::Enable { .. }
         | AdminRequest::Drain {} => None,
@@ -445,6 +449,17 @@ fn admin_scope(
         | AdminRequest::LoginReport { .. } => {
             any_scope(scopes, Capability::Login).and(any_scope(scopes, Capability::Admin))
         }
+    }
+}
+
+/// Whether `request` is one that protocol 4 added.
+fn since_v4(request: &AdminRequest) -> bool {
+    match request {
+        AdminRequest::LoginOffer { .. }
+        | AdminRequest::LoginReport { .. }
+        | AdminRequest::CallerLogin { .. } => true,
+        AdminRequest::CallerAdd { scopes, .. } => scopes.without_login() != *scopes,
+        _ => false,
     }
 }
 
@@ -486,11 +501,7 @@ fn disable_scope(
     target: &DisableTarget,
 ) -> Option<GatewayRefusal> {
     let has_any_admin = scopes.scopes().iter().any(|scope| {
-        scope.capability == Capability::Admin
-            && matches!(
-                scope.accounts,
-                plakous::gateway::protocol::scope::AccountGlob::Any
-            )
+        scope.capability == Capability::Admin && matches!(scope.accounts, AccountGlob::Any)
     });
     match target {
         DisableTarget::Account { account } if scopes.allows(Capability::Admin, account) => None,
@@ -601,14 +612,15 @@ fn caller_add(
 fn caller_refusal(error: CallerError) -> AdminResponse {
     refused_admin(match error {
         CallerError::Unknown => AdminRefusal::CallerUnknown {},
+        CallerError::ScopeLimit => AdminRefusal::ScopeLimit {},
         CallerError::Write(WriteError::Published(_)) => AdminRefusal::OutcomeUnknown {},
         _ => AdminRefusal::Unavailable {},
     })
 }
 
-fn caller_list(state: &GatewayState) -> AdminResponse {
+fn caller_list(state: &GatewayState, version: u16) -> AdminResponse {
     AdminResponse::Callers {
-        callers: lock(&state.callers).rows(),
+        callers: lock(&state.callers).rows(version),
     }
 }
 
@@ -619,9 +631,13 @@ fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
     }
 }
 
-fn caller_scopes(state: &GatewayState, caller: CallerId, scopes: ScopeSet) -> AdminResponse {
-    match lock(&state.callers).set_scopes(&caller, scopes.clone()) {
-        Ok(()) => AdminResponse::CallerChanged { caller, scopes },
+fn caller_login(
+    state: &GatewayState,
+    caller: CallerId,
+    accounts: Vec<AccountGlob>,
+) -> AdminResponse {
+    match lock(&state.callers).set_login(&caller, accounts) {
+        Ok(scopes) => AdminResponse::CallerChanged { caller, scopes },
         Err(error) => caller_refusal(error),
     }
 }
@@ -777,7 +793,7 @@ fn admin_verb(request: &AdminRequest) -> &'static str {
         AdminRequest::CallerAdd { .. } => "caller_add",
         AdminRequest::CallerList {} => "caller_list",
         AdminRequest::CallerRotate { .. } => "caller_rotate",
-        AdminRequest::CallerScopes { .. } => "caller_scopes",
+        AdminRequest::CallerLogin { .. } => "caller_login",
         AdminRequest::CallerRemove { .. } => "caller_remove",
         AdminRequest::Drain {} => "drain",
     }
@@ -810,7 +826,7 @@ fn local_only(request: &AdminRequest) -> bool {
         AdminRequest::CallerAdd { .. }
             | AdminRequest::CallerList {}
             | AdminRequest::CallerRotate { .. }
-            | AdminRequest::CallerScopes { .. }
+            | AdminRequest::CallerLogin { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Enable { .. }
             | AdminRequest::Drain {}

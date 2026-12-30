@@ -247,7 +247,7 @@ mod tests {
                 &state,
                 &Principal::LocalAdmin,
                 None,
-                Endpoint::Admin,
+                (4, Endpoint::Admin),
                 &encode(&request).unwrap(),
                 Instant::now().checked_sub(WORKER_WAIT).unwrap(),
             )

@@ -2244,8 +2244,9 @@ V3 and v4 use profile/slot and Grok source scope for Codex and Grok
 credential authority, sharing the store and writer lock. A wrong
 selection digest returns current facts without claiming refresh. A custody
 never downgrades its negotiated version. V4 adds the `login` scope and the
-admin calls that offer and report logins and change a caller's scopes; its
-relays and facts are v3's.
+admin calls that offer and report logins and change where a caller may log in;
+its relays and facts are v3's. V3 refuses these calls and never carries the
+scope.
 
 `transport::Client::execute` remains the sole send point. Relay retains its
 limits, policy and behavior identity over Unix, TCP, in-memory or bound HTTP

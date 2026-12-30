@@ -489,7 +489,7 @@ impl GatewayAccounts {
             | AdminRequest::CallerAdd { .. }
             | AdminRequest::CallerList {}
             | AdminRequest::CallerRotate { .. }
-            | AdminRequest::CallerScopes { .. }
+            | AdminRequest::CallerLogin { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Drain {} => refused(AdminRefusal::Unavailable {}),
         })
@@ -1967,7 +1967,7 @@ mod tests {
         std::fs::write(&receipt, before).unwrap();
         assert_eq!(consent(&mut accounts), Consent::Required);
         let id = plakous::gateway::protocol::scope::CallerId::new("remote").unwrap();
-        let scopes = ScopeSet::parse("login:claude").unwrap();
+        let scopes = ScopeSet::parse("relay:grok,login:claude").unwrap();
         let offer = accounts.login_offer(&Principal::Caller(id), Some(&scopes), account("claude"));
         assert!(matches!(offer, Ok(AdminResponse::LoginOffer { .. })));
     }

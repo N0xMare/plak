@@ -298,7 +298,9 @@ impl ProductGateway {
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let FactsRequest { accounts } = decode(body)?;
         if !accounts.iter().any(|account| self.custodied(account)) {
-            return self.forward(principal, Endpoint::Facts, body).await;
+            return self
+                .forward(principal, version, Endpoint::Facts, body)
+                .await;
         }
         if accounts.len() > call::MAX_FACTS_ACCOUNTS {
             return Err(GatewayRefusal::LimitExceeded {});
@@ -350,7 +352,9 @@ impl ProductGateway {
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let request: RefreshRequest = decode(body)?;
         if !self.custodied(&request.account) {
-            return self.forward(principal, Endpoint::Refresh, body).await;
+            return self
+                .forward(principal, version, Endpoint::Refresh, body)
+                .await;
         }
         let hold = CallHold::acquire(&self.state, &principal.principal)?;
         dispatch::gate_relay(
@@ -385,7 +389,10 @@ impl ProductGateway {
             Ok(AdminRequest::Refresh { account }) if self.custodied(&account) => {
                 self.operator_refresh(principal, version, account).await
             }
-            _ => self.forward(principal, Endpoint::Admin, body).await,
+            _ => {
+                self.forward(principal, version, Endpoint::Admin, body)
+                    .await
+            }
         }
     }
 
@@ -444,6 +451,7 @@ impl ProductGateway {
     async fn forward(
         &self,
         principal: &Authed,
+        version: u16,
         endpoint: Endpoint,
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
@@ -453,7 +461,8 @@ impl ProductGateway {
         let scopes = principal.scopes.clone();
         let body = body.to_vec();
         tokio::task::spawn_blocking(move || {
-            dispatch::serve_authed(&state, &inner, scopes.as_ref(), endpoint, &body, started)
+            let call = (version, endpoint);
+            dispatch::serve_authed(&state, &inner, scopes.as_ref(), call, &body, started)
         })
         .await
         .map_err(|_| GatewayRefusal::Internal {})?

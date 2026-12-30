@@ -1428,7 +1428,10 @@ exhaustion as pre-dispatch busy.
 flags. A caller key is scoped to source networks and to relay, admin and
 login account sets. A build that does not know a stored scope refuses the
 registry and does not start, so an operator takes `login` away
-(`caller login <id> --off`) before a downgrade past v4. Audit records bounded metadata, never headers, bodies,
+(`caller login <id> --off`) before a downgrade past v4. A revoked caller
+keeps no `login`, and a v3 caller list omits it. The gateway applies a change
+of `login` to the scopes it holds, so concurrent changes do not undo each
+other. Audit records bounded metadata, never headers, bodies,
 queries, keys, tokens or pastes (chapter 04 section 2.11); a hosted
 line's relays carry an untrusted label naming its tree and agent, which
 the relay's audit line records. Local

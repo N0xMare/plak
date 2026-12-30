@@ -1,6 +1,7 @@
 //! The permission to sign in, and what is told of a login that ended.
 
 use plakous::gateway::protocol::admin::{AdminRefusal, LoginRow, LogoutMode};
+use plakous::gateway::protocol::scope::AccountGlob;
 use plakous::gateway::protocol::{BoundedText, SecretText};
 
 use super::*;
@@ -22,12 +23,40 @@ fn secret(text: &str) -> SecretText {
 /// The status and answer of one call by the holder of `key`.
 fn call(state: &Arc<GatewayState>, key: &str, request: &AdminRequest) -> Response {
     let body = call::encode(request).unwrap();
-    let path = Endpoint::Admin.path(4);
+    let path = Endpoint::Admin.path(PROTOCOL_VERSION);
     handle(
         state,
         &tcp("127.0.0.1"),
         &super::request("POST", &path, Some(key), body),
     )
+}
+
+/// The local administrator gives the caller `id` the permission for
+/// `accounts`, or takes it away.
+fn give(state: &Arc<GatewayState>, id: &str, accounts: &[&str]) -> AdminResponse {
+    let accounts = accounts.iter().map(|text| AccountGlob::parse(text));
+    let request = AdminRequest::CallerLogin {
+        caller: caller(id),
+        accounts: accounts.collect::<Result<_, _>>().unwrap(),
+    };
+    admin(state, &local(), None, &request)
+}
+
+/// Where each of the caller's logins is that `key` is told of.
+fn report(state: &Arc<GatewayState>, key: &str, seen: Vec<UuidText>) -> Vec<LoginRow> {
+    let request = AdminRequest::LoginReport { seen };
+    match admin(state, &tcp("127.0.0.1"), Some(key), &request) {
+        AdminResponse::LoginReport { logins } => logins,
+        other => panic!("expected the logins, got {other:?}"),
+    }
+}
+
+fn told(attempt: &UuidText, on: &str, phase: LoginPhase) -> LoginRow {
+    LoginRow {
+        attempt: attempt.clone(),
+        account: account(on),
+        phase,
+    }
 }
 
 fn seed(state: &Arc<GatewayState>, id: &str, on: &str) -> UuidText {
@@ -80,7 +109,7 @@ fn audited(state: &Arc<GatewayState>, paths: &AccountHome, verb: &str) -> Vec<[S
 fn the_login_permission_covers_its_accounts_and_no_other_call() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let key = mint(&state, "app", "login:claude", "127.0.0.1");
+    let key = mint(&state, "app", "relay:grok,login:claude", "127.0.0.1");
     let claude = || account("claude");
     let offer = |on| AdminRequest::LoginOffer {
         account: account(on),
@@ -115,8 +144,6 @@ fn the_login_permission_covers_its_accounts_and_no_other_call() {
         offer("codex"),
         start("codex"),
         offer("claude/work"),
-        AdminRequest::List {},
-        AdminRequest::Status { accounts: vec![] },
         AdminRequest::Status {
             accounts: vec![claude()],
         },
@@ -169,9 +196,9 @@ fn the_login_permission_covers_its_accounts_and_no_other_call() {
         AdminRequest::CallerRotate {
             caller: caller("app"),
         },
-        AdminRequest::CallerScopes {
+        AdminRequest::CallerLogin {
             caller: caller("app"),
-            scopes: ScopeSet::parse("admin:*").unwrap(),
+            accounts: vec![AccountGlob::Any],
         },
         AdminRequest::CallerRemove {
             caller: caller("app"),
@@ -213,7 +240,7 @@ fn a_login_is_only_its_callers_and_needs_the_permission_for_its_account() {
 fn signing_in_adds_no_account() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let key = mint(&state, "app", "login:*", "127.0.0.1");
+    let key = mint(&state, "app", "relay:grok,login:*", "127.0.0.1");
     for request in [
         start("claude/new"),
         AdminRequest::LoginOffer {
@@ -239,46 +266,29 @@ fn signing_in_adds_no_account() {
 fn changed_scopes_keep_the_key_and_end_the_logins_they_no_longer_allow() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let key = mint(&state, "app", "relay:*", "127.0.0.1");
-    let report = AdminRequest::LoginReport { seen: vec![] };
-    let give = |scopes: &str| {
-        let scopes = ScopeSet::parse(scopes).unwrap();
-        let request = AdminRequest::CallerScopes {
-            caller: caller("app"),
-            scopes: scopes.clone(),
-        };
-        assert_eq!(
-            admin(&state, &local(), None, &request),
-            AdminResponse::CallerChanged {
-                caller: caller("app"),
-                scopes
-            }
-        );
+    let key = mint(&state, "app", "relay:*,admin:codex", "127.0.0.1");
+    let give = |accounts: &[&str]| match give(&state, "app", accounts) {
+        AdminResponse::CallerChanged { scopes, .. } => scopes.to_string(),
+        other => format!("{other:?}"),
     };
-    assert_eq!(call(&state, &key, &report).status, 403);
+    assert_eq!(call(&state, &key, &start("claude")).status, 403);
 
-    give("relay:*,login:claude,login:codex");
-    assert_eq!(call(&state, &key, &report).status, 200);
+    assert_eq!(give(&["claude"]), "relay:*,admin:codex,login:claude");
+    assert_eq!(
+        give(&["grok/*", "claude", "grok/*"]),
+        "relay:*,admin:codex,login:grok/*,login:claude",
+        "those it had stay"
+    );
+    assert_eq!(call(&state, &key, &start("claude")).status, 200);
+    let many: Vec<_> = (0..13).map(|n| format!("claude/n{n}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    assert_eq!(give(&many), "Refused { refusal: ScopeLimit }");
     let [claude, codex] = ["claude", "codex"].map(|on| seed(&state, "app", on));
 
-    give("relay:*,login:codex");
-    let AdminResponse::LoginReport { logins } =
-        admin(&state, &tcp("127.0.0.1"), Some(&key), &report)
-    else {
-        panic!("expected the logins");
-    };
-    let told = |attempt: UuidText, on, phase| LoginRow {
-        attempt,
-        account: account(on),
-        phase,
-    };
-    assert_eq!(
-        logins,
-        [
-            told(codex, "codex", LoginPhase::AwaitingInput),
-            told(claude, "claude", LoginPhase::Cancelled),
-        ]
-    );
+    assert_eq!(give(&[]), "relay:*,admin:codex");
+    let open = told(&codex, "codex", LoginPhase::AwaitingInput);
+    let ended = told(&claude, "claude", LoginPhase::Cancelled);
+    assert_eq!(report(&state, &key, vec![]), [open, ended]);
     assert_eq!(
         audited(&state, &paths, "login"),
         [["app", "claude", "cancelled"].map(str::to_owned)]
@@ -300,7 +310,7 @@ fn changed_scopes_keep_the_key_and_end_the_logins_they_no_longer_allow() {
     let stored = stored
         .authenticate(&CallerKey::parse(&key).unwrap())
         .unwrap();
-    assert_eq!(stored.scopes.to_string(), "relay:*,login:codex");
+    assert_eq!(stored.scopes.to_string(), "relay:*,admin:codex");
 }
 
 #[test]
@@ -345,20 +355,141 @@ fn an_ended_login_is_audited_once_and_told_until_it_is_seen() {
     assert_eq!(log.report(&Principal::LocalAdmin, &[]).len(), 0);
 }
 
+/// A command of protocol 3 cannot read `login`, so its rows tell what else the
+/// caller may do, and nothing that protocol 4 added is taken from it.
 #[test]
-fn the_operator_gives_and_takes_the_permission_and_nothing_else() {
-    let accounts = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let before = ScopeSet::parse("relay:*,admin:codex,login:claude").unwrap();
-    let after = |names: &[&str]| {
-        crate::with_login(&before, &accounts(names)).map(|scopes| scopes.to_string())
-    };
-    assert_eq!(
-        after(&["codex", "claude", "grok/*"]).unwrap(),
-        "relay:*,admin:codex,login:grok/*,login:claude,login:codex",
-        "those it had stay"
+fn protocol_3_neither_reads_nor_changes_the_permission() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    mint(
+        &state,
+        "app",
+        "relay:grok,admin:codex,login:claude",
+        "127.0.0.1",
     );
-    assert_eq!(after(&[]).unwrap(), "relay:*,admin:codex");
-    assert!(after(&["claude,admin:*"]).is_err());
-    let alone = ScopeSet::parse("login:claude").unwrap();
-    assert!(crate::with_login(&alone, &[]).is_err());
+    let ask = |version, request: &AdminRequest| {
+        let body = call::encode(request).unwrap();
+        let path = Endpoint::Admin.path(version);
+        handle(&state, &local(), &super::request("POST", &path, None, body))
+    };
+    let scopes = |version| {
+        let answer = ask(version, &AdminRequest::CallerList {});
+        let answer: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        answer["callers"][0]["scopes"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(scopes(3), "relay:grok,admin:codex");
+    assert_eq!(scopes(4), "relay:grok,admin:codex,login:claude");
+
+    for request in [
+        AdminRequest::LoginOffer {
+            account: account("claude"),
+        },
+        AdminRequest::LoginReport { seen: vec![] },
+        AdminRequest::CallerLogin {
+            caller: caller("app"),
+            accounts: vec![],
+        },
+        AdminRequest::CallerAdd {
+            caller: caller("new"),
+            scopes: ScopeSet::parse("relay:*,login:claude").unwrap(),
+            sources: vec![SourceNet::parse("127.0.0.1").unwrap()],
+        },
+    ] {
+        let refused = ask(3, &request);
+        assert_eq!(refused.status, 422, "{request:?}");
+        assert_eq!(refusal(&refused), GatewayRefusal::EnvelopeInvalid {});
+        assert_eq!(ask(4, &request).status, 200, "{request:?}");
+    }
+}
+
+/// A gateway before protocol 4 reads the revoked callers too, and does not
+/// start when one kept `login`.
+#[test]
+fn a_revoked_caller_keeps_no_permission_that_an_older_gateway_cannot_read() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let path = crate::server_config::callers_path(&paths);
+    let stored = || {
+        let file = std::fs::read(&path).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        let of = |row: &serde_json::Value| row["scopes"].as_str().unwrap().to_owned();
+        let rows = file["callers"].as_array().unwrap();
+        rows.iter().map(of).collect::<Vec<_>>()
+    };
+    for id in ["gone", "live"] {
+        mint(&state, id, "relay:*,login:claude", "127.0.0.1");
+    }
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let remove = AdminRequest::CallerRemove {
+        caller: caller("gone"),
+    };
+    admin(&state, &local(), None, &remove);
+    let ends = ["relay:*", "relay:*,login:claude"];
+    assert_eq!(stored(), ends);
+
+    // As the first build with the permission left it.
+    let mut file: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    file["callers"][0]["revoked_at_unix_ms"] = 1.into();
+    std::fs::write(&path, file.to_string()).unwrap();
+    let callers = Callers::load(&path).unwrap();
+    assert_eq!(stored(), ends);
+    assert!(callers.scopes(&caller("gone")).is_none());
+}
+
+/// Two commands at once end as if one had run after the other: neither brings
+/// back what the other took away, nor drops what it added.
+#[test]
+fn changes_of_the_permission_at_once_do_not_undo_each_other() {
+    let (dir, paths) = home();
+    let gateway = fixture::GatewayFixture::start(&paths, &dir.path().join("state"));
+    let address = gateway.address();
+    let owned = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let login = |id: &str, accounts: &[&str]| {
+        crate::caller_login(&address, id, &owned(accounts), &mut Vec::new()).unwrap();
+    };
+    let source = owned(&["127.0.0.1"]);
+    // On each caller once, as only some overlap.
+    for round in 0..12 {
+        for (name, had, both, ends) in [
+            (
+                "add",
+                &[][..],
+                [&["codex"][..], &["grok"]],
+                &["relay:*,login:codex,login:grok"][..],
+            ),
+            (
+                "off",
+                &["claude"],
+                [&[], &["codex"]],
+                &["relay:*", "relay:*,login:codex"],
+            ),
+        ] {
+            let id = format!("{name}-{round}");
+            let had = owned(had);
+            crate::caller_add(
+                &address,
+                &id,
+                &source,
+                &[],
+                &[],
+                &had,
+                None,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let ready = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for accounts in both {
+                    let (id, ready, login) = (&id, &ready, &login);
+                    scope.spawn(move || {
+                        ready.wait();
+                        login(id, accounts);
+                    });
+                }
+            });
+            let stored = Callers::load(&crate::server_config::callers_path(&paths)).unwrap();
+            let left = stored.scopes(&caller(&id)).unwrap().to_string();
+            assert!(ends.contains(&left.as_str()), "{id}: {left}");
+        }
+    }
 }

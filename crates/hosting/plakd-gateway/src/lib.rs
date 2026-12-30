@@ -66,8 +66,8 @@ use std::net::SocketAddr;
 use plakd_accounts::home::SecretHome;
 
 use plakous::gateway::protocol::GatewayAccount;
-use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse, CallerRow, DisableTarget};
-use plakous::gateway::protocol::scope::{CallerId, Capability, ScopeSet, SourceNet};
+use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse, DisableTarget};
+use plakous::gateway::protocol::scope::{AccountGlob, CallerId, ScopeSet, SourceNet};
 
 /// Names this process Plak to the providers: `plak/<version>`, the user agent
 /// every existing login was made and is refreshed under.
@@ -237,32 +237,6 @@ pub fn caller_add(
     .map_err(|error| error.to_string().into())
 }
 
-fn callers(address: &GatewayAddress) -> Result<Vec<CallerRow>> {
-    match service_call(address, "caller list", &AdminRequest::CallerList {})? {
-        AdminResponse::Callers { callers } => Ok(callers),
-        _ => unexpected("caller list"),
-    }
-}
-
-/// `scopes` with the permission to sign in to `accounts` too, or without it for
-/// any when there are none.
-fn with_login(scopes: &ScopeSet, accounts: &[String]) -> Result<ScopeSet, String> {
-    let kept = scopes.scopes().iter();
-    let mut scopes: Vec<_> = kept
-        .filter(|scope| !accounts.is_empty() || scope.capability != Capability::Login)
-        .map(ToString::to_string)
-        .collect();
-    for scope in scopes_of("login", accounts)? {
-        if !scopes.contains(&scope) {
-            scopes.push(scope);
-        }
-    }
-    if scopes.is_empty() {
-        return Err("the caller may do nothing else; use `caller rm`".to_owned());
-    }
-    ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
-}
-
 /// Allows a caller to sign in to `accounts` too, or to none when there are
 /// none. Its key and its other scopes stay.
 pub fn caller_login(
@@ -271,14 +245,11 @@ pub fn caller_login(
     accounts: &[String],
     stdout: &mut dyn Write,
 ) -> Result<()> {
-    let row = callers(address)?
-        .into_iter()
-        .find(|row| row.caller.as_str() == id && row.revoked_at_unix_ms.is_none())
-        .ok_or_else(|| format!("no caller {id:?}"))?;
-    let request = AdminRequest::CallerScopes {
-        caller: row.caller,
-        scopes: with_login(&row.scopes, accounts)?,
-    };
+    let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
+    let accounts = accounts.iter().map(|text| AccountGlob::parse(text));
+    let accounts = accounts.collect::<Result<_, _>>();
+    let accounts = accounts.map_err(|error| error.to_string())?;
+    let request = AdminRequest::CallerLogin { caller, accounts };
     match service_call(address, "caller login", &request)? {
         AdminResponse::CallerChanged { caller, scopes } => {
             writeln!(stdout, "{} {scopes}", caller.as_str())
@@ -289,7 +260,12 @@ pub fn caller_login(
 }
 
 pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
-    for caller in callers(address)? {
+    let AdminResponse::Callers { callers } =
+        service_call(address, "caller list", &AdminRequest::CallerList {})?
+    else {
+        return unexpected("caller list");
+    };
+    for caller in callers {
         let revoked = if caller.revoked_at_unix_ms.is_some() {
             " revoked"
         } else {
