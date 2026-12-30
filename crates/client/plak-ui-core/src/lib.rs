@@ -591,12 +591,15 @@ impl Client {
         let origins = self.offers(v14::ROW_ORIGINS);
         for open in self.open.iter_mut().chain(&mut self.agents.open) {
             let outbox = self.outboxes.get_mut(&address(open));
+            let asks = open.asks();
             if (open.news() || outbox.as_ref().is_some_and(|outbox| outbox.touched()))
                 && let Some(told) = open.told(origins)
                 && let Some(outbox) = outbox
             {
                 outbox.settle(&told, &mut self.out);
-                outbox.send(&told, &mut self.out);
+                if !asks {
+                    outbox.send(&told, &mut self.out);
+                }
             }
         }
         self.notices.seen(self.open.as_ref().map(Open::session));

@@ -219,8 +219,6 @@ pub(crate) struct Told<'a> {
     pub turn: Option<&'a str>,
     /// Whether the session waits for its account.
     pub holds: bool,
-    /// Whether the host has yet to answer what the user decided about it.
-    pub asks: bool,
     /// The rows whose messages the host named.
     pub names: &'a BTreeMap<RowKey, ClientDraftId>,
     /// Whether each row itself names its message.
@@ -417,16 +415,15 @@ impl Outbox {
         true
     }
 
-    /// Sends the next message that waits, once the one before is answered, and
-    /// so is a step for the account: how a message goes depends on those before
-    /// it, and so does its order.
+    /// Sends the next message that waits, once the one before is answered:
+    /// how a message goes depends on those before it, and so does its order.
     pub(crate) fn send(&mut self, told: &Told<'_>, out: &mut Out) {
         let view = told.view;
         // After an attach the host tells last whether the root works.
         let Some(busy) = told.busy else {
             return;
         };
-        if told.asks || self.held.iter().any(Held::asked) {
+        if self.held.iter().any(Held::asked) {
             return;
         }
         let waits = |held: &Held| held.sending() && held.has == Has::Nothing;

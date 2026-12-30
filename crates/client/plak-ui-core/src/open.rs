@@ -280,6 +280,11 @@ impl Open {
         }
     }
 
+    /// Whether a message must wait for the answer to a step for the account.
+    pub(crate) fn asks(&self) -> bool {
+        self.account.asks()
+    }
+
     /// The view, while the session is live.
     pub(crate) fn live(&self) -> Option<&View> {
         self.view.as_ref().filter(|_| self.load == Load::Live)
@@ -313,7 +318,6 @@ impl Open {
             busy,
             turn,
             holds: self.account.holds(),
-            asks: self.account.asks(),
             names: &self.names,
             // It does not for the messages to a sub-agent.
             origins: origins && self.agent.is_none(),
