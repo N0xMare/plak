@@ -8,13 +8,26 @@ use super::subagents::session;
 use super::*;
 
 pub(super) const PROMPT: &str = "cut this short";
+/// Leaves a process that ends once `relief.flag` is there. The turn that its end
+/// starts runs the command of [`PROMPT`].
+pub(super) const WATCH: &str = "watch for relief";
+pub(super) const WATCHING: &str = "Watching.";
 pub(super) const NEXT: &str = "go on after the cut";
 pub(super) const REPLY: &str = "Going on.";
 
-/// The scripted reply of this scenario, if `prompt` is one of its messages.
-pub(super) fn script(prompt: &str, calls: usize) -> Option<ScriptStep> {
+/// The scripted reply of this scenario, if `prompt` is one of its messages or
+/// starts the turn after [`WATCH`]. `users` is all the user said.
+pub(super) fn script(users: &str, prompt: &str, calls: usize) -> Option<ScriptStep> {
+    let watches = "for i in $(seq 1500); do [ -e relief.flag ] && break; sleep 0.02; done";
+    let woken = users.contains(WATCH) && prompt.starts_with("Background processes finished");
     match (prompt, calls) {
-        (PROMPT, 0) => Some(ScriptStep::ToolCall {
+        (WATCH, 0) => Some(ScriptStep::ToolCall {
+            text: None,
+            name: "bash".to_owned(),
+            args: json!({ "command": watches, "timeout": 0 }),
+        }),
+        (WATCH, _) => Some(ScriptStep::Text(WATCHING.to_owned())),
+        (_, 0) if woken || prompt == PROMPT => Some(ScriptStep::ToolCall {
             text: None,
             name: "bash".to_owned(),
             args: json!({ "command":
@@ -30,9 +43,9 @@ pub(super) fn ran(stack: &E2eStack) -> usize {
     fs::read_to_string(stack.workspace.join("ran")).map_or(0, |ran| ran.lines().count())
 }
 
-/// Restarts the runner once the scenario's command runs.
-pub(super) async fn cut_short(stack: &mut E2eStack) {
-    wait_until(Duration::from_secs(20), "the command", || ran(stack) == 1).await;
+/// Restarts the runner once the scenario's command runs for the `nth` time.
+pub(super) async fn cut_short(stack: &mut E2eStack, nth: usize) {
+    wait_until(Duration::from_secs(20), "the command", || ran(stack) == nth).await;
     stack.runner.as_mut().unwrap().restart().await;
 }
 
@@ -101,7 +114,7 @@ async fn e2e_a_turn_cut_short_by_its_runner_says_so_and_the_next_message_runs() 
         .unwrap();
     let node = session(&stack, &mut conn).await;
     let mut view = conn.attach(&node).await.unwrap();
-    let (phase, ()) = tokio::join!(turn(&mut conn, &mut view, PROMPT), cut_short(&mut stack));
+    let (phase, ()) = tokio::join!(turn(&mut conn, &mut view, PROMPT), cut_short(&mut stack, 1));
     assert_eq!(phase, TurnPhase::RecoveryRequired);
     assert_eq!(shown(&stack, &node).await, (1, None));
     assert!(needs_recovery(&mut conn).await);
@@ -127,7 +140,7 @@ async fn e2e_a_recovery_closes_a_turn_cut_short_by_its_runner() {
     conn.submit(&mut view, Mode::Prompt, PROMPT.to_owned(), Vec::new())
         .await
         .unwrap();
-    cut_short(&mut stack).await;
+    cut_short(&mut stack, 1).await;
     let deadline = Instant::now() + Duration::from_secs(20);
     while !needs_recovery(&mut conn).await {
         assert!(Instant::now() < deadline, "the turn did not end");

@@ -106,7 +106,8 @@ struct App {
     /// The messages that must show exactly once from now on.
     once: Vec<String>,
     failed: Vec<(Control, String)>,
-    /// Its turn is being stopped: the host never stores a reply cut short.
+    /// Its turn is being stopped or cut short, and the host never stores the
+    /// reply that it began.
     stops: bool,
 }
 
@@ -1274,7 +1275,8 @@ async fn e2e_a_queue_edit_over_the_wire_client_says_whether_it_was_done() {
 }
 
 /// The user stops one turn, and the runner restarts under the next one's
-/// command. Only that one offers a recovery, on both devices.
+/// command. Only that one offers a recovery, on both devices, and so does
+/// another cut right after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
     let mut stack = E2eStack::start().await;
@@ -1298,19 +1300,22 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
     while app.step().await {}
     assert_eq!(app.client.recovery(), None);
 
-    app.send(recovery::PROMPT, false);
-    recovery::cut_short(&mut stack).await;
     let needed = Some(Recovery::Needed { problem: None });
-    for app in [&mut app, &mut other] {
-        app.until("need", |app| app.client.recovery() == needed)
-            .await;
-        assert_eq!(listed(app), Status::NeedsYou);
-    }
-    app.act(Action::Recover);
-    assert_eq!(app.client.recovery(), Some(Recovery::UnderWay));
-    for app in [&mut app, &mut other] {
-        app.until("end of the recovery", |app| app.client.recovery().is_none())
-            .await;
+    for cut in 1..=2 {
+        app.send(recovery::PROMPT, false);
+        recovery::cut_short(&mut stack, cut).await;
+        for app in [&mut app, &mut other] {
+            app.until("need", |app| app.client.recovery().is_some())
+                .await;
+            assert_eq!(app.client.recovery(), needed, "cut {cut}");
+            assert_eq!(listed(app), Status::NeedsYou);
+        }
+        app.act(Action::Recover);
+        assert_eq!(app.client.recovery(), Some(Recovery::UnderWay));
+        for app in [&mut app, &mut other] {
+            app.until("end of the recovery", |app| app.client.recovery().is_none())
+                .await;
+        }
     }
 
     other.send(recovery::NEXT, false);
@@ -1319,6 +1324,56 @@ async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
         while app.step().await {}
         assert_eq!(app.client.recovery(), None);
     }
+    assert_eq!(recovery::ran(&stack), 2);
+    stack.shutdown().await;
+}
+
+/// A job that ends while the user waits for the reset leaves a turn that the
+/// user lets go. Cut short, it needs a recovery and the wait goes on: the user
+/// can take that back while the recovery is under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_recovers_a_turn_cut_short_during_a_wait_and_takes_that_back() {
+    let mut stack = E2eStack::start().await;
+    let state = Arc::clone(&stack.gateway.state);
+    let (_control, id, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    app.send(recovery::WATCH, false);
+    app.until("watch", |app| app.replied(recovery::WATCHING))
+        .await;
+    let resets_at = state.accounts.limit(GATEWAY_ACCOUNT, 3600);
+    app.send("sum it up", false);
+    let limited = Standing::Limited {
+        resets_at: Some(resets_at),
+    };
+    app.until("limit", |app| app.standing() == limited).await;
+    app.decide(AccountStep::Wait);
+    let waits = Standing::Waits { until: resets_at };
+    app.until("wait", |app| {
+        !app.account().busy() && app.standing() == waits
+    })
+    .await;
+
+    state.accounts.limit(GATEWAY_ACCOUNT, 0);
+    fs::write(stack.workspace.join("relief.flag"), "").unwrap();
+    app.until("held turn", |app| app.queue().len() == 1).await;
+    app.control(Control::ResumeQueue);
+    app.stops = true;
+    recovery::cut_short(&mut stack, 1).await;
+    app.until("need", |app| app.client.recovery().is_some())
+        .await;
+    app.stops = false;
+    assert_eq!(app.standing(), waits);
+
+    app.act(Action::Recover);
+    app.decide(AccountStep::Cancel);
+    assert_eq!(app.client.recovery(), Some(Recovery::UnderWay));
+    app.until("end of both", |app| {
+        app.client.recovery().is_none() && !app.account().busy() && app.standing() == limited
+    })
+    .await;
+    assert_eq!(app.account().problem(), None);
+    app.send(recovery::NEXT, false);
+    app.until("reply", |app| app.replied(recovery::REPLY)).await;
     assert_eq!(recovery::ran(&stack), 1);
     stack.shutdown().await;
 }
