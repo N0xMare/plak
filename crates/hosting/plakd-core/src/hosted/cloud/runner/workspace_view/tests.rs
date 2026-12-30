@@ -932,3 +932,43 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
     );
     assert!(runner.requests.borrow().is_empty());
 }
+
+#[tokio::test]
+async fn processes_redact_secrets_in_commands_and_output_while_keeping_line_breaks() {
+    let mut with_secret_output = job(
+        1,
+        "API_KEY=envsecret12345 curl --token=flagsecret12345 -H 'Authorization: Bearer bearertoken1234567890' https://alice:urlpass123@example.invalid/api?token=querysecret",
+        json!({"status": "running"}),
+    );
+    with_secret_output["output"] = json!("Authorization: Bearer outputbearer1234567890\nok\n");
+    let lines = vec![line(
+        "root-line",
+        json!({"instance": "i", "jobs": [
+            with_secret_output,
+            job(2, "gh auth login --with-token <<EOF\nghp_123456789012345678901234567890\nEOF", json!({"status": "running"})),
+            job(3, "gh auth login --with-token <<EOF\\nghp_123456789012345678901234567890\\nEOF", json!({"status": "running"})),
+        ]}),
+    )];
+    let runner = FakeRunner::new(&[], lines, |_| panic!("the line table is not a request"));
+    let placement = Placement {
+        root: "/w".into(),
+        cwd: "/w".into(),
+        lines: BTreeMap::from([("root-line".into(), "root".into())]),
+    };
+    let read = parse("processes", json!({})).unwrap();
+    let answer = run(&runner, &placement, &read).await.unwrap();
+    let listed = answer["processes"].as_array().unwrap();
+    assert_eq!(
+        listed[0]["command"],
+        "API_KEY=[redacted] curl --token=[redacted] -H 'Authorization: [redacted]' https://alice:[redacted]@example.invalid/api?token=[redacted]"
+    );
+    assert_eq!(listed[0]["output"], "Authorization: [redacted]\nok\n");
+    assert_eq!(
+        listed[1]["command"],
+        "gh auth login --with-token <<EOF\n[redacted]\nEOF"
+    );
+    assert_eq!(
+        listed[2]["command"],
+        "gh auth login --with-token <<EOF\\n[redacted]\\nEOF"
+    );
+}

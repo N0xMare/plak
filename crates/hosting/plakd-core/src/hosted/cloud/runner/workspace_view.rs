@@ -818,6 +818,17 @@ struct SnapshotWire {
     jobs: Vec<JobWire>,
 }
 
+/// Redacts a job command for the session's Activity view (spec 04 §5), keeping
+/// real line breaks from current runners while still catching heredoc secrets
+/// from older runners that escaped `\n` and `\r`.
+fn redact_command(command: &str) -> String {
+    if command.contains(['\n', '\r']) {
+        plakous::tools::preview_redaction::text(command)
+    } else {
+        crate::hosted::projection_text::redacted_job_command(command)
+    }
+}
+
 /// The jobs of the lines in `owners`, as process views of their agents. A
 /// process is `<line>:p<number>`, the identity a stop names.
 fn processes(lines: &[LineStatus], owners: &BTreeMap<String, String>) -> Vec<ProcessView> {
@@ -842,12 +853,12 @@ fn processes(lines: &[LineStatus], owners: &BTreeMap<String, String>) -> Vec<Pro
                 };
                 Some(ProcessView {
                     id: format!("{}:p{}", line.line, job.number),
-                    command: job.command,
+                    command: redact_command(&job.command),
                     owner: owner.clone(),
                     started_at: job.started_at.seconds,
                     elapsed_ms: job.elapsed_ms,
                     status,
-                    output: job.output,
+                    output: plakous::tools::preview_redaction::text(&job.output),
                 })
             }))
         })
