@@ -2845,21 +2845,13 @@ fn retry_now<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()
 /// Returns an error if the line is not created or SQL fails.
 pub fn finish_recovery<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
     let state = require_state(protocol)?;
-    if state.recovering {
-        set_phase(protocol, Phase::Open)?;
-        tell_recovered(protocol, &state, now)?;
+    if !state.recovering {
+        return Ok(());
     }
-    Ok(())
-}
-
-fn tell_recovered<S: Sql>(
-    protocol: &ObjectTransaction<'_, S>,
-    state: &LineState,
-    now: i64,
-) -> Result<()> {
+    set_phase(protocol, Phase::Open)?;
     let request = TreeRequest::LineRecovered {
         line: state.line.clone(),
-        attempt: state.attempt.clone(),
+        attempt: state.attempt,
     };
     let id = format!("line-recovered:{now}");
     match enqueue(protocol, &state.tree, &id, request, now) {
@@ -2868,12 +2860,11 @@ fn tell_recovered<S: Sql>(
     }
 }
 
-/// Reopens a refused line in place, as the native `Recover`: the failure
-/// count and configure backoff reset, the drive runs now, the follow-ups
-/// the tree already rejected are dropped, the queue pauses, and the tree
-/// learns the node can run again. An idle line reopens its session first, and
-/// another open one that backs off retries now. Returns false when there is
-/// nothing to recover.
+/// Reopens a refused or idle line in place, as the native `Recover`: the
+/// failure count and configure backoff reset, the drive opens the session now
+/// and then the tree learns the node can run. A refused line first drops the
+/// follow-ups the tree already rejected and pauses its queue. Another open line
+/// that backs off retries now. Returns false when there is nothing to recover.
 fn recover_line<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     state: LineState,
@@ -2888,11 +2879,8 @@ fn recover_line<S: Sql>(
         )?
         .is_some();
     match state.phase {
-        Phase::Open if state.idle() => {
-            reopen(protocol, now)?;
-            return Ok(true);
-        }
-        Phase::Open if backing_off => {}
+        Phase::Open if state.idle() => reopen(protocol, now)?,
+        Phase::Open if backing_off => retry_now(protocol, now)?,
         Phase::Refused => {
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
@@ -2917,11 +2905,10 @@ fn recover_line<S: Sql>(
             )?;
             tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
             pause_drain(protocol, &state)?;
-            tell_recovered(protocol, &state, now)?;
+            reopen(protocol, now)?;
         }
         _ => return Ok(false),
     }
-    retry_now(protocol, now)?;
     Ok(true)
 }
 

@@ -2535,13 +2535,18 @@ fn recover_reopens_a_refused_line_in_place() {
     );
     assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
     assert_eq!(line.state().phase, Phase::Open);
-    // The tree learns the line can run again, once.
-    let recovered = line
-        .tx(|p| p.pending(TREE, 32))
-        .into_iter()
-        .filter(|frame| frame.body["kind"] == "line_recovered")
-        .count();
-    assert_eq!(recovered, 1);
+    // The tree learns the line can run again once its session is open.
+    let recovered = |line: &mut Line| {
+        line.tx(|p| p.pending(TREE, 32))
+            .into_iter()
+            .filter(|frame| frame.body["kind"] == "line_recovered")
+            .count()
+    };
+    assert_eq!(recovered(&mut line), 0);
+    for now in [20, 21] {
+        line.tx(|p| finish_recovery(p, now));
+        assert_eq!(recovered(&mut line), 1);
+    }
     assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 21)));
     // It takes commands again, and may refuse again under a new identity.
     assert_eq!(

@@ -930,6 +930,26 @@ async fn a_recovery_is_done_after_a_restart_or_a_failed_start() {
     }
 }
 
+/// A recovery that failed until the line gave up can be asked for again, and
+/// then closes the turn before the tree hears of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_that_gave_up_on_a_recovery_takes_the_next_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let actor = unknown_then_answer(directory.path());
+    run(&actor, 2, "cmd-1").await;
+    assert!(actor.edit_queue(&super::super::QueueEdit::Recover).unwrap());
+    for _ in 0..super::super::MAX_LINE_FAILURES {
+        actor.back_off("the session did not open").unwrap();
+    }
+    assert_eq!(actor.state().unwrap().unwrap().phase, Phase::Refused);
+
+    assert!(actor.edit_queue(&super::super::QueueEdit::Recover).unwrap());
+    let work = actor.take_alarm().unwrap();
+    super::super::ops::run_alarm_work(&actor, work).await;
+    assert_eq!(recovery_notices(&actor), [1, 1]);
+    assert_eq!(told(&actor), 1);
+}
+
 /// How often the line told the tree that it recovered.
 fn told(actor: &LineActor<FakeHost>) -> usize {
     let bodies = actor.host.bodies.borrow();

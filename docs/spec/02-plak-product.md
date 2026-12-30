@@ -810,11 +810,11 @@ without recording it is retried with exponential backoff, or after the
 session is released and reopened when the driver shut down, and is re-issued
 under the same command id. After a bounded number of consecutive refused
 starts without a retry hint, the line settles `refused` and reports
-`TreeRequest::LineRefused` with its reason. A child refused before its first
-turn fails its attempt `line_refused`; one that ran stays
-`recovery_required` for good (chapter 03 section 14.2). For a root, the tree
-withdraws every root command the line had not settled, keeping a receipt the
-line already gave, and posts one error row naming the reason with the
+`TreeRequest::LineRefused` with its reason. A child refused before the first
+turn of its attempt fails that attempt `line_refused`; one refused later stays
+`recovery_required`; neither runs again (chapter 03 section 14.2). For a root,
+the tree withdraws every root command the line had not settled, keeping a
+receipt the line already gave, and posts one error row naming the reason with the
 recover remedy; no feed fact is fabricated. The session is then idle and
 deletable, and the root takes no command until the operator's recover
 reopens its line. A transient configure failure (settings read, gateway
@@ -878,11 +878,12 @@ notice is derived from the abandonment the turn's `RecoveryRequired`
 terminal now carries unless that terminal already published it. A later
 commit that leaves the head quiescent closed the turn and ends its
 `recovery_required` pause; one commit that both ends and closes a turn keeps
-the pause until the next prompt. The operator's recover reopens an idle
-line's session, which makes that commit, and then tells the tree that the node
-can run. The line stores the request until both are done, so a restart or a
+the pause until the next prompt. The operator's recover reopens an idle or
+refused line's session, which makes that commit, and then tells the tree that
+the node can run. The line stores the request until both are done, so a restart or a
 failed start does not lose it; a session that keeps failing to open refuses
-the line. The wording is owned by `crates/hosting/plakd-core/src/hosted/projection_text.rs`.
+the line, and the next recover starts over. The wording is owned by
+`crates/hosting/plakd-core/src/hosted/projection_text.rs`.
 
 No terminal evidence means an unknown outcome. Projection debt alone is not
 a fence. A pause holds prompts waiting at its start; the newest anchored
