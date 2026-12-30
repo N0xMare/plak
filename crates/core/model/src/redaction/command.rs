@@ -44,13 +44,22 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// A word after which `;`, `|`, `&` and line ends may separate no commands: the
+/// patterns of a `case`, and whatever an open bracket holds, as in `[[ a && b ]]`,
+/// `$[ a | b ]` and `A[ a | b ]=c`. The program `[` opens nothing.
+static OPEN: LazyLock<Regex> =
+    LazyLock::new(|| compile(r#"^case$|^.+\[[^\[\]'"]*$|\[[^\[\]'"]*[\['"]"#));
+
 /// A shell command as it was written, up to its first redirection, script,
-/// substitution or comment. A line end separates commands as `;` does.
+/// substitution, comment or open bracket, or the start of a `case`. A line end
+/// separates commands as `;` does.
 #[must_use]
 pub fn command(input: &str) -> String {
-    let mut rest = input.trim();
+    let (mut rest, mut open) = (input.trim(), false);
     let tokens = std::iter::from_fn(|| {
-        let end = TOKEN.find(rest).map_or(0, |token| token.end());
+        let token = TOKEN.find(rest).filter(|_| !open);
+        let end = token.map_or(0, |token| token.end());
+        open = OPEN.is_match(&rest[..end]);
         // A word that goes on unread is not a plain one.
         let cut = rest[end..].starts_with(['\\', '`', '{', '\'', '"', '#']);
         let token = (!rest.is_empty()).then(|| &rest[..end + usize::from(cut && end > 0)]);

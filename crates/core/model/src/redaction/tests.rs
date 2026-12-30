@@ -278,6 +278,42 @@ fn a_command_shows_only_what_is_safe_by_its_shape() {
             "export TOKEN=demo/End; env A=demo/git end",
             "export … ; env …",
         ),
+        // Not every word after a separator is a program.
+        (
+            "A=x\ncase $A in\n  Demo|End) make ;;\n Demo) make\nesac",
+            "A=… ; case …",
+        ),
+        (
+            "if time -p case x in\nDemo) make;; esac; then x; fi",
+            "if time -p …",
+        ),
+        ("for x do case $x in\nDemo) make;; esac; done", "for …"),
+        ("function f case x in\nDemo) make;; esac", "function …"),
+        ("[[ -n $A && Demo == $A ]] && make", "…"),
+        ("if ! [[ $A =~ ^x|Demo ]]; then make; fi", "if ! …"),
+        ("cd a; time -p [[ x ||\nDemo ]]", "cd … ; time -p …"),
+        ("make $[ 1 | Demo ]; make $[1|Demo]", "make …"),
+        ("A[ 1 | Demo ]=2", "…"),
+        ("A[B[0] | Demo ]=2", "…"),
+        ("A[']' | Demo ]=2", "…"),
+        ("A[1\n| Demo ]=2 make", "…"),
+        ("A=(\nDemo\n[End]=Demo\n)", "A=… …"),
+        ("declare -a A=(\nDemo\n)", "declare -a …"),
+        ("((\nDemo |\nEnd ))", "…"),
+        ("if (( 1 &&\nDemo )); then make; fi", "if …"),
+        ("for ((A=0;\nDemo;\nEnd))", "for …"),
+        ("f() {\nDemo\n}", "f …"),
+        ("function f {\nDemo\n}", "function …"),
+        ("make @(x|Demo) {x,Demo}", "make …"),
+        // The words of a list end at its line end, and a loop's body runs.
+        (
+            "for x\nin Demo End\ndo make; done; select x\nin Demo; do make; done",
+            "for … ; in … ; do make ; done ; select … ; in … ; do make ; done",
+        ),
+        (
+            "[ -n x ] && make; A[0]=x make; ls *.[ch] | tail",
+            "… -n … && make ; A=… make ; ls … | tail",
+        ),
         // Only a wrapper starts another program, and an option may take a value.
         (
             "echo git demo-end; timeout 5 echo git demo-end",

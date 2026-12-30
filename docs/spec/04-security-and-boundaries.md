@@ -854,8 +854,10 @@ the names of options. Every other word and every attached value is `…`. A plai
 word has only lower-case letters, `-` and `:`. A `;`, `|`, `&` or line end
 starts the next program, and so does a wrapper such as `timeout` if a known
 program follows it. Nothing after the first redirection, here-document, quoted
-script, escape, substitution or comment is read. A command run without a shell
-is read by its real arguments.
+script, escape, substitution or comment is read, nor anything after the word
+`case` or after a word with an unclosed `[`, such as `[[`: there `|`, `&` and
+line ends may separate no commands. A command run without a shell is read by
+its real arguments.
 
 A value of such a shape still shows: a plain word after a known program, as in
 `docker login hunter`; one written like an option, such as `--hunter`, or the
