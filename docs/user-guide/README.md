@@ -14,7 +14,8 @@ four parts:
   transcripts on a host, for you, your scripts or an agent; `plak mcp`
   serves the same sessions to another agent as MCP tools.
 
-`plak` is the only client that ships; there is no terminal or web UI.
+`plak` is the only client that ships here. A desktop app for Linux and macOS,
+[the Plak app](app.md), is in a private repository for now.
 Clients speak wire protocol 14 over the host's authenticated `/wire`
 WebSocket.
 
@@ -27,6 +28,9 @@ Start here:
   the runner and optionally `plak-host`, run `just doctor` and the isolated
   native sandbox (`just dev-host`), wire the gateway, push settings and
   connect the CLI.
+- **[Plak on one Linux machine](one-linux-machine.md)**: from nothing to a
+  first session, with a user and a systemd unit for the gateway, the host and
+  the runner.
 - **[Native self-hosting](self-hosting.md)**: run `plak-host` on Linux or
   macOS, authenticate devices, pair runners with zero restart, back up and
   restore snapshots, and upgrade safely.
@@ -46,6 +50,8 @@ Start here:
   profiles, the working set and the topology tools.
 - **[The command line](cli.md)**: `plak`, which runs prompts, waits for
   answers and reads transcripts from a shell, a script or an agent.
+- **[The Plak app](app.md)**: the desktop app, how to install it and how to
+  connect it to a host.
 - **[Integrating](integrating.md)**: writing a client for wire protocol 14.
 - **[Embedding](embedding.md)**: building a Rust application on the Plakous
   facade.
