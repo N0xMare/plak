@@ -50,21 +50,29 @@ fn on(mut app: App, caps: &[&str]) -> App {
     app
 }
 
-/// What was asked for in session `a` failed.
+/// What was asked for in session `a` was not done.
 fn failed(control: &Control, reason: &str) -> Vec<Change> {
-    let (control, reason) = (control.clone(), reason.into());
-    let session = Some("a".into());
+    told(control, reason, true)
+}
+
+/// What was asked for in session `a` may have been done.
+fn unsure(control: &Control, reason: &str) -> Vec<Change> {
+    told(control, reason, false)
+}
+
+fn told(control: &Control, reason: &str, known: bool) -> Vec<Change> {
     vec![Change::Failed {
-        session,
-        control,
-        reason,
+        session: Some("a".into()),
+        control: control.clone(),
+        reason: reason.into(),
+        known,
     }]
 }
 
 /// The host did the [`edit`] asked for in session `a`.
 fn edited() -> Vec<Change> {
-    let (session, id, text) = ("a".into(), "one".into(), "new".into());
-    vec![Change::Edited { session, id, text }]
+    let (session, id) = ("a".into(), "one".into());
+    vec![Change::Edited { session, id }]
 }
 
 #[test]
@@ -106,7 +114,7 @@ fn a_change_is_told_by_its_own_answer() {
     app.act(Action::Control(edit(1)));
     let ticket = app.asked();
     let told = app.answer(ticket, Err(NoAnswer::Unknown("timed out".into())));
-    assert_eq!(told, failed(&edit(1), "timed out"));
+    assert_eq!(told, unsure(&edit(1), "timed out"));
 
     // The next change of the same revision does not wait for the lost one.
     app.act(Action::Control(delete(1)));
@@ -135,7 +143,7 @@ fn a_late_verdict_is_not_taken_for_that_on_a_later_change() {
     app.act(Action::Control(edit(1)));
     let ticket = app.asked();
     let told = app.answer(ticket, Err(NoAnswer::Unknown("timed out".into())));
-    assert_eq!(told, failed(&edit(1), "timed out"));
+    assert_eq!(told, unsure(&edit(1), "timed out"));
 
     // The verdict names only the message, so the next change must wait for it.
     let told = app.act(Action::Control(delete(1)));
@@ -222,7 +230,7 @@ fn a_control_that_was_not_done_is_told_once_and_never_asked_again() {
     let told = app.act(lost());
     let reason = "the connection ended before the host answered; it may be done";
     assert!(
-        told.contains(&failed(&Control::Stop, reason)[0]),
+        told.contains(&unsure(&Control::Stop, reason)[0]),
         "{told:?}"
     );
     assert_eq!(
@@ -251,8 +259,8 @@ fn a_change_whose_verdict_can_no_longer_come_does_not_block_the_next() {
     let told = app.act(Action::Open("b".into()));
     // That session is not on the list, so the archived ones are read.
     let left = |control: &Control| {
-        let failed = failed(control, LEFT)[0].clone();
-        [Change::Open, failed, Change::ArchivedList]
+        let unsure = unsure(control, LEFT)[0].clone();
+        [Change::Open, unsure, Change::ArchivedList]
     };
     assert_eq!(told, left(&edit(1)));
 
@@ -331,6 +339,7 @@ fn a_session_is_renamed_and_archived_without_being_open() {
         session: session_open,
         control: rename,
         reason,
+        known: true,
     };
     assert_eq!(told, [failed]);
 
