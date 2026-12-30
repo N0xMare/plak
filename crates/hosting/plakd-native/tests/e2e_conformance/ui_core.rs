@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use plak_client::connection::{Events, Requests};
 use plak_client::wire::Event;
 use plak_ui_core::{
-    AccountStep, Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, RootAccount,
-    RowId, SendState, Standing,
+    AccountStep, Action, Change, Client, Control, Entry, LinkEvent, Load, NoAnswer, Recovery,
+    RootAccount, RowId, SendState, Standing, Status,
 };
 use plakd_wire_types::intent::{DraftImage, SessionIntent};
 use plakd_wire_types::v14::{HostFrame, HostFrameV14};
@@ -211,8 +211,12 @@ impl App {
                     });
                 }
                 Change::Transcript(_) => self.redraws += 1,
-                // A message the host took waits for its row.
-                Change::Wait { ticket, time } if self.messages().next().is_some() => {
+                // A message the host took waits for its row, and a recovery for
+                // the list.
+                Change::Wait { ticket, time }
+                    if self.messages().next().is_some()
+                        || self.client.recovery() == Some(Recovery::UnderWay) =>
+                {
                     tokio::spawn(async move {
                         tokio::time::sleep(time).await;
                         let _ = sender.send(Action::Waited(ticket));
@@ -1266,5 +1270,55 @@ async fn e2e_a_queue_edit_over_the_wire_client_says_whether_it_was_done() {
         app.until("the edit", |app| app.queue() == [new]).await;
     }
     hold.release_now();
+    stack.shutdown().await;
+}
+
+/// The user stops one turn, and the runner restarts under the next one's
+/// command. Only that one offers a recovery, on both devices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_recovers_a_turn_cut_short_and_not_a_stopped_one() {
+    let mut stack = E2eStack::start().await;
+    let (_control, id, _) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    let mut other = App::open(&stack.client_host, &id).await;
+    let listed = |app: &App| app.client.session(app.session()).unwrap().status;
+
+    stack.gateway.state.hold.arm();
+    app.send("work", false);
+    held(&stack).await;
+    app.until("turn", App::running).await;
+    (app.stops, other.stops) = (true, true);
+    app.control(Control::Stop);
+    app.until("stop", |app| !app.running()).await;
+    stack.gateway.state.hold.release_now();
+    app.until("the stopped turn in the list", |app| {
+        listed(app) != Status::Working
+    })
+    .await;
+    while app.step().await {}
+    assert_eq!(app.client.recovery(), None);
+
+    app.send(recovery::PROMPT, false);
+    recovery::cut_short(&mut stack).await;
+    let needed = Some(Recovery::Needed { problem: None });
+    for app in [&mut app, &mut other] {
+        app.until("need", |app| app.client.recovery() == needed)
+            .await;
+        assert_eq!(listed(app), Status::NeedsYou);
+    }
+    app.act(Action::Recover);
+    assert_eq!(app.client.recovery(), Some(Recovery::UnderWay));
+    for app in [&mut app, &mut other] {
+        app.until("end of the recovery", |app| app.client.recovery().is_none())
+            .await;
+    }
+
+    other.send(recovery::NEXT, false);
+    for app in [&mut other, &mut app] {
+        app.until("reply", |app| app.replied(recovery::REPLY)).await;
+        while app.step().await {}
+        assert_eq!(app.client.recovery(), None);
+    }
+    assert_eq!(recovery::ran(&stack), 1);
     stack.shutdown().await;
 }
