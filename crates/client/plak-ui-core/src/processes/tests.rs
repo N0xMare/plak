@@ -99,13 +99,13 @@ fn a_process_is_stopping_from_the_press_until_the_host_says_more() {
     app.act(Action::WatchProcesses(true));
     let runs = || json!({"processes": [process("p1", 10, 1000, &json!("running"))]});
     answer(&mut app, runs());
-    let stop = |owner: &str| {
+    let stop = |id: &str, owner: &str| {
         Action::Control(Control::StopProcess {
-            id: "p1".into(),
+            id: id.into(),
             owner: owner.into(),
         })
     };
-    assert_eq!(app.act(stop("root")), [Change::Processes]);
+    assert_eq!(app.act(stop("p1", "root")), [Change::Processes]);
     let body = json!({"id": "p1", "interrupt": false});
     assert_eq!(*app.body("stop_processes"), body);
     app.accept("stop_processes");
@@ -121,12 +121,13 @@ fn a_process_is_stopping_from_the_press_until_the_host_says_more() {
     assert!(!app.client.stopping("p1"));
 
     // One of a sub-agent is stopped by the agent's name.
-    app.act(stop("c1"));
+    app.act(stop("p1", "c1"));
     let body = json!({"agent_id": "c1", "id": "p1"});
     assert_eq!(*app.body("stop_topology_node_processes"), body);
-    assert!(app.client.stopping("p1"));
-    // Nobody knows whether this one arrived: it can be pressed again.
+    app.act(stop("p2", "c1"));
+    assert!(app.client.stopping("p1") && app.client.stopping("p2"));
+    // Nobody knows whether these arrived: each can be pressed again.
     let changes = app.act(Action::Link(LinkEvent::Lost("cut".into())));
     assert!(changes.contains(&Change::Processes), "{changes:?}");
-    assert!(!app.client.stopping("p1"));
+    assert!(!app.client.stopping("p1") && !app.client.stopping("p2"));
 }

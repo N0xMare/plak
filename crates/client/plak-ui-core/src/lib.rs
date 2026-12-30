@@ -585,7 +585,9 @@ impl Client {
         }
         self.folder.ask(connected, &mut self.out);
         let mut changes = std::mem::take(&mut self.out.changes);
-        if changes.iter().any(|change| self.processes.note(change)) {
+        // More than one can fail at once, so each is looked at.
+        let failed = changes.iter().filter(|change| self.processes.note(change));
+        if failed.count() > 0 {
             changes.push(Change::Processes);
         }
         self.outboxes.retain(|(session, agent), outbox| {
