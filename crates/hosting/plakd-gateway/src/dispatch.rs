@@ -271,6 +271,11 @@ fn admin(
             };
             let answer = state.accounts.call(deadline, principal, other, permitted);
             match answer {
+                // A report names no account, so each row is asked here.
+                Ok(AdminResponse::LoginReport { mut logins }) => {
+                    logins.retain(|row| blocked(state, principal, Some(&row.account)).is_none());
+                    AdminResponse::LoginReport { logins }
+                }
                 Ok(response) => filter_admin_response(principal, scopes, response),
                 Err(refusal) => return deny(account.as_ref(), refusal),
             }

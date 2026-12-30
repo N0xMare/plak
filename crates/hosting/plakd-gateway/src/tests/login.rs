@@ -648,6 +648,30 @@ fn a_report_admitted_before_a_withdrawal_does_not_tell_what_went() {
     assert_eq!(report(&state, &key), [cancelled]);
 }
 
+/// As it may not poll that one either. Those on other accounts are told.
+#[test]
+fn a_report_tells_nothing_of_an_account_that_the_kill_switch_stops() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let scopes = "relay:*,login:claude,login:codex";
+    let key = mint(&state, "app", scopes, "127.0.0.1");
+    let [claude, codex] = ["claude", "codex"].map(|on| seed(&state, "app", on));
+    let [stop, back] = off_and_on(&DisableTarget::Account {
+        account: account("claude"),
+    });
+    let record = admitted(&state, &key);
+    admin(&state, &local(), None, &stop);
+    let open = told(&codex, "codex", LoginPhase::AwaitingInput);
+    assert_eq!(report(&state, &key), std::slice::from_ref(&open));
+    let logins = vec![open.clone()];
+    let answer = late(&state, &record, &REPORT);
+    assert_eq!(answer, Ok(AdminResponse::LoginReport { logins }));
+
+    admin(&state, &local(), None, &back);
+    let cancelled = told(&claude, "claude", LoginPhase::Cancelled);
+    assert_eq!(report(&state, &key), [open, cancelled]);
+}
+
 /// Its caller and scopes are the same, and the login is one of whoever has the
 /// new key.
 #[test]

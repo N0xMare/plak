@@ -438,8 +438,8 @@ the key it came with must still be its caller's, and the kill switch and the
 scopes of that moment decide what it may do or read. A start that crosses a
 withdrawal of any account its caller may sign in to is refused, though that was
 given back since, before it reads a challenge or records an acceptance. List,
-status and login reports are scope-filtered; self-disable requires matching
-scope.
+status and login reports are scope-filtered, and a login report also leaves out
+the accounts that the kill switch stops; self-disable requires matching scope.
 
 Each product host requires a reachable gateway; Unix must match the
 exclusive holder's advertised socket for that home. Startup retries and
