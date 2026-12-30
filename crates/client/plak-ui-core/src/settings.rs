@@ -296,6 +296,14 @@ fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
     all.filter_map(Value::as_str)
 }
 
+/// The one name in `value`, or those in its list.
+fn each(value: Option<&Value>) -> impl Iterator<Item = &str> {
+    value
+        .and_then(Value::as_str)
+        .into_iter()
+        .chain(texts(value))
+}
+
 fn entries<'a>(document: &'a Value, table: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
     let table = document.pointer(table).and_then(Value::as_object);
     table.into_iter().flatten()
@@ -544,8 +552,24 @@ impl Draft {
     }
 
     /// What the host would refuse in `next`, which is `document` with the
-    /// edit. The first problem of a field is enough.
+    /// edit, and what would keep an agent from starting that was not wrong
+    /// before. The first problem of a field is enough.
     fn check(&self, document: &Value, next: &Value) -> Vec<(&'static str, String)> {
+        // With the new name only, so that what follows it is no change.
+        let before = self.base.clone().map(|value| {
+            let same = Self {
+                value,
+                ..self.clone()
+            };
+            same.applied(document)
+        });
+        let before = before.as_ref().unwrap_or(document);
+        let was = self.base.as_ref().and(self.part.of(before, &self.name));
+        let now = self.part.of(next, &self.name).unwrap_or(&self.value);
+        let newly = |path| {
+            let was = was.and_then(|was| at(was, path));
+            newly_unable(before, was, next, at(now, path))
+        };
         let mut all: Vec<_> = self.name_problem(document).into_iter().collect();
         for field in self.part.fields() {
             let problem = field.problem(self.value(field.path));
@@ -557,10 +581,13 @@ impl Draft {
                 all.extend(newly_against(document, next));
             }
             Part::Template(_) => {
-                all.extend(unfit(next, &self.value));
+                // Another provider is chosen here, with all that is wrong with it.
+                let was = was.filter(|was| at(was, "/account") == at(now, "/account"));
+                let known = was.map_or_default(|was| unfit(before, was));
+                let new = unfit(next, now).into_iter();
+                all.extend(new.filter(|problem| !known.contains(problem)));
                 if all.is_empty() {
-                    let helpers = unable(next, texts(self.value("/spawns")));
-                    all.extend(helpers.map(|said| ("/spawns", said)));
+                    all.extend(newly("/spawns").map(|said| ("/spawns", said)));
                 }
                 // One that could not start before does not keep this from it.
                 let was = |name| {
@@ -578,16 +605,14 @@ impl Draft {
                 }
             }
             Part::Profile(_) => {
-                let root = text(&self.value, "/root");
-                let lead = if root.is_empty() {
-                    Some("Choose one: no session can start without it.".into())
-                } else {
-                    unable(next, [root])
-                };
-                all.extend(lead.map(|said| ("/root", said)));
-                let helpers = unable(next, texts(self.value("/working_set")));
-                all.extend(helpers.map(|said| ("/working_set", said)));
-                if no_cells(next, &self.value) {
+                let same = was.filter(|was| at(was, "/root") == at(now, "/root"));
+                if at(now, "/root").is_none() && same.is_none() {
+                    let said = "Choose one: no session can start without it.";
+                    all.push(("/root", said.into()));
+                }
+                all.extend(newly("/root").map(|said| ("/root", said)));
+                all.extend(newly("/working_set").map(|said| ("/working_set", said)));
+                if no_cells(next, now) && !same.is_some_and(|was| no_cells(before, was)) {
                     all.push(("/root_composition", NO_CELLS.into()));
                 }
             }
@@ -696,7 +721,7 @@ fn unfit(document: &Value, template: &Value) -> Vec<(&'static str, String)> {
     let Some(known) = tools(account) else {
         return all;
     };
-    if let Some(tool) = texts(at(template, "/tools")).find(|tool| !known.contains(tool)) {
+    for tool in texts(at(template, "/tools")).filter(|tool| !known.contains(tool)) {
         let said = format!("This provider does not offer {tool}.");
         all.push(("/tools", said));
     }
@@ -754,16 +779,30 @@ fn against(
 /// The host's setting in `next` that keeps an agent of a profile from starting
 /// which could start with `document`.
 fn newly_against(document: &Value, next: &Value) -> Option<(&'static str, String)> {
-    let names = profiles(next).flat_map(|(_, profile)| {
-        std::iter::once(text(profile, "/root")).chain(texts(at(profile, "/working_set")))
-    });
-    reached(next, names)
-        .into_iter()
-        .find_map(|(name, template)| {
-            let (path, _, said) = against(next, template?)?;
-            let was = against(document, template?).is_some();
-            (!was).then(|| (path, format!("{name} could no longer start. {said}")))
-        })
+    let started = |template: &Value| unfit(document, template).is_empty();
+    profiles(next).find_map(|(_, profile)| {
+        let root = text(profile, "/root");
+        let helpers = || texts(at(profile, "/working_set"));
+        let template = |name| Part::Template(None).of(next, name);
+        // The profile can choose how its lead runs tools, in place of that one.
+        let own = at(profile, "/root_composition").is_none();
+        let wrong = unfit(document, template(root)?);
+        let led = wrong
+            .iter()
+            .all(|(path, _)| *path == "/composition" && !own);
+        if !led || no_cells(document, profile) || helpers().any(|name| template(name).is_none()) {
+            return None;
+        }
+        let names = std::iter::once(root).chain(helpers());
+        let could = |name: &str, template: &Value| name == root || started(template);
+        reached(next, names, could)
+            .into_iter()
+            .find_map(|(name, template)| {
+                let template = template.filter(|template| could(name, template))?;
+                let (path, _, said) = against(next, template)?;
+                Some((path, format!("{name} could no longer start. {said}")))
+            })
+    })
 }
 
 fn no_description(name: &str) -> String {
@@ -846,16 +885,18 @@ fn has_line_tools(document: &Value, template: &str) -> bool {
 }
 
 /// The templates `names` and all that agents of theirs can start, with `None`
-/// for one that is not there.
+/// for one that is not there. `starts` tells which can have agents.
 fn reached<'a>(
     document: &'a Value,
     names: impl IntoIterator<Item = &'a str>,
+    starts: impl Fn(&str, &Value) -> bool,
 ) -> BTreeMap<&'a str, Option<&'a Value>> {
     let mut pending: Vec<_> = names.into_iter().collect();
     let mut all = BTreeMap::new();
     while let Some(name) = pending.pop() {
         let template = Part::Template(None).of(document, name);
         if all.insert(name, template).is_none() {
+            let template = template.filter(|template| starts(name, template));
             pending.extend(texts(template.and_then(|template| at(template, "/spawns"))));
         }
     }
@@ -866,20 +907,43 @@ fn reached<'a>(
 /// description.
 fn undescribed(document: &Value) -> Option<&str> {
     let helpers = profiles(document).flat_map(|(_, profile)| texts(at(profile, "/working_set")));
-    let mut all = reached(document, helpers).into_iter();
+    let mut all = reached(document, helpers, |_, _| true).into_iter();
     let empty = |template| text(template, "/description").trim().is_empty();
     all.find_map(|(name, template)| template.is_some_and(empty).then_some(name))
 }
 
-/// Why a session with these templates could not start.
-fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut all = reached(document, names).into_iter();
-    all.find_map(|(name, template)| {
-        let Some(template) = template else {
-            return Some(format!("There is no agent template “{name}”."));
+/// What keeps the template `name`, and all that its agents can start, from
+/// starting.
+fn unable(document: &Value, name: &str) -> Vec<String> {
+    let all = reached(document, [name], |_, _| true).into_iter();
+    all.flat_map(|(name, template)| match template {
+        None => vec![format!("There is no agent template “{name}”.")],
+        Some(template) => {
+            let all = unfit(document, template).into_iter();
+            all.map(|(_, said)| format!("{name} cannot start. {said}"))
+                .collect()
+        }
+    })
+    .collect()
+}
+
+/// Why an agent of the templates `names` could not start: one that is chosen
+/// now, or one that was not wrong in this way `before`, where `was` had it.
+fn newly_unable(
+    before: &Value,
+    was: Option<&Value>,
+    next: &Value,
+    names: Option<&Value>,
+) -> Option<String> {
+    each(names).find_map(|name| {
+        let known = if each(was).any(|was| was == name) {
+            unable(before, name)
+        } else {
+            Vec::new()
         };
-        let (_, said) = unfit(document, template).into_iter().next()?;
-        Some(format!("{name} cannot start. {said}"))
+        unable(next, name)
+            .into_iter()
+            .find(|said| !known.contains(said))
     })
 }
 
@@ -1050,8 +1114,9 @@ impl Settings {
                     return;
                 };
                 set_default(&mut next, &profile);
-                let same = Draft::new(part, name, Some(profile.clone()), profile);
-                match same.check(&next, &next).into_iter().next() {
+                // Without a base: it is chosen now, whatever was wrong with it.
+                let chosen = Draft::new(part, name, None, profile);
+                match chosen.check(&next, &next).into_iter().next() {
                     Some((_, said)) => self.failed = Some(NotSaved::Unfit(said)),
                     None => drop(self.send(next, None, out)),
                 }

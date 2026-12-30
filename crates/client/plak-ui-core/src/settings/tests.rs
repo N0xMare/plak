@@ -886,35 +886,65 @@ fn values_that_do_not_go_together_are_found_before_a_save() {
     }
 }
 
+fn compat(all: &mut Value, template: &str) {
+    all["openai_compat"] = json!({"base_url": "http://10.0.0.2/v1", "context_window": 8192});
+    all["templates"][template]["account"] = json!("openai-compat");
+    all["templates"][template]["effort"] = json!(null);
+}
+
+fn searches(all: &mut Value, account: &str) {
+    all["templates"]["scout"]["account"] = json!(account);
+    all["templates"]["scout"]["tools"] = json!(["web_search"]);
+}
+
+/// Lets every profile start its lead agent this way.
+fn composed(all: &mut Value, composition: &str) {
+    all["default_profile"]["root_composition"] = json!(composition);
+    for name in ["main", "solo"] {
+        all["profiles"][name]["root_composition"] = json!(composition);
+    }
+}
+
+/// What the host has, the part that is changed and how, and its problem.
+type Case<'a> = (
+    fn(&mut Value),
+    &'a Part,
+    Sets,
+    Option<(&'static str, &'static str)>,
+);
+
+const LOCAL: Sets = &[("/account", &["openai-compat"]), ("/effort", &[""])];
+const NO_SERVER: Sets = &[
+    ("/openai_compat/base_url", &[""]),
+    ("/openai_compat/context_window", &[""]),
+];
+const BLOCKS: Sets = &[("/tools/web_search_blocked_domains", &["b.org"])];
+const MORE: Sets = &[("/tools/web_search_max_uses", &["6"])];
+
+fn try_all(cases: &[Case<'_>]) {
+    for (at, (before, part, sets, problem)) in cases.iter().enumerate() {
+        let mut host = Host::new();
+        before(&mut host.document);
+        let asked = host.act(SettingsAction::Load);
+        host.tell(asked);
+        let saved = host.saves(part, sets);
+        assert_eq!(saved.is_none(), problem.is_some(), "case {at}: {sets:?}");
+        if let Some((path, said)) = problem {
+            let told = host.draft(part).problem(path);
+            assert!(
+                told.is_some_and(|told| told.contains(said)),
+                "case {at}: {told:?}"
+            );
+        }
+    }
+}
+
 /// The rules are those of `resolve_line` in `plakd-core`, which the host
 /// applies only when a session starts.
 #[test]
 fn a_save_keeps_no_profile_from_starting_that_could() {
-    fn compat(all: &mut Value, template: &str) {
-        all["openai_compat"] = json!({"base_url": "http://10.0.0.2/v1", "context_window": 8192});
-        all["templates"][template]["account"] = json!("openai-compat");
-        all["templates"][template]["effort"] = json!(null);
-    }
-    fn searches(all: &mut Value, account: &str) {
-        all["templates"]["scout"]["account"] = json!(account);
-        all["templates"]["scout"]["tools"] = json!(["web_search"]);
-    }
-    /// What the host has, the part that is changed and how, and its problem.
-    type Case<'a> = (
-        fn(&mut Value),
-        &'a Part,
-        Sets,
-        Option<(&'static str, &'static str)>,
-    );
-    const LOCAL: Sets = &[("/account", &["openai-compat"]), ("/effort", &[""])];
-    const NO_SERVER: Sets = &[
-        ("/openai_compat/base_url", &[""]),
-        ("/openai_compat/context_window", &[""]),
-    ];
-    const BLOCKS: Sets = &[("/tools/web_search_blocked_domains", &["b.org"])];
-    const MORE: Sets = &[("/tools/web_search_max_uses", &["6"])];
     let (host, lead, scout) = (Part::Host, template("lead"), template("scout"));
-    let cases: [Case<'_>; 15] = [
+    try_all(&[
         (|_| {}, &lead, LOCAL, Some(("/account", "no address"))),
         (|all| compat(all, "spare"), &lead, LOCAL, None),
         (
@@ -998,22 +1028,187 @@ fn a_save_keeps_no_profile_from_starting_that_could() {
             &[("/tools", &["web_search"])],
             None,
         ),
-    ];
-    for (at, (before, part, sets, problem)) in cases.into_iter().enumerate() {
-        let mut host = Host::new();
-        before(&mut host.document);
-        let asked = host.act(SettingsAction::Load);
-        host.tell(asked);
-        let saved = host.saves(part, sets);
-        assert_eq!(saved.is_none(), problem.is_some(), "case {at}: {sets:?}");
-        if let Some((path, said)) = problem {
-            let told = host.draft(part).problem(path);
-            assert!(
-                told.is_some_and(|told| told.contains(said)),
-                "case {at}: {told:?}"
-            );
-        }
+    ]);
+}
+
+/// The host takes all of these: what no session can start with is only told
+/// here, and this edit is not why.
+#[test]
+fn what_was_wrong_before_does_not_keep_an_edit_from_being_saved() {
+    /// The helper of `lead` cannot search with this limit.
+    fn helper(all: &mut Value) {
+        searches(all, "grok");
+        all["tools"]["web_search_max_uses"] = json!(6);
     }
+    fn cells(all: &mut Value) {
+        compat(all, "lead");
+        composed(all, "code-mode-js");
+    }
+    fn chain(all: &mut Value) {
+        compat(all, "spare");
+        all["templates"]["spare"]["description"] = json!("Helps");
+        all["templates"]["scout"]["spawns"] = json!(["spare"]);
+    }
+    const TURNS: Sets = &[("/max_turns", &["9"])];
+    const ABOUT: Sets = &[("/summary", &["Alone"])];
+    const SERVER: &str = "/openai_compat/base_url";
+    let (host, lead, scout) = (Part::Host, template("lead"), template("scout"));
+    let (main, solo, new) = (profile("main"), profile("solo"), Part::Profile(None));
+    try_all(&[
+        (helper, &lead, &[("/description", &["Leads"])], None),
+        (helper, &lead, &[(NAME, &["chief"])], None),
+        (helper, &main, ABOUT, None),
+        (helper, &scout, TURNS, None),
+        (helper, &scout, &[(NAME, &["finder"])], None),
+        // One that is chosen here has to start, whoever else has it.
+        (
+            helper,
+            &solo,
+            &[("/working_set", &["scout"])],
+            Some(("/working_set", "scout")),
+        ),
+        (
+            helper,
+            &solo,
+            &[("/root", &["scout"])],
+            Some(("/root", "scout")),
+        ),
+        (
+            helper,
+            &new,
+            &[(NAME, &["new"]), ("/root", &["lead"])],
+            Some(("/root", "scout")),
+        ),
+        (
+            helper,
+            &scout,
+            &[("/account", &["openai"])],
+            Some(("/tools", "5 searches")),
+        ),
+        (
+            |all| {
+                helper(all);
+                all["templates"]["spare"]["description"] = json!("Helps");
+                all["templates"]["spare"]["protocol"] = json!("chat");
+            },
+            &lead,
+            &[("/spawns", &["scout", "spare"])],
+            Some(("/spawns", "spare")),
+        ),
+        // Another thing that is wrong with the same agent.
+        (
+            helper,
+            &scout,
+            &[("/processing_tier", &["priority"])],
+            Some(("/processing_tier", "")),
+        ),
+        (
+            |all| all["templates"]["scout"]["tools"] = json!(["x_search"]),
+            &scout,
+            &[("/tools", &["x_search", "later"])],
+            Some(("/tools", "later")),
+        ),
+        // A lead that it got, or had, without Code Mode or with it.
+        (cells, &main, ABOUT, None),
+        (
+            |all| {
+                cells(all);
+                compat(all, "spare");
+            },
+            &main,
+            &[("/root", &["spare"])],
+            Some(("/root_composition", "Code Mode")),
+        ),
+        (
+            |all| compat(all, "lead"),
+            &main,
+            &[("/root_composition", &["code-mode-js"])],
+            Some(("/root_composition", "Code Mode")),
+        ),
+        (
+            |all| all["profiles"]["solo"]["root"] = json!(null),
+            &solo,
+            ABOUT,
+            None,
+        ),
+        (
+            |all| all["profiles"]["solo"]["working_set"] = json!(["gone"]),
+            &solo,
+            ABOUT,
+            None,
+        ),
+        // What never started does not need the server.
+        (cells, &host, NO_SERVER, None),
+        (
+            |all| {
+                cells(all);
+                all["profiles"]["solo"]["root_composition"] = json!(null);
+            },
+            &host,
+            NO_SERVER,
+            Some((SERVER, "lead")),
+        ),
+        (
+            |all| {
+                compat(all, "scout");
+                all["templates"]["lead"]["protocol"] = json!("chat");
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        (
+            |all| {
+                compat(all, "scout");
+                all["templates"]["scout"]["effort"] = json!("high");
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        (chain, &host, NO_SERVER, Some((SERVER, "spare"))),
+        (
+            |all| {
+                chain(all);
+                all["templates"]["scout"]["protocol"] = json!("chat");
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        // The profile chooses how its lead runs tools, before the template.
+        (
+            |all| {
+                compat(all, "lead");
+                all["templates"]["lead"]["composition"] = json!("code-mode-js");
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        (
+            |all| {
+                compat(all, "lead");
+                all["templates"]["lead"]["composition"] = json!("code-mode-js");
+                composed(all, "direct");
+            },
+            &host,
+            NO_SERVER,
+            Some((SERVER, "lead")),
+        ),
+        // The host starts no session of a profile that names an agent it lacks.
+        (
+            |all| {
+                compat(all, "lead");
+                all["default_profile"]["working_set"] = json!(["gone"]);
+                all["profiles"]["main"]["working_set"] = json!(["gone"]);
+                all["profiles"]["solo"]["working_set"] = json!(["gone"]);
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+    ]);
 }
 
 #[test]
