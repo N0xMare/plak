@@ -931,8 +931,11 @@ fn settings_init_get_push_and_cas_412() {
 
     // settings push <file> without --if-match auto-reads current ETag and advances to rev 2.
     let mut doc = got["document"].clone();
-    doc["principals"] = json!(["alice@example.test", "bob@example.test"]);
-    fs::write(&out_file, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    // It fits the limit, but not with the indentation settings get prints.
+    let principals = (0..4_000).map(|n| format!("{n:0>232}@example.test"));
+    doc["principals"] = principals.collect();
+    assert!(serde_json::to_string_pretty(&doc).unwrap().len() > 1_000_000);
+    fs::write(&out_file, doc.to_string()).unwrap();
     let pushed = home.json(&["settings", "push", out_file.to_str().unwrap(), "--json"]);
     assert_eq!(pushed["revision"], 2);
     assert_eq!(pushed["etag"], "\"2\"");

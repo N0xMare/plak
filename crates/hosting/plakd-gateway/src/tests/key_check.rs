@@ -5,7 +5,10 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 
+use plakd_accounts::Vertical;
+use plakd_accounts::home::{SecretHome as _, secret_shelf_dir};
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
@@ -111,4 +114,22 @@ fn key_set_asks_for_no_key_while_the_gateway_does_not_answer() {
     assert_eq!(failure.kind(), FailureKind::GatewayUnavailable);
     assert_eq!(typed, GOOD.as_bytes());
     assert_eq!(String::from_utf8(asked).unwrap(), "");
+}
+
+#[test]
+fn key_set_stores_a_key_beside_accounts_that_cannot_be_read() {
+    let (dir, paths) = home();
+    let gateway = GatewayFixture::start(&paths, &dir.path().join("state"));
+    let address = gateway.address();
+    let key = format!("{GOOD}\n");
+    let set = |account| admin::key_set(&address, account, &mut key.as_bytes(), &mut Vec::new());
+    set("anthropic/work").unwrap();
+    let shelf = secret_shelf_dir(paths.home(), Vertical::Anthropic);
+    std::fs::set_permissions(&shelf, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(admin::listed_accounts(&address).is_err());
+    set("openai").unwrap();
+    let mut out = Vec::new();
+    admin::status(&address, Some("openai"), &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("source=file"), "{out}");
 }

@@ -145,7 +145,12 @@ pub async fn run(action: Action) -> Result<()> {
                 );
             } else {
                 eprintln!("etag: {etag}");
-                println!("{}", serde_json::to_string_pretty(&doc)?);
+                let mut text = serde_json::to_string_pretty(&doc)? + "\n";
+                if text.len() > MAX_SETTINGS_BYTES {
+                    // Indented, `push` would refuse it for its size.
+                    text = doc.to_string();
+                }
+                print!("{text}");
             }
         }
         Action::Push {
