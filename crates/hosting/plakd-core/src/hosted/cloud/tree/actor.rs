@@ -211,6 +211,8 @@ pub struct TreeActor<D: Database + Send + Sync, P: TreePlatform<D>> {
     paired_at: Cell<Option<i64>>,
     /// Highest directory revision Home acknowledged in this activation.
     acknowledged: Cell<Option<u64>>,
+    /// When this activation's wait for a line to forget runs out.
+    forget_due: Cell<i64>,
     /// Whether a background VCS run is currently in flight.
     vcs_running: Cell<bool>,
     /// Tasks waiting for the current VCS run to finish (e.g. `erase`).
@@ -303,6 +305,7 @@ impl<D: Database + Send + Sync, P: TreePlatform<D>> TreeActor<D, P> {
             pairing_gate: Mutex::new(()),
             paired_at: Cell::new(None),
             acknowledged: Cell::new(None),
+            forget_due: Cell::new(0),
             vcs_running: Cell::new(false),
             vcs_waiters: RefCell::new(Vec::new()),
         }
@@ -974,24 +977,28 @@ impl<D: Database + Send + Sync, P: TreePlatform<D>> TreeActor<D, P> {
                 let Some(coordinator) = self.coordinator() else {
                     return Ok(true);
                 };
-                let failures = match coordinator.delivery_failed(FORGET_DST) {
-                    Ok(failures) => failures,
-                    Err(error) => {
-                        self.platform
-                            .report(&format!("tree forget failure record: {error}"));
-                        1
-                    }
-                };
+                let now = self.platform.now_ms();
+                // The closing line's own messages wake this alarm early, often
+                // several at once. Only a wait that ran out lengthens the next.
+                if now >= self.forget_due.get() {
+                    let failures = match coordinator.delivery_failed(FORGET_DST) {
+                        Ok(failures) => failures,
+                        Err(error) => {
+                            self.platform
+                                .report(&format!("tree forget failure record: {error}"));
+                            1
+                        }
+                    };
+                    let delay = redelivery::delay_ms(
+                        FORGET_RETRY_MS,
+                        failures,
+                        self.platform.jitter_ms(FORGET_RETRY_MS),
+                    );
+                    self.forget_due
+                        .set(now.saturating_add(i64::try_from(delay).unwrap_or(i64::MAX)));
+                }
                 drop(coordinator);
-                let delay = redelivery::delay_ms(
-                    FORGET_RETRY_MS,
-                    failures,
-                    self.platform.jitter_ms(FORGET_RETRY_MS),
-                );
-                let at = self
-                    .platform
-                    .now_ms()
-                    .saturating_add(i64::try_from(delay).unwrap_or(i64::MAX));
+                let at = self.forget_due.get();
                 let _guard = self.alarm_gate.lock().await;
                 if let Err(error) = self.platform.set_alarm(Some(at)).await {
                     self.platform.report(&format!("tree forget alarm: {error}"));

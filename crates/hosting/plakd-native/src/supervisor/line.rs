@@ -376,6 +376,7 @@ pub(super) async fn handle_line_msg(shard: &Rc<ShardState>, msg: LineMsg) {
             .await;
             let _ = reply.send(answer);
         }
+        LineMsg::Alarm { line_id } if shard.alarm_is_void(&ActorTarget::Line(line_id.clone())) => {}
         LineMsg::Alarm { line_id } => match shard.ensure_line(&line_id) {
             Ok(slot) => match &slot.state {
                 LineSlotState::Admitted(actor) => match actor.take_alarm() {

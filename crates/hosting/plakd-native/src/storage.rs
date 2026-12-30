@@ -12,15 +12,21 @@ use std::io;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use plakd_core::sql::{Error as SqlError, NativeDatabase};
 use plakous::sessions::{AgentSessionsError, SessionBackend};
 use rustix::fs::OFlags;
 
+use crate::alarms::ActorTarget;
 use crate::io_file::{ensure_private_dir, reject_unsafe_path};
 
 /// Maximum byte length of a validated actor identifier (`tree_id` or `line_id`).
 pub const MAX_ACTOR_ID_BYTES: usize = 128;
+
+/// How long an erased store is remembered: well past any alarm that was on its
+/// way when it was erased.
+const ERASED_KEPT: Duration = Duration::from_secs(60);
 
 /// Failure opening, listing, checkpointing, or forgetting actor storage.
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +92,26 @@ struct OpenStores {
     home: Option<Arc<NativeDatabase>>,
     trees: BTreeMap<String, Arc<NativeDatabase>>,
     lines: BTreeMap<String, Arc<NativeDatabase>>,
+    /// The database files erased lately, and when.
+    erased: BTreeMap<PathBuf, Instant>,
+}
+
+impl OpenStores {
+    fn note_erased(&mut self, db_path: PathBuf) {
+        self.erased.retain(|_, at| at.elapsed() < ERASED_KEPT);
+        self.erased.insert(db_path, Instant::now());
+    }
+}
+
+/// What is left on disk of an actor's store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StoreFile {
+    /// It is there, or it cannot be told.
+    Present,
+    /// This host erased it lately.
+    Erased,
+    /// It is gone, and this host did not erase it lately.
+    Missing,
 }
 
 /// Manages per-actor SQLite files under a single host `state_dir`.
@@ -141,6 +167,27 @@ impl ActorStoreManager {
     /// Path to `<state_dir>/lines/<line_id>/session.sqlite3`.
     pub fn line_session_db_path(&self, line_id: &str) -> Result<PathBuf, StorageError> {
         Ok(self.line_dir_path(line_id)?.join("session.sqlite3"))
+    }
+
+    /// Looks for the database file of `target`, without opening it.
+    pub(crate) fn store_file(&self, target: &ActorTarget) -> StoreFile {
+        let path = match target {
+            ActorTarget::Home => Ok(self.home_db_path()),
+            ActorTarget::Tree(tree_id) => self.tree_db_path(tree_id),
+            ActorTarget::Line(line_id) => self.line_db_path(line_id),
+        };
+        let Ok(path) = path else {
+            return StoreFile::Present;
+        };
+        if !matches!(path.try_exists(), Ok(false)) {
+            return StoreFile::Present;
+        }
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.erased.contains_key(&path) {
+            StoreFile::Erased
+        } else {
+            StoreFile::Missing
+        }
     }
 
     /// Opens (or returns the cached handle for) `<state_dir>/home.sqlite3`.
@@ -358,6 +405,7 @@ impl ActorStoreManager {
         drop(open.trees.remove(tree_id));
         let _lock = acquire_forget_lock(&db_path, &format!("tree:{tree_id}"))?;
         remove_sqlite_family(&db_path)?;
+        open.note_erased(db_path);
         Ok(())
     }
 
@@ -405,6 +453,7 @@ impl ActorStoreManager {
 
         remove_sqlite_family(&line_db)?;
         remove_sqlite_family(&session_db)?;
+        open.note_erased(line_db);
         match fs::remove_dir(&dir) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -688,12 +737,28 @@ mod tests {
         drop(line);
         manager.checkpoint_all_and_close().unwrap();
 
+        let (tree_1, line_1) = (
+            ActorTarget::Tree("tree-1".to_owned()),
+            ActorTarget::Line("line-1".to_owned()),
+        );
+        assert_eq!(manager.store_file(&tree_1), StoreFile::Present);
+        assert_eq!(manager.store_file(&line_1), StoreFile::Present);
+
         manager.forget_tree("tree-1").unwrap();
         assert!(!manager.tree_db_path("tree-1").unwrap().exists());
         assert!(!sidecar_path(&manager.tree_db_path("tree-1").unwrap(), ".lock").exists());
 
         manager.forget_line("line-1").unwrap();
         assert!(!manager.line_dir_path("line-1").unwrap().exists());
+        assert_eq!(manager.store_file(&tree_1), StoreFile::Erased);
+        assert_eq!(manager.store_file(&line_1), StoreFile::Erased);
+
+        // A file somebody else removed is not taken for an erased one.
+        drop(manager.open_tree("tree-2").unwrap());
+        manager.close_tree("tree-2").unwrap();
+        fs::remove_file(manager.tree_db_path("tree-2").unwrap()).unwrap();
+        let tree_2 = ActorTarget::Tree("tree-2".to_owned());
+        assert_eq!(manager.store_file(&tree_2), StoreFile::Missing);
 
         let after = manager.list_persisted_actors().unwrap();
         assert_eq!(

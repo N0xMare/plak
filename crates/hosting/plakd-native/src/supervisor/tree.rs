@@ -484,6 +484,7 @@ pub(super) async fn handle_tree_msg(shard: &Rc<ShardState>, msg: TreeMsg) {
             .await;
             let _ = reply.send(res);
         }
+        TreeMsg::Alarm { tree_id } if shard.alarm_is_void(&ActorTarget::Tree(tree_id.clone())) => {}
         TreeMsg::Alarm { tree_id } => match shard.ensure_tree(&tree_id).await {
             Ok(slot) => {
                 slot.active_calls.set(slot.active_calls.get() + 1);
