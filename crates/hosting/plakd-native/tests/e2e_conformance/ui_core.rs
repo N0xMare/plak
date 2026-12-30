@@ -1027,10 +1027,10 @@ async fn e2e_ui_core_gives_a_refused_message_back_that_another_device_sent_too()
     stack.shutdown().await;
 }
 
-/// A host that names no message leaves the app to guess by the words. A guess
-/// holds only for its turn, and not once the host names messages.
+/// A host that names no message leaves the app to guess by the words. What it
+/// guessed never hides a refusal, and is over once the host names messages.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn e2e_ui_core_drops_what_it_guessed_on_a_host_that_names_no_message() {
+async fn e2e_ui_core_keeps_what_a_host_that_names_no_message_may_have_refused() {
     let stack = E2eStack::start().await;
     let hold = &stack.gateway.state.hold;
     let (_control, id, _) = session(&stack).await;
@@ -1056,7 +1056,8 @@ async fn e2e_ui_core_drops_what_it_guessed_on_a_host_that_names_no_message() {
         (vec!["red", "blue"], 0)
     );
 
-    // A third device's prompt is refused, which has nothing to do with "red".
+    // A third device's prompt is refused. For all this one is told, "red" was
+    // the other's, and its own is refused only now.
     while other.step().await {}
     let mut third = App::open(&stack.client_host, &id).await;
     let refused = |app: &App| {
@@ -1072,7 +1073,11 @@ async fn e2e_ui_core_drops_what_it_guessed_on_a_host_that_names_no_message() {
     app.until("reply", |app| app.replied("echo busy") && !app.running())
         .await;
     while app.step().await {}
-    assert_eq!(app.messages().collect::<Vec<_>>(), []);
+    let messages: Vec<_> = app.messages().collect();
+    assert!(
+        matches!(messages[..], [("red", SendState::Unsure { .. })]),
+        "{messages:?}"
+    );
 
     // Now this device's is, while the other's with the same words runs.
     while other.step().await {}
@@ -1080,7 +1085,7 @@ async fn e2e_ui_core_drops_what_it_guessed_on_a_host_that_names_no_message() {
     other.send("same", false);
     held(&stack).await;
     app.send("same", false);
-    let message = app.client.messages(&id).next().unwrap().id;
+    let message = app.client.messages(&id).last().unwrap().id;
     let answer = timeout(LIMIT, app.answers.recv()).await.unwrap().unwrap();
     app.act(answer);
     app.until("the other's row", |app| app.said().contains(&"same"))
