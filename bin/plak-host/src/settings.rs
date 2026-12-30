@@ -154,15 +154,21 @@ pub async fn run(action: Action) -> Result<()> {
             json,
         } => {
             let raw = read_settings_input(&file)?;
-            let _validated = ops::validate_hosted_settings_json(&raw)?;
             let host_config = config.load()?;
-            let expected = if let Some(raw_rev) = if_match.as_deref() {
-                normalize_etag(raw_rev)?
-            } else {
-                let (current_etag, _, _) = fetch_settings(&host_config).await?;
-                current_etag
-            };
+            let expected = if_match.as_deref().map(normalize_etag).transpose()?;
+            let (current_etag, _, stored) = fetch_settings(&host_config).await?;
+            // Someone else's newer settings come before any fault of these.
+            let expected = expected.unwrap_or_else(|| current_etag.clone());
+            if expected != current_etag {
+                return Err(conflict(&expected).into());
+            }
+            let settings = ops::validate_hosted_settings_json(&raw)?;
+            let stored = serde_json::from_value(stored).unwrap_or(None);
+            let kept = ops::admit_templates(&settings, stored.as_ref())?;
             let (etag, rev) = push_settings(&host_config, &raw, &expected).await?;
+            for fault in kept {
+                eprintln!("plak-host: warning: no session can use {fault}");
+            }
             if json {
                 println!(
                     "{}",
@@ -244,6 +250,12 @@ async fn fetch_settings(config: &HostConfig) -> Result<(String, u64, Value)> {
     Ok((etag, rev, doc))
 }
 
+fn conflict(if_match: &str) -> String {
+    format!(
+        "settings push conflict (HTTP 412): expected revision {if_match} is stale; re-read with 'plak-host settings get'"
+    )
+}
+
 async fn push_settings(config: &HostConfig, body: &str, if_match: &str) -> Result<(String, u64)> {
     let response = timeout(
         PROBE,
@@ -257,10 +269,7 @@ async fn push_settings(config: &HostConfig, body: &str, if_match: &str) -> Resul
     )
     .await??;
     if response.status == 412 {
-        return Err(format!(
-            "settings push conflict (HTTP 412): expected revision {if_match} is stale; re-read with 'plak-host settings get'"
-        )
-        .into());
+        return Err(conflict(if_match).into());
     }
     if response.status != 204 {
         let detail = response.body_text().unwrap_or("").trim();

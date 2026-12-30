@@ -612,7 +612,13 @@ host-managed paths and `state_dir`) without printing the token to stdout.
 `settings init|get|push` generates a minimal validated settings document,
 reads current settings and `ETag`, and pushes settings over `admin.sock`
 under `If-Match` compare-and-swap. `init` and `push` refuse a template that
-its line would refuse whatever the provider answers.
+its line would refuse whatever the provider answers. `push` passes one that
+the host holds already with the same account, model, effort, tier and first
+fault, with a warning on stderr, unless a profile newly reaches it (as its
+root, in its working set or through `spawns`) or newly has it as its root. A
+session can also start from a template by name, outside any profile; for those
+`push` only warns. It reports a stale `--if-match` before it checks the
+document.
 `runner invite|pair|list|rm` manages dynamic runners persisted in `<state_dir>/runners.toml` (`0600`, `O_NOFOLLOW`,
 configurable via `runners_file` in `host.toml`), merged with static
 `[runners.*]` entries in `host.toml` where static entries always take

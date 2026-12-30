@@ -1,6 +1,8 @@
 //! Resolve hosted line inputs from the exported settings, without TOML,
 //! discovery, local files, or a credential lookup.
 
+use std::collections::BTreeSet;
+
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
     HostedLineTools, HostedMcpServer, HostedOpenAiCompat, HostedTemplate, HostedTemplateTools,
@@ -174,24 +176,15 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
     }
     // Every template a menu reaches, from a working set through `spawns`,
     // is offered by its card's description.
-    let mut pending: Vec<&str> = std::iter::once(&settings.default_profile)
+    let menus = std::iter::once(&settings.default_profile)
         .chain(settings.profiles.values())
-        .flat_map(|profile| profile.working_set.iter().map(String::as_str))
-        .collect();
-    let mut reached = std::collections::BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        let Some(template) = settings.templates.get(name) else {
-            continue;
-        };
-        if !reached.insert(name) {
-            continue;
-        }
-        if template.description.trim().is_empty() {
+        .flat_map(|profile| &profile.working_set);
+    for name in reachable(settings, menus) {
+        if settings.templates[name].description.trim().is_empty() {
             return Err(InvalidInput(format!(
                 "template `{name}` needs a description: a spawn menu offers it"
             )));
         }
-        pending.extend(template.spawns.iter().map(String::as_str));
     }
     for (index, principal) in settings.principals.iter().enumerate() {
         if principal.is_empty()
@@ -205,6 +198,23 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         }
     }
     Ok(())
+}
+
+/// The templates among `names` and all that they reach through `spawns`.
+pub(crate) fn reachable<'a>(
+    settings: &'a HostedSettings,
+    names: impl IntoIterator<Item = &'a String>,
+) -> BTreeSet<&'a str> {
+    let mut pending: Vec<_> = names.into_iter().collect();
+    let mut reached = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if let Some(template) = settings.templates.get(name)
+            && reached.insert(name.as_str())
+        {
+            pending.extend(&template.spawns);
+        }
+    }
+    reached
 }
 
 /// Header names a `line_tools` server may not set literally: a credential

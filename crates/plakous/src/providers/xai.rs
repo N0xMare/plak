@@ -6,7 +6,8 @@ pub use plakous_providers::hosted_retrieval::{
 pub use plakous_providers::routes::supergrok_oauth::{
     SUPERGROK_ALLOW_TOOL_RESULT_IMAGES, SUPERGROK_REFERENCE_CLIENT_VERSION,
     SUPERGROK_RESPONSES_ORIGIN, SUPERGROK_RESPONSES_PATH, SuperGrokResponsesDialect,
-    XaiGrokSubscriptionRoute, grok_max_output_tokens, supergrok_tool_image_adapter_revision,
+    XaiGrokSubscriptionRoute, grok_max_output_tokens, subscription_model_reasoning_effort_options,
+    supergrok_tool_image_adapter_revision,
 };
 pub use plakous_providers::routes::xai_api::{
     ApiKey, XAI_IMAGE_MODEL, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS, XAI_PLATFORM_GROK_46_MODEL,

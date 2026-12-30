@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use futures_util::future::LocalBoxFuture;
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::hosted_settings::HostedTemplate;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
 use plakous::anthropic::AnthropicApiModel;
 use plakous::codemode::{CellStore, CodeMode, CodeModeTools};
@@ -47,7 +48,7 @@ use super::tools::{LineTools, ListingHome, Transport, Unresolved};
 use super::topology::{self, TopologyPort};
 use super::{LineBinding, composition, construct};
 use crate::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
-use crate::hosted::line_settings::{Followed, api_row_mode, resolve_line};
+use crate::hosted::line_settings::{Followed, api_row_mode, reachable, resolve_line};
 use crate::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
 use crate::orchestration::tree::tool_surface::MACHINES_TOOL;
 use plakd_wire_types::CompositionSelection;
@@ -119,55 +120,58 @@ pub fn host_error(message: impl Into<String>) -> HostError {
     message.into().into()
 }
 
-/// The efforts `model` publishes where the route of `vertical` requires one.
-/// Refuses a model outside the reviewed table of its route.
-fn required_efforts(
+/// The efforts a line on `model` can have, with `None` where its template can
+/// leave the effort out. Refuses a model outside the reviewed table of its
+/// route.
+fn admitted_efforts(
     vertical: Vertical,
     model: &str,
-) -> Result<Option<Vec<ReasoningEffort>>, &'static str> {
-    Ok(match vertical {
-        Vertical::OpenAi => {
-            let listed = OpenAiPlatformModelFacts::from_model_id(model)
-                .and_then(|_| openai_model(model))
-                .ok_or("model is not a reviewed OpenAI Platform model")?;
-            Some(listed.efforts().to_vec())
-        }
-        Vertical::Anthropic => Some(
-            AnthropicApiModel::bundled(model)
-                .map_err(|_| "model is not a reviewed Anthropic API model")?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::XaiApi => Some(
-            xai_model(model)
-                .ok_or("model is not a reviewed xAI API model")?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::Claude if plakous::anthropic::claude_enrollment(model).is_none() => {
-            return Err("model is not an enrolled Claude subscription model");
-        }
-        Vertical::Grok if plakous::xai::grok_max_output_tokens(model).is_none() => {
-            return Err("model is not an enrolled Grok subscription model");
-        }
-        // OpenRouter names no efforts here; the subscription catalog, read
-        // through the gateway, admits the model and its efforts when the route
+) -> Result<Vec<Option<ReasoningEffort>>, &'static str> {
+    use ReasoningEffort::{High, Low, Max, Medium, Ultra, XHigh};
+    let named = match vertical {
+        Vertical::OpenAi => OpenAiPlatformModelFacts::from_model_id(model)
+            .and_then(|_| openai_model(model))
+            .ok_or("model is not a reviewed OpenAI Platform model")?
+            .efforts()
+            .to_vec(),
+        Vertical::Anthropic => AnthropicApiModel::bundled(model)
+            .map_err(|_| "model is not a reviewed Anthropic API model")?
+            .efforts()
+            .to_vec(),
+        Vertical::XaiApi => xai_model(model)
+            .ok_or("model is not a reviewed xAI API model")?
+            .efforts()
+            .to_vec(),
+        Vertical::Claude => plakous::anthropic::claude_enrollment(model)
+            .ok_or("model is not an enrolled Claude subscription model")?
+            .efforts
+            .clone(),
+        Vertical::Grok => match plakous::xai::subscription_model_reasoning_effort_options(model) {
+            [] => return Err("model is not an enrolled Grok subscription model"),
+            efforts => efforts.to_vec(),
+        },
+        // What the route can send. The live catalog, read through the
+        // gateway, admits the model and its own efforts when the route
         // configures.
+        Vertical::Codex => vec![Low, Medium, High, XHigh, Max],
+        Vertical::OpenRouter => vec![Low, Medium, High, XHigh, Max, Ultra],
         // A compatible Chat endpoint binds a model literal without an
         // effort or a catalog; the settings' `openai_compat` table admits it.
-        Vertical::OpenRouter
-        | Vertical::Claude
-        | Vertical::Codex
-        | Vertical::Grok
-        | Vertical::OpenAiCompat => None,
-    })
+        Vertical::OpenAiCompat => Vec::new(),
+    };
+    let omitted = matches!(vertical, Vertical::OpenRouter | Vertical::OpenAiCompat);
+    Ok(named
+        .into_iter()
+        .map(Some)
+        .chain(omitted.then_some(None))
+        .collect())
 }
 
 fn admit_effort(
-    required: Option<&[ReasoningEffort]>,
+    admitted: &[Option<ReasoningEffort>],
     effort: Option<ReasoningEffort>,
 ) -> Result<(), &'static str> {
-    if required.is_some_and(|efforts| !effort.is_some_and(|effort| efforts.contains(&effort))) {
+    if !admitted.contains(&effort) {
         return Err("this route requires a template effort the model publishes");
     }
     Ok(())
@@ -177,25 +181,72 @@ fn admit_effort(
 /// provider answers. What only a provider's live catalog tells passes, such as
 /// a Codex or `OpenRouter` model.
 ///
+/// A route's table can change after a template was `stored`, which must not
+/// block other changes. So a template passes that is stored with the same
+/// account, model, effort and tier and the same first fault, unless a profile
+/// newly reaches it or newly has it as its root: a spawn can fail alone, but
+/// a root fails every session. Answers with the faults that passed.
+///
 /// # Errors
 /// Names the template and the reason its line would give.
-pub fn admit_templates(settings: &HostedSettings) -> Result<(), String> {
+pub fn admit_templates(
+    settings: &HostedSettings,
+    stored: Option<&HostedSettings>,
+) -> Result<Vec<String>, String> {
+    let same = |old: &HostedTemplate, new: &HostedTemplate| {
+        old.account == new.account
+            && old.model == new.model
+            && old.effort == new.effort
+            && old.processing_tier == new.processing_tier
+    };
+    let mut kept = Vec::new();
     for (name, template) in &settings.templates {
-        let admit = || {
-            let account: AccountRef = template
-                .account
-                .parse()
-                .map_err(|_| "invalid line account".to_owned())?;
-            let efforts = required_efforts(account.vertical(), &template.model)?;
-            let row = Followed::Row(NativeToolMode::Direct);
-            let line = resolve_line(settings, template, account, "runner", None, false, row)
-                .map_err(|error| error.to_string())?;
-            admit_effort(efforts.as_deref(), line.effort)?;
-            Ok::<_, String>(())
+        let Err(reason) = admit_template(settings, template) else {
+            continue;
         };
-        admit().map_err(|reason| format!("template `{name}`: {reason}"))?;
+        let known = stored.is_some_and(|stored| {
+            stored.templates.get(name).is_some_and(|old| {
+                same(old, template) && admit_template(stored, old).as_ref() == Err(&reason)
+            }) && profile_uses(settings, name).is_subset(&profile_uses(stored, name))
+        });
+        let fault = format!("template `{name}`: {reason}");
+        if !known {
+            return Err(fault);
+        }
+        kept.push(fault);
     }
-    Ok(())
+    Ok(kept)
+}
+
+/// The profiles that reach the template `name`, each with `false`, and those
+/// that have it as their root, with `true`. `None` is the default profile.
+fn profile_uses<'a>(
+    settings: &'a HostedSettings,
+    name: &str,
+) -> std::collections::BTreeSet<(Option<&'a str>, bool)> {
+    let named = settings.profiles.iter();
+    std::iter::once((None, &settings.default_profile))
+        .chain(named.map(|(id, profile)| (Some(id.as_str()), profile)))
+        .flat_map(|(id, profile)| {
+            let start = profile.root.iter().chain(&profile.working_set);
+            let reached = reachable(settings, start).contains(name);
+            let root = profile.root.as_deref() == Some(name);
+            let uses = [reached.then_some((id, false)), root.then_some((id, true))];
+            uses.into_iter().flatten()
+        })
+        .collect()
+}
+
+fn admit_template(settings: &HostedSettings, template: &HostedTemplate) -> Result<(), String> {
+    let account: AccountRef = template
+        .account
+        .parse()
+        .map_err(|_| "invalid line account".to_owned())?;
+    let efforts = admitted_efforts(account.vertical(), &template.model)?;
+    let row = Followed::Row(NativeToolMode::Direct);
+    let line = resolve_line(settings, template, account, "runner", None, false, row)
+        .map_err(|error| error.to_string())?;
+    Ok(admit_effort(&efforts, line.effort)?)
 }
 
 /// Builds the line's agent over the account's route, custodied by the
@@ -221,7 +272,7 @@ pub async fn configure<H: SetupHost>(
         .account
         .parse()
         .map_err(|_| refused("invalid line account"))?;
-    let efforts = required_efforts(account.vertical(), &binding.model).map_err(refused)?;
+    let efforts = admitted_efforts(account.vertical(), &binding.model).map_err(refused)?;
     let gateway = GatewayCustody::with_http_transport(
         host.gateway(&binding.label),
         host.gateway_key(),
@@ -284,7 +335,7 @@ pub async fn configure<H: SetupHost>(
     };
     let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
     composition::pin(database, line.composition).map_err(transient)?;
-    admit_effort(efforts.as_deref(), line.effort).map_err(refused)?;
+    admit_effort(&efforts, line.effort).map_err(refused)?;
     // A `code-mode-js` or `code-mode-py` line presents only its cells'
     // `exec` and `wait`; every tool its cells call registers apart, in
     // `cell_tools`.
