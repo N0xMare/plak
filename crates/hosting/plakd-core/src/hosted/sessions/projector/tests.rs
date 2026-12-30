@@ -1918,6 +1918,8 @@ fn a_quota_terminal_suppresses_wakes_until_the_next_prompt() {
                 .quota_at_ms,
             Some((terminal.branch_id, terminal.committed_at_ms))
         );
+        let last = views.state.last_root_turn.as_ref().unwrap();
+        assert_eq!(views.state.limited_turn(), Some(&*last.turn_id));
         let errors: Vec<_> = rows(&views)
             .into_iter()
             .filter(|row| row.is_error())

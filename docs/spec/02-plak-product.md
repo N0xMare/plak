@@ -1092,7 +1092,14 @@ stopped, the ready accounts of the same kind and, if the provider said so, when
 the limit resets. The limit lasts as long as the session list names it, until a
 turn gets an answer, the user sends a prompt or the root moves. A turn the host
 starts meanwhile never replaces the stopped turn, however it ends; if it meets
-the limit again, only the reset time changes. A client that did not name the
+the limit again, only the reset time changes. The projector stores the stopped
+turn with the limit and clears both together; neither time nor a later turn
+names it. A limit that a host without that field stored has only a time. Its
+turn is the newest root turn if an operator's prompt started that one, because
+such a prompt ends an earlier limit; it is stored before the next turn starts.
+Otherwise the turn is unknown: the view names no limit, a request that names a
+turn is refused with that reason, and a move resubmits nothing and says so in a
+warning row. A client that did not name the
 capability gets `unsupported` for the three requests below, before anything
 else about them is checked. The reset time is a fact of the live error only. No
 runtime record stores it; the line tells the tree once, in a durable message,

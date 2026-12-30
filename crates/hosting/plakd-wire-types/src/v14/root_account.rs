@@ -20,7 +20,9 @@ pub struct RootAccountView {
     pub moving_to: Option<String>,
     /// Absent once the limit is over: a turn got an answer, the user sent a
     /// prompt, or the root has moved. It stays while a turn the host started
-    /// itself runs, and when that turn fails or is cancelled.
+    /// itself runs, and when that turn fails or is cancelled. Absent also when
+    /// an older host stored the limit and nothing proves which turn it stopped:
+    /// the session list then names the limit alone, and no turn is sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RootLimit>,
 }

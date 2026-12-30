@@ -356,9 +356,44 @@ pub struct DirectoryAttention {
     /// Branch and host commit time of the first quota refusal since a turn
     /// completed or the operator prompted.
     pub quota_at_ms: Option<(plakous::model::BranchId, u64)>,
+    /// The root turn that met the limit of `quota_at_ms`. Both are written and
+    /// cleared together; a limit from before this field has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_turn: Option<String>,
+}
+
+impl DirectoryAttention {
+    pub(super) fn end_limit(&mut self) {
+        self.quota_at_ms = None;
+        self.quota_turn = None;
+    }
 }
 
 impl SessionViewState {
+    /// Whether the root is under a usage limit.
+    pub fn is_limited(&self) -> bool {
+        let times = self.directory_attention.as_deref();
+        times.is_some_and(|times| times.quota_at_ms.is_some())
+    }
+
+    /// The root turn that met the limit the root is under. A turn the host
+    /// starts later does not replace it. `None` without a limit, and under one
+    /// from before its turn was stored when nothing proves which it was.
+    pub fn limited_turn(&self) -> Option<&str> {
+        let times = self.directory_attention.as_deref()?;
+        times.quota_at_ms?;
+        times.quota_turn.as_deref().or_else(|| {
+            // An operator's prompt ends a limit by starting. While its turn is
+            // the newest, the limit there is since is that turn's. A host
+            // wake's place of the prompt counts as seen from its start, and it
+            // has no prompt.
+            let last = self.last_root_turn.as_ref()?;
+            let operator = (last.prompt.is_some() || !last.history_seen)
+                && !super::is_root_loss_command(&last.command_id);
+            (operator && last.outcome == Some(LastRootOutcome::Failed)).then_some(&*last.turn_id)
+        })
+    }
+
     pub(super) fn directory_attention_mut(&mut self) -> &mut DirectoryAttention {
         self.directory_attention.get_or_insert_with(Box::default)
     }
@@ -447,7 +482,7 @@ impl SessionViewState {
             from_seq: from.get(),
         });
         if let Some(times) = &mut self.directory_attention {
-            times.quota_at_ms = None;
+            times.end_limit();
         }
     }
 

@@ -4,8 +4,6 @@
 
 use plakd_wire_types::AccountChoiceRefusal as Refusal;
 use plakd_wire_types::v14::{RootAccountView, RootLimit};
-use plakous::model::ModelErrorKind;
-use plakous::sessions::feed::{FeedFact, FeedRecord, FeedTurnOutcome};
 
 use super::super::{RootAccountRefused, RootAccountRequest};
 use super::{
@@ -16,7 +14,7 @@ use super::{
 use crate::hosted::cloud::Timer;
 use crate::hosted::cloud::home::wire::kind_of;
 use crate::hosted::product::QueueStep;
-use crate::hosted::sessions::projector::{LastRootOutcome, SessionViewState};
+use crate::hosted::sessions::projector::SessionViewState;
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::orchestration::tree::OperationRecord;
 
@@ -34,13 +32,15 @@ const CONTINUE: &str = "continue:";
 const CONTINUE_TEXT: &str = "Continue the previous request from where it stopped. \
                              The tool results above are what actually ran.";
 
+/// Under a limit from before its turn was stored, when a turn of the host may
+/// have run since.
+const UNKNOWN_TURN: &str = "the host does not know which request the limit stopped, so it sends \
+                            none again; send it yourself if you still need it";
+
 /// What the tree keeps about the root's account.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 struct RootAccount {
-    /// The root turn that met the limit, and when, in Unix milliseconds. It
-    /// holds while the session's view dates its limit from that time.
-    limited: Option<(String, u64)>,
     /// The turn whose limit named its reset, and the newest such Unix second.
     reset: Option<(String, u64)>,
     /// The resubmission the user asked for.
@@ -98,24 +98,12 @@ fn continue_command(turn: &str) -> String {
     format!("{CONTINUE}{turn}")
 }
 
-/// The turn that met the limit the root is under, and when, in Unix
-/// milliseconds. A turn the host starts later does not replace it: only an
-/// answer, a prompt or a move ends the limit.
-fn limited_turn(account: &RootAccount, state: &SessionViewState) -> Option<(String, u64)> {
-    let (_, at) = state.directory_attention.as_ref()?.quota_at_ms?;
-    let kept = account.limited.clone().filter(|(_, since)| *since == at);
-    // A limit from before the tree kept its turn.
-    let last = || {
-        let last = state.last_root_turn.as_ref()?;
-        (last.outcome == Some(LastRootOutcome::Failed)).then(|| (last.turn_id.clone(), at))
-    };
-    kept.or_else(last)
-}
-
 /// The limit the root is under, without the accounts the root could move to,
-/// which the tree does not know.
+/// which the tree does not know. `None` also under a limit whose turn is
+/// unknown: nothing can be sent again then.
 fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
-    let (turn_id, at) = limited_turn(account, state)?;
+    let turn_id = state.limited_turn()?.to_owned();
+    let (_, at) = state.directory_attention.as_ref()?.quota_at_ms?;
     let reset = account.reset.as_ref().filter(|(turn, _)| *turn == turn_id);
     Some(RootLimit {
         since: at / 1000,
@@ -126,46 +114,13 @@ fn limit(account: &RootAccount, state: &SessionViewState) -> Option<RootLimit> {
     })
 }
 
-/// Keeps which of the root's turns in `records` met the limit that `state`,
-/// the view after them, dates.
-pub(super) fn keep_limited_turn(
-    tree: &mut ProductAgentTree,
-    state: &SessionViewState,
-    records: &[FeedRecord],
-) -> Result<()> {
-    let limit = state.directory_attention.as_ref();
-    let Some((_, at)) = limit.and_then(|times| times.quota_at_ms) else {
-        return Ok(());
-    };
-    let mut account = read(tree)?;
-    if account
-        .limited
-        .as_ref()
-        .is_some_and(|(_, since)| *since == at)
-    {
-        return Ok(());
+/// Why a turn that is not the limited one is not sent again.
+fn not_limited(state: &SessionViewState) -> Refusal {
+    if state.is_limited() && state.limited_turn().is_none() {
+        let reason = UNKNOWN_TURN.to_owned();
+        return Refusal::Failed { reason };
     }
-    let mut facts = records
-        .iter()
-        .filter(|record| record.header().committed_at_ms == at)
-        .flat_map(FeedRecord::facts);
-    let turn = facts.find_map(|fact| match fact {
-        FeedFact::TurnTerminal {
-            turn_id,
-            outcome:
-                FeedTurnOutcome::Failed {
-                    model_kind: Some(ModelErrorKind::QuotaExceeded),
-                    ..
-                },
-            ..
-        } => Some(turn_id.to_string()),
-        _ => None,
-    });
-    if let Some(turn) = turn {
-        account.limited = Some((turn, at));
-        write(tree, &account)?;
-    }
-    Ok(())
+    Refusal::NoFailedTurn
 }
 
 /// When the tree resubmits the root's failed turn, while the user waits.
@@ -246,8 +201,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         // Another turn of the host's that met the limit says when the limit
         // of the stopped turn resets. The message can precede the turn's end.
-        let limited = limited_turn(&account, &Self::root_state(tx, tree)?);
-        account.reset = Some((limited.map_or(turn, |(limited, _)| limited), resets_at));
+        let state = Self::root_state(tx, tree)?;
+        let limited = state.limited_turn().map_or(turn, str::to_owned);
+        account.reset = Some((limited, resets_at));
         write(tree, &account)?;
         encode(ControlReply::Accepted)
     }
@@ -260,7 +216,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         let mut account = read(tree)?;
-        let limit = limit(&account, &Self::root_state(tx, tree)?);
+        let state = Self::root_state(tx, tree)?;
+        let limit = limit(&account, &state);
         let limited = |turn: &String| limit.as_ref().is_some_and(|limit| limit.turn_id == *turn);
         match request {
             RootAccountRequest::Move { from, to, turn } => {
@@ -279,7 +236,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     return refuse(Refusal::RootBusy);
                 }
                 let Some(limit) = limit.filter(|limit| limit.turn_id == turn) else {
-                    return refuse(Refusal::NoFailedTurn);
+                    return refuse(not_limited(&state));
                 };
                 if account.wait.is_some() || tree.command(&continue_command(&turn)).is_some() {
                     return refuse(Refusal::AlreadyContinued);
@@ -477,10 +434,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         } else {
             let state = Self::root_state(tx, tree)?;
-            if state
-                .directory_attention
-                .is_some_and(|times| times.quota_at_ms.is_some())
-            {
+            if state.is_limited() {
                 return Ok(());
             }
             let id = rows::root_session_id(tx, tree)?;
