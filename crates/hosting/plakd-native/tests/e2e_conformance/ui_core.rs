@@ -80,7 +80,7 @@ enum Net {
     Fine,
     /// The host answers, but the answer is lost.
     Deaf,
-    /// The host answers, but the app is told that no answer came in time.
+    /// The host answers, but the app is told later that no answer came in time.
     Late,
     /// They never leave.
     Dead,
@@ -193,6 +193,7 @@ impl App {
                         }
                         let mut answer = answer.map_err(NoAnswer::from);
                         if net == Net::Late {
+                            tokio::time::sleep(QUIET * 10).await;
                             answer = Err(NoAnswer::Unknown(TIMED_OUT.to_owned()));
                         }
                         let _ = sender.send(Action::Answered { ticket, id, answer });
@@ -351,6 +352,21 @@ impl App {
     fn decide(&mut self, step: AccountStep) {
         let seen = self.account().seen();
         self.act(Action::Account(step, seen));
+    }
+
+    /// [`App::decide`], which the host does, while its answer is lost. That is
+    /// no doubt about what it showed, also after the connection is cut.
+    async fn decide_late(&mut self, step: AccountStep) {
+        self.net = Net::Late;
+        self.decide(step);
+        self.net = Net::Fine;
+        self.until("end without a doubt", |app| {
+            !app.account().busy() && app.account().problem().is_none()
+        })
+        .await;
+        self.cut();
+        self.connect().await;
+        assert_eq!(self.account().problem(), None);
     }
 
     fn standing(&self) -> Standing<'_> {
@@ -1386,18 +1402,16 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     assert_eq!(*refused, Cause::Refused(reason.into()));
     assert_eq!(late.account().name(), GATEWAY_ACCOUNT);
 
-    // It waits, that is taken back, and it waits again with a message.
+    // It waits, that is taken back, and it waits again with a message. The app
+    // sees each of it, and no answer.
     let waits = Standing::Waits { until: resets_at };
     for (step, standing) in [
         (AccountStep::Wait, waits),
         (AccountStep::Cancel, limited),
         (AccountStep::Wait, waits),
     ] {
-        app.decide(step);
-        app.until("step", |app| {
-            !app.account().busy() && app.standing() == standing
-        })
-        .await;
+        app.decide_late(step).await;
+        assert_eq!(app.standing(), standing);
     }
     app.send("then this", false);
     app.until("queued message", |app| app.queue() == ["then this"])
@@ -1424,7 +1438,13 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
         app.replied("the fort was held")
     })
     .await;
-    // Without a limit, a message sent on the way back runs once it is there.
+    // Without a limit, it moves there and back again without an answer.
+    for account in [GATEWAY_ACCOUNT, SECOND] {
+        app.until("end of the turn", |app| !app.running()).await;
+        app.decide_late(AccountStep::Move(account.to_owned())).await;
+        assert!(app.free_on(account));
+    }
+    // A message sent on the way back runs once it is there.
     app.decide(AccountStep::Move(GATEWAY_ACCOUNT.to_owned()));
     app.send("carry on", false);
     app.until("reply on the first account", |app| {

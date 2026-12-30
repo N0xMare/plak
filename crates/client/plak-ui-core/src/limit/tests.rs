@@ -483,6 +483,94 @@ fn a_step_that_was_asked_when_the_connection_ended_is_settled_by_the_next_one() 
     }
 }
 
+/// How a step ends without an answer: none in time, another one than its own,
+/// or the end of the connection.
+fn lose(app: &mut App, ticket: Ticket, how: usize) {
+    let late = NoAnswer::Unknown("timed out waiting for the answer".into());
+    match how {
+        0 => app.answer(ticket, Err(late)),
+        1 => app.answer(ticket, Ok(attached(1))),
+        _ => app.act(Action::Link(LinkEvent::Lost("cut".into()))),
+    };
+}
+
+#[test]
+fn a_step_that_the_host_showed_before_its_answer_was_lost_is_not_in_doubt() {
+    let waits = || limit(json!({"continue_at": RESET}));
+    let later = || limit(json!({"turn_id": "later"}));
+    let two = || json!({"account": "claude/two"});
+    for (stood, step, shown) in [
+        (limit(json!({})), AccountStep::Wait, waits()),
+        // The reset was over, so it went on at once, and met the next limit.
+        (limit(json!({})), AccountStep::Wait, json!({})),
+        (limit(json!({})), AccountStep::Wait, later()),
+        (waits(), AccountStep::Cancel, limit(json!({}))),
+        (waits(), AccountStep::Cancel, json!({})),
+        (limit(json!({})), move_to("claude/two"), two()),
+        (json!({}), move_to("claude/two"), two()),
+        (
+            limit(json!({})),
+            move_to("claude/two"),
+            json!({"moving_to": "claude/two"}),
+        ),
+    ] {
+        for how in 0..3 {
+            let mut app = App::open();
+            app.tell(stood.clone());
+            let (ticket, _) = app.step(step.clone());
+            app.tell(shown.clone());
+            lose(&mut app, ticket, how);
+            assert_eq!(app.problem(), None, "{step:?} {shown} {how}");
+            if how == 2 {
+                app.connect(&[v14::ROOT_ACCOUNT_CAP]);
+                app.attach();
+                app.tell(shown.clone());
+                assert_eq!(app.problem(), None, "{step:?} {shown}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_that_the_host_did_not_show_stays_in_doubt_when_its_answer_is_lost() {
+    let waits = limit(json!({"continue_at": RESET}));
+    // The same again, and with a change that says nothing about the step.
+    let others = json!({"alternatives": []});
+    let waits_later = json!({"alternatives": [], "continue_at": RESET + 5});
+    let elsewhere = json!({"moving_to": "claude/three"});
+    for (stood, step, told) in [
+        (limit(json!({})), AccountStep::Wait, limit(others.clone())),
+        (waits, AccountStep::Cancel, limit(waits_later)),
+        (limit(json!({})), move_to("claude/two"), limit(others)),
+        (json!({}), move_to("claude/two"), elsewhere),
+    ] {
+        for told in [&stood, &told] {
+            for how in 0..3 {
+                let mut app = App::open();
+                app.tell(stood.clone());
+                let (ticket, _) = app.step(step.clone());
+                app.tell(told.clone());
+                lose(&mut app, ticket, how);
+                let doubt = Some((step.clone(), Cause::Unanswered));
+                assert_eq!(app.problem(), doubt, "{told} {how}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_move_that_the_host_gave_up_before_its_answer_was_lost_stays_given_up() {
+    for how in 0..3 {
+        let mut app = App::limited(json!({}));
+        let (ticket, _) = app.step(move_to("claude/two"));
+        app.tell(json!({"moving_to": "claude/two"}));
+        app.tell(limit(json!({})));
+        lose(&mut app, ticket, how);
+        let given_up = Some((move_to("claude/two"), Cause::GivenUp));
+        assert_eq!(app.problem(), given_up, "{how}");
+    }
+}
+
 #[test]
 fn a_message_waits_in_the_queue_while_the_session_waits_or_moves() {
     let send = || Action::Send {
