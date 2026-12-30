@@ -185,9 +185,13 @@ fn a_session_whose_clone_failed_offers_no_recovery() {
 #[test]
 fn a_refused_recovery_failed_and_one_without_an_answer_may_be_done() {
     let refused = NoAnswer::Refused("session_unavailable (detail=…)".into());
+    let empty_refusal = NoAnswer::Refused(String::new());
+    let blank_refusal = NoAnswer::Refused("   ".into());
     let unknown = NoAnswer::Unknown("timed out waiting for the answer".into());
     for (answer, told) in [
-        (Err(refused), failed("the host refused")),
+        (Err(refused), failed("session_unavailable (detail=…)")),
+        (Err(empty_refusal), failed("the host refused")),
+        (Err(blank_refusal), failed("the host refused")),
         (Err(unknown), unsure("timed out waiting for the answer")),
         (Ok(attached(1)), unsure(UNEXPECTED)),
     ] {

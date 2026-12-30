@@ -115,8 +115,11 @@ impl Repair {
         self.asked = Some(match answer {
             Ok(Answer::Wire(wire::Answer::Accepted { .. })) => Asked::Taken(out.wait(PATIENCE)),
             Ok(_) => Asked::Unsure(UNEXPECTED.into()),
-            // The host does not say why.
-            Err(NoAnswer::Refused(_)) => Asked::Failed("the host refused".into()),
+            Err(NoAnswer::Refused(reason)) => Asked::Failed(if reason.trim().is_empty() {
+                "the host refused".into()
+            } else {
+                reason.clone()
+            }),
             Err(reason) => Asked::Unsure(reason.to_string()),
         });
         true

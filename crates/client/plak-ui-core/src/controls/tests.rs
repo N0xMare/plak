@@ -310,6 +310,60 @@ fn a_read_of_a_queued_message_ends_once_that_changed() {
 }
 
 #[test]
+fn a_queued_read_whose_cursor_does_not_advance_fails_instead_of_looping() {
+    let cut = || {
+        queue(
+            vec![queued("one", 1, "lo", true)],
+            QueueDrainState::LiveAutoDrain,
+        )
+    };
+    let read_one = Control::ReadQueued { id: "one".into() };
+    let page = |offset, end, text: &str, last| {
+        Ok(Answer::V14(AnswerV14::QueueItem {
+            id: "one".into(),
+            revision: 1,
+            offset,
+            end,
+            text: text.into(),
+            last,
+        }))
+    };
+    // Stalled on the first page.
+    let mut app = App::live(0, &[]);
+    app.act(cut());
+    app.act(Action::Control(read_one.clone()));
+    let ticket = app.asked();
+    assert_eq!(
+        app.answer(ticket, page(0, 0, "", false)),
+        unsure(&read_one, UNEXPECTED)
+    );
+    app.quiet();
+    let shown = &app.client.open().unwrap().queue().unwrap().items;
+    assert_eq!(*shown, [queued("one", 1, "lo", true)]);
+    // It can be asked again cleanly after failing.
+    app.act(Action::Control(read_one.clone()));
+    app.asked();
+
+    // Stalled, backwards, or mismatched offset on a later page.
+    for bad in [
+        page(3, 3, "", false),
+        page(3, 2, "", false),
+        page(0, 4, "long", false),
+    ] {
+        let mut app = App::live(0, &[]);
+        app.act(cut());
+        app.act(Action::Control(read_one.clone()));
+        let first = app.asked();
+        assert_eq!(app.answer(first, page(0, 3, "lon", false)), []);
+        let second = app.asked();
+        assert_eq!(app.answer(second, bad), unsure(&read_one, UNEXPECTED));
+        app.quiet();
+        let shown = &app.client.open().unwrap().queue().unwrap().items;
+        assert_eq!(*shown, [queued("one", 1, "lo", true)]);
+    }
+}
+
+#[test]
 fn a_control_that_was_not_done_is_told_once_and_never_asked_again() {
     let mut app = App::live(0, &[]);
     app.act(Action::Control(Control::StopProcesses));

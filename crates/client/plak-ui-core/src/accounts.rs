@@ -59,6 +59,11 @@ impl Accounts {
         self.refreshing
     }
 
+    /// Forgets how fresh the list was, so the next load asks the new host.
+    pub(crate) const fn reconnected(&mut self) {
+        self.asked_at = None;
+    }
+
     /// Reads the list and then each account, unless that was just done, and
     /// tells whether it does.
     pub(crate) fn load(&mut self, now: u64, out: &mut Out) -> bool {
@@ -78,15 +83,24 @@ impl Accounts {
     /// Reads `name`, or the list and each account, and lets the gateway renew
     /// logins that are due.
     pub(crate) fn refresh(&mut self, name: Option<&str>, now: u64, out: &mut Out) {
-        if name.is_none() {
-            if self.refreshing {
-                return;
+        if let Some(name) = name {
+            if let Some(account) = self.all.iter_mut().find(|account| account.name == name) {
+                if !account.refreshing {
+                    account.refreshing = true;
+                    account.ask("POST", out);
+                }
+            } else if valid_account(name) {
+                self.list(now, out);
             }
-            self.refreshing = true;
-            self.list(now, out);
+            return;
         }
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        self.list(now, out);
         for account in &mut self.all {
-            if !account.refreshing && name.is_none_or(|name| name == account.name) {
+            if !account.refreshing {
                 account.refreshing = true;
                 account.ask("POST", out);
             }
@@ -126,6 +140,10 @@ impl Accounts {
         };
         if !self.gateway.answered(ticket, answer, parse) {
             return false;
+        }
+        if self.gateway.error().is_some() {
+            self.asked_at = None;
+            return true;
         }
         let Some(listed) = listed else {
             return true;
@@ -217,18 +235,20 @@ impl Usage {
         let all = self.0.get(period.key())?.values();
         Some(all.fold(Used::default(), |sum, used| {
             Used {
-                turns: sum.turns + used.turns,
-                input_tokens: sum.input_tokens + used.input_tokens,
-                cached_input_tokens: sum.cached_input_tokens + used.cached_input_tokens,
-                output_tokens: sum.output_tokens + used.output_tokens,
+                turns: sum.turns.saturating_add(used.turns),
+                input_tokens: sum.input_tokens.saturating_add(used.input_tokens),
+                cached_input_tokens: sum
+                    .cached_input_tokens
+                    .saturating_add(used.cached_input_tokens),
+                output_tokens: sum.output_tokens.saturating_add(used.output_tokens),
                 cost_micros: match (sum.cost_micros, used.cost_micros) {
-                    (Some(sum), Some(cost)) => Some(sum + cost),
+                    (Some(sum), Some(cost)) => Some(sum.saturating_add(cost)),
                     (sum, cost) => sum.or(cost),
                 },
                 costed_turns: sum
                     .costed()
                     .zip(used.costed())
-                    .map(|(sum, used)| sum + used),
+                    .map(|(sum, used)| sum.saturating_add(used)),
             }
         }))
     }

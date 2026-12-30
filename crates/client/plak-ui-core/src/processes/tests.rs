@@ -94,6 +94,24 @@ fn running_processes_keep_their_places_and_the_last_to_end_leads_the_rest() {
 }
 
 #[test]
+fn huge_process_timestamps_do_not_overflow() {
+    let mut app = App::live();
+    app.act(Action::WatchProcesses(true));
+    answer(
+        &mut app,
+        json!({"processes": [
+            process("normal", 10, 5000, &json!({"exited": 0})),
+            process("max", u64::MAX, u64::MAX, &json!({"exited": 0})),
+            process("near", u64::MAX / 1000 + 1, 1, &json!({"exited": 0})),
+        ]}),
+    );
+    let list = app.client.processes().value().unwrap();
+    let ids: Vec<_> = list.finished.iter().map(|held| &*held.id).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.last(), Some(&"normal"));
+}
+
+#[test]
 fn a_process_is_stopping_from_the_press_until_the_host_says_more() {
     let mut app = App::live();
     app.act(Action::WatchProcesses(true));

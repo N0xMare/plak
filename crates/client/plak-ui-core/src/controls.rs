@@ -162,8 +162,10 @@ struct Asked {
     ticket: Ticket,
     /// The attachment that will hear whether a queued message was changed.
     attachment: Option<u64>,
-    /// The revision of the queued message that is read, and the text so far.
+    /// The revision of the queued message that is read, the requested byte
+    /// offset, and the text so far.
     revision: Option<u64>,
+    offset: u64,
     text: String,
     /// The wait for the host's word on whether a queued message was changed.
     wait: Option<Ticket>,
@@ -234,6 +236,7 @@ impl Controls {
                 attachment: open.and_then(Open::live).map(|view| view.attachment),
                 control,
                 revision,
+                offset: 0,
                 text: String::new(),
                 wait: None,
             }),
@@ -292,26 +295,34 @@ impl Controls {
             Ok(Answer::V14(AnswerV14::QueueItem {
                 id,
                 revision,
+                offset,
                 end,
                 text,
                 last,
-                ..
             })) => {
-                asked.text.push_str(text);
-                if !last && let Some(attachment) = asked.attachment {
-                    asked.ticket = out.request(v14::Op::Draft(OpV14::QueueItemRead {
-                        attachment,
-                        id: id.clone(),
-                        revision: *revision,
-                        offset: *end,
-                    }));
-                    return true;
+                if *offset != asked.offset || (!last && *end <= asked.offset) {
+                    Some(UNEXPECTED.into())
+                } else {
+                    asked.text.push_str(text);
+                    if *last {
+                        let text = std::mem::take(&mut asked.text);
+                        if let Some(open) = open {
+                            open.queued_text(id, *revision, text, out);
+                        }
+                        None
+                    } else if let Some(attachment) = asked.attachment {
+                        asked.offset = *end;
+                        asked.ticket = out.request(v14::Op::Draft(OpV14::QueueItemRead {
+                            attachment,
+                            id: id.clone(),
+                            revision: *revision,
+                            offset: *end,
+                        }));
+                        return true;
+                    } else {
+                        Some(UNEXPECTED.into())
+                    }
                 }
-                let text = std::mem::take(&mut asked.text);
-                if let Some(open) = open {
-                    open.queued_text(id, *revision, text, out);
-                }
-                None
             }
             Ok(_) => Some(UNEXPECTED.into()),
             Err(NoAnswer::Unknown(reason)) if waits => {

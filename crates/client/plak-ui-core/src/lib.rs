@@ -757,6 +757,7 @@ impl Client {
                 if let LinkEvent::Connected(caps) = &event {
                     self.notices.connected();
                     self.sign_ins.reconnected();
+                    self.accounts.reconnected();
                     changed = self.caps != *caps;
                     self.caps.clone_from(caps);
                     if let Some(open) = &mut self.open
@@ -797,8 +798,11 @@ impl Client {
                 let HostFrameV14::SignIn { account, known } = *frame else {
                     return;
                 };
+                if !valid_account(&account) {
+                    return;
+                }
                 self.accounts.refresh(Some(&account), now, out);
-                valid_account(&account).then_some(Change::SignedIn { account, known })
+                Some(Change::SignedIn { account, known })
             }
             Action::Frame(frame) => {
                 if let HostFrame::Draft(draft) = &frame

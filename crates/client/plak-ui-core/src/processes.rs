@@ -99,7 +99,14 @@ pub(crate) fn parse(body: &Body) -> Option<ProcessList> {
     let (mut running, mut finished): (Vec<_>, Vec<_>) =
         (all.into_iter()).partition(|process| process.status.is_live());
     running.sort_by_key(|process| process.started_at);
-    finished.sort_by_key(|process| Reverse(process.started_at * 1000 + process.elapsed_ms));
+    finished.sort_by_key(|process| {
+        Reverse(
+            process
+                .started_at
+                .saturating_mul(1000)
+                .saturating_add(process.elapsed_ms),
+        )
+    });
     Some(ProcessList { running, finished })
 }
 

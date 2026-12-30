@@ -583,10 +583,70 @@ fn every_device_is_told_who_signed_in_somewhere() {
         known,
     };
     assert_eq!(host.told, [told("claude", true), told("codex/work", false)]);
-    let [(_, call)] = &host.asked[..] else {
-        panic!("it is not read again");
+    let calls: Vec<_> = host
+        .asked
+        .iter()
+        .map(|(_, call)| (call.method, &*call.path))
+        .collect();
+    assert_eq!(
+        calls,
+        [("POST", "/api/gateway/account/claude"), ("GET", LIST)]
+    );
+}
+
+#[test]
+fn a_sign_in_frame_loads_unlisted_accounts_and_ignores_invalid_names() {
+    let sign_in = |account: &str, known: bool| {
+        let frame = json!({"frame": "sign_in", "account": account, "known": known});
+        Action::Frame(serde_json::from_value(frame).unwrap())
     };
-    assert_eq!(call.path, "/api/gateway/account/claude");
+    let mut host = Host::default();
+    host.does(sign_in("no\nname", true));
+    assert!(host.told.is_empty() && host.asked.is_empty());
+
+    host.does(sign_in("codex/work", true));
+    assert_eq!(
+        host.told,
+        [Change::SignedIn {
+            account: "codex/work".into(),
+            known: true,
+        }]
+    );
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(
+        (host.asked[0].1.method, &*host.asked[0].1.path),
+        ("GET", LIST)
+    );
+    host.answers(
+        LIST,
+        Ok(json!({"gateway": "reachable", "accounts": [row("codex/work", "ready")]})),
+    );
+    let names: Vec<_> = host
+        .client
+        .accounts()
+        .all()
+        .iter()
+        .map(|account| &*account.name)
+        .collect();
+    assert_eq!(names, ["codex/work"]);
+    assert!(
+        host.asked
+            .iter()
+            .any(|(_, call)| call.path == "/api/gateway/account/codex/work")
+    );
+
+    // An invalid name after loading triggers no refresh either, while a new
+    // valid account reloads the list even within the fresh window.
+    host.told.clear();
+    host.asked.clear();
+    host.does(sign_in("claude/../x", true));
+    assert!(host.told.is_empty() && host.asked.is_empty());
+    host.does(sign_in("grok/new", true));
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(
+        (host.asked[0].1.method, &*host.asked[0].1.path),
+        ("GET", LIST)
+    );
 }
 
 #[test]

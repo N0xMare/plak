@@ -277,7 +277,9 @@ impl Projects {
         let known = match (project, self.list.value_mut()) {
             (Some(project), Some(list)) => {
                 list.retain(|other| other.id != project.id);
-                let at = list.partition_point(|other| other.name <= project.name);
+                let key = (project.name.to_lowercase(), project.id.as_str());
+                let at = list
+                    .partition_point(|other| (other.name.to_lowercase(), other.id.as_str()) <= key);
                 list.insert(at, project);
                 true
             }

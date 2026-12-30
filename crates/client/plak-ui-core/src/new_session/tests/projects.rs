@@ -611,3 +611,59 @@ fn a_session_whose_clone_failed_can_be_prepared_again_as_it_was() {
     let plan = client.new_session().plan();
     assert_eq!(plan.project.as_ref().unwrap().name, "web");
 }
+
+#[test]
+fn saved_projects_stay_in_case_insensitive_order_with_id_tie_breaks() {
+    let initial = json!({"projects": [
+        project(API, "alpha", &[]),
+        project(PLAK, "Beta", &[]),
+        project(WEB, "zeta", &[]),
+    ]});
+    let (mut client, _) = with_projects(initial);
+    let save = |client: &mut Client, url: &str, id: Option<&str>| {
+        let repository = Repository::parse(url).unwrap();
+        let asked = calls(&client.apply(
+            Action::AddProject {
+                repository,
+                place: None,
+            },
+            NOW,
+        ));
+        let mut saved = stored(&asked[0].1);
+        if let Some(id) = id {
+            saved["id"] = json!(id);
+        }
+        tell(client, &asked, &asked[0].1.path, saved);
+    };
+    save(&mut client, "https://github.com/n0xmare/ant.git", None);
+    save(&mut client, "https://github.com/n0xmare/Delta.git", None);
+    let names = |client: &Client| {
+        client
+            .new_session()
+            .projects()
+            .list()
+            .unwrap()
+            .iter()
+            .map(|project| project.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&client), ["alpha", "ant", "Beta", "Delta", "zeta"]);
+
+    let low = "00000000-0000-4000-8000-000000000000";
+    let high = "ffffffff-ffff-4000-8000-000000000000";
+    save(&mut client, "https://github.com/other/beta.git", Some(low));
+    save(&mut client, "https://github.com/third/BETA.git", Some(high));
+    let pairs: Vec<_> = client
+        .new_session()
+        .projects()
+        .list()
+        .unwrap()
+        .iter()
+        .map(|project| (&*project.name, &*project.id))
+        .collect();
+    let betas: Vec<_> = pairs
+        .into_iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("beta"))
+        .collect();
+    assert_eq!(betas, [("beta", low), ("Beta", PLAK), ("BETA", high)]);
+}

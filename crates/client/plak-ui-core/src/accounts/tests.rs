@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{Action, Change, Client};
+use crate::{Action, Change, Client, LinkEvent};
 
 const NOW: u64 = 1_800_000_000;
 const LIST: &str = "/api/gateway/accounts";
@@ -700,4 +700,82 @@ fn use_adds_up_with_the_accounts_that_are_gone_and_is_unknown_when_untold() {
         (gateway.state, &gateway.usage),
         (GatewayState::Unreachable, &Some(all))
     );
+}
+
+#[test]
+fn a_failed_list_or_a_new_connection_lets_accounts_load_again() {
+    let mut host = Host::default();
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    host.answers(LIST, Err(NoAnswer::Unknown("timeout".into())));
+    assert_eq!(host.client.accounts().gateway().error(), Some("timeout"));
+    // Failing does not lock out retries for a minute.
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    host.answers(LIST, Ok(json!({})));
+    assert_eq!(host.does(Action::LoadNewSession), [format!("GET {LIST}")]);
+
+    let rows = [row("claude", "ready")];
+    host.lists(&rows);
+    host.tells("claude", meter(80, ()));
+    assert_eq!(host.does(Action::LoadAccounts), NOTHING);
+
+    // Reconnecting invalidates the 60-second freshness window.
+    host.does(Action::Link(LinkEvent::Connected(Vec::new())));
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+    host.lists(&rows);
+    host.tells("claude", meter(80, ()));
+
+    // A failed full refresh clears both refreshing and asked_at.
+    assert_eq!(
+        host.does(Action::RefreshAccounts(None)),
+        [format!("GET {LIST}"), format!("POST {}", path("claude"))]
+    );
+    assert!(host.client.accounts().refreshing());
+    host.answers(&path("claude"), Err(NoAnswer::Unknown("timeout".into())));
+    host.answers(LIST, Err(NoAnswer::Unknown("timeout".into())));
+    assert!(!host.client.accounts().refreshing());
+    assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+}
+
+#[test]
+fn huge_usage_numbers_saturate_without_overflow() {
+    let mut host = Host::default();
+    host.does(Action::LoadAccounts);
+    let max = json!({
+        "turns": u64::MAX,
+        "input_tokens": u64::MAX,
+        "cached_input_tokens": u64::MAX,
+        "output_tokens": u64::MAX,
+        "cost_micros": u64::MAX,
+        "costed_turns": u64::MAX,
+    });
+    host.answers(
+        LIST,
+        Ok(json!({
+            "gateway": "reachable",
+            "accounts": [],
+            "usage": {"24h": {"claude": max, "codex": max}},
+        })),
+    );
+    let usage = host
+        .client
+        .accounts()
+        .gateway()
+        .value()
+        .unwrap()
+        .usage
+        .as_ref()
+        .unwrap();
+    let total = usage.total(Period::Day).unwrap();
+    assert_eq!(
+        total,
+        Used {
+            turns: u64::MAX,
+            input_tokens: u64::MAX,
+            cached_input_tokens: u64::MAX,
+            output_tokens: u64::MAX,
+            cost_micros: Some(u64::MAX),
+            costed_turns: Some(u64::MAX),
+        }
+    );
+    assert_eq!(total.costed(), Some(u64::MAX));
 }
