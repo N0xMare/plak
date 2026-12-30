@@ -88,7 +88,7 @@ pub enum AgentAction {
     Interrupt { node: String },
     /// Close an agent and its subtree.
     Close { node: String },
-    /// Send a message; the hosted host delivers mail only to the root.
+    /// Send a message to an agent.
     Mail {
         node: String,
         message: String,
