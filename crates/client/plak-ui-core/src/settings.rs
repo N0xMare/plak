@@ -379,6 +379,9 @@ pub struct Draft {
     both: Vec<&'static str>,
     problems: Vec<(&'static str, String)>,
     failed: Option<NotSaved>,
+    /// The names and values that were sent, until the host tells which of them
+    /// it has.
+    sent: Vec<(String, Value)>,
 }
 
 impl Draft {
@@ -391,6 +394,7 @@ impl Draft {
             both: Vec::new(),
             problems: Vec::new(),
             failed: None,
+            sent: Vec::new(),
         }
     }
 
@@ -407,8 +411,12 @@ impl Draft {
         at(&self.value, path)
     }
 
-    /// Whether something would be lost without it.
+    /// Whether something would be lost without it. That is so too while the host
+    /// may have an older version of it.
     pub fn changed(&self) -> bool {
+        if !self.sent.is_empty() {
+            return true;
+        }
         if self.base.is_some() {
             return self.renamed() || self.changes().next().is_some();
         }
@@ -459,8 +467,17 @@ impl Draft {
         }
     }
 
-    /// Moves the changes onto the part as `document` has it.
+    /// Moves the changes onto the part as `document` has it, which was read
+    /// after all that was sent.
     fn rebase(&mut self, document: &Value) {
+        let sent = std::mem::take(&mut self.sent);
+        if let Some((name, _)) = sent.iter().find(|sent| self.landed(sent, document)) {
+            if let Part::Profile(own) | Part::Template(own) = &mut self.part {
+                *own = Some(name.clone());
+            }
+            self.both.clear();
+            self.failed = None;
+        }
         let Some(name) = self.part.name().or((self.part == Part::Host).then_some("")) else {
             return;
         };
@@ -469,26 +486,37 @@ impl Draft {
             return;
         };
         let mut value = theirs.clone();
-        let mut both = std::mem::take(&mut self.both);
-        for Field { path, .. } in self.changes() {
-            let was = self.base.as_ref().and_then(|base| at(base, path));
-            if at(theirs, path) != was && !both.contains(path) {
-                both.push(path);
+        for Field { path, .. } in self.part.fields() {
+            // What the field had here before: a change is what differs from any.
+            let sent = sent.iter().map(|(_, value)| at(value, path));
+            let base = self.base.as_ref().and_then(|base| at(base, path));
+            let had: Vec<_> = sent.chain([base]).collect();
+            let mine = at(&self.value, path);
+            if had.iter().all(|had| *had == mine) {
+                continue;
             }
-            put(&mut value, path, self.value(path).cloned());
+            if !had.contains(&at(theirs, path)) && !self.both.contains(path) {
+                self.both.push(path);
+            }
+            put(&mut value, path, mine.cloned());
         }
-        self.both = both;
         self.value = value;
         self.base = Some(theirs.clone());
     }
 
-    /// Whether `document` has all of the edit.
-    fn arrived(&self, document: &Value) -> bool {
-        let fields = self.part.fields().iter();
-        self.part.of(document, &self.name).is_some_and(|saved| {
-            fields
-                .map(|field| field.path)
-                .all(|path| at(saved, path) == self.value(path))
+    /// Whether `document` has what was sent.
+    fn landed(&self, (name, value): &(String, Value), document: &Value) -> bool {
+        let Some(saved) = self.part.of(document, name) else {
+            return false;
+        };
+        if self.part != Part::Host && self.part.name() != Some(name) {
+            // The name was free, and an old one goes in the same save.
+            let old = self.part.name();
+            return old.is_none_or(|old| self.part.of(document, old).is_none());
+        }
+        self.part.fields().iter().all(|Field { path, .. }| {
+            let was = self.base.as_ref().and_then(|base| at(base, path));
+            at(value, path) == was || at(value, path) == at(saved, path)
         })
     }
 
@@ -888,8 +916,8 @@ fn parse(body: &Body) -> Option<Saved> {
 pub struct Settings {
     saved: Fetched<Saved>,
     drafts: Vec<Draft>,
-    /// The save that runs, and the edit as it was sent.
-    saving: Option<(Ticket, Option<Draft>)>,
+    /// The save that runs, and the edit that it is for.
+    saving: Option<(Ticket, Option<Part>)>,
     /// What was to be deleted, until the host tells whether it still has it, or
     /// the user goes on with its edit.
     deleted: Option<Part>,
@@ -1082,20 +1110,21 @@ impl Settings {
         draft.failed = None;
         let next = draft.applied(document);
         draft.problems = draft.check(document, &next);
-        if draft.problems.is_empty() {
-            let sent = draft.clone();
-            self.send(next, Some(sent), out);
+        if draft.problems.is_empty() && self.send(next, Some(part.clone()), out) {
+            self.draft_mut(part).into_iter().for_each(|draft| {
+                draft.sent.push((draft.name.clone(), draft.value.clone()));
+            });
         }
     }
 
     /// Saves `next`, unless another save runs, and tells whether it does.
-    fn send(&mut self, next: Value, sent: Option<Draft>, out: &mut Out) -> bool {
+    fn send(&mut self, next: Value, part: Option<Part>, out: &mut Out) -> bool {
         let Some(saved) = self.saved.value().filter(|_| self.saving.is_none()) else {
             return false;
         };
         self.failed = None;
         let call = Call::put(ROUTE, saved.revision.clone(), next);
-        self.saving = Some((out.call(call), sent));
+        self.saving = Some((out.call(call), part));
         true
     }
 
@@ -1113,15 +1142,15 @@ impl Settings {
             }
             return true;
         }
-        let Some((_, sent)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
+        let Some((_, part)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
             return false;
         };
         let failed = match answer {
             Ok(body) => match parse(body) {
                 Some(saved) => {
                     self.saved.set(saved);
-                    if let Some(sent) = sent {
-                        self.finish(sent);
+                    if let Some(part) = part {
+                        self.finish(&part);
                     }
                     self.received();
                     return true;
@@ -1137,10 +1166,23 @@ impl Settings {
         if !matches!(failed, NotSaved::Unsure(_)) {
             self.deleted = None;
         }
-        if !matches!(failed, NotSaved::Refused(_)) {
+        let document = self.saved.value().and_then(|saved| saved.document.as_ref());
+        let mut drafts = self.drafts.iter_mut();
+        let mut draft = part.and_then(|part| drafts.find(|draft| draft.part == part));
+        // It did not follow what was read meanwhile, or an older save is open.
+        let mut behind = false;
+        if let Some(draft) = &mut draft {
+            if !matches!(failed, NotSaved::Unsure(_)) {
+                draft.sent.pop();
+            }
+            let name = draft.part.name().unwrap_or_default();
+            let now = document.and_then(|document| draft.part.of(document, name));
+            behind = !draft.sent.is_empty() || (draft.base.is_some() && draft.base.as_ref() != now);
+        }
+        if behind || !matches!(failed, NotSaved::Refused(_)) {
             self.saved.read(Call::get(ROUTE), out);
         }
-        match sent.and_then(|sent| self.draft_mut(&sent.part)) {
+        match draft {
             Some(draft) => {
                 if let NotSaved::Refused(reason) = &failed
                     && let Some(path) = refused_field(draft, reason)
@@ -1156,17 +1198,21 @@ impl Settings {
     }
 
     /// Ends the edit that was saved, unless it went on meanwhile.
-    fn finish(&mut self, sent: Draft) {
-        if let Some(draft) = self.draft_mut(&sent.part) {
-            match &mut draft.part {
-                Part::Host => {}
-                Part::Profile(name) | Part::Template(name) => *name = Some(sent.name),
-            }
-            draft.base = Some(sent.value);
-            draft.both.clear();
-            let saved = draft.part.clone();
-            (self.drafts).retain(|draft| draft.part != saved || draft.changed());
+    fn finish(&mut self, part: &Part) {
+        let Some(draft) = self.draft_mut(part) else {
+            return;
+        };
+        let Some((name, value)) = draft.sent.pop() else {
+            return;
+        };
+        if let Part::Profile(own) | Part::Template(own) = &mut draft.part {
+            *own = Some(name);
         }
+        draft.base = Some(value);
+        draft.sent.clear();
+        draft.both.clear();
+        let saved = draft.part.clone();
+        (self.drafts).retain(|draft| draft.part != saved || draft.changed());
     }
 
     /// Moves the edits onto the settings that were just read or saved.
@@ -1181,11 +1227,16 @@ impl Settings {
         {
             self.drafts.retain(|draft| draft.part != part);
         }
-        let unsure = |failed: &Option<NotSaved>| matches!(failed, Some(NotSaved::Unsure(_)));
-        (self.drafts).retain(|draft| !(unsure(&draft.failed) && draft.arrived(document)));
-        for draft in &mut self.drafts {
+        // The answer of a save that runs tells more of its edit than a read.
+        let saving = self.saving.as_ref().and_then(|(_, part)| part.as_ref());
+        self.drafts.retain_mut(|draft| {
+            if saving == Some(&draft.part) {
+                return true;
+            }
+            let sent = !draft.sent.is_empty();
             draft.rebase(document);
-        }
+            !sent || draft.changed()
+        });
         // What the host has now tells how those went.
         self.failed
             .take_if(|failed| matches!(failed, NotSaved::Unsure(_)));

@@ -248,6 +248,213 @@ fn a_save_without_an_answer_is_over_once_the_host_has_it() {
     }
 }
 
+fn no_answer() -> Result<Body, NoAnswer> {
+    Err(NoAnswer::Unknown("no answer".into()))
+}
+
+const ROUNDS: &str = "/max_model_rounds";
+
+#[test]
+fn what_is_typed_after_a_save_without_an_answer_is_held_against_what_the_host_has() {
+    // The host has 100 and is sent 250. Whether it takes that, what another
+    // device then makes of it, what is typed here, and what is left to save.
+    type Case = (
+        bool,
+        Option<u64>,
+        Option<&'static str>,
+        Option<u64>,
+        &'static str,
+    );
+    let cases: [Case; 11] = [
+        (true, None, None, None, "it is saved"),
+        (true, None, Some("100"), Some(100), "a correction"),
+        (true, None, Some("300"), Some(300), "a correction"),
+        (false, None, None, Some(250), "lost"),
+        (false, None, Some("100"), None, "nothing is left of it"),
+        (false, None, Some("300"), Some(300), "lost"),
+        // Nobody can tell whether the host ever had 250.
+        (true, Some(50), None, Some(250), "both"),
+        (true, Some(50), Some("100"), Some(100), "both"),
+        (false, Some(50), Some("100"), Some(100), "both"),
+        (false, Some(50), Some("300"), Some(300), "both"),
+        (true, Some(50), Some("50"), None, "both chose the same"),
+    ];
+    for (lands, theirs, typed, left, why) in cases {
+        let case = format!("{lands} {theirs:?} {typed:?}: {why}");
+        let mut host = Host::new();
+        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+        let again = host.answer(ticket, no_answer());
+        if let Some(typed) = typed {
+            host.set(&Part::Host, ROUNDS, typed);
+        }
+        assert!(host.draft(&Part::Host).changed(), "not known yet, {case}");
+        if lands {
+            host.document = call.body.unwrap();
+            host.revision += 1;
+        }
+        if let Some(theirs) = theirs {
+            host.document["max_model_rounds"] = json!(theirs);
+            host.revision += 1;
+        }
+        // Something else that changed is no part of this.
+        host.document["subagents"] = json!(false);
+        host.tell(again);
+        let Some(left) = left else {
+            assert!(host.client.settings().drafts().is_empty(), "{case}");
+            continue;
+        };
+        let draft = host.draft(&Part::Host);
+        assert!(draft.changed(), "{case}");
+        assert_eq!(draft.value(ROUNDS), Some(&json!(left)), "{case}");
+        assert_eq!(draft.value("/subagents"), Some(&json!(false)), "{case}");
+        let both: Vec<_> = draft.both().map(|(_, theirs)| theirs.cloned()).collect();
+        let theirs: Vec<_> = theirs
+            .map(|theirs| Some(json!(theirs)))
+            .into_iter()
+            .collect();
+        assert_eq!(both, theirs, "{case}");
+        let warned = draft.failed().is_some();
+        assert_eq!(warned, why != "a correction", "{case}");
+        let saved = host.act(SettingsAction::Save(Part::Host));
+        host.take(saved);
+        assert_eq!(host.document["max_model_rounds"], json!(left), "{case}");
+        assert!(host.client.settings().drafts().is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn a_new_name_whose_save_got_no_answer_is_found_at_the_host() {
+    for (part, name) in [
+        (Part::Profile(None), "new"),
+        (profile("solo"), "alone"),
+        (Part::Template(None), "new"),
+        (template("scout"), "finder"),
+    ] {
+        let (path, lead): (_, Sets) = match part {
+            Part::Profile(_) => ("/summary", &[("/root", &["lead"])]),
+            _ => (
+                "/description",
+                &[("/account", &["codex"]), ("/model", &["m"])],
+            ),
+        };
+        let saved = match part {
+            Part::Profile(_) => profile(name),
+            _ => template(name),
+        };
+        for (lands, theirs, typed) in [
+            (true, false, false),
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+            (false, false, true),
+        ] {
+            let case = format!("{part:?} {lands} {theirs} {typed}");
+            let mut host = Host::new();
+            host.act(SettingsAction::Edit(part.clone()));
+            host.set(&part, NAME, name);
+            host.set(&part, path, "One");
+            let (ticket, call) = host.saves(&part, lead).unwrap();
+            let again = host.answer(ticket, no_answer());
+            if typed {
+                host.set(&part, path, "Two");
+            }
+            if lands {
+                host.document = call.body.unwrap();
+                host.revision += 1;
+            }
+            if theirs {
+                let table = part.table().trim_start_matches('/');
+                host.document[table][name][path.trim_start_matches('/')] = json!("Three");
+            }
+            host.tell(again);
+            if lands && !typed {
+                assert!(host.client.settings().drafts().is_empty(), "{case}");
+                continue;
+            }
+            // It is an edit of what the host has now, under its new name.
+            let now = if lands { &saved } else { &part };
+            let draft = host.draft(now);
+            assert_eq!(host.client.settings().drafts().len(), 1, "{case}");
+            let wanted = if typed { "Two" } else { "One" };
+            assert_eq!(draft.value(path), Some(&json!(wanted)), "{case}");
+            assert_eq!(draft.name(), name, "{case}");
+            assert_eq!(draft.both().count(), usize::from(theirs), "{case}");
+            assert_eq!(draft.failed().is_none(), lands, "{case}");
+            let asked = host.act(SettingsAction::Save(now.clone()));
+            host.take(asked);
+            let has = saved.of(&host.document, name).unwrap();
+            assert_eq!(text(has, path), wanted, "{case}");
+            assert!(host.client.settings().drafts().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_save_without_an_answer_stays_open_until_a_read_works() {
+    let mut host = Host::new();
+    let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+    let (read, _) = host.answer(ticket, no_answer()).unwrap();
+    host.set(&Part::Host, ROUNDS, "100");
+    host.document = call.body.unwrap();
+    host.revision += 1;
+    host.answer(read, Err(NoAnswer::Refused("busy".into())));
+    let draft = host.draft(&Part::Host);
+    assert!(draft.changed() && matches!(draft.failed(), Some(NotSaved::Unsure(_))));
+    let asked = host.act(SettingsAction::Load);
+    host.tell(asked);
+    let draft = host.draft(&Part::Host);
+    assert!(draft.changed() && draft.failed().is_none());
+    assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
+}
+
+#[test]
+fn a_correction_outlives_a_second_save_and_a_read_before_the_answer() {
+    let outdated = || Err(NoAnswer::Outdated("changed".into()));
+    let refused = || Err(NoAnswer::Refused("no".into()));
+    // The first save landed without an answer, and the second did not land.
+    for second in [outdated, no_answer, refused] {
+        let mut host = Host::new();
+        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+        host.answer(ticket, no_answer());
+        host.document = call.body.unwrap();
+        host.revision += 1;
+        let (ticket, _) = host.saves(&Part::Host, &[(ROUNDS, &["100"])]).unwrap();
+        let again = host.answer(ticket, second());
+        host.tell(again);
+        let draft = host.draft(&Part::Host);
+        assert!(draft.changed() && draft.both().count() == 0);
+        assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
+    }
+    // The host tells what it has while the save still runs.
+    for (lands, answer) in [
+        (true, None),
+        (true, Some(no_answer())),
+        (false, Some(refused())),
+    ] {
+        let mut host = Host::new();
+        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+        host.set(&Part::Host, ROUNDS, "100");
+        if lands {
+            host.document = call.body.unwrap();
+        } else {
+            host.document["subagents"] = json!(false);
+        }
+        host.revision += 1;
+        let asked = host.act(SettingsAction::Load);
+        host.tell(asked);
+        assert!(host.draft(&Part::Host).changed(), "it is not known yet");
+        let body = host.body();
+        let again = host.answer(ticket, answer.unwrap_or(Ok(body)));
+        if again.is_some() {
+            host.tell(again);
+        }
+        let draft = host.draft(&Part::Host);
+        assert_eq!(draft.changed(), lands);
+        assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
+        assert_eq!(draft.value("/subagents"), Some(&json!(lands)));
+    }
+}
+
 #[test]
 fn what_is_typed_while_a_save_runs_is_kept() {
     let mut host = Host::new();
