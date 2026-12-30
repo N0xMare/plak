@@ -15,7 +15,8 @@ use plakd_wire_types::v14::{
     QueueItem,
 };
 use plakd_wire_types::views::transcript::{
-    Lane, RowKey, TranscriptPatch, TranscriptRow, TranscriptScope,
+    Lane, PROMPT_NOT_ADMITTED, PROMPT_WITHDRAWN, RowKey, TranscriptPatch, TranscriptRow,
+    TranscriptScope,
 };
 use plakd_wire_types::wire::{self, NodeAddress};
 
@@ -28,10 +29,6 @@ const LIVE_START: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 const RESYNC_PAUSE: Duration = Duration::from_secs(10);
 /// The start of the line a message's row has for each of its images.
 const IMAGE: &str = "[image: ";
-/// The lead of the host's notice for a prompt the session refused.
-pub(crate) const NOT_ADMITTED: &str = "prompt was not admitted";
-/// The lead of the host's notice for a prompt withdrawn before it started.
-pub(crate) const WITHDRAWN: &str = "prompt was withdrawn before it started";
 /// What the notice for a refused message says of its mode, if anything.
 const REFUSED_MODES: [(&str, Mode); 3] = [
     ("another turn is running", Mode::Prompt),
@@ -175,7 +172,8 @@ impl Row {
     /// Such a message started no turn: the notice is not about the turn whose
     /// rows it stands in.
     pub(crate) fn refusal(&self) -> Option<&str> {
-        self.notice(NOT_ADMITTED).or_else(|| self.notice(WITHDRAWN))
+        self.notice(PROMPT_NOT_ADMITTED)
+            .or_else(|| self.notice(PROMPT_WITHDRAWN))
     }
 
     /// [`Row::refusal`] of a message that can have been sent as `mode`. The

@@ -1,3 +1,6 @@
+use plakd_wire_types::views::transcript::{
+    PROMPT_IN_DOUBT, PROMPT_NOT_ADMITTED, PROMPT_WAITING, PROMPT_WITHDRAWN,
+};
 use plakous::sessions::SessionLocator;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -928,9 +931,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 TranscriptRow::warning(
                     NoticeScope::Retry,
                     format!(
-                        "{}: {reason}. plak keeps retrying and starts it once it can; \
-                         interrupt withdraws it",
-                        crate::hosted::projection_text::PROMPT_WAITING
+                        "{PROMPT_WAITING}: {reason}. plak keeps retrying and starts it once it can; \
+                         interrupt withdraws it"
                     ),
                 ),
             )?;
@@ -971,10 +973,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     tx,
                     &session,
                     &[command],
-                    TranscriptRow::info(
-                        NoticeScope::Queue,
-                        crate::hosted::projection_text::PROMPT_WITHDRAWN,
-                    ),
+                    TranscriptRow::info(NoticeScope::Queue, PROMPT_WITHDRAWN),
                 )?;
             }
         }
@@ -995,10 +994,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         outcome: ControlReply,
         receipt: &Receipt,
     ) -> Result<()> {
-        let reason = match (&receipt.settlement, outcome, root.kind) {
+        let reason: &str = match (&receipt.settlement, outcome, root.kind) {
             (_, _, SubmissionKind::HostWake) => return Ok(()),
             (Settlement::Fenced, ..) => "the session moved on before it arrived",
-            (_, ControlReply::OutcomeUnknown, _) => "its outcome is unknown",
+            (_, ControlReply::OutcomeUnknown, _) => &format!("its {PROMPT_IN_DOUBT}"),
             (_, _, SubmissionKind::SendNowSteer) => "the turn it steers is no longer running",
             _ if root.target_turn_id.is_some() => "the session's queue is full",
             _ => "another turn is running or queued; send it as a follow-up",
@@ -1009,10 +1008,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             &[command],
             TranscriptRow::warning(
                 NoticeScope::Queue,
-                format!(
-                    "{}: {reason}",
-                    crate::hosted::projection_text::PROMPT_NOT_ADMITTED
-                ),
+                format!("{PROMPT_NOT_ADMITTED}: {reason}"),
             ),
         )?;
         tree.hosted_transcript_changed();
@@ -1089,10 +1085,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let text = if commands.is_empty() {
                     format!("plakd: the session's line stopped: {reason}")
                 } else {
-                    format!(
-                        "{}: {reason}",
-                        crate::hosted::projection_text::PROMPT_NOT_ADMITTED
-                    )
+                    format!("{PROMPT_NOT_ADMITTED}: {reason}")
                 };
                 rows::refuse_messages(
                     tx,

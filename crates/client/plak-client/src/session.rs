@@ -9,11 +9,14 @@ use plakd_wire_types::notice_remedy::NoticeRemedy;
 use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, OpV14, RowOrigin, SessionRow};
 use plakd_wire_types::views::TreeView;
-use plakd_wire_types::views::transcript::{NoticeTone, RowKey, TranscriptRow};
+use plakd_wire_types::views::transcript::{
+    NoticeTone, PROMPT_IN_DOUBT, PROMPT_WAITING, PROMPT_WITHDRAWN, RowKey, TURN_RECOVERED,
+    TranscriptRow,
+};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use tokio::time::Instant;
 
-use crate::view::{Effect, WITHDRAWN};
+use crate::view::Effect;
 pub use crate::view::{Mode, Row, View};
 use crate::wire::{Event, unexpected};
 use crate::{Answer, Connection, Error, Result};
@@ -27,13 +30,6 @@ const RECONNECT_ATTEMPTS: u32 = 8;
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
 /// How long the session has to show a prompt that it seems to have dropped.
 const SHOWN_WITHIN: Duration = Duration::from_secs(30);
-/// What a notice says of a prompt that may have started all the same.
-const DOUBT: &str = "outcome is unknown";
-/// The lead of the host's notice for a prompt that waits to start. The host
-/// removes the notice once the prompt starts or is given up.
-const WAITS: &str = "prompt has not started";
-/// The lead of the host's notice for a turn it gave up after an interruption.
-const GIVEN_UP: &str = "plakd: recovered an interrupted turn";
 /// Why a host without [`v14::ROW_ORIGINS`] leaves every outcome unknown.
 const OLDER_HOST: &str =
     "this host is too old to tell what became of it, and updating the host fixes that";
@@ -103,7 +99,7 @@ pub fn read_phase(rows: &[&Row]) -> TurnPhase {
             {
                 return TurnPhase::RecoveryRequired;
             }
-            _ if row.notice(GIVEN_UP).is_some() => return TurnPhase::Cancelled,
+            _ if row.notice(TURN_RECOVERED).is_some() => return TurnPhase::Cancelled,
             TranscriptRow::Notice(notice) if notice.tone == NoticeTone::Error => {
                 phase = TurnPhase::Failed;
             }
@@ -284,9 +280,9 @@ impl Tracker {
         }
         let Some(row) = self.row else {
             if let Some(text) = notice {
-                return Some(if text.contains(DOUBT) {
+                return Some(if text.contains(PROMPT_IN_DOUBT) {
                     Outcome::Unknown(text)
-                } else if text.starts_with(WITHDRAWN) {
+                } else if text.starts_with(PROMPT_WITHDRAWN) {
                     Outcome::Withdrawn
                 } else {
                     Outcome::Rejected(text)
@@ -360,7 +356,7 @@ impl Tracker {
             && !in_queue(view, sent.client_id)
             && (view.queue.is_some() && (self.queued || idle && sent.mode == Mode::FollowUp)
                 || idle && view.after(sent.end).any(unnamed))
-            && !view.rows().any(|row| row.notice(WAITS).is_some());
+            && !view.rows().any(|row| row.notice(PROMPT_WAITING).is_some());
         self.lost_at = lost.then(|| {
             self.lost_at
                 .unwrap_or_else(|| Instant::now() + SHOWN_WITHIN)

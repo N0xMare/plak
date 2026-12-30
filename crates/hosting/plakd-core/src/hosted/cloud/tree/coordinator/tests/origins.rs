@@ -104,34 +104,44 @@ fn a_tree_from_before_origins_gains_them() {
 }
 
 /// A prompt the line refuses, and a message it says nothing more of, are
-/// named by the notice that tells the user.
+/// named by the notice that tells the user. Clients go by its words.
 #[test]
 fn the_notice_of_a_refused_message_names_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    let tree = reopen(dir, 10);
-    create(&tree, None);
-    drain(&tree, dir, 10);
-    send(&tree, "home", 2, root_submission(FIRST, "go"), 20);
-    let refused = tree
-        .alarm(20)
-        .unwrap()
-        .into_iter()
-        .find(|delivery| decode::<CommandEffect>(&delivery.envelope.body).is_ok())
-        .unwrap();
-    tree.acknowledge(&fake_line(dir, &refused, false, false), 20)
-        .unwrap();
-    assert_eq!(
-        texts(dir, NOTICES),
-        [Some(format!(r#"{{"message":"{FIRST}"}}"#))]
-    );
-    // Only a client that asks hears of it.
-    for asks in [true, false] {
-        let read = json!({"attachment": 1, "generation": "2", "seq": 0, "row_origins": asks});
-        let view = tree.wire_attach(ID, &serde_json::from_value(read).unwrap());
-        let sent = serde_json::to_string(&view.unwrap().unwrap()).unwrap();
-        assert!(sent.contains("not admitted"), "{sent}");
-        assert_eq!(sent.contains(FIRST), asks, "{sent}");
+    let late = "the session moved on before it arrived";
+    for (outcome, why) in [
+        (None, late),
+        (Some("outcome_unknown"), "its outcome is unknown"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let tree = reopen(dir, 10);
+        create(&tree, None);
+        drain(&tree, dir, 10);
+        send(&tree, "home", 2, root_submission(FIRST, "go"), 20);
+        let refused = tree
+            .alarm(20)
+            .unwrap()
+            .into_iter()
+            .find(|delivery| decode::<CommandEffect>(&delivery.envelope.body).is_ok())
+            .unwrap();
+        let mut receipt = fake_line(dir, &refused, false, false);
+        if let Some(outcome) = outcome {
+            receipt.settlement = Settlement::Applied(json!(outcome));
+        }
+        tree.acknowledge(&receipt, 20).unwrap();
+        assert_eq!(
+            texts(dir, NOTICES),
+            [Some(format!(r#"{{"message":"{FIRST}"}}"#))]
+        );
+        // Only a client that asks hears of it.
+        for asks in [true, false] {
+            let read = json!({"attachment": 1, "generation": "2", "seq": 0, "row_origins": asks});
+            let view = tree.wire_attach(ID, &serde_json::from_value(read).unwrap());
+            let sent = serde_json::to_string(&view.unwrap().unwrap()).unwrap();
+            let says = format!("prompt was not admitted: {why}");
+            assert!(sent.contains(&says), "{sent}");
+            assert_eq!(sent.contains(FIRST), asks, "{sent}");
+        }
     }
 }
 

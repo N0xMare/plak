@@ -1,4 +1,5 @@
 use plakd_wire_types::v14::RowOrigin;
+use plakd_wire_types::views::transcript::PROMPT_NOT_ADMITTED;
 use plakous::model::HistorySegmentKind as Kind;
 
 use super::{
@@ -29,11 +30,7 @@ impl TranscriptProjector<'_> {
         if matches!(kind, FeedCommandKind::Root { .. } | FeedCommandKind::Steer) {
             let row = TranscriptRow::warning(
                 NoticeScope::Queue,
-                format!(
-                    "{}: {}",
-                    crate::hosted::projection_text::PROMPT_NOT_ADMITTED,
-                    error.replace('_', " ")
-                ),
+                format!("{PROMPT_NOT_ADMITTED}: {}", error.replace('_', " ")),
             );
             self.push_from(RowOrigin::message(command_id).map(Origin::of), row);
             if session_wide(&error) {

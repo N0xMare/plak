@@ -14,7 +14,7 @@ use plak_client::view::{Mode, Row};
 use plak_client::{Answer, View};
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
 use plakd_wire_types::v14::{BlobRefusal, RowOrigin};
-use plakd_wire_types::views::transcript::{RowKey, TranscriptRow};
+use plakd_wire_types::views::transcript::{PROMPT_IN_DOUBT, RowKey, TranscriptRow};
 use plakd_wire_types::wire::{self, ClientDraftId};
 
 use crate::{NoAnswer, Out, Ticket, UNEXPECTED};
@@ -148,7 +148,7 @@ impl Held {
     /// The host dropped it after it took it.
     fn drop(&mut self, reason: &str) {
         self.ticket = None;
-        if reason.contains("outcome is unknown") {
+        if reason.contains(PROMPT_IN_DOUBT) {
             self.unsure(reason.into());
         } else {
             let reason = reason.into();

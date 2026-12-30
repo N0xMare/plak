@@ -481,6 +481,23 @@ pub struct AutoContinue {
     pub agents: Vec<String>,
 }
 
+// The words by which a client reads a notice. Older hosts and stored
+// transcripts have them too, so a new wording needs a new way to tell.
+
+/// The lead of the notice for a prompt that was refused after it was taken.
+pub const PROMPT_NOT_ADMITTED: &str = "prompt was not admitted";
+/// What a [`PROMPT_NOT_ADMITTED`] notice says when the prompt may have
+/// started all the same.
+pub const PROMPT_IN_DOUBT: &str = "outcome is unknown";
+/// The lead of the notice for a root prompt whose line retries a transient
+/// configure or open failure before it can start the turn. The host removes
+/// the notice once the prompt starts or is given up.
+pub const PROMPT_WAITING: &str = "prompt has not started";
+/// The notice for a root prompt the operator interrupted before it started.
+pub const PROMPT_WITHDRAWN: &str = "prompt was withdrawn before it started";
+/// The lead of the notice for a turn the host gave up after an interruption.
+pub const TURN_RECOVERED: &str = "plakd: recovered an interrupted turn";
+
 /// A classified operator notice.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -80,8 +80,7 @@ impl TranscriptProjector<'_> {
                     cause,
                     tool_round_completed,
                     model_round_completed,
-                )
-                .to_owned();
+                );
                 if steering_unapplied {
                     line.push_str(crate::hosted::projection_text::STEERING_NOT_APPLIED_CLAUSE);
                 }
