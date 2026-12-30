@@ -173,6 +173,9 @@ pub struct Connection {
     /// The request for the older page a view waits for, and its answer while
     /// that is still to come.
     pub(crate) older: Option<(u64, Option<Pending>)>,
+    /// The attachment on which a queue edit was sent whose verdict, which names
+    /// only the message, did not come.
+    pub(crate) undecided: Option<u64>,
 }
 
 impl Connection {
@@ -230,6 +233,7 @@ impl Connection {
             resync: None,
             resync_at: None,
             older: None,
+            undecided: None,
         })
     }
 

@@ -1039,10 +1039,10 @@ impl Connection {
                 Err(error) => Err(error),
             };
         }
-        if view.undecided {
+        if self.undecided == Some(view.attachment) {
             self.attach_again(view).await?;
         }
-        view.undecided = true;
+        self.undecided = Some(view.attachment);
         self.control(view, intent).await?;
         let deadline = Instant::now() + ATTACH_WAIT;
         let applied = self
@@ -1061,7 +1061,7 @@ impl Connection {
                 },
             )
             .await?;
-        view.undecided = false;
+        self.undecided = None;
         Ok(applied)
     }
 }
