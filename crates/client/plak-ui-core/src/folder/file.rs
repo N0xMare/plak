@@ -258,6 +258,7 @@ impl File {
                 WorkspaceReadError::NotFound
                     | WorkspaceReadError::NotRegularFile
                     | WorkspaceReadError::FileTooLarge
+                    | WorkspaceReadError::ContentChanged
             ))
         );
         let (page, bytes) = match read {

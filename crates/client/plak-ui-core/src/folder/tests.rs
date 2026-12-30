@@ -346,11 +346,18 @@ fn a_file_that_changed_stays_until_as_much_of_it_was_read_again() {
     machine.act(&mut client, FolderAction::ReadTo(4));
     assert_eq!((version(&client), text(&client)), (4, "5\n6\n7\nd\n"));
 
+    // It changes while the first page is read, so there is nothing newer.
+    let route = "files/read a.txt".to_owned();
+    machine.refuses.insert(route.clone(), Error::ContentChanged);
+    machine.act(&mut client, FolderAction::Again);
+    assert_eq!((version(&client), text(&client)), (5, "5\n6\n7\nd\n"));
+    machine.refuses.remove(&route);
+
     machine.files.remove("a.txt");
     machine.act(&mut client, FolderAction::Again);
     assert_eq!(text(&client), "5\n6\n7\nd\n");
     let file = client.folder().file().unwrap();
-    assert_eq!((file.error(), file.version()), (Some("it is not there"), 5));
+    assert_eq!((file.error(), file.version()), (Some("it is not there"), 6));
     machine.write("a.txt", "5\n6\n7\nd\n");
     let (parts, _) = machine.act(&mut client, FolderAction::Again);
     assert!(parts.contains(&FolderPart::File));
