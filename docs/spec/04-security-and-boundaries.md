@@ -435,10 +435,11 @@ completion has begun. What they end is settled when they are applied, whatever
 is permitted later. A rotated key ends every attempt of its caller.
 A call for the account worker is admitted, and permitted again when it runs:
 the key it came with must still be its caller's, and the kill switch and the
-scopes of that moment decide what it may do or read. A start that
-crosses a withdrawal of its account is refused, though the account was given
-back since, before it reads a challenge or records an acceptance. List, status
-and login reports are scope-filtered; self-disable requires matching scope.
+scopes of that moment decide what it may do or read. A start that crosses a
+withdrawal of any account its caller may sign in to is refused, though that was
+given back since, before it reads a challenge or records an acceptance. List,
+status and login reports are scope-filtered; self-disable requires matching
+scope.
 
 Each product host requires a reachable gateway; Unix must match the
 exclusive holder's advertised socket for that home. Startup retries and

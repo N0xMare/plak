@@ -591,6 +591,43 @@ fn a_login_admitted_before_a_withdrawal_does_not_start_after() {
     assert!(accepted());
 }
 
+/// A remote caller may repeat it as often as it likes, and every call copies
+/// the record of its caller.
+#[test]
+fn a_repeated_disable_is_no_withdrawal_and_leaves_every_caller_as_it_was() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let key = |id, scopes| mint(&state, id, scopes, "127.0.0.1");
+    let admin_of_claude = key("admin", "admin:claude");
+    let both = key("both", "relay:*,login:claude,login:codex");
+    let codex = key("codex", "relay:*,login:codex");
+    let relay = key("relay", "relay:*");
+    let are = |keys: &[&String]| {
+        let records = keys
+            .iter()
+            .map(|key| format!("{:?}", admitted(&state, key)));
+        records.collect::<Vec<_>>()
+    };
+    let disable = || {
+        let request = AdminRequest::Disable {
+            target: DisableTarget::Account {
+                account: account("claude"),
+            },
+            cut: false,
+        };
+        assert_eq!(call(&state, &admin_of_claude, &request).status, 200);
+    };
+    let untouched = are(&[&codex, &relay]);
+    disable();
+    assert_eq!(are(&[&codex, &relay]), untouched);
+    let all = [&admin_of_claude, &both, &codex, &relay];
+    let once = are(&all);
+    for _ in 0..20 {
+        disable();
+    }
+    assert_eq!(are(&all), once);
+}
+
 /// It is told of no account that was taken away since.
 #[test]
 fn a_report_admitted_before_a_withdrawal_does_not_tell_what_went() {

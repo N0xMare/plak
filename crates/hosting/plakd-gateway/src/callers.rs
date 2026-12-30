@@ -4,11 +4,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plakous::gateway::protocol::admin::CallerRow;
+use plakous::gateway::protocol::TextError;
+use plakous::gateway::protocol::admin::{CallerRow, DisableTarget};
 use plakous::gateway::protocol::scope::{
     AccountGlob, CallerId, CallerKey, Capability, ScopeSet, SourceNet,
 };
-use plakous::gateway::protocol::{GatewayAccount, TextError};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
@@ -23,9 +23,9 @@ pub(crate) struct CallerRecord {
     pub issued_at_unix_ms: u64,
     secret_sha256: [u8; 32],
     pub revoked_at_unix_ms: Option<u64>,
-    /// The accounts it could sign in to and was stopped from, one after the
-    /// other, since the gateway started. Not stored: no call outlives that.
-    withdrawn: Vec<AccountGlob>,
+    /// How often it was stopped from signing in to an account it could sign in
+    /// to, since the gateway started. Not stored: no call outlives that.
+    withdrawals: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,7 +127,7 @@ impl Callers {
             issued_at_unix_ms: now_ms(),
             secret_sha256: hash_secret(key.secret()),
             revoked_at_unix_ms: None,
-            withdrawn: Vec::new(),
+            withdrawals: 0,
         });
         self.store(next)?;
         Ok(key)
@@ -156,11 +156,9 @@ impl Callers {
         let mut next = self.records.clone();
         let record = &mut next[index];
         record.scopes = if accounts.is_empty() {
-            let held = record.scopes.scopes().iter();
-            let logins = held.filter(|scope| scope.capability == Capability::Login);
-            let gone = logins.map(|scope| scope.accounts.clone());
-            record.withdrawn.extend(gone);
-            record.scopes.without_login()
+            let left = record.scopes.without_login();
+            record.withdrawals += u64::from(left != record.scopes);
+            left
         } else {
             let more = record.scopes.with_login(accounts);
             more.ok_or(CallerError::ScopeLimit)?
@@ -176,26 +174,30 @@ impl Callers {
         Some(&self.records[index].scopes)
     }
 
-    /// Notes that the kill switch stopped `accounts` for `caller`, or for all.
-    pub(crate) fn note_stopped(&mut self, caller: Option<&CallerId>, accounts: &AccountGlob) {
+    /// Notes that the kill switch now stops what `target` names, for each
+    /// caller that could sign in there.
+    pub(crate) fn note_stopped(&mut self, target: &DisableTarget) {
         for record in &mut self.records {
-            if caller.is_none_or(|caller| record.caller == *caller) {
-                record.withdrawn.push(accounts.clone());
-            }
+            let mut logins =
+                record.scopes.scopes().iter().filter(|scope| {
+                    matches!(scope.capability, Capability::Login | Capability::Admin)
+                });
+            let stopped = logins.any(|scope| match target {
+                DisableTarget::All {} => true,
+                DisableTarget::Account { account } => scope.accounts.matches(account),
+                DisableTarget::Caller { caller } => record.caller == *caller,
+            });
+            record.withdrawals += u64::from(stopped);
         }
     }
 
     /// What the caller of a call may do now, when the key it came with, as
-    /// `read` then, is still its key. A call that `starts` a login of an
-    /// account may not outlive any withdrawal of it, though it was given back.
-    pub(crate) fn scopes_now(
-        &self,
-        read: &CallerRecord,
-        starts: Option<&GatewayAccount>,
-    ) -> Option<&ScopeSet> {
+    /// `read` then, is still its key. A call that `starts` a login may not
+    /// outlive a withdrawal, though the account was given back or is another
+    /// one: whoever wanted it starts again.
+    pub(crate) fn scopes_now(&self, read: &CallerRecord, starts: bool) -> Option<&ScopeSet> {
         let now = &self.records[self.live_index(&read.caller).ok()?];
-        let since = now.withdrawn.get(read.withdrawn.len()..)?;
-        let crossed = starts.is_some_and(|account| since.iter().any(|gone| gone.matches(account)));
+        let crossed = starts && now.withdrawals != read.withdrawals;
         (now.secret_sha256 == read.secret_sha256 && !crossed).then_some(&now.scopes)
     }
 
@@ -290,7 +292,7 @@ fn decode_stored(stored: Stored) -> Result<CallerRecord, CallerError> {
         issued_at_unix_ms: stored.issued_at_unix_ms,
         secret_sha256,
         revoked_at_unix_ms: stored.revoked_at_unix_ms,
-        withdrawn: Vec::new(),
+        withdrawals: 0,
     })
 }
 

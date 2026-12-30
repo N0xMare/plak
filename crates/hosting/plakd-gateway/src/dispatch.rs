@@ -490,10 +490,7 @@ fn scopes_now(
     record: &CallerRecord,
     call: &AdminRequest,
 ) -> Result<ScopeSet, GatewayRefusal> {
-    let starts = match call {
-        AdminRequest::LoginStart { account, .. } => Some(account),
-        _ => None,
-    };
+    let starts = matches!(call, AdminRequest::LoginStart { .. });
     lock(&state.callers)
         .scopes_now(record, starts)
         .cloned()
@@ -718,17 +715,20 @@ fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
 fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResponse {
     let saved = {
         let mut flags = lock(&state.flags);
+        // What was stopped already is not withdrawn again.
+        let stopped = match target {
+            DisableTarget::All {} => flags.disabled_all(),
+            DisableTarget::Account { account } => flags.account_disabled(account),
+            DisableTarget::Caller { caller } => flags.caller_disabled(caller),
+        };
         let saved = match target {
             DisableTarget::All {} => flags.disable_all(),
             DisableTarget::Account { account } => flags.disable_account(account.clone()),
             DisableTarget::Caller { caller } => flags.disable_caller(caller.clone()),
         };
-        let (caller, accounts) = match target {
-            DisableTarget::All {} => (None, AccountGlob::Any),
-            DisableTarget::Account { account } => (None, AccountGlob::Exact(account.clone())),
-            DisableTarget::Caller { caller } => (Some(caller), AccountGlob::Any),
-        };
-        lock(&state.callers).note_stopped(caller, &accounts);
+        if !stopped {
+            lock(&state.callers).note_stopped(target);
+        }
         let target = target.clone();
         end_logins(state, move |owner, on| match &target {
             DisableTarget::All {} => true,
