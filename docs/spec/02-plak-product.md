@@ -1368,6 +1368,17 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   Home finds the node's lines through its Tree, every line of the session
   for the root, and asks each Line, or only the one `id` names, which must
   be among them, to stop its jobs. The Line owns the stop.
+  For each job the stop ended, the Line sends its Tree one session notice that
+  says the user stopped it and names its command, redacted and bounded as a
+  process row's subject. The Line takes this only from the runner's terminal
+  for the job, never from the stop's answer or a job the runner does not
+  list. It queues the notice in the transaction that admits the turn the
+  job's end wakes, ahead of that turn. A job that had already ended gets none.
+  The Line stores that the user stopped processes until it has read their ends,
+  also across a restart; a read that a stop overlaps does not count. Until then
+  it keeps back the acknowledgement of a job whose end a turn took, for with it
+  the runner forgets who stopped the job. It sends that after the notice, and
+  again until the runner took it. No turn waits for either.
 
 **Local workerd mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The

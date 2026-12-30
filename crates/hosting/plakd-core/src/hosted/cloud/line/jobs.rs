@@ -12,14 +12,22 @@
 //! protocol, wakes the line for every watched job at once: only the
 //! reopened session can learn they are of unknown outcome. No terminal backs
 //! the watch off, from 5 seconds doubling to a minute; the user's stop brings
-//! the next read forward to now. A watch whose runner cannot be read for 20
-//! alarms in a row, or that outlives the longest a job may run, stops, as
-//! does the watch of a line that closes.
+//! the next read forward to now, also when the line watches nothing. A watch
+//! whose runner cannot be read for 20 alarms in a row, or that outlives the
+//! longest a job may run, stops, as does the watch of a line that closes.
+//!
+//! The watch tells the tree of each process the user stopped, ahead of the wake
+//! it admits, from the terminals the runner reports, never from a process
+//! missing among them. The runner forgets a process whose end a turn took once
+//! that is acknowledged, so the acknowledgement waits until the tree was told.
 
+use std::cell::Cell;
 use std::str::FromStr as _;
 
 use plakous::model::{BranchId, LineId};
-use plakous::runner::protocol::{HostFrame, LineOwner, Refusal, RequestClass, RunnerFrame};
+use plakous::runner::protocol::{
+    HostFrame, JobStatus, LineOwner, Refusal, RequestClass, RunnerFrame, StopReason, TerminalJob,
+};
 use plakous::tools::runner::{RunnerCall, RunnerVerb, decode_jobs_snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -27,7 +35,7 @@ use sha2::{Digest as _, Sha256};
 use super::actor::{LineActor, LineHost};
 use super::runner as journal;
 use super::{Result, admit_host_wake};
-use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, Link, LinkError, Rpc, answer_value, hex};
+use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, LinkError, Rpc, answer_value, hex};
 use crate::hosted::cloud::{ObjectTransaction, sql::Sql};
 
 /// The job watch's first delay.
@@ -107,9 +115,9 @@ fn restart_watch<S: Sql>(
     now: i64,
 ) -> Result<()> {
     record.watch_failures = 0;
-    if record.watched.is_empty() {
+    // An alarm still armed can be the one a user's stop asked for.
+    if record.watched.is_empty() && !record.user_stopped {
         record.watch_ms = 0;
-        journal::cancel_job_watch(protocol)?;
     } else {
         record.watch_ms = WATCH_FIRST_MS;
         journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
@@ -135,6 +143,24 @@ pub(in crate::hosted::cloud::line) fn watch_running<S: Sql>(
     restart_watch(protocol, &mut record, now)
 }
 
+/// A user's stop on its way, counted in [`LineActor::user_stops`].
+struct Stopping<'a>(&'a Cell<(u32, u64)>);
+
+impl<'a> Stopping<'a> {
+    fn new(stops: &'a Cell<(u32, u64)>) -> Self {
+        let (running, ended) = stops.get();
+        stops.set((running + 1, ended));
+        Self(stops)
+    }
+}
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        let (running, ended) = self.0.get();
+        self.0.set((running - 1, ended + 1));
+    }
+}
+
 // A function path cannot name the transaction's higher-ranked lifetime.
 #[expect(
     clippy::redundant_closure,
@@ -142,9 +168,24 @@ pub(in crate::hosted::cloud::line) fn watch_running<S: Sql>(
 )]
 impl<H: LineHost> LineActor<H> {
     /// Watches the jobs still `running`, as [`watch_running`] does.
+    #[cfg(test)]
     pub(in crate::hosted::cloud::line) fn watch_jobs(&self, running: Vec<u32>) -> Result<()> {
         let now = self.host().now_ms();
         self.transaction(|protocol| watch_running(protocol, running, now))
+    }
+
+    /// Watches no job and reads for no stop.
+    pub(in crate::hosted::cloud::line) fn stop_watching(&self) -> Result<Watched> {
+        self.kept_acks.take();
+        let now = self.host().now_ms();
+        self.transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            record.user_stopped = false;
+            record.watched.clear();
+            record.watch_since = 0;
+            restart_watch(protocol, &mut record, now)
+        })?;
+        Ok(Watched::Idle)
     }
 
     /// Runs one job watch alarm.
@@ -153,97 +194,125 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub async fn job_watch(&self) -> Result<Watched> {
         let record = self.inspect(|protocol| journal::host(protocol))?;
-        if record.watched.is_empty() {
+        let (stopped, stops) = (record.user_stopped, self.user_stops.get());
+        if record.watched.is_empty() && !stopped {
             return Ok(Watched::Idle);
+        }
+        let now = self.host().now_ms();
+        if stops.0 > 0 {
+            // The stop brings the watch forward when it ends.
+            let at = now + WATCH_FIRST_MS;
+            self.transaction(|protocol| journal::arm_job_watch(protocol, at))?;
+            return Ok(Watched::Waiting);
         }
         let Some(owner) = self.accepted_owner() else {
-            self.watch_jobs(Vec::new())?;
-            return Ok(Watched::Idle);
+            return self.stop_watching();
         };
-        let now = self.host().now_ms();
-        if record.watch_since > 0 && now - record.watch_since > WATCH_MAX_AGE_MS {
+        if !stopped && record.watch_since > 0 && now - record.watch_since > WATCH_MAX_AGE_MS {
             self.host()
                 .report("line job watch: the watched jobs outlived their runtime cap");
-            self.watch_jobs(Vec::new())?;
-            return Ok(Watched::Idle);
+            return self.stop_watching();
         }
-        // A running turn's session reports its own jobs.
+        // A running turn's session reports its own jobs to the model.
         let busy = self.state()?.is_some_and(|state| state.turn.is_some());
-        let terminals = if busy {
+        let terminals = if busy && !stopped {
             Ok(Some(Vec::new()))
         } else {
             self.job_terminals(&owner).await
         };
-        let failures = match &terminals {
-            Ok(_) => 0,
-            Err(error) => {
-                self.host().report(&format!("line job watch: {error}"));
-                record.watch_failures.saturating_add(1)
+        // Whether the answer shows what every stop so far ended.
+        let current = self.user_stops.get() == stops;
+        let mut failures = 0;
+        if let Err(error) = &terminals {
+            self.host().report(&format!("line job watch: {error}"));
+            if current {
+                failures = record.watch_failures.saturating_add(1);
             }
-        };
+        }
         if failures >= WATCH_MAX_FAILURES {
             self.host()
                 .report("line job watch: the runner stayed unreachable; the watch stops");
-            self.watch_jobs(Vec::new())?;
-            return Ok(Watched::Idle);
+            return self.stop_watching();
         }
-        let fresh = match terminals {
-            Ok(Some(numbers)) => numbers,
+        let numbers = match &terminals {
+            Ok(Some(ended)) => ended.iter().map(|job| job.number).collect(),
             Ok(None) => record.watched.clone(),
             Err(_) => Vec::new(),
-        }
-        .into_iter()
-        .filter(|number| !record.woken.contains(number))
-        .collect::<Vec<_>>();
-        if fresh.is_empty() {
-            let delay = if busy {
-                record.watch_ms.max(WATCH_FIRST_MS)
-            } else {
-                backoff(record.watch_ms)
-            };
-            self.transaction(|protocol| {
-                let mut record = journal::host(protocol)?;
-                record.watch_ms = delay;
-                record.watch_failures = failures;
-                journal::arm_job_watch(protocol, now + delay)?;
-                journal::set_host(protocol, &record)
-            })?;
-            return Ok(Watched::Waiting);
-        }
-        let command = wake_command(&owner, &fresh);
-        let admitted = self.transaction(|protocol| {
+        };
+        let told = terminals.is_ok() && current;
+        let unacked = !self.kept_acks.borrow().is_empty();
+        let ended = terminals.ok().flatten().unwrap_or_default();
+        let delay = if busy {
+            record.watch_ms.max(WATCH_FIRST_MS)
+        } else {
+            backoff(record.watch_ms)
+        };
+        let by_user = JobStatus::Stopped {
+            reason: StopReason::User,
+        };
+        let watched = self.transaction(|protocol| {
+            for job in ended.iter().filter(|job| job.status == by_user) {
+                super::publish_user_stop(protocol, job, now)?;
+            }
             let mut record = journal::host(protocol)?;
-            if !super::queue_fits(protocol.sql(), None, WAKE_PROMPT)? {
-                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
-                return Ok(false);
+            // The kept acknowledgements go out below. The next read finds none.
+            record.user_stopped &= !told || unacked;
+            record.watch_failures = failures;
+            // A turn took the end of a job that is watched no longer.
+            let fresh: Vec<u32> = numbers
+                .into_iter()
+                .filter(|number| !busy && record.watched.contains(number))
+                .collect();
+            if fresh.is_empty() || !super::queue_fits(protocol.sql(), None, WAKE_PROMPT)? {
+                let waits = !record.watched.is_empty() || record.user_stopped;
+                let delay = if fresh.is_empty() {
+                    delay
+                } else {
+                    WATCH_FIRST_MS
+                };
+                record.watch_ms = if waits { delay } else { 0 };
+                if waits {
+                    journal::arm_job_watch(protocol, now + delay)?;
+                }
+                journal::set_host(protocol, &record)?;
+                return Ok(if waits {
+                    Watched::Waiting
+                } else {
+                    Watched::Idle
+                });
             }
             record.woken.extend(&fresh);
             record.watched.retain(|number| !fresh.contains(number));
             restart_watch(protocol, &mut record, now)?;
-            admit_host_wake(protocol, &command, WAKE_PROMPT, now)
+            // A wasm32 session follows no job events: the wake turn reopens the
+            // session, which reads the line's jobs from the runner first. Only
+            // the drive releases it, between its steps.
+            self.reopen_before_next_turn();
+            let command = wake_command(&owner, &fresh);
+            let admitted = admit_host_wake(protocol, &command, WAKE_PROMPT, now)?;
+            Ok(if admitted {
+                Watched::Woke
+            } else {
+                Watched::Waiting
+            })
         })?;
-        // A wasm32 session follows no job events: the wake turn reopens the
-        // session, which reads the line's jobs from the runner first. Only
-        // the drive releases it, between its steps.
-        self.reopen_before_next_turn();
-        Ok(if admitted {
-            Watched::Woke
-        } else {
-            Watched::Waiting
-        })
+        if told && unacked {
+            self.send_kept_acks(&owner).await?;
+        }
+        Ok(watched)
     }
 
     /// Asks the runner for `owner`'s terminal jobs, over the held channel or
     /// a one-shot one, which it closes after. `None` when the runner holds no
     /// such owner: its jobs, if it ever ran them, are not this runner's to
     /// report.
-    async fn job_terminals(
+    pub(super) async fn job_terminals(
         &self,
         owner: &LineOwner,
-    ) -> std::result::Result<Option<Vec<u32>>, LinkError> {
+    ) -> std::result::Result<Option<Vec<TerminalJob>>, LinkError> {
         let (held, link) = self.gated_link().await?;
         let host = self.runner_host().ok_or(LinkError::Closed)?;
-        let mut numbers = Vec::new();
+        let mut ended = Vec::new();
         let mut after = 0;
         let answer = loop {
             let frame = HostFrame::JobTerminals {
@@ -253,10 +322,10 @@ impl<H: LineHost> LineActor<H> {
             };
             match link.exchange(host.as_ref(), frame, CONTROL_WINDOW_MS).await {
                 Ok(RunnerFrame::JobTerminals { jobs, next, .. }) => {
-                    numbers.extend(jobs.iter().map(|job| job.number));
+                    ended.extend(jobs);
                     match next {
                         Some(next) if next > after => after = next,
-                        _ => break Ok(Some(numbers)),
+                        _ => break Ok(Some(ended)),
                     }
                 }
                 Ok(RunnerFrame::Refused {
@@ -273,6 +342,35 @@ impl<H: LineHost> LineActor<H> {
             self.drop_link(&link);
         }
         answer
+    }
+
+    /// Whether the session's acknowledgement `ack` has to wait until the tree
+    /// was told what the user stopped: the runner forgets an acknowledged job,
+    /// and who stopped it. The watch sends it then, so no turn waits for that.
+    pub(in crate::hosted::cloud::line) fn keeps_ack(&self, ack: &Value) -> Result<bool> {
+        let keeps = self
+            .inspect(|protocol| journal::host(protocol))?
+            .user_stopped;
+        if keeps {
+            let numbers: Vec<u32> = serde_json::from_value(ack["numbers"].clone())?;
+            self.kept_acks.borrow_mut().extend(numbers);
+        }
+        Ok(keeps)
+    }
+
+    /// Sends the kept acknowledgements, and keeps those that fail for the next
+    /// read.
+    async fn send_kept_acks(&self, owner: &LineOwner) -> Result<()> {
+        let numbers = self.kept_acks.borrow().clone();
+        let ack = json!({ "numbers": numbers });
+        match self.control(owner, RunnerVerb::JobsAck, ack).await {
+            Ok(()) => self
+                .kept_acks
+                .borrow_mut()
+                .retain(|number| !numbers.contains(number)),
+            Err(error) => self.host().report(&format!("line jobs ack: {error}")),
+        }
+        self.release_when_idle(owner)
     }
 
     /// Stops the user's processes: the one `id` names (`<line>:p<n>`), or
@@ -315,32 +413,28 @@ impl<H: LineHost> LineActor<H> {
             },
             None => None,
         };
+        let stopping = Stopping::new(&self.user_stops);
+        // A turn can take the end before the runner answers the stop, and a
+        // restart can come before the end is read.
+        let now = self.host().now_ms();
+        self.transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            record.user_stopped = true;
+            record.watch_failures = 0;
+            journal::set_host(protocol, &record)?;
+            journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)
+        })?;
         let result = self.stop_on_runner(&owner, number).await;
-        if self.runner_owner().as_ref() == Some(&owner) {
-            self.transaction(|protocol| {
-                if !journal::busy(protocol)? {
-                    journal::arm_renewal(
-                        protocol,
-                        self.host().now_ms() + super::actor::IDLE_RELEASE_MS,
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        drop(stopping);
+        self.release_when_idle(&owner)?;
+        // The runner answers once the process ended: the watch reads its end
+        // now, not after its backoff, so the tree hears of the stop, and a
+        // line whose jobs all stopped lets its channel go as soon as it
+        // settles. A stop that failed can have ended some.
+        let now = self.host().now_ms();
+        self.transaction(|protocol| journal::arm_job_watch(protocol, now))?;
         match result {
-            Ok(()) => {
-                // The runner answers once the process ended: the watch reads
-                // its end now, not after its backoff, so a line whose jobs
-                // all stopped lets its channel go as soon as it settles.
-                let now = self.host().now_ms();
-                self.transaction(|protocol| {
-                    if journal::host(protocol)?.watched.is_empty() {
-                        return Ok(());
-                    }
-                    journal::arm_job_watch(protocol, now)
-                })?;
-                Ok(Stopped::Accepted)
-            }
+            Ok(()) => Ok(Stopped::Accepted),
             Err(error) => {
                 self.host().report(&format!("line stop processes: {error}"));
                 Ok(Stopped::Refused)
@@ -348,46 +442,65 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
+    /// Lets the channel that holds `owner` for a control go soon, unless a call
+    /// needs it.
+    fn release_when_idle(&self, owner: &LineOwner) -> Result<()> {
+        if self.runner_owner().as_ref() != Some(owner) {
+            return Ok(());
+        }
+        let at = self.host().now_ms() + super::actor::IDLE_RELEASE_MS;
+        self.transaction(|protocol| {
+            if !journal::busy(protocol)? {
+                journal::arm_renewal(protocol, at)?;
+            }
+            Ok(())
+        })
+    }
+
     async fn stop_on_runner(
         &self,
         owner: &LineOwner,
         number: Option<u32>,
     ) -> std::result::Result<(), String> {
-        let tools_owner = tools_owner(owner).ok_or("the line's owner is malformed")?;
-        let link = self
-            .owned_link(Some(owner))
-            .await
-            .map_err(|failure| format!("{failure:?}"))?;
         let session = match number {
             None => None,
-            Some(number) => Some(self.job_session(&link, owner, number).await?),
+            Some(number) => Some(self.job_session(owner, number).await?),
         };
         let verb = if session.is_some() {
             RunnerVerb::ProcessStop
         } else {
             RunnerVerb::JobsStop
         };
-        // A journaled owner control: claimed, answered and acknowledged as
-        // every keyed call is, under an intent no other stop shares.
-        let stop = RunnerCall::recorded_control(
-            verb,
-            json!({ "session": session, "reason": "user", "grace_ms": STOP_GRACE_MS }),
-            tools_owner,
-            format!("user-stop:{}", link.next_id()),
-        );
-        self.dispatch(&stop)
-            .await
-            .map(drop)
-            .map_err(|failure| format!("the runner did not stop the process: {failure:?}"))
+        let stop = json!({ "session": session, "reason": "user", "grace_ms": STOP_GRACE_MS });
+        self.control(owner, verb, stop).await
+    }
+
+    /// Sends a journaled owner control: claimed, answered and acknowledged as
+    /// every keyed call is, under an intent no other one shares.
+    async fn control(
+        &self,
+        owner: &LineOwner,
+        verb: RunnerVerb,
+        payload: Value,
+    ) -> std::result::Result<(), String> {
+        let tools_owner = tools_owner(owner).ok_or("the line's owner is malformed")?;
+        let refused = |failure| format!("the runner did not take {}: {failure:?}", verb.as_str());
+        let link = self.owned_link(Some(owner)).await.map_err(refused)?;
+        let intent = format!("user-stop:{}", link.next_id());
+        let call = RunnerCall::recorded_control(verb, payload, tools_owner, intent);
+        self.dispatch(&call).await.map(drop).map_err(refused)
     }
 
     /// The runner session of job `number`, from the line's job snapshot.
     async fn job_session(
         &self,
-        link: &Link,
         owner: &LineOwner,
         number: u32,
     ) -> std::result::Result<String, String> {
+        let link = self
+            .owned_link(Some(owner))
+            .await
+            .map_err(|failure| format!("{failure:?}"))?;
         let placement = self
             .transaction(|protocol| journal::placement(protocol))
             .map_err(|error| error.to_string())?
@@ -398,13 +511,13 @@ impl<H: LineHost> LineActor<H> {
         )
         .map_err(|error| error.to_string())?;
         let request = rpc.request(
-            link,
+            &link,
             RequestClass::BuildRead,
             Some(owner),
             CONTROL_WINDOW_MS,
         );
         let answer = self
-            .exchange(link, request, None)
+            .exchange(&link, request, None)
             .await
             .map_err(|error| error.to_string())?;
         let payload = answer_value(answer)

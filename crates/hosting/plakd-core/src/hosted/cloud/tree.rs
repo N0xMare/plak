@@ -373,8 +373,9 @@ pub struct LineFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<plakd_wire_types::v14::TurnTiming>,
     /// Warnings for the line's session: why its skills listing left skills
-    /// out, sent once when the line first froze its prompt sources, or why a
-    /// compaction failed. The tree posts each to the session once per message.
+    /// out, sent once when the line first froze its prompt sources, why a
+    /// compaction failed, or which process the user stopped. The tree posts
+    /// each to the session once per message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
     /// Whether the line sends records again when the tree answers with a

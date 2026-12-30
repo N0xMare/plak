@@ -184,6 +184,9 @@ fn instruction_answer(question: &serde_json::Value) -> Option<serde_json::Value>
     })
 }
 
+/// Whether a frame passes.
+type Filter = Box<dyn FnMut(&HostFrame) -> bool>;
+
 /// The runner end the tests reach: the real service, replaceable to model a
 /// runner restart, with a switch that loses frames before the runner.
 struct Runner {
@@ -197,6 +200,10 @@ struct Runner {
     /// Loses the reply of the first poll sent after this verb: its channel
     /// delivers nothing more and closes when the poll is cancelled.
     lose_poll_after: Cell<Option<RunnerVerb>>,
+    /// Sees each frame before the runner does, and says whether it arrives.
+    passes: RefCell<Option<Filter>>,
+    /// The runner's next answer comes 900 ms late.
+    late: Cell<bool>,
     nonce: Cell<u64>,
     channels: RefCell<Vec<Rc<Channel>>>,
     /// Holds the next channel open until the test answers it, as a slow
@@ -217,10 +224,15 @@ struct Channel {
 }
 
 impl Channel {
-    /// Follows [`Runner::lose_poll_after`] through the frames sent.
-    fn lose_poll(&self, bytes: &[u8]) {
+    /// Follows [`Runner::lose_poll_after`] and [`Runner::passes`] through
+    /// the frames sent. False when this one is lost.
+    fn passes(&self, bytes: &[u8]) -> bool {
         let Some(frame) = bytes.get(4..).and_then(|body| decode(body).ok()) else {
-            return;
+            return true;
+        };
+        let passes = match &mut *self.runner.passes.borrow_mut() {
+            Some(passes) => passes(&frame),
+            None => true,
         };
         match (frame, self.runner.lose_poll_after.get()) {
             (HostFrame::Request(request), Some(verb))
@@ -235,6 +247,7 @@ impl Channel {
             (HostFrame::Cancel { .. }, _) if self.stalled.get() => self.close(),
             _ => {}
         }
+        passes
     }
 }
 
@@ -257,8 +270,8 @@ impl RunnerChannel for Channel {
         } else {
             bytes
         };
-        self.lose_poll(&bytes);
-        if !self.runner.blackhole.get() && !bytes.is_empty() {
+        let passes = self.passes(&bytes);
+        if passes && !self.runner.blackhole.get() && !bytes.is_empty() {
             self.writes.unbounded_send(bytes).map_err(|_| "closed")?;
         }
         Ok(())
@@ -318,9 +331,13 @@ impl RunnerHost for Opener {
                 }
                 let _ = write.shutdown().await;
             });
+            let late = Rc::clone(&self.0);
             tokio::task::spawn_local(async move {
                 let mut buffer = vec![0; 64 * 1024];
                 while let Ok(read) = read.read(&mut buffer).await {
+                    if late.late.take() {
+                        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                    }
                     if read == 0 || delivered.unbounded_send(buffer[..read].to_vec()).is_err() {
                         break;
                     }
@@ -513,6 +530,8 @@ impl Fixture {
                 blackhole: Cell::new(false),
                 sever: Cell::new(false),
                 lose_poll_after: Cell::new(None),
+                passes: RefCell::new(None),
+                late: Cell::new(false),
                 nonce: Cell::new(0),
                 channels: RefCell::new(Vec::new()),
                 hold: RefCell::new(None),

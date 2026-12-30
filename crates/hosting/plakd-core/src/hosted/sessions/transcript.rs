@@ -48,14 +48,8 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
                 .take()
                 .map(|value| super::bound_tool_detail(&value));
         }
-        // A process row names the runtime's displayed command, escaped:
-        // redacted with the escapes undone, then bounded as a subject.
         TranscriptRow::Process(process) => {
-            process.subject = process.subject.take().map(|value| {
-                super::live_tool_subject(&crate::hosted::projection_text::redacted_job_command(
-                    &value,
-                ))
-            });
+            process.subject = (process.subject.take()).map(|value| super::process_subject(&value));
         }
         TranscriptRow::Thinking(thinking) => {
             thinking.text = super::bound_activity(

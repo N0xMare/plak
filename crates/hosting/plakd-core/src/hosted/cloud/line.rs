@@ -544,9 +544,10 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
     if state(&protocol)?.is_some_and(|state| state.unsettled()) {
         protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, now)?;
     }
-    // Admission drops the job timer; jobs that outlived the last turn
-    // are watched again at once.
-    if !runner::host(&protocol)?.watched.is_empty() {
+    // Admission drops the job timer; jobs that outlived the last turn, and
+    // those the user stopped, are asked for again at once.
+    let host = runner::host(&protocol)?;
+    if host.user_stopped || !host.watched.is_empty() {
         runner::arm_job_watch(&protocol, now)?;
     }
     Ok(object)
@@ -2383,6 +2384,29 @@ pub fn publish_compaction_failure<S: Sql>(
         protocol,
         &format!("line-compaction-failed:{workflow}"),
         vec![format!("compaction failed: {diagnostic}")],
+        now,
+    )
+}
+
+/// The session's line for a process the user stopped, told to the tree once
+/// per process. It names the command as the transcript shows it, redacted. A
+/// line that is not created has no session to tell.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn publish_user_stop<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    job: &plakous::runner::protocol::TerminalJob,
+    now: i64,
+) -> Result<()> {
+    if state(protocol)?.is_none() {
+        return Ok(());
+    }
+    let command = crate::hosted::sessions::process_subject(&job.command);
+    publish_notices(
+        protocol,
+        &format!("line-user-stop:{}", job.session.as_str()),
+        vec![format!("You stopped a background process: {command}")],
         now,
     )
 }

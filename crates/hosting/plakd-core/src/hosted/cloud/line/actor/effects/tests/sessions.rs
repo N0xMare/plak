@@ -1003,6 +1003,375 @@ fn a_stop_on_an_evicted_idle_line_runs_as_its_reopened_session() {
     });
 }
 
+/// The tree is told which processes the user stopped, each once, without the
+/// secrets of their commands. One that ended by itself is not among them.
+#[test]
+fn the_tree_is_told_of_each_process_the_user_stopped() {
+    local(async {
+        let line = shell_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        let secret = "sleep 30\nexport DB_PASSWORD=hunter2hunter2";
+        let one = promote_job(&line, &actor, "call-20", secret).await;
+        promote_job(&line, &actor, "call-21", "sleep 31").await;
+        promote_job(&line, &actor, "call-22", "true").await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+        // The line watches none of them, as a sub-agent's does: it says what
+        // the user stopped once its runner can be read, and wakes for none.
+        let told = async || {
+            line.fixture.runner.sever.set(true);
+            assert_eq!(actor.job_watch().await.unwrap(), Watched::Waiting);
+            line.fixture.runner.sever.set(false);
+            assert_eq!(actor.job_watch().await.unwrap(), Watched::Idle);
+            sent(&actor, "line-user-stop:")
+        };
+        let owner = actor.session_owner().expect("a live session");
+        let process = format!("{}:p{one}", owner.line);
+        for _ in 0..2 {
+            let stopped = actor.stop_processes(Some(&process), false).await.unwrap();
+            assert_eq!(stopped, line::jobs::Stopped::Accepted);
+            let told = told().await;
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(
+                told[0].contains("You stopped a background process: /bin/sh -c sleep 30"),
+                "{told:?}"
+            );
+            assert!(!told[0].contains("hunter2"), "{told:?}");
+        }
+        for _ in 0..2 {
+            let stopped = actor.stop_processes(None, false).await.unwrap();
+            assert_eq!(stopped, line::jobs::Stopped::Accepted);
+            let told = told().await;
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(told[1].contains("sleep 31"), "{told:?}");
+        }
+    });
+}
+
+/// Whether `frame` asks the runner for `verb`.
+fn asks(frame: &HostFrame, verb: RunnerVerb) -> bool {
+    matches!(frame, HostFrame::Request(request) if request.operation.verb == verb.as_str())
+}
+
+/// The runner answers no job list. A stop of every process needs none, so it is
+/// as quick as ever, and the watch says what the user stopped with the wake it
+/// admits.
+#[test]
+fn a_lost_job_list_neither_delays_a_stop_nor_what_it_says() {
+    local(async {
+        let line = shell_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        let number = promote_sleeper(&line, &actor, "call-20").await;
+        actor.watch_jobs(vec![number]).unwrap();
+
+        let answers = |frame: &HostFrame| !asks(frame, RunnerVerb::JobsSnapshot);
+        let runner = &line.fixture.runner;
+        runner.passes.replace(Some(Box::new(answers)));
+        // The alarm rings while the stop still runs.
+        let watch = async {
+            while actor.job_watch().await.unwrap() != Watched::Woke {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            sent(&actor, "line-user-stop:")
+        };
+        let (stopped, told) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            futures_util::future::join(actor.stop_processes(None, false), watch),
+        )
+        .await
+        .expect("the stop waits for no list");
+        assert_eq!(stopped.unwrap(), line::jobs::Stopped::Accepted);
+        assert_eq!(told.len(), 1, "{told:?}");
+    });
+}
+
+fn said(text: &str) -> Value {
+    json!({ "output": { "text": text } })
+}
+
+/// A line whose agent has the process tools, after its first turn, with a
+/// `script` job promoted. Its model answers `next`, then three more times.
+async fn line_with_a_job(
+    script: &str,
+    next: impl IntoIterator<Item = Value>,
+) -> (SessionLine, LineActor<Host>, u32) {
+    let mut steps = vec![said("hello")];
+    steps.extend(next);
+    steps.extend(["2", "3", "4"].map(said));
+    let line = SessionLine::new(Value::Array(steps));
+    line.fixture.place();
+    let actor = line.activate(process_tools(&line));
+    let body = serde_json::to_value(create(OPERATION)).unwrap();
+    line.send(&actor, "create", Expectations::default(), body);
+    line.submit(&actor, "cmd-1", "hello");
+    actor.drive().await;
+    let number = promote_job(&line, &actor, "call-20", script).await;
+    (line, actor, number)
+}
+
+/// How many ended jobs the runner still keeps for the line.
+async fn kept(actor: &LineActor<Host>) -> usize {
+    let owner = actor.accepted_owner().unwrap();
+    let ended = actor.job_terminals(&owner).await.unwrap();
+    ended.unwrap_or_default().len()
+}
+
+/// The line restarts after the user's stop, before it has read what ended:
+/// while idle, or as a turn that took the end settles. It still says once what
+/// the user stopped, also when it watches no job, and the runner keeps no job.
+#[test]
+fn a_restart_forgets_neither_a_stop_nor_an_acknowledgement() {
+    for (watches, takes) in [(false, false), (false, true), (true, false), (true, true)] {
+        local(async move {
+            let (line, actor, number) = line_with_a_job("sleep 30", [said("1")]).await;
+            let watched = if watches { vec![number] } else { Vec::new() };
+            actor.watch_jobs(watched).unwrap();
+            let stopped = actor.stop_processes(None, false).await.unwrap();
+            assert_eq!(stopped, line::jobs::Stopped::Accepted);
+            actor.drop_session().await;
+            drop(actor);
+
+            let mut reset = line.activate_cut(process_tools(&line));
+            if takes {
+                let (actor, cut) = reset;
+                line.submit(&actor, "cmd-2", "go on");
+                actor.host().armed.borrow_mut().insert("before_settle");
+                if let Either::Left(((), _)) = select(pin!(actor.drive()), cut).await {
+                    panic!("the turn settled: {:?}", actor.host().reports);
+                }
+                actor.drop_session().await;
+                drop(actor);
+                reset = line.activate_cut(process_tools(&line));
+            }
+            let (actor, _) = reset;
+            assert!(actor.take_alarm().unwrap().job_watch);
+            actor.job_watch().await.unwrap();
+            let told = sent(&actor, "line-user-stop:");
+            assert_eq!(told.len(), 1, "{watches} {takes}: {told:?}");
+            for command in ["cmd-3", "cmd-4"] {
+                line.submit(&actor, command, "go on");
+                actor.drive().await;
+            }
+            assert_eq!(sent(&actor, "line-user-stop:").len(), 1);
+            assert_eq!(kept(&actor).await, 0, "{watches} {takes}");
+        });
+    }
+}
+
+/// The line restarts once the user's stop is on its way, before the runner
+/// answers it. The next activation says what the user stopped.
+#[test]
+fn a_restart_during_a_stop_does_not_forget_it() {
+    local(async {
+        let (line, actor, _) = line_with_a_job("sleep 30", [said("1")]).await;
+        let (sent_stop, stopping) = oneshot::channel();
+        let mut sent_stop = Some(sent_stop);
+        line.fixture
+            .runner
+            .passes
+            .replace(Some(Box::new(move |frame| {
+                if asks(frame, RunnerVerb::JobsStop) {
+                    let _ = sent_stop.take().map(|sent| sent.send(()));
+                }
+                true
+            })));
+        let stop = Box::pin(actor.stop_processes(None, false));
+        if let Either::Left((stopped, _)) = select(stop, stopping).await {
+            panic!("the stop was answered: {stopped:?}");
+        }
+        // Long enough for the runner to end the process.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        actor.drop_session().await;
+        drop(actor);
+
+        let actor = line.activate(process_tools(&line));
+        assert!(actor.take_alarm().unwrap().job_watch);
+        actor.job_watch().await.unwrap();
+        assert_eq!(sent(&actor, "line-user-stop:").len(), 1);
+    });
+}
+
+/// The user's stop starts while the runner answers a read, which does not show
+/// the process ended, or fails as the last one the watch allows. The line reads
+/// again.
+#[test]
+fn a_stop_outlives_a_read_that_does_not_show_it() {
+    for fails in [false, true] {
+        local(async move {
+            let (line, actor, _) = line_with_a_job("sleep 30", [said("1")]).await;
+            let runner = &line.fixture.runner;
+            // No job is p99, but the line reads its ends after any stop.
+            let other = format!("{}:p99", actor.session_owner().unwrap().line);
+            let refused = actor.stop_processes(Some(&other), false).await.unwrap();
+            assert_eq!(refused, line::jobs::Stopped::Refused);
+            let failed = actor.transaction(|protocol| {
+                let mut record = line::runner::host(protocol)?;
+                record.watch_failures = line::jobs::WATCH_MAX_FAILURES - 1;
+                line::runner::set_host(protocol, &record)
+            });
+            failed.unwrap();
+            runner.late.set(true);
+            let stop = async {
+                if fails {
+                    // This stop fails with the read, so the user stops again.
+                    runner
+                        .channels
+                        .borrow()
+                        .iter()
+                        .for_each(|link| link.close());
+                    let failed = actor.stop_processes(None, false).await.unwrap();
+                    assert_eq!(failed, line::jobs::Stopped::Refused);
+                }
+                actor.stop_processes(None, false).await
+            };
+            let (read, stopped) = futures_util::future::join(actor.job_watch(), stop).await;
+            assert_eq!(stopped.unwrap(), line::jobs::Stopped::Accepted);
+            assert_eq!(sent(&actor, "line-user-stop:"), Vec::<String>::new());
+            assert_eq!(read.unwrap(), Watched::Waiting);
+            assert_eq!(actor.job_watch().await.unwrap(), Watched::Idle);
+            assert_eq!(sent(&actor, "line-user-stop:").len(), 1);
+        });
+    }
+}
+
+/// A turn waits for a process as the user stops it, takes its end and ends
+/// itself before the line could read who stopped it. Then the runner is out of
+/// reach for the read, and again for the acknowledgement. With no other prompt
+/// the line says it once, and the runner forgets the process, whose end wakes no
+/// line that watches another one. Nothing reads while the stop is on its way,
+/// and no turn waits for a read.
+#[test]
+fn a_turn_that_takes_a_stopped_process_does_not_hide_who_stopped_it() {
+    for stops in [true, false] {
+        local(async move {
+            let wait = |id: u32, ms: u32| {
+                let wait = json!({"session_id": id, "wait_for_exit": true, "yield_time_ms": ms,
+                    "max_output_bytes": 8192, "max_output_records": 100});
+                json!({"finish": "tool_calls",
+                    "output": {"tool": {"name": "process_session_poll", "arguments": wait}}})
+            };
+            // The session acknowledges the first end while the turn still runs.
+            let waits = [wait(1, 30_000), wait(2, 500)];
+            let script = if stops { "sleep 30" } else { "sleep 2" };
+            let (line, actor, number) = line_with_a_job(script, waits).await;
+            promote_sleeper(&line, &actor, "call-21").await;
+            // The session that waits finds the job as it opens.
+            actor.drop_session().await;
+            drop(actor);
+            let actor = line.activate(process_tools(&line));
+            let runner = &line.fixture.runner;
+            let asked = Rc::new(Cell::new((0, 0)));
+            let cut = Rc::new(Cell::new(false));
+            let (seen, cuts, relay) = (Rc::clone(&asked), Rc::clone(&cut), Rc::clone(runner));
+            runner.passes.replace(Some(Box::new(move |frame| {
+                let (lists, ends) = seen.get();
+                let lists = lists + u32::from(asks(frame, RunnerVerb::JobsSnapshot));
+                let read = matches!(frame, HostFrame::JobTerminals { .. });
+                seen.set((lists, ends + u32::from(read)));
+                relay.sever.set(read && cuts.get());
+                true
+            })));
+            line.submit(&actor, "cmd-2", "wait for it");
+            let stop = async {
+                // The session's opening asks for one list, the wait for more.
+                for _ in 0..1000 {
+                    if asked.get().0 >= 3 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert!(asked.get().0 >= 3, "the turn does not wait");
+                if stops {
+                    let process = format!("{}:p{number}", actor.session_owner().unwrap().line);
+                    let stop = actor.stop_processes(Some(&process), false);
+                    let (stopped, read) = futures_util::future::join(stop, actor.job_watch()).await;
+                    assert_eq!(stopped.unwrap(), line::jobs::Stopped::Accepted);
+                    assert_eq!(read.unwrap(), Watched::Waiting);
+                }
+            };
+            futures_util::future::join(actor.drive(), stop).await;
+            let state = actor.state().unwrap().unwrap();
+            assert!(state.turn.is_none(), "{:?}", actor.host().reports);
+            assert_eq!(asked.get().1, 0);
+
+            let watch = async || {
+                let host = actor.host();
+                host.now.set(host.now.get() + line::jobs::WATCH_CAP_MS);
+                assert!(actor.take_alarm().unwrap().job_watch);
+                actor.job_watch().await.unwrap()
+            };
+            for (before, after) in [(true, false), (false, true)] {
+                runner.sever.set(before);
+                cut.set(after);
+                assert_eq!(watch().await, Watched::Waiting);
+            }
+            runner.sever.set(false);
+            cut.set(false);
+            let told = sent(&actor, "line-user-stop:");
+            assert_eq!(told.len(), usize::from(stops), "{told:?}");
+            if stops {
+                // The other process wakes the line before that acknowledgement.
+                actor.stop_processes(None, false).await.unwrap();
+                assert_eq!(watch().await, Watched::Woke);
+                actor.drive().await;
+                assert_eq!(watch().await, Watched::Waiting);
+                assert_eq!(watch().await, Watched::Idle);
+                assert_eq!(sent(&actor, "line-user-stop:").len(), 2);
+            }
+            assert_eq!(kept(&actor).await, 0);
+        });
+    }
+}
+
+/// A process ends by itself just before the user's stop reaches it, and the
+/// next job list is lost. The user did not stop it, so nothing says so.
+#[test]
+fn a_process_that_ended_before_the_stop_is_not_called_stopped() {
+    for every in [true, false] {
+        local(async move {
+            let line = shell_line(steps(&[])).await;
+            let actor = line.activate(line.current());
+            line.submit(&actor, "cmd-2", "count once");
+            actor.drive().await;
+            // Runs until the stop is on its way, for at most 30 seconds.
+            let script = "i=0; while [ ! -e release ] && [ \"$i\" -lt 600 ]; do sleep 0.05; \
+                          i=$((i + 1)); done; echo > ended";
+            let number = promote_job(&line, &actor, "call-20", script).await;
+            actor.watch_jobs(vec![number]).unwrap();
+
+            let root = line.fixture.root.clone();
+            let mut stopped = false;
+            line.fixture
+                .runner
+                .passes
+                .replace(Some(Box::new(move |frame| {
+                    if asks(frame, RunnerVerb::JobsStop) || asks(frame, RunnerVerb::ProcessStop) {
+                        stopped = true;
+                        std::fs::write(root.join("release"), "").unwrap();
+                        let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                        while !root.join("ended").exists() {
+                            assert!(std::time::Instant::now() < by, "the process runs on");
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        // Long enough for the runner to see the process gone.
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                    !(stopped && asks(frame, RunnerVerb::JobsSnapshot))
+                })));
+            let process = format!("{}:p{number}", actor.session_owner().unwrap().line);
+            let process = (!every).then_some(process.as_str());
+            actor.stop_processes(process, false).await.unwrap();
+            assert_eq!(actor.job_watch().await.unwrap(), Watched::Woke);
+            let told = sent(&actor, "line-user-stop:");
+            assert_eq!(told, Vec::<String>::new(), "{every}");
+        });
+    }
+}
+
 #[test]
 fn a_stop_does_not_wait_behind_a_running_tool_call() {
     local(async {
@@ -1604,7 +1973,8 @@ fn process_tools(line: &SessionLine) -> Build {
                 tools,
             ),
             Arc::new(backend.validated()),
-        ))
+        )
+        .job_host(Arc::new(plakous::tools::LocalJobHost::new())))
     })
 }
 

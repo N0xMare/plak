@@ -592,14 +592,23 @@ pub struct HostRecord {
     pub watch_since: i64,
     /// Consecutive job watch alarms whose runner read failed.
     pub watch_failures: i64,
+    /// The user stopped processes whose ends the line has yet to read.
+    pub user_stopped: bool,
 }
+
+/// The `line_instruction` marker row noting that the user stopped processes
+/// whose ends have not yet been read from the runner. Follows the same
+/// zero-schema-bump pattern as `RECOVERING` (`"line-recover"`): no turn
+/// command has this id, older hosts ignore unknown `line_instruction` keys,
+/// and `line_runner_host.woken` stays a pure list of real job numbers.
+const USER_STOPPED: &str = "line-user-stop";
 
 /// The line's frozen runner facts.
 ///
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
 pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
-    let record = super::singleton(
+    let mut record = super::singleton(
         protocol.sql(),
         concat!(
             "SELECT descriptor,sources,accepted,watched,woken,",
@@ -620,10 +629,20 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
                 watch_ms: row.i64(5)?,
                 watch_since: row.i64(6)?,
                 watch_failures: row.i64(7)?,
+                user_stopped: false,
             })
         },
-    )?;
-    Ok(record.unwrap_or_default())
+    )?
+    .unwrap_or_default();
+    record.user_stopped = protocol
+        .sql()
+        .optional(
+            "SELECT command FROM line_instruction WHERE command=?1",
+            &[Text(USER_STOPPED)],
+            |_| Ok(()),
+        )?
+        .is_some();
+    Ok(record)
 }
 
 /// Records the line's frozen runner facts.
@@ -638,7 +657,8 @@ pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord
     let start = record.woken.len().saturating_sub(WOKEN_KEPT);
     let woken = serde_json::to_string(&record.woken[start..])?;
     let watched = serde_json::to_string(&record.watched)?;
-    protocol.sql().run(
+    let tx = protocol.sql();
+    tx.run(
         "INSERT OR REPLACE INTO line_runner_host VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
         &[
             descriptor.as_deref().map_or(Null, Text),
@@ -651,23 +671,26 @@ pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord
             I64(record.watch_failures),
         ],
     )?;
+    if record.user_stopped {
+        tx.run(
+            "INSERT OR IGNORE INTO line_instruction VALUES(?1)",
+            &[Text(USER_STOPPED)],
+        )?;
+    } else {
+        tx.run(
+            "DELETE FROM line_instruction WHERE command=?1",
+            &[Text(USER_STOPPED)],
+        )?;
+    }
     Ok(())
 }
 
-/// Arms the job watch at `at`.
+/// Arms the job watch at `at`, or leaves it at an earlier time.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn arm_job_watch<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Result<()> {
-    protocol.set_timer(LocalTimerKind::JobWatch, JOB_WATCH, at)
-}
-
-/// Disarms the job watch.
-///
-/// # Errors
-/// Returns an error if SQL fails.
-pub fn cancel_job_watch<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
-    protocol.cancel_timer(LocalTimerKind::JobWatch, JOB_WATCH)
+    protocol.arm_earlier(LocalTimerKind::JobWatch, JOB_WATCH, at)
 }
 
 /// Every journaled call, oldest first, for diagnostics. A large request or

@@ -12,6 +12,7 @@ mod activity;
 mod effects;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
@@ -359,6 +360,12 @@ pub struct LineActor<H: LineHost> {
     live_after: Cell<Option<u64>>,
     /// The id of the current model response, which the feed gives its rows.
     live_reply: RefCell<Option<String>>,
+    /// How many of the user's stops of processes are on their way, and how many
+    /// ended here. A read of the runner that one overlaps can miss its end.
+    pub(in crate::hosted::cloud::line) user_stops: Cell<(u32, u64)>,
+    /// The jobs whose ends the session took and whose acknowledgement waits
+    /// until the tree was told of the stops.
+    pub(in crate::hosted::cloud::line) kept_acks: RefCell<BTreeSet<u32>>,
     /// What the session's feed sequences are past this line's own.
     feed_base: Cell<u64>,
     /// The command whose turn is timed and the phases this activation saw.
@@ -492,6 +499,8 @@ impl<H: LineHost> LineActor<H> {
             live_begun: Cell::new(false),
             live_after: Cell::new(None),
             live_reply: RefCell::default(),
+            user_stops: Cell::new((0, 0)),
+            kept_acks: RefCell::default(),
             feed_base: Cell::new(0),
             timing: RefCell::default(),
             seed_failures: Cell::new(0),
@@ -1130,6 +1139,8 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
+            // The session acknowledges again what the one before it took.
+            self.kept_acks.take();
             match self.open(head, builder, state, &setup).await? {
                 Opened::Session(session) => *session,
                 Opened::Step(step) => return Ok(Ensured::Step(step)),
@@ -1958,7 +1969,7 @@ impl<H: LineHost> LineActor<H> {
         // A closed line runs nothing again, so it holds no runner channel,
         // whatever its jobs are doing: a deleted session's object may be
         // freed next without closing it. The runner keeps the promoted jobs.
-        self.watch_jobs(Vec::new())?;
+        self.stop_watching()?;
         self.clear_link();
         self.reclaim().await;
         Ok(Step::Idle)

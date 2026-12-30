@@ -45,6 +45,13 @@ pub(crate) fn live_tool_subject(value: &str) -> String {
     )
 }
 
+/// A background process's command as the transcript names it: the runtime
+/// displays it escaped, so it is redacted with the escapes undone, then
+/// bounded as a subject.
+pub(crate) fn process_subject(command: &str) -> String {
+    live_tool_subject(&super::projection_text::redacted_job_command(command))
+}
+
 /// A tool row's detail as stored: redacted, then bounded to
 /// [`MAX_TOOL_ACTIVITY_DETAIL_BYTES`], as a fixed point of this function.
 pub(crate) fn bound_tool_detail(value: &str) -> String {

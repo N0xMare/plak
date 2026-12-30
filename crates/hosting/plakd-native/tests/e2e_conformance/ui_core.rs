@@ -55,7 +55,7 @@ pub(super) fn script(tag: &str, begins: bool) -> ScriptStep {
             ScriptStep::ToolCall {
                 text: None,
                 name: "bash".to_owned(),
-                args: json!({ "command": "sleep 300", "timeout": 0 }),
+                args: json!({ "command": "DB_PASSWORD=hunter2hunter2 sleep 300", "timeout": 0 }),
             }
         } else {
             ScriptStep::Text("started".to_owned())
@@ -950,7 +950,108 @@ async fn e2e_ui_core_stops_a_turn_and_its_background_processes_apart() {
         timeout(LIMIT, ended).await.is_ok(),
         "the process still runs"
     );
+    // The stopped turn holds back the one that the process's end would start,
+    // but not the line that says who ended it.
+    app.until("stopped process", |app| rows(app).ends_with(&STOPPED))
+        .await;
     assert_eq!(app.failed, []);
+    stack.shutdown().await;
+}
+
+/// The turn's marker, then the process that the user stopped.
+const STOPPED: [&str; 2] = [
+    "-",
+    "You stopped a background process: DB_PASSWORD=[redacted] sleep 300",
+];
+
+/// The text of each row outside a group; `-` for one without.
+fn rows(app: &App) -> Vec<&str> {
+    let rows = app.entries().iter().filter_map(|entry| match entry {
+        Entry::Row { key, .. } => Some(app.row(*key).text().unwrap_or("-")),
+        Entry::Group(_) => None,
+    });
+    rows.collect()
+}
+
+/// The user stops a background process while no turn runs. Its end starts a
+/// turn, and every device says above it what the user stopped, without the
+/// secret in its command. So does one that opens the session later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_says_that_the_user_stopped_a_process() {
+    let stack = E2eStack::start().await;
+    let (_control, id, _) = session(&stack).await;
+    let mut apps = two(&stack, &id).await;
+    apps[0].send("follow process", false);
+    both(&mut apps, "reply", |app| {
+        app.replied("started") && !app.running()
+    })
+    .await;
+    apps[0].control(Control::StopProcesses);
+    both(&mut apps, "woken turn", |app| {
+        rows(app).last() != Some(&"started")
+            && rows(app).last() != Some(&STOPPED[1])
+            && !app.running()
+    })
+    .await;
+    let late = App::open(&stack.client_host, &id).await;
+    let shown = rows(&apps[0]);
+    assert_eq!(
+        shown[..3],
+        ["follow process", "started", STOPPED[1]],
+        "{shown:?}"
+    );
+    assert!(shown.len() > 3, "{shown:?}");
+    assert_eq!(rows(&apps[1]), shown);
+    assert_eq!(rows(&late), shown);
+    stack.shutdown().await;
+}
+
+/// The user stops a background process while a turn runs. Every device says so
+/// at once, and once, above what the turn says after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_says_during_a_turn_that_the_user_stopped_a_process() {
+    let stack = E2eStack::start().await;
+    let (_control, id, _) = session(&stack).await;
+    let mut apps = two(&stack, &id).await;
+    apps[0].send("follow process", false);
+    both(&mut apps, "reply", |app| {
+        app.replied("started") && !app.running()
+    })
+    .await;
+    apps[0].send("follow stop-in-turn", false);
+    both(&mut apps, "tool", |app| At::of(app) == At::ToolRuns).await;
+    apps[0].control(Control::StopProcesses);
+    both(&mut apps, "stopped process", |app| {
+        app.running() && rows(app).contains(&STOPPED[1])
+    })
+    .await;
+    fs::write(stack.workspace.join("stop-in-turn"), "").unwrap();
+    both(&mut apps, "end", |app| {
+        !app.running()
+            && rows(app)
+                .last()
+                .is_some_and(|text| text.starts_with("Second"))
+    })
+    .await;
+    let late = App::open(&stack.client_host, &id).await;
+    // A device that opens the session later gets less of a long reply.
+    let shown = |app: &App| -> Vec<String> {
+        let texts = rows(app).into_iter();
+        texts.map(|text| text.chars().take(80).collect()).collect()
+    };
+    let texts = shown(&apps[0]);
+    let [first, second] = replies();
+    let expected = [
+        "follow process",
+        "started",
+        "follow stop-in-turn",
+        &first[..80],
+        STOPPED[1],
+        &second[..80],
+    ];
+    assert_eq!(texts, expected);
+    assert_eq!(shown(&apps[1]), texts);
+    assert_eq!(shown(&late), texts);
     stack.shutdown().await;
 }
 

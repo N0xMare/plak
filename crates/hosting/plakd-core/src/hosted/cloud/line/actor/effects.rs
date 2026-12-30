@@ -493,6 +493,15 @@ impl<H: LineHost> LineActor<H> {
         } else {
             self.keyed_gate.lock().await
         };
+        // Checked under the gate: a stop it waited for can have ended the job.
+        if call.verb() == RunnerVerb::JobsAck
+            && matches!(call.class(), RunnerClass::Control)
+            && self
+                .keeps_ack(call.payload())
+                .map_err(|error| unsent(error.to_string()))?
+        {
+            return Err(unsent("the line has yet to say what the user stopped"));
+        }
         // A control without a recorded intent is minted its id at its first
         // send; nothing names it again.
         if attempt.is_empty() {
