@@ -5486,12 +5486,17 @@ fn a_child_closed_while_its_line_recovers_closes_its_line() {
 }
 
 /// A line that cannot recover, or whose feed no longer has what the tree
-/// needs, says so: the child stops with a reason, and its parent hears it.
+/// needs, says so: the child stops with a reason, which its parent, the user
+/// and the next message to it get.
 #[test]
 fn a_child_whose_line_cannot_recover_says_why() {
     use crate::orchestration::protocol::NodeStatus;
 
-    for refuses in [true, false] {
+    for (case, reason) in [
+        ("rejects", "its line was refused"),
+        ("refuses", "the settings changed"),
+        ("trimmed", "the records of its last turn are gone"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let tree = reopen(dir, 10);
@@ -5500,31 +5505,112 @@ fn a_child_whose_line_cannot_recover_says_why() {
         let (child, start) = running(&tree, dir, 110, spawn());
         let end = ends_in_doubt("c1", 2, &start.command.command_id);
         send(&tree, &child, 2, end, 120);
-        tool(
-            &tree,
-            2,
-            "on",
-            TopologyTool::MessageAgent(mail_to("c1", "go on")),
-        );
-        if refuses {
+        let mail = || TopologyTool::MessageAgent(mail_to("c1", "go on"));
+        tool(&tree, 2, "on", mail());
+        if case == "rejects" {
             let delivery = tree.alarm(130).unwrap().remove(0);
             tree.acknowledge(&fake_line(dir, &delivery, false, false), 130)
                 .unwrap();
-            assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
         } else {
             controls(&tree, dir);
+        }
+        if case == "refuses" {
+            let refused = TreeRequest::LineRefused {
+                line: line_for_node(ID, "c1").unwrap(),
+                reason: reason.to_owned(),
+            };
+            send(&tree, &child, 3, refused, 130);
+        }
+        if case == "trimmed" {
             // Record 3 is gone.
             send(&tree, &child, 3, facts("c1", 4, Vec::new()), 130);
             recovered(&tree, &child, 4, "c1", Some(1), 131);
             assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+        } else {
+            assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
         }
         let started = |effect: &CommandEffect| effect.command.recipient == "c1";
         assert!(!effects(&tree, 140).iter().any(started));
-        let attempt = tree
+        let (failure, fault, saved) = tree
             .store
-            .update_with(|_, rows| Ok(rows.attempt("c1").cloned()));
-        let failure = attempt.unwrap().unwrap().failure.unwrap();
-        assert_eq!(failure.kind, "line_refused", "{failure:?}");
+            .update_with(|_, rows| {
+                let view = navigator::tree_view(rows, HostedRunners::default());
+                let mut nodes = view.nodes.into_iter();
+                let node = nodes.find(|node| node.agent_id == "c1").unwrap();
+                let attempt = rows.attempt("c1").cloned().unwrap();
+                Ok((attempt.failure, node.fault, rows.messages().len()))
+            })
+            .unwrap();
+        assert_eq!(failure.unwrap().kind, "line_refused", "{case}");
+
+        // Nobody would read more mail.
+        let from_user = TreeRequest::MessageNode {
+            target: "c1".to_owned(),
+            text: "are you there?".to_owned(),
+            sent_at_ms: 1_000,
+        };
+        for answer in [
+            tool(&tree, 3, "more", mail()),
+            send(&tree, "home", 2, from_user, 150).settlement,
+        ] {
+            let Settlement::Applied(body) = answer else {
+                panic!("{case}: {answer:?}")
+            };
+            let body = body.to_string();
+            assert!(
+                body.contains("recipient_recovery_required"),
+                "{case}: {body}"
+            );
+            assert!(body.contains(reason), "{case}: {body}");
+        }
+        let now = tree
+            .store
+            .update_with(|_, rows| Ok(rows.messages().len()))
+            .unwrap();
+        assert_eq!(now, saved, "{case}");
+        assert!(
+            fault.as_ref().is_some_and(|fault| fault.contains(reason)),
+            "{case}: {fault:?}"
+        );
+    }
+}
+
+/// Once a child ran again after a recovery, its next message starts it like any
+/// other: nothing recovers and nothing warns of an unknown outcome.
+#[test]
+fn a_recovered_child_takes_later_messages_as_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let end = ends_in_doubt("c1", 2, &start.command.command_id);
+    send(&tree, &child, 2, end, 120);
+    let mail = |words| TopologyTool::MessageAgent(mail_to("c1", words));
+    tool(&tree, 2, "first", mail("go on"));
+    assert_eq!(controls(&tree, dir).len(), 1);
+    recovered(&tree, &child, 3, "c1", Some(1), 130);
+    let note = crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE;
+    let (mut seq, mut record) = (4, 3);
+    for (n, words) in [(2, "and on"), (3, "and on again")] {
+        let started = effects(&tree, 130);
+        assert_eq!(started.len(), 1, "attempt {n}: {started:?}");
+        let command = &started[0].command;
+        assert_eq!(command.command_id, format!("followup:c1-a{n}"));
+        assert_eq!(command.text.contains(note), n == 2, "{}", command.text);
+        assert_eq!(controls(&tree, dir), [] as [Value; 0]);
+        let stopped = FeedTurnOutcome::Cancelled {
+            cause: plakous::sessions::feed::FeedCancelCause::Requested,
+        };
+        for fact in [
+            accepted(&command.command_id, turn(n)),
+            ended(&command.command_id, turn(n), stopped),
+        ] {
+            send(&tree, &child, seq, facts("c1", record, vec![fact]), 130);
+            (seq, record) = (seq + 1, record + 1);
+        }
+        tool(&tree, i64::from(n) + 1, &format!("mail-{n}"), mail(words));
     }
 }
 

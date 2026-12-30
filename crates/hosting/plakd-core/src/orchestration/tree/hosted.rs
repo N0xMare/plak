@@ -880,16 +880,10 @@ impl ProductAgentTree {
         budget_full: bool,
     ) -> Result<()> {
         // A child whose line stopped cannot run again.
-        if target.status == NodeStatus::RecoveryRequired
-            && let Some(failure) = self
-                .attempt(&target.agent_id)
-                .and_then(|attempt| attempt.failure.as_ref())
-                .filter(|failure| failure.kind == "line_refused")
+        if (target.session_locator.is_some() || target.status == NodeStatus::RecoveryRequired)
+            && let Some(reason) = self.hosted_line_fault(&target.agent_id)
         {
-            return Err(TopologyError::new(
-                Code::RecipientRecoveryRequired,
-                failure.message.clone(),
-            ));
+            return Err(TopologyError::new(Code::RecipientRecoveryRequired, reason));
         }
         if target.session_locator.is_none() {
             return Err(TopologyError::new(
@@ -949,11 +943,17 @@ impl ProductAgentTree {
         Ok(())
     }
 
-    /// Whether no turn of the current attempt of `node` ran yet since one that
-    /// needs recovery, whose end its line and this tree may not agree on.
+    /// Why the line of child `node` stopped for good, if it did.
+    pub(crate) fn hosted_line_fault(&self, node: &str) -> Option<&str> {
+        let failure = self.attempt(node)?.failure.as_ref()?;
+        (failure.kind == "line_refused").then_some(failure.message.as_str())
+    }
+
+    /// Whether no turn of `node` ran yet since one that needs recovery, whose
+    /// end its line and this tree may not agree on.
     pub(crate) fn hosted_recovers(&self, node: &str) -> bool {
         let mut attempt = self.attempt(node);
-        while let Some(unstarted) = attempt.filter(|attempt| attempt.turn_id.is_none()) {
+        while let Some(unstarted) = attempt.filter(|attempt| attempt.usage.turns == 0) {
             let prior = unstarted.retry_of.as_ref();
             attempt = prior.and_then(|id| self.attempts.get(id));
             if attempt.is_some_and(|prior| prior.status == AttemptStatus::RecoveryRequired) {
