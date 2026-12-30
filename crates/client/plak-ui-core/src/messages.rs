@@ -4,7 +4,9 @@
 //! row, and on the notice that refuses it. An older host names only the newest
 //! prompt's row, and none in a sub-agent's transcript. There the text tells,
 //! which another device can send too, so it proves nothing: it only hides a
-//! message the host is known to have, or to be answering for.
+//! message the host is known to have, or to be answering for. The host refuses
+//! a message before a later one starts a turn, so with the next turn such a
+//! guess is settled, and the message is let go.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -94,7 +96,9 @@ struct Held {
     turn: Option<String>,
     /// The row that seems to be this message.
     row: Option<RowKey>,
-    /// The notice that last refused it.
+    /// The newest stored row when a turn after the one it steers was told.
+    past: Option<RowKey>,
+    /// The notice that last refused it, or that may be about it.
     notice: Option<RowKey>,
     /// Why the host refused one of its images.
     image: Option<&'static str>,
@@ -167,20 +171,40 @@ impl Held {
         }
     }
 
-    /// The row that says why the host dropped a message like this one after it
-    /// was taken, and whether it was this one. The row names no message: of two
-    /// devices' prompts one runs, and this is the other only if a prompt that
-    /// is `foreign` shows. A steer can count only once its turn is over.
+    /// Where the turn of `row` ends, if that is known and the host can not
+    /// refuse this message any more.
+    fn window(&self, row: RowKey, told: &Told<'_>) -> (Option<RowKey>, bool) {
+        let next = |key| {
+            let mut rows = told.view.after(Some(key));
+            rows.find(|row| starts(&row.row)).map(|row| row.key)
+        };
+        let end = next(row).or(self.past);
+        let over = match self.message.mode {
+            // A queued turn can start before the host refuses a steer of the
+            // one before it. While that runs, no steer of its own is late.
+            Mode::Steer => told.busy == Some(false) || end.and_then(next).is_some(),
+            Mode::Prompt | Mode::FollowUp => true,
+        };
+        (end, end.is_some() && over)
+    }
+
+    /// The row up to `end` that says why the host dropped a message like this
+    /// one after it was taken, and whether it was this one. The row names no
+    /// message: of two devices' prompts one runs, and this is the other only if
+    /// a prompt that is `foreign` shows. A steer can count only once its turn is
+    /// over.
     fn dropped<'a>(
         &self,
         view: &'a View,
         turn: Option<&str>,
+        end: Option<RowKey>,
         told: &BTreeSet<RowKey>,
         foreign: impl Fn(&Row) -> bool,
     ) -> Option<(RowKey, &'a str, bool)> {
         let mode = self.message.mode;
         let mut rows = view.after(self.after);
         let (key, reason) = rows
+            .filter(|row| end.is_none_or(|end| row.key <= end))
             .filter(|row| !told.contains(&row.key))
             .find_map(|row| Some((row.key, row.refuses(mode)?)))?;
         rows = view.after(self.after);
@@ -193,6 +217,14 @@ impl Held {
             Mode::Steer | Mode::FollowUp => Some((key, reason, true)),
         }
     }
+}
+
+/// Whether a turn starts with `row`.
+const fn starts(row: &TranscriptRow) -> bool {
+    matches!(
+        row,
+        TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+    )
 }
 
 /// What the live session tells of the messages sent to it.
@@ -221,6 +253,8 @@ pub(crate) struct Outbox {
     /// The rows that refused a message, or that a message which is gone was,
     /// where rows name none.
     told: BTreeSet<RowKey>,
+    /// Whether the rows were last read as those of a host that names none.
+    guessed: bool,
     /// Whether something was done to a message since [`Outbox::changed`].
     touched: bool,
     /// What the UI knows of [`Outbox::shown`].
@@ -274,6 +308,7 @@ impl Outbox {
             after: None,
             turn: None,
             row: None,
+            past: None,
             notice: None,
             image: None,
             withdrawn: false,
@@ -459,10 +494,18 @@ impl Outbox {
             held.withdrawn |= told.withdrawn && held.left() && held.message.mode == Mode::Prompt;
         }
         if told.origins {
+            if self.guessed {
+                // What was guessed counts no more, and could hide a refusal.
+                for held in &mut self.held {
+                    (held.row, held.notice) = (None, None);
+                }
+                self.told.clear();
+            }
             self.read(told, out);
         } else {
             self.guess(told, out);
         }
+        self.guessed = !told.origins;
     }
 
     /// Takes what each row that names a message says of it.
@@ -494,7 +537,14 @@ impl Outbox {
         for held in &mut self.held {
             held.row = held.row.filter(|key| !names.contains_key(key));
         }
+        let mut gone = Vec::new();
+        let first = view.rows().next().map(|row| row.key);
         for at in 0..self.held.len() {
+            let held = &mut self.held[at];
+            let steer = held.message.mode == Mode::Steer;
+            if steer && told.turn.is_some() && !held.steers(told.turn) {
+                held.past = held.past.or_else(|| view.committed_end());
+            }
             let held = &self.held[at];
             let refused = matches!(held.message.state, SendState::Refused { .. });
             if refused || held.has == Has::Nothing && !held.asked() {
@@ -515,7 +565,12 @@ impl Outbox {
                 TranscriptRow::AutoContinue(_) => true,
                 _ => false,
             };
-            let dropped = held.dropped(view, told.turn, &self.told, foreign);
+            let (end, over) = row.map_or((None, false), |row| held.window(row, told));
+            let end = end.filter(|_| over || !steer);
+            let dropped = held.dropped(view, told.turn, end, &self.told, foreign);
+            // Its row or its own notice can be among those that are not loaded.
+            let whole = (!view.has_older() || first <= held.after)
+                && held.notice.is_none_or(|key| view.row(key).is_some());
             let held = &mut self.held[at];
             if held.has == Has::Bound && row.is_some() {
                 // Either this one or another device's.
@@ -525,12 +580,24 @@ impl Outbox {
             if held.has == Has::Nothing {
                 continue;
             }
-            match dropped {
+            match (dropped, row) {
                 // One of the two is another device's, and nothing says which.
                 // The refusal can come long after the row.
-                Some((_, reason, _)) if row.is_some() => held.unsure(reason.into()),
-                _ if row.is_some() => {}
-                Some((key, reason, true)) => {
+                (Some((key, reason, _)), Some(_)) => {
+                    held.notice = Some(key);
+                    held.unsure(reason.into());
+                }
+                // That stays so, also when the notice is not loaded any more.
+                (None, Some(_)) if held.notice.is_some() => {
+                    held.row = None;
+                    held.expect(told, HIDDEN, out);
+                }
+                (None, Some(row)) if over => {
+                    self.told.insert(row);
+                    gone.push(held.message.id);
+                }
+                (None, Some(_)) => {}
+                (Some((key, reason, true)), None) if whole => {
                     self.told.insert(key);
                     held.drop(reason);
                 }
@@ -540,12 +607,11 @@ impl Outbox {
         }
         // A sub-agent shows each message it took, so either row will do. A
         // root can still drop one, and then it is needed again.
-        if view.agent().is_some() {
-            self.held.retain(|held| {
-                let row = held.row.filter(|_| held.has == Has::Taken);
-                row.is_none_or(|row| !self.told.insert(row))
-            });
-        }
+        let agent = view.agent().is_some();
+        self.held.retain(|held| {
+            let row = held.row.filter(|_| agent && held.has == Has::Taken);
+            !gone.contains(&held.message.id) && row.is_none_or(|row| !self.told.insert(row))
+        });
         if self.held.is_empty() {
             self.told.clear();
         }
