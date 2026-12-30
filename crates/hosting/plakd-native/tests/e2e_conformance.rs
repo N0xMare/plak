@@ -2988,6 +2988,11 @@ async fn e2e_subagent_tree_spawn_delegation_persistence_and_usage_rollup() {
     )
     .await;
 
+    // Each line warns its tree of a skill it leaves out, ahead of its records.
+    let skill = stack.workspace.join(".agents/skills/broken");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: broken\n").unwrap();
+
     let mut conn = Connection::open(&stack.client_host, "e2e-subagents")
         .await
         .unwrap();
@@ -3081,6 +3086,36 @@ async fn e2e_subagent_tree_spawn_delegation_persistence_and_usage_rollup() {
     let mut fresh_view = fresh_conn.attach(&node).await.unwrap();
     let fresh_tree = fresh_conn.topology(&mut fresh_view).await.unwrap();
     assert_eq!(fresh_tree.nodes.len(), 2);
+
+    // The root and the sub-agent each show their own warning once, first.
+    let mut child_conn = Connection::open(&stack.client_host, "e2e-subagents-child")
+        .await
+        .unwrap();
+    let child_view = child_conn
+        .attach(&wire::NodeAddress {
+            tree_id: node.tree_id.clone(),
+            agent_id: child_row.agent_id.clone(),
+        })
+        .await
+        .unwrap();
+    for shown in [&fresh_view, &child_view] {
+        let rows: Vec<String> = shown
+            .rows()
+            .map(|row| serde_json::to_string(&row.row).unwrap())
+            .collect();
+        let warned: Vec<_> = rows
+            .iter()
+            .map(|row| row.contains("skill not listed"))
+            .collect();
+        assert!(warned[0], "{rows:#?}");
+        assert_eq!(
+            warned.iter().filter(|warned| **warned).count(),
+            1,
+            "{rows:#?}"
+        );
+    }
+    drop(child_conn);
+
     let usage = fresh_view
         .session_usage
         .as_ref()

@@ -938,6 +938,12 @@ settles its topology receipt; a turn terminal settles the attempt (section
 Each checkpoint advances the node's head. Views, cursor, tree rows and wait
 settlements (section 8) commit in one transaction.
 
+A line also reports the warnings of its session: the skills its listing left
+out, and a compaction that failed. The root's are operator notices. A
+sub-agent's are rows of its own transcript, after the rows of every record
+applied by then, once per message, and they leave the cursor where it is. A
+page that comes before the tree knows the line was created is sent again.
+
 ### 14.4 Hosted placement
 
 On the hosted host (chapter 02 §4.8) one tree object owns the tree store

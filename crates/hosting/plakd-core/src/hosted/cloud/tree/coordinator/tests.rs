@@ -3725,6 +3725,145 @@ fn a_lines_notices_post_one_session_warning_each_per_message() {
     }
 }
 
+/// A page of a line that carries only `notices`.
+fn notices_page(notices: &[&str]) -> TreeRequest {
+    let TreeRequest::Facts(mut page) = facts("c1", 1, Vec::new()) else {
+        unreachable!();
+    };
+    page.records.clear();
+    page.notices = notices.iter().map(|text| (*text).to_owned()).collect();
+    TreeRequest::Facts(page)
+}
+
+/// A sub-agent's line warns of the skills it left out before its first
+/// record, and of a compaction that failed during a turn. Each warning is in
+/// the sub-agent's own transcript once, where it happened, and what the line
+/// sends after it arrives.
+#[test]
+fn a_childs_notices_are_in_its_own_transcript_where_they_happened() {
+    use crate::hosted::cloud::home::wire::AgentRead;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    tool(&tree, 1, "spawn", spawn());
+    let line = line_object(&line_for_node(ID, "c1").unwrap());
+    let transcript = |tree: &TreeCoordinator<NativeDatabase>| {
+        let rows = tree.attach("c1", None).unwrap().unwrap().transcript;
+        rows.into_iter()
+            .map(|row| {
+                let row = serde_json::to_value(row).unwrap();
+                format!(
+                    "{}: {}",
+                    row["tone"].as_str().unwrap_or("said"),
+                    row["text"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let accept = |tree: &TreeCoordinator<NativeDatabase>, seq, page: TreeRequest, now| {
+        let reply = send(tree, &line, seq, page, now).settlement;
+        assert_eq!(reply, Settlement::Applied(json!("accepted")));
+    };
+
+    let (broken, empty) = ("skill not listed: broken", "skill not listed: empty");
+    let skills = notices_page(&[broken, empty, broken]);
+    // The line can warn before the tree knows that it was created.
+    let stream = Stream {
+        src: line.clone(),
+        dst: format!("tree:{ID}"),
+    };
+    let early = Envelope {
+        proto: 1,
+        stream: stream.clone(),
+        seq: 1,
+        msg_id: format!("{line}:1"),
+        expect: Expectations::default(),
+        body: encode(&skills).unwrap(),
+    };
+    assert!(tree.deliver(&stream, &[early], 0, 105).is_err());
+    drain(&tree, dir, 110);
+    accept(&tree, 1, skills.clone(), 121);
+    let warned = [
+        "warning: skill not listed: broken",
+        "warning: skill not listed: empty",
+    ];
+    assert_eq!(transcript(&tree), warned);
+    accept(&tree, 1, skills, 122);
+    assert_eq!(transcript(&tree), warned, "the page came again");
+
+    // The line's records follow, and its turn starts.
+    let start = tree.alarm(130).unwrap().remove(0);
+    let effect: CommandEffect = decode(&start.envelope.body).unwrap();
+    tree.acknowledge(&fake_line(dir, &start, true, false), 130)
+        .unwrap();
+    let command = effect.command.command_id;
+    send(
+        &tree,
+        &line,
+        2,
+        facts("c1", 1, vec![accepted(&command, turn(1))]),
+        131,
+    );
+
+    // A client that has the transcript open is sent the next warning.
+    let read = |mark: Value| -> AgentRead {
+        serde_json::from_value(json!({"attachment": 1, "generation": "1", "seq": 4, "mark": mark}))
+            .unwrap()
+    };
+    let shown = serde_json::to_value(tree.wire_agent("c1", &read(json!(null))).unwrap()).unwrap();
+    let failed = "compaction failed: no summary";
+    accept(&tree, 3, notices_page(&[failed]), 132);
+    let next = tree.wire_agent("c1", &read(shown["mark"].clone())).unwrap();
+    let next = serde_json::to_value(next).unwrap();
+    assert!(next["frames"].to_string().contains(failed), "{next}");
+
+    // The turn ends after it, in a tree that was opened again.
+    drop(tree);
+    let tree = reopen(dir, 140);
+    accept(&tree, 3, notices_page(&[failed]), 141);
+    send(
+        &tree,
+        &line,
+        4,
+        says_and_ends("c1", 2, &command, turn(1), "all done"),
+        142,
+    );
+    let failed = format!("warning: {failed}");
+    assert_eq!(
+        transcript(&tree),
+        [warned[0], warned[1], &failed, "said: all done"]
+    );
+    // Only the sub-agent was warned.
+    assert_eq!(root_intents(&tree).notices.len(), 0);
+}
+
+/// A line whose feed the tree refused in mid-turn can still warn.
+#[test]
+fn a_child_refused_in_mid_turn_still_shows_its_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = running_child(&tree, dir, 110);
+    let gap = facts("c1", 3, vec![ended("start", turn(1), completed())]);
+    let Settlement::Applied(refused) = send(&tree, &line, 2, gap, 111).settlement else {
+        panic!("the page was not applied");
+    };
+    assert!(refused.to_string().contains("noncontiguous"), "{refused}");
+    let failed = "compaction failed: no summary";
+    let reply = send(&tree, &line, 3, notices_page(&[failed]), 112).settlement;
+    assert_eq!(reply, Settlement::Applied(json!("accepted")));
+    let shown = tree.attach("c1", None).unwrap().unwrap().transcript;
+    assert!(
+        encode(&shown).unwrap().to_string().contains(failed),
+        "{shown:?}"
+    );
+}
+
 #[test]
 fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
     use crate::orchestration::protocol::{AttemptStatus, NodeStatus, TemplateName};

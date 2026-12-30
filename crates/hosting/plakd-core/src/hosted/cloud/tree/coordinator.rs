@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hosted::product::line_object;
-use crate::hosted::sessions::projector::{SessionViews, SubmissionKind};
+use crate::hosted::sessions::projector::{SessionViews, SubmissionKind, ViewWrites, append_notice};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::{DoTreeStore, is_deleted_refused};
 use crate::orchestration::tree::hosted::HostedRunners;
@@ -273,35 +274,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(reply)
             }
             TreeRequest::Facts(facts) => {
-                // The line's session warnings, posted once each per
-                // message: a redelivered page finds its notices posted.
                 if !facts.notices.is_empty() {
-                    let node = tree
-                        .hosted_line_node(&line)
-                        .map(|node| node.agent_id.clone());
-                    let session = match node {
-                        Some(node) => Self::conversation(tx, tree, &node)?,
-                        None => None,
-                    };
-                    if let Some(session) = session {
-                        let mut posted = rows::notice_ids(tx, &session, LINE_NOTICE)?;
-                        for text in &facts.notices {
-                            let digest = <sha2::Sha256 as sha2::Digest>::digest(
-                                [frame.msg_id.as_bytes(), &[0], text.as_bytes()].concat(),
-                            );
-                            let id =
-                                format!("{LINE_NOTICE}{}", plakous::tools::runner::hex(&digest));
-                            if !posted.contains(&id) {
-                                posted.push(id.clone());
-                                let row = crate::hosted::sessions::TranscriptRow::warning(
-                                    crate::hosted::sessions::NoticeScope::Session,
-                                    text.clone(),
-                                );
-                                rows::post_notice(tx, &session, Some(id), row)?;
-                                tree.hosted_transcript_changed();
-                            }
-                        }
-                    }
+                    Self::post_line_notices(tx, tree, &line, &frame.msg_id, &facts.notices)?;
                     if facts.records.is_empty()
                         && facts.cell_answers.is_empty()
                         && facts.nested_calls.is_empty()
@@ -388,6 +362,60 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // A refusal, withdrawal or fact may have ended a prompt's wait.
         Self::clear_prompt_waiting(tx, tree, &[])?;
         Ok(reply)
+    }
+
+    /// Posts the warnings of `line`'s session, once each per message
+    /// `msg_id`: a redelivered page finds its notices posted. The root's are
+    /// operator notices. A sub-agent has no session row to hold those, so its
+    /// own are rows of its transcript, and the message's receipt alone keeps a
+    /// redelivered page from posting them again.
+    fn post_line_notices(
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        msg_id: &str,
+        notices: &[String],
+    ) -> Result<()> {
+        let Some(node) = tree.hosted_line_node(line).cloned() else {
+            return Ok(());
+        };
+        let warning = |text: &String| TranscriptRow::warning(NoticeScope::Session, text.clone());
+        let Some(session) = Self::conversation(tx, tree, &node.agent_id)? else {
+            // A line can warn before the tree has the answer that it was
+            // created. The page comes again.
+            return if node.status == crate::orchestration::protocol::NodeStatus::Pending {
+                Err(TreeStoreError::unavailable(
+                    "the line's creation is not settled",
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        if node.agent_id == tree.root_agent_id {
+            let mut posted = rows::notice_ids(tx, &session, LINE_NOTICE)?;
+            for text in notices {
+                let digest = <sha2::Sha256 as sha2::Digest>::digest(
+                    [msg_id.as_bytes(), &[0], text.as_bytes()].concat(),
+                );
+                let id = format!("{LINE_NOTICE}{}", plakous::tools::runner::hex(&digest));
+                if !posted.contains(&id) {
+                    posted.push(id.clone());
+                    rows::post_notice(tx, &session, Some(id), warning(text))?;
+                    tree.hosted_transcript_changed();
+                }
+            }
+            return Ok(());
+        }
+        let mut views = rows::views(tx, &session)?.unwrap_or_else(SessionViews::empty);
+        let mut writes = ViewWrites::new(views.cursor);
+        for (at, text) in notices.iter().enumerate() {
+            if !notices[..at].contains(text) {
+                append_notice(&mut views, warning(text), &mut writes);
+            }
+        }
+        rows::save_views(tx, &session, &node, &writes, &views, true)?;
+        tree.hosted_transcript_changed();
+        Ok(())
     }
 
     fn submit(
