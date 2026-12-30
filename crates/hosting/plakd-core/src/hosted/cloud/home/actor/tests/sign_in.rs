@@ -124,3 +124,45 @@ async fn a_body_that_cannot_be_read_is_refused_without_repeating_it() {
         );
     }
 }
+
+/// The gateway tells nothing of an account that Home may not sign in to any
+/// more, so Home does not take its login for one that goes on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sign_in_whose_permission_was_taken_away_is_not_watched_any_more() {
+    let actor = started().await;
+    looked(&actor, 10_000, &[logins(&["awaiting_input"])]).await;
+    assert_eq!(actor.host().alarm.get(), Some(20_000));
+    assert_eq!(looked(&actor, 20_000, &[logins(&[])]).await, [json!([])]);
+    actor.publish_alarm().await.unwrap();
+    assert_eq!(actor.host().alarm.get(), None);
+}
+
+/// Whoever is signed in to this host can send them, as often as they like.
+#[tokio::test(flavor = "current_thread")]
+async fn an_attempt_that_this_host_did_not_give_out_costs_no_call_to_the_gateway() {
+    let actor = started().await;
+    let script = actor.host().gateway.get().unwrap();
+    script.calls.lock().unwrap().clear();
+    let mut body = json!({"attempt": format!("{LOGIN}.99999999.c3ludGhldGlj")});
+    for step in ["poll", "cancel", "complete"] {
+        if step == "complete" {
+            body["pasted"] = json!("SYNTHETIC");
+        }
+        let operation = json!({"kind": "signIn", "step": step});
+        let answer = actor
+            .browser(&identity("browser"), &operation, Some(&body.to_string()))
+            .await
+            .unwrap();
+        let HomeResponse::Http {
+            status: 200,
+            body: Some(answer),
+            ..
+        } = answer
+        else {
+            panic!("{step}: {answer:?}");
+        };
+        assert!(answer.contains("unknown"), "{step}: {answer}");
+        join_all(actor.host().tasks.take()).await;
+    }
+    assert_eq!(script.calls.lock().unwrap().len(), 0);
+}

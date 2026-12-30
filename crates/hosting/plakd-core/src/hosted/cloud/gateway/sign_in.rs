@@ -141,38 +141,25 @@ impl<'a> SignIns<'a> {
         }
     }
 
-    pub(crate) async fn complete(
-        &self,
-        attempt: &Secret,
-        pasted: &Secret,
-        now: i64,
-    ) -> Answer<Progress> {
-        let Some(attempt) = self.unseal(attempt, now) else {
-            return state(State::Unknown);
-        };
+    pub(crate) async fn complete(&self, attempt: &UuidText, pasted: &Secret) -> Answer<Progress> {
         let pasted = SecretText::new(pasted.expose().to_owned().into())
             .map_err(|_| refused(Refusal::PasteInvalid))?;
         let request = AdminRequest::LoginComplete {
             attempt: attempt.clone(),
             pasted,
         };
-        self.after(&attempt, request).await
+        self.after(attempt, request).await
     }
 
-    pub(crate) async fn cancel(&self, attempt: &Secret, now: i64) -> Answer<Progress> {
-        let Some(attempt) = self.unseal(attempt, now) else {
-            return state(State::Unknown);
-        };
+    pub(crate) async fn cancel(&self, attempt: &UuidText) -> Answer<Progress> {
         let request = AdminRequest::LoginCancel {
             attempt: attempt.clone(),
         };
-        self.after(&attempt, request).await
+        self.after(attempt, request).await
     }
 
-    pub(crate) async fn poll(&self, attempt: &Secret, now: i64) -> Answer<Progress> {
-        let Some(attempt) = self.unseal(attempt, now) else {
-            return state(State::Unknown);
-        };
+    pub(crate) async fn poll(&self, attempt: &UuidText) -> Answer<Progress> {
+        let attempt = attempt.clone();
         reached(
             self.gateway
                 .admin(&AdminRequest::LoginPoll { attempt })
@@ -187,12 +174,7 @@ impl<'a> SignIns<'a> {
         if !matches!(answer, Err(Failure::Admin(AdminRefusal::AttemptUnknown {}))) {
             return reached(answer);
         }
-        let attempt = attempt.clone();
-        reached(
-            self.gateway
-                .admin(&AdminRequest::LoginPoll { attempt })
-                .await,
-        )
+        self.poll(attempt).await
     }
 
     /// Why no sign-in was opened or offered.
@@ -235,7 +217,7 @@ impl<'a> SignIns<'a> {
 
     /// The gateway's name of `attempt`, when this host gave it to this user
     /// and it can still tell something.
-    fn unseal(&self, attempt: &Secret, now: i64) -> Option<UuidText> {
+    pub(crate) fn unseal(&self, attempt: &Secret, now: i64) -> Option<UuidText> {
         let (named, tag) = attempt.expose().rsplit_once('.')?;
         let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
         hmac::verify(&self.sealing_key(), &self.sealed(named), &tag).ok()?;
@@ -289,7 +271,8 @@ fn reached(answer: Result<AdminResponse, Failure>) -> Answer<Progress> {
             "busy" | "internal" | "unauthenticated" => {
                 return Err(refused(Refusal::GatewayUnavailable));
             }
-            // It ended the login, or was replaced by one that has none.
+            // It ended the login, as when it took the permission away, or was
+            // replaced by one that has none.
             _ => State::Unknown,
         },
         Err(Failure::Admin(refusal)) => match refusal {
