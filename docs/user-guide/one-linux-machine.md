@@ -77,6 +77,9 @@ sudo -u plakgw -H plak-gateway key set openai
 sudo -u plakgw -H plak-gateway key check openai
 ```
 
+The gateway needs a moment to start. When a command cannot reach it, run the
+command again.
+
 ## 4. Start the host
 
 Make the host's files, and give it a key for the gateway. `--relay` names the
@@ -169,7 +172,8 @@ sudo systemctl --user -M plakrunner@ enable --now plak-runner
 ```
 
 `init-edge` also printed a `plak-host runner pair` command. Run it as
-`plakhost`, and check that the runner is online:
+`plakhost`, and check that the runner is online. When `pair` says that it is
+offline, wait a moment and run it again:
 
 ```sh
 sudo -u plakhost -H plak-host runner pair build --relay <relay-url> --runner-key <runner-key> --os linux
