@@ -1344,7 +1344,7 @@ mod tests {
         then: impl AsyncFnOnce(&mut Peer, String),
     ) -> (Outcome, Duration) {
         let (outcome, waited, _) = outcome_and_view(caps, 0, then).await;
-        (outcome, waited)
+        (outcome.unwrap(), waited)
     }
 
     /// [`outcome`], and the view as it left it. The caller itself reads the
@@ -1353,7 +1353,7 @@ mod tests {
         caps: &[&str],
         held: usize,
         then: impl AsyncFnOnce(&mut Peer, String),
-    ) -> (Outcome, Duration, View) {
+    ) -> (Result<Outcome>, Duration, View) {
         let welcome = json!({"frame":"welcome","proto":14,"binary_id":"host",
             "extension":null,"host_generation":1,"state_key":"k","caps":caps});
         let (near, far) = tokio::io::duplex(1 << 16);
@@ -1366,8 +1366,8 @@ mod tests {
             assert_eq!(request["op"]["intent"]["kind"], "prompt");
             let id = request["op"]["client_id"].as_str().unwrap();
             then(&mut peer, id.to_owned()).await;
-            while let Some(ping) = peer.read().await {
-                assert_eq!(ping["op"]["op"], "ping", "{ping}");
+            loop {
+                let ping = asked(&mut peer, "ping").await;
                 peer.answer(&ping, json!({"answer":"pong"})).await;
             }
         };
@@ -1380,13 +1380,55 @@ mod tests {
             let start = Instant::now();
             let end = Some(start + Duration::from_secs(60));
             let ended = connection.wait(&mut view, sent, end, &mut |_| {}).await;
-            drop(connection);
-            // The command line reports a failed wait so.
-            let failed = |error: Error| Outcome::Unknown(error.to_string());
-            let outcome = ended.map_or_else(failed, |ended| ended.outcome);
-            (outcome, start.elapsed(), view)
+            (ended.map(|ended| ended.outcome), start.elapsed(), view)
         };
-        tokio::join!(client, host).0
+        // A wait that ends too early leaves the host with more to say.
+        tokio::select! {
+            ended = client => ended,
+            () = host => unreachable!("the host serves until the wait ends"),
+        }
+    }
+
+    fn turn(seq: u64, id: &str, phase: TurnPhase) -> HostFrame {
+        let turn = SessionObservation::TurnLifecycle(TurnLifecycle {
+            turn_id: id.into(),
+            phase,
+            model_error_kind: None,
+            http_status: None,
+            usage_limit: None,
+        });
+        event(seq, v14::Observation::unchanged(turn).unwrap())
+    }
+
+    fn ended(phase: TurnPhase, seen: bool) -> Outcome {
+        Outcome::Ended {
+            phase,
+            model_error_kind: None,
+            seen,
+        }
+    }
+
+    /// Makes the row at `at` of `items` the prompt `id`, of turn `t1`.
+    fn prompt(items: &mut [v14::PageItem], at: usize, id: &str) {
+        items[at].row.0 = TranscriptRow::user("go on");
+        items[at].origin = v14::RowOrigin::message(id);
+        items[at].turn = Some("t1".into());
+    }
+
+    /// The queue that holds the prompt `id`, or nothing.
+    fn queue(seq: u64, id: Option<&str>) -> HostFrame {
+        let item = |id| json!({"id":id,"revision":1,"rejected":false,"text":"go on","images":[]});
+        let items: Vec<_> = id.map(item).into_iter().collect();
+        let queue = json!({"items":items,"drain":"live_auto_drain"});
+        let queue = json!({"kind":"queue_snapshot","body":queue});
+        let queue = serde_json::from_value(queue).unwrap();
+        event(seq, v14::Observation::Draft(queue))
+    }
+
+    async fn refuse(peer: &mut Peer, request: &Value) {
+        let refused = json!({"refused":{"refusal":"cursor_expired"}});
+        peer.send(json!({"frame":"response","id":request["id"],"outcome":refused}))
+            .await;
     }
 
     /// The host sends one page and one end when the turns of two devices ended
@@ -1404,23 +1446,11 @@ mod tests {
                 page.items[at].turn = Some(turn.into());
             }
             peer.frame(&sent(page)).await;
-            let end = SessionObservation::TurnLifecycle(TurnLifecycle {
-                turn_id: "t2".into(),
-                phase: TurnPhase::Failed,
-                model_error_kind: None,
-                http_status: None,
-                usage_limit: None,
-            });
-            peer.frame(&event(2, v14::Observation::unchanged(end).unwrap()))
-                .await;
+            peer.frame(&turn(2, "t2", TurnPhase::Failed)).await;
         })
         .await;
-        let done = Outcome::Ended {
-            phase: TurnPhase::Completed,
-            model_error_kind: None,
-            seen: false,
-        };
-        assert_eq!((outcome, waited), (done, Duration::ZERO));
+        let done = ended(TurnPhase::Completed, false);
+        assert_eq!((outcome.unwrap(), waited), (done, Duration::ZERO));
         assert_eq!(texts(&view), ["hello", "go on", "done", "go on"]);
     }
 
@@ -1428,32 +1458,15 @@ mod tests {
     /// says that the session is idle from before the prompt or from after it.
     #[tokio::test(start_paused = true)]
     async fn a_wait_begins_with_what_the_view_holds() {
-        let ended = |phase, seen| Outcome::Ended {
-            phase,
-            model_error_kind: None,
-            seen,
-        };
         let running = (ended(TurnPhase::Failed, true), Duration::from_secs(5));
-        let over = (ended(TurnPhase::Cancelled, false), Duration::ZERO);
+        let over = (ended(TurnPhase::Failed, true), Duration::ZERO);
         // Up to the page with the prompt, that it runs, and that it is over. The
         // host answers no request: the view reaches back far enough each time.
         for (held, expected) in [(0, &running), (3, &running), (5, &running), (8, &over)] {
             let caps = &[v14::ROW_ORIGINS];
             let (outcome, waited, _) = outcome_and_view(caps, held, async |peer, id| {
-                let lifecycle = |seq, phase| {
-                    let turn = SessionObservation::TurnLifecycle(TurnLifecycle {
-                        turn_id: "t1".into(),
-                        phase,
-                        model_error_kind: None,
-                        http_status: None,
-                        usage_limit: None,
-                    });
-                    event(seq, v14::Observation::unchanged(turn).unwrap())
-                };
                 let mut page = newest(3, 2, &[(2, "go on"), (3, "half")]);
-                page.items[0].row.0 = TranscriptRow::user("go on");
-                page.items[0].origin = v14::RowOrigin::message(&id);
-                page.items[0].turn = Some("t1".into());
+                prompt(&mut page.items, 0, &id);
                 let mut last = page.clone();
                 last.revision.revision = 4;
                 last.items[1].row.0 = TranscriptRow::Interrupted;
@@ -1461,15 +1474,15 @@ mod tests {
                 peer.frame(&sent(newest(2, 1, &[(1, "hello")]))).await;
                 peer.frame(&busy(2, false)).await;
                 peer.frame(&sent(page)).await;
-                peer.frame(&lifecycle(3, TurnPhase::Admitted)).await;
+                peer.frame(&turn(3, "t1", TurnPhase::Admitted)).await;
                 peer.frame(&busy(4, true)).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 peer.frame(&sent(last)).await;
-                peer.frame(&lifecycle(5, TurnPhase::Failed)).await;
+                peer.frame(&turn(5, "t1", TurnPhase::Failed)).await;
                 peer.frame(&busy(6, false)).await;
             })
             .await;
-            assert_eq!((outcome, waited), *expected, "{held}");
+            assert_eq!((outcome.unwrap(), waited), *expected, "{held}");
         }
     }
 
@@ -1487,70 +1500,52 @@ mod tests {
         {
             let caps = &[v14::ROW_ORIGINS];
             let (outcome, waited, view) = outcome_and_view(caps, held, async |peer, id| {
-                let prompt = |page: &mut v14::Baseline| {
-                    page.items[1].row.0 = TranscriptRow::user("go on");
-                    page.items[1].origin = v14::RowOrigin::message(&id);
-                    page.items[1].turn = Some("t1".into());
-                };
                 if shown {
                     let mut page = newest(2, 0, &[(1, "hello"), (2, "go on")]);
-                    prompt(&mut page);
+                    prompt(&mut page.items, 1, &id);
                     peer.frame(&sent(page)).await;
                 } else {
                     peer.frame(&busy(2, false)).await;
                 }
                 let page = newest(3, 3, &[(4, "more"), (5, "done")]);
                 peer.frame(&sent(page)).await;
-                if let Some(turn) = end {
-                    let end = SessionObservation::TurnLifecycle(TurnLifecycle {
-                        turn_id: turn.into(),
-                        phase: TurnPhase::Failed,
-                        model_error_kind: None,
-                        http_status: None,
-                        usage_limit: None,
-                    });
-                    peer.frame(&event(2, v14::Observation::unchanged(end).unwrap()))
-                        .await;
+                if let Some(end) = end {
+                    peer.frame(&turn(2, end, TurnPhase::Failed)).await;
                 } else {
                     peer.frame(&busy(2, false)).await;
                 }
                 let request = asked(peer, "older_history").await;
                 if lost {
-                    let refused = json!({"refused":{"refusal":"cursor_expired"}});
-                    peer.send(json!({"frame":"response","id":request["id"],"outcome":refused}))
-                        .await;
+                    refuse(peer, &request).await;
                     return;
                 }
                 peer.answer(&request, json!({"answer":"history_started"}))
                     .await;
-                let prompt_id = id;
-                let id = request["id"].as_u64().unwrap();
+                let page = request["id"].as_u64().unwrap();
                 let rows = [(1, "hello"), (2, "go on"), (3, "half")];
-                let mut older = history(id, 0, true, 0, &rows);
+                let mut older = history(page, 0, true, 0, &rows);
                 if let HostFrame::Draft(frame) = &mut older
                     && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
                 {
-                    items[1].row.0 = TranscriptRow::user("go on");
-                    items[1].origin = v14::RowOrigin::message(&prompt_id);
-                    items[1].turn = Some("t1".into());
+                    prompt(items, 1, &id);
                     // What only a row before the page tells.
                     items[2].row.0 = TranscriptRow::Interrupted;
                 }
                 peer.frame(&older).await;
             })
             .await;
-            let own = end == Some("t1") && held == 0;
+            let own = end == Some("t1");
             let case = (end, shown, held);
-            let ended = Outcome::Ended {
-                phase: if own {
-                    TurnPhase::Failed
-                } else {
-                    TurnPhase::Cancelled
-                },
-                model_error_kind: None,
-                seen: own,
+            let ended = if own {
+                ended(TurnPhase::Failed, true)
+            } else {
+                ended(TurnPhase::Cancelled, false)
             };
-            assert_eq!((outcome, waited), (ended, Duration::ZERO), "{case:?}");
+            assert_eq!(
+                (outcome.unwrap(), waited),
+                (ended, Duration::ZERO),
+                "{case:?}"
+            );
             assert_eq!(view.rows().count(), if lost { 2 } else { 5 }, "{case:?}");
         }
     }
@@ -1559,52 +1554,182 @@ mod tests {
     /// come of the prompt.
     #[tokio::test(start_paused = true)]
     async fn a_refused_read_back_ends_only_an_idle_wait() {
-        for (running, queued) in [(true, false), (false, true), (false, false)] {
+        for (running, comes) in [(true, false), (false, false)] {
             let caps = &[v14::ROW_ORIGINS];
             let (outcome, waited, _) = outcome_and_view(caps, 3, async |peer, id| {
-                let items = if queued {
-                    json!([{"id":id,"revision":1,"rejected":false,"text":"go on","images":[]}])
-                } else {
-                    json!([])
-                };
-                let queue = json!({"items":items,"drain":"live_auto_drain"});
-                let queue = json!({"kind":"queue_snapshot","body":queue});
-                let queue = serde_json::from_value(queue).unwrap();
+                let mut page = newest(3, 4, &[(5, "go on"), (6, "done")]);
+                prompt(&mut page.items, 0, &id);
                 peer.frame(&sent(newest(2, 3, &[(4, "theirs")]))).await;
-                peer.frame(&event(2, v14::Observation::Draft(queue))).await;
+                peer.frame(&queue(2, None)).await;
                 peer.frame(&busy(3, running)).await;
                 let request = asked(peer, "older_history").await;
-                let refused = json!({"refused":{"refusal":"cursor_expired"}});
-                peer.send(json!({"frame":"response","id":request["id"],"outcome":refused}))
-                    .await;
-                if !running && !queued {
+                if comes {
+                    peer.frame(&sent(page.clone())).await;
+                }
+                refuse(peer, &request).await;
+                if !running && !comes {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                let mut page = newest(3, 4, &[(5, "go on"), (6, "done")]);
-                page.items[0].row.0 = TranscriptRow::user("go on");
-                page.items[0].origin = v14::RowOrigin::message(&id);
-                page.items[0].turn = Some("t1".into());
+                // It is not asked for again before a turn ends.
+                peer.frame(&queue(4, None)).await;
+                let end = Instant::now() + Duration::from_secs(5);
+                let silent = timeout_at(end, peer.read()).await;
+                assert!(silent.is_err(), "{silent:?}");
                 peer.frame(&sent(page)).await;
-                peer.frame(&busy(4, false)).await;
+                peer.frame(&busy(5, false)).await;
             })
             .await;
-            let case = (running, queued);
-            if running || queued {
-                let done = Outcome::Ended {
-                    phase: TurnPhase::Completed,
-                    model_error_kind: None,
-                    seen: false,
-                };
-                assert_eq!(
-                    (outcome, waited),
-                    (done, Duration::from_secs(5)),
-                    "{case:?}"
-                );
+            let case = (running, comes);
+            if running || comes {
+                let done = (ended(TurnPhase::Completed, false), Duration::from_secs(5));
+                assert_eq!((outcome.unwrap(), waited), done, "{case:?}");
             } else {
-                assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
+                assert!(matches!(outcome, Err(Error::Refused(_))), "{outcome:?}");
                 assert_eq!(waited, Duration::ZERO);
             }
+        }
+    }
+
+    /// The turn before ends, or the session is idle after it, and the prompt's
+    /// own turn begins while the rows before the page are read.
+    #[tokio::test(start_paused = true)]
+    async fn what_comes_during_a_read_back_is_told_from_what_came_before() {
+        for idle in [true, false] {
+            // What comes meanwhile: the prompt's row, that its turn runs, how
+            // it ends, and the end of the next one.
+            for during in 1..=4 {
+                let caps = &[v14::ROW_ORIGINS];
+                let (outcome, waited, _) = outcome_and_view(caps, 0, async |peer, id| {
+                    peer.frame(&sent(newest(3, 3, &[(4, "theirs")]))).await;
+                    if idle {
+                        peer.frame(&busy(2, false)).await;
+                    } else {
+                        peer.frame(&turn(2, "t0", TurnPhase::Completed)).await;
+                    }
+                    let request = asked(peer, "older_history").await;
+                    let mut page = newest(4, 3, &[(4, "theirs"), (5, "go on"), (6, "half")]);
+                    prompt(&mut page.items, 1, &id);
+                    let mut later = page.clone();
+                    later.revision.revision = 5;
+                    later
+                        .items
+                        .push(newest(5, 0, &[(7, "next")]).items.remove(0));
+                    later.items[3].row.0 = TranscriptRow::user("next");
+                    let steps = [
+                        vec![sent(page)],
+                        vec![turn(3, "t1", TurnPhase::Admitted), busy(4, true)],
+                        vec![turn(5, "t1", TurnPhase::Failed)],
+                        vec![sent(later), turn(6, "t2", TurnPhase::Completed)],
+                    ];
+                    for frame in steps[..during].iter().flatten() {
+                        peer.frame(frame).await;
+                    }
+                    let started = json!({"answer":"history_started"});
+                    peer.answer(&request, started).await;
+                    let page = request["id"].as_u64().unwrap();
+                    let rows = [(1, "hello"), (2, "old"), (3, "answer")];
+                    peer.frame(&history(page, 0, true, 0, &rows)).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    for frame in steps[during..].iter().take(3 - during.min(3)).flatten() {
+                        peer.frame(frame).await;
+                    }
+                })
+                .await;
+                let waited = waited.as_secs();
+                let failed = (
+                    ended(TurnPhase::Failed, true),
+                    if during < 3 { 5 } else { 0 },
+                );
+                assert_eq!((outcome.unwrap(), waited), failed, "{idle} {during}");
+            }
+        }
+    }
+
+    /// A queued prompt has no row to read back to, however often the session is
+    /// idle. Once it left the queue its row can be behind the page.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_back_waits_until_the_prompt_left_the_queue() {
+        let caps = &[v14::ROW_ORIGINS];
+        let (outcome, waited, _) = outcome_and_view(caps, 0, async |peer, id| {
+            peer.frame(&queue(2, Some(&id))).await;
+            peer.frame(&sent(newest(3, 3, &[(4, "theirs")]))).await;
+            for seq in 3..13 {
+                peer.frame(&busy(seq, false)).await;
+            }
+            let silent = timeout_at(Instant::now() + SECOND, peer.read()).await;
+            assert!(silent.is_err(), "{silent:?}");
+            // Its turn began and ended unseen, and the queue comes last.
+            peer.frame(&sent(newest(5, 6, &[(7, "done")]))).await;
+            peer.frame(&busy(13, false)).await;
+            peer.frame(&queue(14, None)).await;
+            let request = asked(peer, "older_history").await;
+            let started = json!({"answer":"history_started"});
+            peer.answer(&request, started).await;
+            let page = request["id"].as_u64().unwrap();
+            let rows = [(1, "hello"), (5, "go on"), (6, "more")];
+            let mut older = history(page, 0, true, 0, &rows);
+            if let HostFrame::Draft(frame) = &mut older
+                && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
+            {
+                prompt(items, 1, &id);
+            }
+            peer.frame(&older).await;
+        })
+        .await;
+        let done = (ended(TurnPhase::Completed, false), SECOND);
+        assert_eq!((outcome.unwrap(), waited), done);
+    }
+
+    /// The rows of the last turn are read back to its prompt while the next one
+    /// begins, after a wait for the session and on a session found idle.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_begins_during_a_read_back_is_not_the_last_one() {
+        for wait in [true, false] {
+            let (mut connection, mut peer) = connect().await;
+            let first = snapshot(4, "done", 3);
+            let mut view = attach(&mut connection, &mut peer, first).await;
+            if !wait {
+                view.apply(&busy(2, false));
+            }
+            let host = async {
+                if wait {
+                    peer.frame(&busy(3, false)).await;
+                }
+                let request = asked(&mut peer, "older_history").await;
+                let mut page = newest(4, 3, &[(4, "done"), (5, "next"), (6, "half")]);
+                page.items[1].row.0 = TranscriptRow::user("next");
+                peer.frame(&sent(page)).await;
+                peer.frame(&turn(4, "t2", TurnPhase::Admitted)).await;
+                peer.frame(&busy(5, true)).await;
+                let started = json!({"answer":"history_started"});
+                peer.answer(&request, started.clone()).await;
+                let page = request["id"].as_u64().unwrap();
+                peer.frame(&history(page, 0, true, 2, &[(3, "half")])).await;
+                let request = asked(&mut peer, "older_history").await;
+                peer.answer(&request, started).await;
+                let page = request["id"].as_u64().unwrap();
+                let mut older = history(page, 0, true, 0, &[(1, "go on"), (2, "stopped")]);
+                if let HostFrame::Draft(frame) = &mut older
+                    && let v14::HostFrameV14::HistoryPage { items, .. } = &mut **frame
+                {
+                    prompt(items, 0, "");
+                    items[1].row.0 = TranscriptRow::Interrupted;
+                }
+                peer.frame(&older).await;
+            };
+            let client = async {
+                if wait {
+                    let end = Some(Instant::now() + SECOND);
+                    connection.wait(&mut view, None, end, &mut |_| {}).await
+                } else {
+                    connection.last_turn(&mut view).await
+                }
+            };
+            let (last, ()) = tokio::join!(client, host);
+            let last = last.unwrap();
+            assert_eq!(last.outcome, ended(TurnPhase::Cancelled, false), "{wait}");
+            let rows = view.turn(last.start).len();
+            assert_eq!((rows, view.busy), (4, Some(true)), "{wait}");
         }
     }
 
@@ -1612,14 +1737,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_prompt_that_left_the_queue_unseen_is_unknown_in_the_end() {
         let (outcome, waited) = outcome(&[v14::ROW_ORIGINS], async |peer, id| {
-            let item = json!({"id":id,"revision":1,"rejected":false,"text":"go on","images":[]});
-            for (seq, items) in [(2, json!([item])), (3, json!([]))] {
-                let queue = json!({"items":items,"drain":"live_auto_drain"});
-                let queue = json!({"kind":"queue_snapshot","body":queue});
-                let queue = serde_json::from_value(queue).unwrap();
-                peer.frame(&event(seq, v14::Observation::Draft(queue)))
-                    .await;
-            }
+            peer.frame(&queue(2, Some(&id))).await;
+            peer.frame(&queue(3, None)).await;
         })
         .await;
         assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");

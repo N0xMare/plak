@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
-use plakd_wire_types::observation::{QueueDrainState, TurnPhase};
+use plakd_wire_types::observation::{QueueDrainState, TurnLifecycle, TurnPhase};
 use plakd_wire_types::v14::{
     self, AgentTranscriptStream, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14,
     QueueItem,
@@ -370,8 +370,16 @@ pub struct View {
     /// The latest `set_busy`.
     pub busy: Option<bool>,
     /// The newest committed row held when the host last said that the session
-    /// is idle or that a turn ended.
-    rested: Option<RowKey>,
+    /// is idle or that a turn ended: the turns up to it are over. The host
+    /// sends a turn's first rows before it says that the turn runs, and its
+    /// last rows before it says that the turn ended.
+    pub rested: Option<RowKey>,
+    /// The turn ends the host told of on this attachment, in order. Of turns
+    /// that ended close together it tells only of the last.
+    pub ends: Vec<TurnLifecycle>,
+    /// The queue let go of a prompt while the session was idle: its turn
+    /// starts next.
+    starting: bool,
     pub(crate) turn: Option<String>,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
@@ -409,6 +417,8 @@ impl View {
             outdated: false,
             busy: None,
             rested: None,
+            ends: Vec::new(),
+            starting: false,
             turn: None,
             queue: None,
             session_usage: None,
@@ -790,8 +800,7 @@ impl View {
                 return Effect::Applied(Change::State);
             }
             v14::Observation::Draft(ObservationV14::QueueSnapshot { items, drain }) => {
-                self.queue = Some((items.clone(), *drain));
-                return Effect::Applied(Change::Queue);
+                return self.queue_is(items.clone(), *drain);
             }
             v14::Observation::Draft(_) => return Effect::Ignored,
         };
@@ -799,6 +808,7 @@ impl View {
             SessionObservation::TranscriptPatch(patch) => return self.patch(patch),
             SessionObservation::SetBusy(busy) => {
                 self.busy = Some(*busy);
+                self.starting = false;
                 if !busy {
                     self.rested = self.committed_end();
                     // Of turns that ended close together the host names only
@@ -816,6 +826,8 @@ impl View {
                     self.turn = Some(lifecycle.turn_id.clone());
                 } else {
                     self.rested = self.committed_end();
+                    self.ends.push(lifecycle.clone());
+                    self.starting = false;
                     if self.turn.as_ref() == Some(&lifecycle.turn_id) {
                         self.turn = None;
                         self.queued = None;
@@ -832,12 +844,21 @@ impl View {
                     images: item.images,
                     truncated: false,
                 });
-                self.queue = Some((items.collect(), *drain));
-                return Effect::Applied(Change::Queue);
+                return self.queue_is(items.collect(), *drain);
             }
             _ => return Effect::Ignored,
         }
         Effect::Applied(Change::State)
+    }
+
+    fn queue_is(&mut self, items: Vec<QueueItem>, drain: QueueDrainState) -> Effect {
+        let drained = self.draining();
+        self.queue = Some((items, drain));
+        self.starting |= drained
+            && !self.draining()
+            && self.busy == Some(false)
+            && drain == QueueDrainState::LiveAutoDrain;
+        Effect::Applied(Change::Queue)
     }
 
     fn patch(&mut self, patch: &TranscriptPatch) -> Effect {
@@ -959,27 +980,24 @@ impl View {
 
     /// Whether the session is idle with nothing it will start on its own.
     pub fn idle(&self) -> bool {
-        self.busy == Some(false) && !self.draining()
-    }
-
-    /// Whether the session is idle and was so after its row `key`. The host
-    /// sends a turn's first rows before it says that the session is busy.
-    pub fn idle_since(&self, key: RowKey) -> bool {
-        self.busy == Some(false) && self.rested >= Some(key)
+        self.busy == Some(false) && self.turn.is_none() && !self.starting && !self.draining()
     }
 
     /// The key of the latest prompt or automatic wake.
     pub fn last_prompt(&self) -> Option<RowKey> {
-        self.rows
-            .values()
-            .rev()
-            .find(|row| {
-                matches!(
-                    row.row,
-                    TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
-                )
-            })
-            .map(|row| row.key)
+        self.prompt_by(self.rows.keys().next_back().copied())
+    }
+
+    /// The key of the latest prompt or automatic wake up to the row `end`.
+    pub(crate) fn prompt_by(&self, end: Option<RowKey>) -> Option<RowKey> {
+        let mut rows = self.rows.range(..=end?).rev();
+        let prompt = rows.find(|(_, row)| {
+            matches!(
+                row.row,
+                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+            )
+        });
+        prompt.map(|(key, _)| *key)
     }
 
     /// The rows of the turn whose prompt row is `start`, up to the next
@@ -1002,7 +1020,7 @@ impl View {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use plakd_wire_types::observation::{ObservationClass, TurnLifecycle};
+    use plakd_wire_types::observation::ObservationClass;
     use plakd_wire_types::v14::TranscriptStream;
     use plakd_wire_types::views::transcript::TranscriptItem;
     use plakd_wire_types::wire::FramedTranscriptRow;
@@ -1509,6 +1527,51 @@ pub(crate) mod tests {
         assert_eq!(view.running_turn(), Some("a"));
         view.apply(&event(2, idle));
         assert_eq!(view.running_turn(), None);
+    }
+
+    /// The host empties the queue before it says that the turn runs, and may
+    /// say only that it ended.
+    #[test]
+    fn a_session_that_took_a_prompt_off_its_queue_is_not_idle_before_its_turn_ran() {
+        use serde_json::json;
+
+        let shared = |observed| event(1, v14::Observation::unchanged(observed).unwrap());
+        let busy = |busy| shared(SessionObservation::SetBusy(busy));
+        let turn = |phase| {
+            shared(SessionObservation::TurnLifecycle(TurnLifecycle {
+                turn_id: "a".into(),
+                phase,
+                model_error_kind: None,
+                http_status: None,
+                usage_limit: None,
+            }))
+        };
+        let queue = |ids: &[&str]| {
+            let item = |id| json!({"id":id,"revision":1,"rejected":false,"text":"go","images":[]});
+            let items: Vec<_> = ids.iter().map(item).collect();
+            let body = json!({"items":items,"drain":"live_auto_drain"});
+            let queue = json!({"kind":"queue_snapshot","body":body});
+            event(
+                1,
+                v14::Observation::Draft(serde_json::from_value(queue).unwrap()),
+            )
+        };
+        for ran in [vec![busy(true), busy(false)], vec![turn(TurnPhase::Failed)]] {
+            let mut view = root();
+            view.apply(&busy(false));
+            view.apply(&queue(&[]));
+            assert!(view.idle());
+            for ids in [&["one"][..], &[]] {
+                view.apply(&queue(ids));
+                assert!(!view.idle(), "{ids:?}");
+            }
+            for frame in ran {
+                view.apply(&frame);
+            }
+            assert!(view.idle());
+            view.apply(&turn(TurnPhase::Admitted));
+            assert!(!view.idle());
+        }
     }
 
     #[test]

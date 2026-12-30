@@ -425,11 +425,10 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
     let started = Instant::now();
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if view.idle() {
-        connection
-            .older(&mut view, &|v| v.last_prompt().is_some())
+        let finished = connection
+            .last_turn(&mut view)
             .await
             .map_err(|error| Failure::from_error("read older history", &error))?;
-        let finished = view.last_turn();
         return conclude(
             out,
             &mut connection,
