@@ -31,6 +31,15 @@ pub struct Seen {
     turn: Option<String>,
 }
 
+impl Seen {
+    fn of(told: &RootAccountView) -> Self {
+        Self {
+            account: told.account.clone(),
+            turn: told.limit.as_ref().map(|limit| limit.turn_id.clone()),
+        }
+    }
+}
+
 /// How the root agent stands with its account.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing<'a> {
@@ -54,6 +63,9 @@ pub enum Standing<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Problem {
     pub step: AccountStep,
+    /// What the step was about. Once that is another, the same step would do
+    /// something else.
+    pub seen: Seen,
     pub cause: Cause,
 }
 
@@ -78,9 +90,9 @@ struct Asked {
     /// was asked. It is over after both, which come in either order.
     taken: bool,
     told: bool,
-    /// Whether the host told since then that it happened, or of another account
-    /// or turn. Without an answer there is no doubt left about it then.
-    shown: bool,
+    /// Whether it was [`over`] since then, so that a lost answer leaves no
+    /// doubt.
+    over: bool,
 }
 
 /// The account of the open session's root agent.
@@ -101,10 +113,7 @@ impl RootAccount {
 
     /// For [`crate::Action::Account`], as of what is on screen.
     pub fn seen(&self) -> Seen {
-        Seen {
-            account: self.name().to_owned(),
-            turn: self.limit().map(|limit| limit.turn_id.clone()),
-        }
+        self.told.as_ref().map_or_default(Seen::of)
     }
 
     pub fn standing(&self) -> Standing<'_> {
@@ -133,7 +142,9 @@ impl RootAccount {
         self.asked.is_some() || matches!(self.standing(), Standing::Moves { .. })
     }
 
-    /// What went wrong with the last step, until something changes.
+    /// What went wrong with the last step, until something changes. One without
+    /// an answer stays until the host shows that it happened, or that it is
+    /// about something else by now.
     pub const fn problem(&self) -> Option<&Problem> {
         self.problem.as_ref()
     }
@@ -165,27 +176,32 @@ impl RootAccount {
     pub(crate) fn tell(&mut self, told: &RootAccountView) {
         self.version += 1;
         let was = self.told.replace(told.clone());
-        if was.as_ref() != Some(told) {
-            self.problem = None;
+        let changed = was.as_ref() != Some(told);
+        self.problem.take_if(|problem| match problem.cause {
+            Cause::Unanswered => over(told, &problem.step, &problem.seen),
+            Cause::Refused(_) | Cause::GivenUp => changed,
+        });
+        if let Some(was) = was
+            && let Some(to) = &was.moving_to
+        {
+            self.check(to.clone(), Seen::of(&was));
         }
-        let moved = was.and_then(|was| was.moving_to);
-        self.check(moved);
         if let Some(asked) = &mut self.asked {
             asked.told = true;
-            asked.shown |= shows(told, &asked.step, &asked.seen);
+            asked.over |= over(told, &asked.step, &asked.seen);
         }
         self.settle();
     }
 
     /// Notes when the root agent is neither on its way to `to` nor there.
-    fn check(&mut self, to: Option<String>) {
-        if let Some(to) = to
-            && let Some(told) = &self.told
+    fn check(&mut self, to: String, seen: Seen) {
+        if let Some(told) = &self.told
             && told.moving_to.is_none()
             && told.account != to
         {
             self.problem = Some(Problem {
                 step: AccountStep::Move(to),
+                seen,
                 cause: Cause::GivenUp,
             });
         }
@@ -195,7 +211,7 @@ impl RootAccount {
         if let Some(asked) = self.asked.take_if(|asked| asked.taken && asked.told)
             && let AccountStep::Move(to) = asked.step
         {
-            self.check(Some(to));
+            self.check(to, asked.seen);
         }
     }
 
@@ -220,7 +236,7 @@ impl RootAccount {
         let Some(attachment) = view.map(|view| view.attachment) else {
             self.version += 1;
             let cause = Cause::Refused("the session is not loaded".into());
-            self.problem = Some(Problem { step, cause });
+            self.problem = Some(Problem { step, seen, cause });
             return;
         };
         let op = match (&step, seen.turn.clone()) {
@@ -241,14 +257,16 @@ impl RootAccount {
             _ => return,
         };
         self.version += 1;
-        self.problem = None;
+        // Asked for again, it may still have been done before.
+        self.problem
+            .take_if(|problem| problem.step != step || problem.cause != Cause::Unanswered);
         self.asked = Some(Asked {
             ticket: out.request(v14::Op::Draft(op)),
             step,
             seen,
             taken: false,
             told: false,
-            shown: false,
+            over: false,
         });
     }
 
@@ -261,16 +279,19 @@ impl RootAccount {
         let cause = match answer {
             Ok(Answer::Wire(wire::Answer::Accepted { .. })) => {
                 asked.taken = true;
+                self.problem
+                    .take_if(|problem| problem.cause == Cause::Unanswered);
                 self.settle();
                 return true;
             }
             Ok(_) | Err(NoAnswer::Unknown(_)) => Cause::Unanswered,
             Err(reason) => Cause::Refused(reason.to_string()),
         };
-        if let Some(Asked { step, shown, .. }) = self.asked.take()
-            && !(shown && cause == Cause::Unanswered)
+        if let Some(asked) = self.asked.take()
+            && !(asked.over && cause == Cause::Unanswered)
         {
-            self.problem = Some(Problem { step, cause });
+            let Asked { step, seen, .. } = asked;
+            self.problem = Some(Problem { step, seen, cause });
         }
         true
     }
@@ -280,9 +301,10 @@ impl RootAccount {
     pub(crate) fn detach(&mut self) {
         if let Some(asked) = self.asked.take() {
             self.version += 1;
-            if !asked.taken && !asked.shown {
+            if !asked.taken && !asked.over {
                 self.problem = Some(Problem {
                     step: asked.step,
+                    seen: asked.seen,
                     cause: Cause::Unanswered,
                 });
             }
@@ -290,16 +312,15 @@ impl RootAccount {
     }
 }
 
-/// Whether `told` leaves no doubt about `step`, asked for when things stood as
-/// in `seen`.
-fn shows(told: &RootAccountView, step: &AccountStep, seen: &Seen) -> bool {
+/// Whether `step`, asked for when things stood as in `seen`, happened as far as
+/// `told` shows, or is about another account or turn than `told`.
+fn over(told: &RootAccountView, step: &AccountStep, seen: &Seen) -> bool {
     let limit = told.limit.as_ref();
-    let limit = limit.filter(|limit| seen.turn.as_ref() == Some(&limit.turn_id));
-    let waits = limit.map(|limit| limit.continue_at.is_some());
-    told.account != seen.account
+    let waits = limit.is_some_and(|limit| limit.continue_at.is_some());
+    Seen::of(told) != *seen
         || match step {
-            AccountStep::Wait => waits != Some(false),
-            AccountStep::Cancel => waits != Some(true),
+            AccountStep::Wait => waits,
+            AccountStep::Cancel => !waits,
             AccountStep::Move(to) => told.moving_to.as_ref() == Some(to),
             AccountStep::Dismiss => false,
         }
