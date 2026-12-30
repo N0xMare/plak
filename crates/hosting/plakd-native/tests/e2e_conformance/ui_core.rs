@@ -1457,17 +1457,21 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
         app.decide_late(AccountStep::Move(account.to_owned())).await;
         assert!(app.free_on(account));
     }
-    // A message sent on the way back runs once it is there.
+    // A message sent on the way back runs once it is there, and only there.
     app.decide(AccountStep::Move(GATEWAY_ACCOUNT.to_owned()));
-    app.until("move", |app| {
-        matches!(app.standing(), Standing::Moves { .. }) || app.free_on(GATEWAY_ACCOUNT)
-    })
-    .await;
     app.send("carry on", false);
-    app.until("reply on the first account", |app| {
-        app.free_on(GATEWAY_ACCOUNT) && app.said().last() == Some(&"carry on") && !app.running()
+    let asked = || {
+        let mut asked = accounts.requests();
+        asked.retain(|request| request.body.to_string().contains("carry on"));
+        let asked = asked.into_iter().map(|request| request.account);
+        asked.collect::<Vec<_>>()
+    };
+    app.until("reply after the message", |app| {
+        app.said().last() == Some(&"carry on") && !app.running() && !asked().is_empty()
     })
     .await;
+    assert_eq!(asked(), [GATEWAY_ACCOUNT]);
+    assert!(app.free_on(GATEWAY_ACCOUNT));
     assert_eq!(app.account().problem(), None);
     stack.shutdown().await;
 }

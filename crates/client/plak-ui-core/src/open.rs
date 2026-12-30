@@ -313,6 +313,7 @@ impl Open {
             busy,
             turn,
             holds: self.account.holds(),
+            asks: self.account.asks(),
             names: &self.names,
             // It does not for the messages to a sub-agent.
             origins: origins && self.agent.is_none(),
@@ -687,6 +688,8 @@ impl Open {
         out: &mut Out,
     ) {
         if self.account.answered(ticket, &answer) {
+            // A message may have waited for it.
+            self.heard = None;
             return;
         }
         let asked = &mut self.asked;

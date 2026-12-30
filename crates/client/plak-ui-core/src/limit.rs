@@ -172,6 +172,12 @@ impl RootAccount {
             )
     }
 
+    /// Whether a step has no answer yet. A message sent now could reach the host
+    /// first, and run on the account that the user leaves.
+    pub(crate) fn asks(&self) -> bool {
+        self.asked.as_ref().is_some_and(|asked| !asked.taken)
+    }
+
     /// Takes how things stand from the host.
     pub(crate) fn tell(&mut self, told: &RootAccountView) {
         self.version += 1;

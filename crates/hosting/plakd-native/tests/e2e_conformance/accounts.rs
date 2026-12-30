@@ -21,7 +21,7 @@ pub(super) struct Accounts {
 
 #[derive(Clone, Debug)]
 pub(super) struct Relayed {
-    account: String,
+    pub(super) account: String,
     at_ms: u64,
     refused: bool,
     pub(super) body: Value,

@@ -657,11 +657,45 @@ fn a_message_waits_in_the_queue_while_the_session_waits_or_moves() {
     let mut app = App::open();
     app.tell(json!({"moving_to": "claude/two"}));
     assert_eq!(mode(&mut app), "follow_up");
-    // Also before the host took the step: a prompt would end the wait.
+    // Also before the host tells of the step it took: a prompt would end the
+    // wait.
     for step in [AccountStep::Wait, move_to("claude/two")] {
         let mut app = App::limited(json!({}));
-        app.step(step);
+        let (ticket, _) = app.step(step);
+        app.answer(ticket, Ok(accepted()));
         assert_eq!(mode(&mut app), "follow_up");
+    }
+}
+
+/// The host could take the message first and run it on the account that the user
+/// leaves.
+#[test]
+fn a_message_goes_only_after_the_answer_to_a_step() {
+    let answers = [
+        (Ok(accepted()), "follow_up"),
+        (Err(NoAnswer::Refused("no".into())), "prompt"),
+        (Err(NoAnswer::Unknown("timed out".into())), "prompt"),
+    ];
+    for told in [limit(json!({})), json!({})] {
+        for (answer, mode) in answers.clone() {
+            let mut app = App::open();
+            app.tell(told.clone());
+            let (ticket, _) = app.step(move_to("claude/two"));
+            app.act(Action::Send {
+                text: "go on".into(),
+                images: Vec::new(),
+                steer: false,
+            });
+            // Nor when a turn of another device comes and goes meanwhile.
+            for busy in [true, false] {
+                app.observe(&json!({"kind": "set_busy", "body": busy}));
+            }
+            assert_eq!(app.asked, []);
+            app.answer(ticket, answer);
+            let (_, op) = app.asked.pop().unwrap();
+            assert_eq!(op["intent"]["kind"], mode, "{told}");
+            assert_eq!(app.asked, []);
+        }
     }
 }
 
