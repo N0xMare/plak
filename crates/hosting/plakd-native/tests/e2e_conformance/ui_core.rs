@@ -1459,6 +1459,10 @@ async fn e2e_ui_core_waits_for_a_limit_and_moves_while_a_sub_agent_runs() {
     }
     // A message sent on the way back runs once it is there.
     app.decide(AccountStep::Move(GATEWAY_ACCOUNT.to_owned()));
+    app.until("move", |app| {
+        matches!(app.standing(), Standing::Moves { .. }) || app.free_on(GATEWAY_ACCOUNT)
+    })
+    .await;
     app.send("carry on", false);
     app.until("reply on the first account", |app| {
         app.free_on(GATEWAY_ACCOUNT) && app.said().last() == Some(&"carry on") && !app.running()
