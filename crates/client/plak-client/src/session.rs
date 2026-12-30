@@ -1,6 +1,7 @@
 //! Sessions over a [`Connection`]: the directory, attaching a [`View`],
 //! prompts, and waiting for a prompt's turn to end.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
@@ -187,6 +188,8 @@ pub struct Sent {
 #[derive(Debug)]
 struct Queued {
     id: String,
+    /// The message that a row can name; no row names an item of another kind.
+    message: Option<ClientDraftId>,
     /// The newest committed row held then: what comes of it is after that.
     end: Option<RowKey>,
     /// When the queue no longer held it.
@@ -214,7 +217,7 @@ pub(crate) struct Tracker {
     busy_seen: bool,
     /// What the queue held: the prompt waited on, or any for an idle wait.
     queued: Vec<Queued>,
-    /// When the session stopped showing the prompt.
+    /// When to stop waiting for a prompt that the session does not show.
     lost_at: Option<Instant>,
 }
 
@@ -308,6 +311,7 @@ impl Tracker {
             {
                 self.queued.push(Queued {
                     id: item.id.clone(),
+                    message: item.id.parse().ok(),
                     end: view.committed_end(),
                     gone: None,
                 });
@@ -327,37 +331,44 @@ impl Tracker {
         }
     }
 
-    /// Until when a prompt that left the queue can still show what became of
-    /// it, unless each has: a row is of that prompt, or names none. A paused
-    /// queue starts nothing.
+    /// The prompts that left the queue and that no row names.
+    fn unshown(&self, view: &View) -> Vec<&Queued> {
+        let gone = self.queued.iter().filter(|it| !queues(view, &it.id));
+        let mut gone: Vec<&Queued> = gone.collect();
+        if !gone.is_empty() {
+            let named: BTreeSet<_> = view.rows().filter_map(message).collect();
+            gone.retain(|queued| queued.message.is_none_or(|id| !named.contains(&id)));
+        }
+        gone
+    }
+
+    /// Until when an idle session can still start a prompt that left the queue
+    /// and that no row names. A row that names none settles none: it can be
+    /// another prompt's. A paused queue starts nothing.
     fn starting(&self, view: &View) -> Option<Instant> {
-        if matches!(view.queue, Some((_, QueueDrainState::RestoredPaused))) {
+        if !view.idle() || matches!(view.queue, Some((_, QueueDrainState::RestoredPaused))) {
             return None;
         }
-        let waits = view.rows().any(|row| row.notice(PROMPT_WAITING).is_some());
-        let gone: Vec<(&Queued, Instant)> = (self.queued.iter())
-            .filter_map(|queued| Some((queued, queued.gone? + STARTS_WITHIN)))
-            .filter(|(_, by)| waits || *by > Instant::now())
-            .filter(|(queued, _)| !view.rows().any(|row| of(row, &queued.id)))
-            .collect();
-        let (first, by) = gone.first()?;
-        let unnamed = view.after(first.end).filter(|row| unnamed(row)).count();
-        (gone.len() > unnamed).then_some(*by)
+        let (now, waits) = (Instant::now(), waits(view));
+        (self.unshown(view).iter())
+            .filter_map(|queued| Some(queued.gone? + STARTS_WITHIN))
+            .filter(|by| waits || *by > now)
+            .max()
     }
 
     /// Whether `view` holds the prompt's row, or every row since it was sent;
     /// for an idle wait, the same of each prompt that left the queue.
     fn reaches(&self, view: &View) -> bool {
         let first = view.rows.keys().next();
-        let reached = |id: &str, end: Option<RowKey>| {
-            end.is_some_and(|end| first.is_some_and(|key| *key <= end))
-                || view.rows().any(|row| of(row, id))
-        };
+        let since =
+            |end: Option<RowKey>| end.is_some_and(|end| first.is_some_and(|key| *key <= end));
         match &self.sent {
-            Some(sent) => self.row.is_some() || reached(&sent.client_id.to_string(), sent.end),
-            None => (self.queued.iter())
-                .filter(|queued| !queues(view, &queued.id))
-                .all(|queued| reached(&queued.id, queued.end)),
+            Some(sent) => {
+                self.row.is_some()
+                    || since(sent.end)
+                    || view.rows().any(|row| message(row) == Some(sent.client_id))
+            }
+            None => (self.unshown(view).iter()).all(|queued| since(queued.end)),
         }
     }
 
@@ -365,7 +376,12 @@ impl Tracker {
     /// start.
     fn idle(&mut self, view: &View) -> Option<Outcome> {
         let ends = view.ends.get(self.ends..).unwrap_or_default();
-        let idle = view.idle() && self.starting(view).is_none();
+        // Read before the rows are searched: a time that runs out meanwhile
+        // still sets the timer.
+        let now = Instant::now();
+        let by = self.starting(view);
+        self.lost_at = by.filter(|by| *by > now);
+        let idle = view.idle() && by.is_none();
         self.busy_seen |= !idle || !ends.is_empty();
         if !self.busy_seen || !idle {
             return None;
@@ -386,17 +402,23 @@ impl Tracker {
     /// stops waiting for a turn that is about to start.
     fn lost(&mut self, view: &View) -> Option<Instant> {
         let Some(sent) = &self.sent else {
-            let by = self.starting(view)?;
-            return (view.idle() && by > Instant::now()).then_some(by);
+            return self.lost_at;
         };
         let idle = view.busy == Some(false);
+        let unnamed = |row: &Row| {
+            let message = matches!(
+                row.row,
+                TranscriptRow::User { .. } | TranscriptRow::Steer { .. }
+            );
+            row.origin.is_none() && (message || row.refusal().is_some())
+        };
         let gone = self.queued.iter().any(|queued| queued.gone.is_some());
         let lost = self.row.is_none()
             && !self.waits_in_queue(view)
             && (gone
                 || idle && view.queue.is_some() && sent.mode == Mode::FollowUp
                 || idle && view.after(sent.end).any(unnamed))
-            && !view.rows().any(|row| row.notice(PROMPT_WAITING).is_some());
+            && !waits(view);
         self.lost_at = lost.then(|| {
             self.lost_at
                 .unwrap_or_else(|| Instant::now() + SHOWN_WITHIN)
@@ -429,19 +451,20 @@ fn queues(view: &View, id: &str) -> bool {
     queue.is_some_and(|(items, _)| items.iter().any(|item| !item.rejected && item.id == id))
 }
 
-/// Whether `row` came from the message `id`.
-fn of(row: &Row, id: &str) -> bool {
-    matches!(&row.origin, Some(RowOrigin::Message(from)) if from.to_string() == id)
+/// The message that `row` came from, if the host named it.
+fn message(row: &Row) -> Option<ClientDraftId> {
+    match row.origin {
+        Some(RowOrigin::Message(id)) => Some(id),
+        _ => None,
+    }
 }
 
-/// Whether `row` came from a message or a wake, or refuses one, and does not
-/// name it.
-fn unnamed(row: &Row) -> bool {
-    let message = matches!(
-        row.row,
-        TranscriptRow::User { .. } | TranscriptRow::Steer { .. } | TranscriptRow::AutoContinue(_)
-    );
-    row.origin.is_none() && (message || row.refusal().is_some())
+/// Whether a prompt waits to start: the notice that says so is newer than any
+/// prompt. An older one is of a prompt that started since.
+fn waits(view: &View) -> bool {
+    let last = view.last_prompt();
+    let mut rows = view.rows().filter(|row| Some(row.key) > last);
+    rows.any(|row| row.notice(PROMPT_WAITING).is_some())
 }
 
 /// The settings of a new session.
@@ -731,8 +754,10 @@ impl Connection {
             }
             if let Err(error) = read {
                 // More is to come of a queued prompt and of a turn that runs, is
-                // about to, or whose row came meanwhile.
-                let over = view.idle()
+                // about to, or whose row came meanwhile. An idle wait that goes
+                // on has more to come.
+                let over = tracker.sent.is_some()
+                    && view.idle()
                     && !tracker.waits_in_queue(view)
                     && !tracker.reaches(view)
                     && tracker.starting(view).is_none();
@@ -1603,6 +1628,42 @@ mod tests {
             show(&mut view, &id, false),
             (Some(Outcome::Admitted), false)
         );
+    }
+
+    /// The time that a prompt has can run out after the view was judged and
+    /// before the timer is set. The timer is set all the same, so the view is
+    /// judged again at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_time_that_runs_out_between_two_looks_still_ends_the_wait() {
+        for (sends, within) in [(false, STARTS_WITHIN), (true, SHOWN_WITHIN)] {
+            let mut view = view_of(vec![user("old")]);
+            tell(&mut view, &IDLE);
+            let (mut tracker, id) = wait_for(&view);
+            if !sends {
+                tracker = Tracker::new(&view, None);
+            }
+            let item = QueueItem {
+                rejected: false,
+                id: id.to_string(),
+                revision: 1,
+                text: "next".into(),
+                images: Vec::new(),
+                truncated: false,
+                image_count: 0,
+            };
+            for items in [vec![item], Vec::new()] {
+                view.queue = Some((items, QueueDrainState::LiveAutoDrain));
+                assert!(tracker.step(&view, Until::Ended).is_none());
+            }
+            let by = Instant::now() + within;
+            assert_eq!(tracker.lost(&view), Some(by), "{sends}");
+            let short = Duration::from_millis(1);
+            tokio::time::advance(within.saturating_sub(short)).await;
+            assert!(tracker.step(&view, Until::Ended).is_none());
+            tokio::time::advance(short).await;
+            assert_eq!(tracker.lost(&view), Some(by), "{sends}");
+            assert_eq!(tracker.step(&view, Until::Ended).is_none(), sends);
+        }
     }
 
     /// Another device can delete a follow-up before this one saw it queued. No

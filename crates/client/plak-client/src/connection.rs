@@ -1904,7 +1904,7 @@ mod tests {
         Unseen,
         /// The prompt's row is behind the page.
         Behind,
-        /// The host names no row.
+        /// The host names no row, so the prompt has its whole grace.
         Unnamed,
         /// The prompt cannot start for a while, and says so.
         Waits,
@@ -1925,7 +1925,7 @@ mod tests {
             (After, 1, "new"),
             (Unseen, 1, "new"),
             (Behind, 1, "new"),
-            (Unnamed, 1, "new"),
+            (Unnamed, 6, "new"),
             (Waits, 21, "new"),
             (Refused, 0, "old"),
             (Deleted, 5, "old"),
@@ -2034,6 +2034,103 @@ mod tests {
             };
             let done = ended(TurnPhase::Completed, true);
             assert_eq!(ended_wait, (done, at, Some(answer.to_owned())), "{told:?}");
+        }
+    }
+
+    /// What comes before the turn of the prompt B that another device queued, on
+    /// a host that names no row.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Earlier {
+        /// The prompt A leaves the queue first, and its turn outlasts A's grace.
+        LongTurn,
+        /// A steer joins the turn `t0` while B is queued.
+        Steer,
+        /// B cannot start for a while. The notice that says so stays.
+        Notice,
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_takes_no_unnamed_row_for_a_queued_prompts() {
+        use Earlier::*;
+        let its = "00000000-0000-4000-8000-000000000002";
+        for (earlier, at) in [(LongTurn, 11), (Steer, 5), (Notice, 21)] {
+            let (mut connection, mut peer) = connect().await;
+            let rows = ["first", "old", "A", "A's", "B", "B's"];
+            let rows: Vec<_> = (1..).zip(rows).collect();
+            let mut all = newest(1, 0, &rows);
+            for (row, text) in [(0, "first"), (2, "A"), (4, "B")] {
+                all.items[row].row.0 = TranscriptRow::user(text);
+            }
+            match earlier {
+                LongTurn => {}
+                Steer => all.items[2].row.0 = TranscriptRow::steer("A"),
+                Notice => {
+                    let why = "prompt has not started: the runner is offline";
+                    all.items[2].row.0 = TranscriptRow::warning(NoticeScope::Retry, why);
+                    all.items.remove(3);
+                }
+            }
+            let page = |rows: usize| {
+                let mut page = all.clone();
+                page.items.truncate(rows);
+                page.revision.revision = rows as u64;
+                sent(page)
+            };
+            let mut view = attach(&mut connection, &mut peer, page(2)).await;
+            let host = async {
+                if earlier == LongTurn {
+                    let a = "00000000-0000-4000-8000-000000000001";
+                    peer.frame(&queue(2, Some(a))).await;
+                }
+                peer.frame(&queue(2, Some(its))).await;
+                if earlier == LongTurn {
+                    peer.frame(&turn(3, "t0", TurnPhase::Completed)).await;
+                    peer.frame(&busy(4, false)).await;
+                    peer.frame(&page(3)).await;
+                    peer.frame(&turn(5, "t1", TurnPhase::Admitted)).await;
+                    peer.frame(&busy(6, true)).await;
+                    tokio::time::sleep(6 * SECOND).await;
+                }
+                if earlier != Notice {
+                    peer.frame(&page(4)).await;
+                }
+                let ended = if earlier == LongTurn { "t1" } else { "t0" };
+                peer.frame(&turn(7, ended, TurnPhase::Completed)).await;
+                peer.frame(&busy(8, false)).await;
+                peer.frame(&queue(9, None)).await;
+                if earlier == Notice {
+                    peer.frame(&page(3)).await;
+                    tokio::time::sleep(19 * SECOND).await;
+                }
+                tokio::time::sleep(SECOND).await;
+                let rows = all.items.len();
+                peer.frame(&page(rows - 1)).await;
+                peer.frame(&turn(10, "t2", TurnPhase::Admitted)).await;
+                peer.frame(&busy(11, true)).await;
+                tokio::time::sleep(SECOND).await;
+                peer.frame(&page(rows)).await;
+                peer.frame(&turn(12, "t2", TurnPhase::Failed)).await;
+                peer.frame(&busy(13, false)).await;
+                loop {
+                    let ping = asked(&mut peer, "ping").await;
+                    peer.answer(&ping, json!({"answer":"pong"})).await;
+                }
+            };
+            let client = async {
+                let start = Instant::now();
+                let end = Some(start + 100 * SECOND);
+                let last = connection.wait(&mut view, None, end, &mut |_| {}).await;
+                let last = last.unwrap();
+                let waited = start.elapsed().as_secs();
+                let text = connection.settle(&mut view, &last).await.text;
+                (last.outcome, waited, text)
+            };
+            let told = tokio::select! {
+                told = client => told,
+                () = host => unreachable!("the host serves until the wait ends"),
+            };
+            let failed = ended(TurnPhase::Failed, true);
+            assert_eq!(told, (failed, at, Some("B's".to_owned())), "{earlier:?}");
         }
     }
 
