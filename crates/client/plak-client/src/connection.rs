@@ -40,10 +40,13 @@ const WRITE_WAIT: Duration = Duration::from_secs(60);
 /// What the task sends for a [`Requests`].
 enum Command {
     /// A request, and where its answer goes.
-    Request(v14::Op, oneshot::Sender<Result<Answer>>),
+    Request(v14::Op, Answered),
     /// One blob part.
     Blob(BlobChunk),
 }
+
+/// Told a request's answer, and how many events came before it.
+type Answered = oneshot::Sender<(Result<Answer>, u64)>;
 
 /// Told a message's request number once it is written, 0 for a blob part, or
 /// why it could not be sent.
@@ -81,6 +84,7 @@ impl Requests {
             id,
             until: Instant::now() + REQUEST_WAIT,
             answer,
+            after: 0,
             requests: self.clone(),
         })
     }
@@ -120,7 +124,10 @@ pub struct Pending {
     id: u64,
     /// When the request has waited long enough.
     until: Instant,
-    answer: oneshot::Receiver<Result<Answer>>,
+    answer: oneshot::Receiver<(Result<Answer>, u64)>,
+    /// How many events came before the answer, once that is here: it can
+    /// overtake those still unread.
+    pub(crate) after: u64,
     requests: Requests,
 }
 
@@ -135,7 +142,10 @@ impl Pending {
     /// be dropped and made again until one returned.
     pub async fn answer(&mut self) -> Result<Answer> {
         match timeout_at(self.until, &mut self.answer).await {
-            Ok(Ok(answer)) => answer,
+            Ok(Ok((answer, after))) => {
+                self.after = after;
+                answer
+            }
             Ok(Err(_)) => Err(self.requests.end.error()),
             Err(_) => Err(Error::Timeout("the host's answer")),
         }
@@ -145,6 +155,8 @@ impl Pending {
 /// The half that receives everything that answers no request.
 pub struct Events {
     received: mpsc::Receiver<Event>,
+    /// How many were read.
+    pub(crate) read: u64,
     end: End,
 }
 
@@ -152,7 +164,9 @@ impl Events {
     /// The next event, or why the connection ended once every event that
     /// came before is read.
     pub async fn next(&mut self) -> Result<Event> {
-        self.received.recv().await.ok_or_else(|| self.end.error())
+        let event = self.received.recv().await;
+        self.read += 1;
+        event.ok_or_else(|| self.end.error())
     }
 }
 
@@ -209,6 +223,7 @@ impl Connection {
             stream,
             exchange,
             unread: VecDeque::new(),
+            received: 0,
         };
         let welcome = tokio::time::timeout(WELCOME_WAIT, link.welcome(hello))
             .await
@@ -224,7 +239,11 @@ impl Connection {
                 _open: held,
                 end: end.clone(),
             },
-            events: Events { received, end },
+            events: Events {
+                received,
+                read: 0,
+                end,
+            },
             welcome,
             host: host.clone(),
             binary_id: binary_id.to_owned(),
@@ -295,9 +314,11 @@ impl Connection {
 struct Link {
     sink: SplitSink<WebSocketStream<Stream>, Message>,
     stream: SplitStream<WebSocketStream<Stream>>,
-    exchange: Exchange<oneshot::Sender<Result<Answer>>>,
+    exchange: Exchange<Answered>,
     /// What [`Events`] has not taken yet.
     unread: VecDeque<Event>,
+    /// How many events came.
+    received: u64,
 }
 
 /// Reads one message; `None` when it holds no text. Dropping the future
@@ -419,9 +440,12 @@ impl Link {
                 text = read(&mut self.stream), if reading => {
                     let Some(text) = text? else { continue };
                     match self.exchange.receive(&text)? {
-                        Some(Received::Answer(waiter, answer)) => drop(waiter.send(answer)),
+                        Some(Received::Answer(waiter, answer)) => {
+                            let _ = waiter.send((answer, self.received));
+                        }
                         Some(Received::Event(event)) if !events.is_closed() => {
                             self.unread.push_back(event);
+                            self.received += 1;
                         }
                         _ => {}
                     }
@@ -1554,7 +1578,9 @@ mod tests {
     /// come of the prompt.
     #[tokio::test(start_paused = true)]
     async fn a_refused_read_back_ends_only_an_idle_wait() {
-        for (running, comes) in [(true, false), (false, false)] {
+        // The session runs, is idle, or is idle until the prompt's row comes
+        // before the refusal does.
+        for (running, comes) in [(true, false), (false, false), (false, true)] {
             let caps = &[v14::ROW_ORIGINS];
             let (outcome, waited, _) = outcome_and_view(caps, 3, async |peer, id| {
                 let mut page = newest(3, 4, &[(5, "go on"), (6, "done")]);

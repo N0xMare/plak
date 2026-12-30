@@ -905,10 +905,19 @@ impl Connection {
             && let Some(pending) = answer
         {
             let answered = pending.answer().await;
+            let after = pending.after;
             *answer = None;
-            match answered? {
-                Answer::V14(v14::AnswerV14::HistoryStarted) => {}
-                other => return Err(unexpected("older_history", &other)),
+            let refused = match answered {
+                Ok(Answer::V14(v14::AnswerV14::HistoryStarted)) => None,
+                Ok(other) => Some(unexpected("older_history", &other)),
+                Err(error) => Some(error),
+            };
+            if let Some(refused) = refused {
+                // The view is judged without the page: take what came before.
+                while self.events.read < after {
+                    self.read_into(view, None, "an older page").await?;
+                }
+                return Err(refused);
             }
         }
         let deadline = Instant::now() + ATTACH_WAIT;
