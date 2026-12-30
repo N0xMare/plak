@@ -672,6 +672,14 @@ after identity.
 A conflict changes neither checkout and refuses `merge_conflict` with its
 paths; the adopter re-tasks the child to redo its work on its current state.
 
+The tree remembers that refusal in one operation row until another adoption of
+the copy starts, its discard starts, or its agent gets another task. The row
+names the candidate and only informs: no decision reads it, and the adoption is
+admitted as if it were not there. A node's `result` tells what became of the
+candidate of its current attempt: `applied` once adopted, else `discarded` with
+its copy, else `conflicts` while that row names it, else `waiting`. Home sends
+it only to a client that named `agent_results`.
+
 ### 7.1 Base identity and expectations
 
 A snapshot token is commit plus content. An expected target may match either

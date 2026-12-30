@@ -53,6 +53,10 @@ pub struct NodeView {
     pub workspace_status: Option<WorkspaceStatus>,
     /// Candidate this node's current attempt sealed, when it has one.
     pub candidate_id: Option<CandidateId>,
+    /// What became of that candidate. Sent only to a client that named
+    /// [`AGENT_RESULTS`](crate::v14::AGENT_RESULTS), for every node with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultState>,
     /// Quota refusal on the current attempt, when there is one.
     pub blocked: Option<BlockedObservation>,
     /// Per-attempt usage when the host has a row for it.
@@ -95,6 +99,21 @@ pub struct NodeView {
     /// The node's continuation after its host was lost: held for the
     /// operator's Resume, pending dispatch, or running; `None` otherwise.
     pub continuation: Option<LossContinuationView>,
+}
+
+/// What became of the work an attempt sealed in its own copy.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ResultState {
+    /// Not adopted, and not refused since the last try began.
+    Waiting,
+    /// An ancestor adopted it.
+    Applied,
+    /// The last try to adopt it was refused for a conflict.
+    Conflicts,
+    /// Given up with its copy.
+    Discarded,
 }
 
 /// Why a node's turn was interrupted.

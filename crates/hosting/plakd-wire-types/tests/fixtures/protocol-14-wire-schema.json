@@ -4328,6 +4328,17 @@
           "description": "The current failure records an operator's session-deletion abandonment.",
           "type": "boolean"
         },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResultState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What became of that candidate. Sent only to a client that named\n[`AGENT_RESULTS`](crate::v14::AGENT_RESULTS), for every node with one."
+        },
         "runner": {
           "$ref": "#/$defs/RunnerLabel",
           "description": "Saved node placement; the host decorates its configured canonical alias."
@@ -7141,6 +7152,31 @@
         {
           "const": "attachment",
           "description": "An attachment made since the request.",
+          "type": "string"
+        }
+      ]
+    },
+    "ResultState": {
+      "description": "What became of the work an attempt sealed in its own copy.",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "Not adopted, and not refused since the last try began.",
+          "type": "string"
+        },
+        {
+          "const": "applied",
+          "description": "An ancestor adopted it.",
+          "type": "string"
+        },
+        {
+          "const": "conflicts",
+          "description": "The last try to adopt it was refused for a conflict.",
+          "type": "string"
+        },
+        {
+          "const": "discarded",
+          "description": "Given up with its copy.",
           "type": "string"
         }
       ]

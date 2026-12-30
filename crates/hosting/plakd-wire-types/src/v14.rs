@@ -32,6 +32,9 @@ pub use crate::wire::WIRE_VERSION;
 /// client that decodes both names it in `hello`, and a host that sends them
 /// answers it in `welcome`.
 pub const AGENT_UPDATES: &str = "agent_updates";
+/// The name in `caps` for `result` of a tree's nodes: a client that decodes it
+/// names it in `hello`, and a host that sends it answers it in `welcome`.
+pub const AGENT_RESULTS: &str = "agent_results";
 /// The name in `caps` for a change of a queued message whose answer comes
 /// after the new queue and says what became of it: accepted, or refused, as
 /// [`RequestRefusalV14::QueueItemChanged`] when the message has another revision

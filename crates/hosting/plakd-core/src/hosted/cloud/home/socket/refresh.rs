@@ -1194,6 +1194,9 @@ where
         if !force && node.topology_rev == Some(tree.revision) {
             return Ok(());
         }
+        if !self.connection.takes_agent_results() {
+            tree.nodes.iter_mut().for_each(|node| node.result = None);
+        }
         let shown = {
             let kept = self.sockets.wire.live.borrow();
             for doing in kept.doing(&node.tree_id, 0) {
