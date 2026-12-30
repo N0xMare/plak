@@ -244,7 +244,9 @@ impl TranscriptProjector<'_> {
             // A wake's words are the host's, but its mail has rows like any.
             let intents = self.intents;
             let mail = if steers {
-                intents.mail_in(steer.as_deref(), item)
+                // A notice at the end of a steer is the user's: it stays.
+                let whole = || Some((item.first_text()?, Vec::new()));
+                intents.mail_in(steer.as_deref(), item).or_else(whole)
             } else if segment == Kind::RecentIntent && index == 0 {
                 opener.and_then(|id| intents.mail_in(Some(id), item))
             } else {

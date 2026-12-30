@@ -555,6 +555,7 @@ mod image_row_tests {
                 command_id: "prompt".to_owned(),
                 text: text.to_owned(),
                 mail: vec![vec!["m1".to_owned()]],
+                steer: false,
             }],
             ..ProductIntents::default()
         }
@@ -695,6 +696,13 @@ mod image_row_tests {
         let mut other = sent(&words);
         other.mail[0].command_id = "another".to_owned();
         verbatim(&other, &words);
+        // Nor does a record that is not a steer's, once the steers' order is lost.
+        let steer = ReadItem {
+            actor: ReadActor::User,
+            harness_authored: false,
+            parts: text(&fake),
+        };
+        assert_eq!(sent(&fake).mail_in(None, &steer), None);
         // The record names another message, or more than the text holds.
         for ids in [&["m2"][..], &["m1", "m2"]] {
             let mut other = sent(&words);

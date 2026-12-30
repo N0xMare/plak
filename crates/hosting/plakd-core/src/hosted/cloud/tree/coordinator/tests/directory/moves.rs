@@ -894,3 +894,129 @@ fn a_limit_of_an_older_host_sends_only_a_turn_it_is_sure_of() {
         }
     }
 }
+
+/// A prompt that is sent again brings the mail it first came with, and what
+/// came since. None of it reads as the user's words, however often that is,
+/// where the root goes on, or whether the first command is still stored.
+#[test]
+fn a_prompt_sent_again_after_a_limit_still_shows_its_mail_as_mail() {
+    sends_again(true);
+}
+
+/// Nor when a build that kept no such record ran the turns before.
+#[test]
+fn a_prompt_of_an_older_build_sent_again_shows_its_mail_as_mail() {
+    sends_again(false);
+}
+
+/// With `pruned` the tree drops each command as soon as its turn ends. Else it
+/// has them all, and forgets which mail the prompt came with.
+fn sends_again(pruned: bool) {
+    use crate::orchestration::protocol::{AttemptId, MessagePurpose};
+
+    let mut session = Session::new();
+    tool(&session.tree, 1, "spawn", spawn());
+    session.sent = 1;
+    let child = line_object(&line_for_node(ID, "c1").unwrap());
+    let find = |session: &Session, seq: i64, words: &str| {
+        let mut finding = mail_to(ID, words);
+        finding.purpose = Some(MessagePurpose::Finding);
+        let call = TopologyCall {
+            call: format!("finding-{seq}"),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::MessageAgent(finding),
+            nested: false,
+        };
+        let call = TreeRequest::Topology(call);
+        send(&session.tree, &child, seq, call, 2_500);
+    };
+    let fill = |tree: &mut ProductAgentTree| {
+        for n in tree.commands().len()..3_072 {
+            let old = format!("old-{n}");
+            let kind = AgentCommandKind::RootBatch;
+            let command = AgentCommand::intent(&old, ID, None, kind, "old", Vec::new());
+            tree.record_command(command).unwrap();
+            tree.hosted_command_refused(&old);
+        }
+        Ok(())
+    };
+    let store = &session.tree.store;
+    if pruned {
+        store.update_with(|_, tree| fill(tree)).unwrap();
+    }
+    find(&session, 1, "the cache is stale");
+    let prompt = root_submission("a-prompt", "check it");
+    send(&session.tree, "home", 2, prompt, 3_000);
+
+    let stored = |session: &Session, command: &str| {
+        let tree = session.tree.store.load(ID).unwrap().unwrap();
+        tree.rows().command(command).cloned()
+    };
+    let shows = |session: &Session, told: &[TranscriptRow]| {
+        let rows = session.tree.attach(ID, None).unwrap().unwrap().transcript;
+        let (before, mail) = rows.split_at(rows.len() - told.len());
+        assert_eq!(mail, told);
+        let Some(TranscriptRow::User { text, .. }) = before.last() else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(text, "check it");
+    };
+    let mut told = Vec::new();
+    let mut command = "a-prompt".to_owned();
+    for (n, found) in [
+        (1, "the cache is stale"),
+        (2, "the docs too"),
+        (3, "the tests"),
+    ] {
+        let due = i64::from(n) * 100_000 - 100_000;
+        let mut sent = session.started(due.max(3_000));
+        sent.extend(session.started(due.max(3_000) + 1));
+        sent.retain(|effect| effect.root.is_some());
+        let [start] = &sent[..] else {
+            panic!("not one start: {sent:?}")
+        };
+        assert_eq!(start.command.command_id, command);
+        let text = &start.command.text;
+        let ms = due.unsigned_abs() + 5_000;
+        session.fact(ms, accepted(&command, turn(n)));
+        session.records += 1;
+        let page = user_mail::heard(ID, session.records, turn(n), false, text);
+        session.send(ms + 1, page);
+        let line = format!("finding · #c1 · {found}");
+        told.push(TranscriptRow::info(NoticeScope::Tree, line));
+        shows(&session, &told);
+
+        session.fact(ms + 2, ended(&command, turn(n), quota()));
+        assert_eq!(stored(&session, &command).is_none(), pruned);
+        if !pruned {
+            let forget = "DELETE FROM agent_operations WHERE operation_id='hosted:framed-mail'";
+            let store = &session.tree.store;
+            let changed = store.update_with(|tx, _| Ok(tx.run(forget, &[])?));
+            assert_eq!(changed.unwrap(), 1);
+            session.tree = reopen(session.dir.path(), due + 5_002);
+        }
+        session.send(ms + 3, reset(n, u64::from(n) * 100));
+        if n < 3 {
+            assert_eq!(session.continue_at_reset(i64::from(n) + 2, n), "accepted");
+            let next = ["the docs too", "the tests"][usize::from(n) - 1];
+            find(&session, i64::from(n) + 1, next);
+        }
+        command = format!("continue:{}", turn(n));
+    }
+
+    assert_eq!(session.ask(5, choose(NEXT, Some(3))), "accepted");
+    assert_eq!(session.moved_on(), [(1, Sent::Command(command.clone()))]);
+    session.on(1, 2, vec![accepted(&command, turn(4))]);
+    let notice = crate::orchestration::tree::account_notice(ACCOUNT, NEXT);
+    let text = stored(&session, &command).unwrap().text + &notice;
+    session.records += 1;
+    let page = user_mail::heard(&moved(1), session.records, turn(4), false, &text);
+    send(
+        &session.tree,
+        &line_object(&Session::line_of(1)),
+        3,
+        page,
+        6_000,
+    );
+    shows(&session, &told);
+}

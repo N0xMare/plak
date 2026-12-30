@@ -2,8 +2,11 @@
 //! the user's request to go on once that limit resets, and a move of the root
 //! to another account (spec 02 §4.4.1).
 
+use std::collections::BTreeMap;
+
 use plakd_wire_types::AccountChoiceRefusal as Refusal;
 use plakd_wire_types::v14::{RootAccountView, RootLimit};
+use serde::de::DeserializeOwned;
 
 use super::super::{RootAccountRefused, RootAccountRequest};
 use super::{
@@ -14,7 +17,7 @@ use super::{
 use crate::hosted::cloud::Timer;
 use crate::hosted::cloud::home::wire::kind_of;
 use crate::hosted::product::QueueStep;
-use crate::hosted::sessions::projector::SessionViewState;
+use crate::hosted::sessions::projector::{LastRootTurn, MailCommand, SessionViewState};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::orchestration::tree::OperationRecord;
 
@@ -24,6 +27,9 @@ pub(super) use moving::{keep_for_move, moving, retired_lines};
 
 /// The operation row that holds [`RootAccount`], and its timer's key.
 const ROOT_ACCOUNT: &str = "hosted:root-account";
+/// The operation row that holds [`Framed`]. An older build rewrites the rows
+/// it knows without the fields it does not, so this one stands apart.
+const FRAMED_MAIL: &str = "hosted:framed-mail";
 /// The prefix of the command that resubmits a failed turn; the turn follows,
 /// so one turn is resubmitted at most once, whoever asks for it.
 const CONTINUE: &str = "continue:";
@@ -64,22 +70,35 @@ struct Wait {
     sent: bool,
 }
 
+/// The user's last prompt that came with mail: its turn, and that mail as in
+/// [`MailCommand::mail`]. The command that carried it may be pruned before the
+/// prompt is sent again.
+type Framed = Option<(String, Vec<Vec<String>>)>;
+
 fn read(tree: &ProductAgentTree) -> Result<RootAccount> {
+    stored(tree, ROOT_ACCOUNT)
+}
+
+fn write(tree: &mut ProductAgentTree, account: &RootAccount) -> Result<()> {
+    store(tree, ROOT_ACCOUNT, "hosted_root_account", account)
+}
+
+fn stored<T: Default + DeserializeOwned>(tree: &ProductAgentTree, id: &str) -> Result<T> {
     tree.operations()
-        .get(ROOT_ACCOUNT)
+        .get(id)
         .map_or_else(
-            || Ok(RootAccount::default()),
+            || Ok(T::default()),
             |row| serde_json::from_str(&row.canonical_request),
         )
         .map_err(|error| TreeStoreError::corrupt(error.to_string()))
 }
 
-fn write(tree: &mut ProductAgentTree, account: &RootAccount) -> Result<()> {
+fn store(tree: &mut ProductAgentTree, id: &str, name: &str, value: &impl Serialize) -> Result<()> {
     tree.put_hosted_operation(OperationRecord {
-        operation_id: ROOT_ACCOUNT.to_owned(),
+        operation_id: id.to_owned(),
         caller_agent_id: tree.root_agent_id.clone(),
-        tool_name: "hosted_root_account".to_owned(),
-        canonical_request: encode(account)?.to_string(),
+        tool_name: name.to_owned(),
+        canonical_request: encode(value)?.to_string(),
         request_digest: String::new(),
         fold: None,
         terminal_code: None,
@@ -98,9 +117,67 @@ fn continue_command(turn: &str) -> String {
     format!("{CONTINUE}{turn}")
 }
 
-/// The failed turn whose prompt `command` sends again, if it does.
-pub(super) fn continued_turn(command: &str) -> Option<&str> {
-    command.strip_prefix(CONTINUE)
+/// The mail that the prompt `command` sends again came with, if it does.
+pub(super) fn resent_mail(tree: &ProductAgentTree, command: &str) -> Result<Vec<Vec<String>>> {
+    let Some(mut turn) = command.strip_prefix(CONTINUE) else {
+        return Ok(Vec::new());
+    };
+    let framed: Framed = stored(tree, FRAMED_MAIL)?;
+    let (kept, last) = framed.unwrap_or_default();
+    if kept == turn {
+        return Ok(last);
+    }
+    // A build that did not keep it may have run that turn, and those before
+    // it. The command that opened a turn was accepted before its steers.
+    let mut openers = BTreeMap::new();
+    for command in tree.commands().values() {
+        if command.recipient == tree.root_agent_id
+            && let Some(turn) = command.turn_id.as_deref()
+        {
+            let opener = openers.entry(turn).or_insert(command);
+            if command.accepted_seq < opener.accepted_seq {
+                *opener = command;
+            }
+        }
+    }
+    let mut mail = Vec::new();
+    while let Some(opener) = openers.remove(turn) {
+        if !opener.framed_mail().is_empty() {
+            mail.push(opener.framed_mail().to_vec());
+        }
+        let Some(before) = opener.command_id.strip_prefix(CONTINUE) else {
+            break;
+        };
+        if kept == before {
+            mail.extend(last);
+            break;
+        }
+        turn = before;
+    }
+    Ok(mail)
+}
+
+/// Keeps the mail of the root's last prompt, which one of `commands` carried.
+/// A turn of the host is never sent again and changes nothing.
+pub(super) fn keep_framed_mail(
+    tree: &mut ProductAgentTree,
+    last: Option<&LastRootTurn>,
+    commands: &[MailCommand],
+) -> Result<()> {
+    let Some(last) = last.filter(|last| last.prompt.is_some()) else {
+        return Ok(());
+    };
+    let mut carried = commands.iter();
+    let Some(sent) = carried.find(|sent| sent.command_id == last.command_id) else {
+        return Ok(());
+    };
+    let framed: Framed = stored(tree, FRAMED_MAIL)?;
+    // Once kept, the mail of the prompt before it is gone.
+    if framed.is_none_or(|(turn, _)| turn != last.turn_id) {
+        let framed: Framed = Some((last.turn_id.clone(), sent.mail.clone()));
+        store(tree, FRAMED_MAIL, "hosted_framed_mail", &framed)?;
+    }
+    Ok(())
 }
 
 /// The limit the root is under, without the accounts the root could move to,

@@ -414,6 +414,9 @@ pub struct MailCommand {
     /// last one first. A prompt sent again holds the frame of the first one
     /// too, unless it only says to go on.
     pub mail: Vec<Vec<String>>,
+    /// It hands one message to a running turn. An agent's is framed and is the
+    /// whole text; the user's stands in their own words, whatever they hold.
+    pub steer: bool,
 }
 
 /// A message the user wrote to a sub-agent, inside the command that carried
@@ -449,20 +452,31 @@ impl ProductIntents {
             .min_by_key(|message| (message.shown(views), message.sent_at_ms))
     }
 
-    /// The mail that `item` brought when it is the text of `command`, or of any
-    /// command when that is not known: what the text says before the mail, and
-    /// the rows of the mail.
+    /// The mail that `item` brought when it is the text of `command`: what the
+    /// text says before the mail, and the rows of the mail. Without `command`
+    /// the item is some steer: one that is all mail proves itself, unless the
+    /// user submitted the same text.
     pub(crate) fn mail_in<'a>(
         &'a self,
         command: Option<&str>,
         item: &ReadItem,
     ) -> Option<(&'a str, Vec<String>)> {
-        let text = match (item.actor, item.parts.first()?) {
-            (ReadActor::User, ReadPart::Text(text)) => without_account_notice(text),
-            _ => return None,
+        let (ReadActor::User, ReadPart::Text(text)) = (item.actor, item.parts.first()?) else {
+            return None;
         };
+        let copies = |sent: &Submission| sent.canonical_command == *text;
         let carried = self.mail.iter().find(|carried| {
-            carried.text == text && command.is_none_or(|id| carried.command_id == id)
+            let is_it = match command {
+                Some(id) => carried.command_id == id,
+                None => carried.steer && !self.submissions.iter().any(copies),
+            };
+            // Only the text that starts a turn can end with a notice.
+            let sent = if carried.steer {
+                text
+            } else {
+                without_account_notice(text)
+            };
+            is_it && carried.text == sent
         })?;
         let (mut own, mut rows) = (&*carried.text, Vec::new());
         for mail in &carried.mail {
@@ -472,7 +486,7 @@ impl ProductIntents {
             own = before;
             rows.splice(0..0, more);
         }
-        Some((own, rows))
+        (own.is_empty() || !carried.steer).then_some((own, rows))
     }
 
     pub(crate) fn latest_root_interrupt(&self) -> Option<&AnchoredIntent<RootInterrupt>> {

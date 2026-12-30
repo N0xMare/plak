@@ -1,9 +1,6 @@
 use crate::orchestration::protocol::{MAX_MAILBOX_RECORDS, MAX_QUEUED_MAIL_BYTES};
 
-use super::{
-    AgentCommand, AgentCommandKind, MailDurableState, ProductAgentTree, TopologyError,
-    TopologyErrorCode,
-};
+use super::{MailDurableState, ProductAgentTree, TopologyError, TopologyErrorCode};
 
 /// Generated ids are `m<positive decimal sequence>`. Compare length first so
 /// reopen and wait rollback both restore `m9` before `m10`.
@@ -59,16 +56,6 @@ impl ProductAgentTree {
             .filter(|id| !self.mail_carried(id))
             .cloned()
             .collect()
-    }
-
-    /// The mail framed at the end of `command`'s text. A steer of the user's
-    /// holds their words, not a frame.
-    pub(crate) fn hosted_framed_mail<'a>(&self, command: &'a AgentCommand) -> &'a [String] {
-        let mail = command.framed_mail();
-        let first = mail.first().and_then(|id| self.mail(id));
-        let words = command.kind == AgentCommandKind::Wake
-            && first.is_some_and(|mail| mail.user_message().is_some());
-        if words { &[] } else { mail }
     }
 
     /// Whether an unresolved command carries this mail.

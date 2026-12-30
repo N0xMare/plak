@@ -547,6 +547,14 @@ fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
 }
 
 impl ReadItem {
+    /// The first text among the item's parts.
+    pub(crate) fn first_text(&self) -> Option<&str> {
+        self.parts.iter().find_map(|part| match part {
+            ReadPart::Text(text) => Some(&**text),
+            _ => None,
+        })
+    }
+
     /// The text of an item that is one text of the user role.
     pub(crate) fn user_text(&self) -> Option<&str> {
         match (&self.actor, &self.parts[..]) {

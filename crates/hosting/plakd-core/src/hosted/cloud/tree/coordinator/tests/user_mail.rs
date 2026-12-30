@@ -894,6 +894,33 @@ fn a_wake_shows_the_mail_it_carries_and_a_message_cannot_fake_it() {
         })
     );
 
+    // Nor does the user, once the order of the steers is lost: the first one's
+    // text is not there to read.
+    for (seq, id, words) in [(3, "lost", "lost"), (4, "copy", &*woken[0].2)] {
+        let mut request = root_submission(id, words);
+        if let TreeRequest::Submit { submission } = &mut request {
+            submission.kind = SubmissionKind::SendNowSteer;
+            submission.target_turn_id = Some(turn(51).to_string());
+        }
+        send(&tree, "home", seq, request, 233);
+        drain(&tree, dir.path(), 234);
+        let n = 2 * seq + 1;
+        let accept = facts(ID, n.unsigned_abs() - 2, vec![took(id, 51)]);
+        send(&tree, &root, n, accept, 235);
+        let mut page = heard(ID, n.unsigned_abs() - 1, turn(51), true, words);
+        if let TreeRequest::Facts(page) = &mut page
+            && id == "lost"
+        {
+            page.reads[0].1 = ReadValue::Items(None);
+        }
+        send(&tree, &root, n + 1, page, 236);
+    }
+    let copy = TranscriptRow::Steer {
+        text: woken[0].2.clone(),
+        sent_at_ms: None,
+    };
+    assert_eq!(transcript(&tree, ID).last(), Some(&copy));
+
     drop(tree);
     let tree = reopen(dir.path(), 240);
     assert_eq!(results(&tree, ID), told);
@@ -948,4 +975,82 @@ fn a_sub_agents_chat_shows_the_mail_that_reached_it() {
     };
     assert!(text.ends_with("go on"), "{text}");
     assert_eq!(*mail, shown("and the docs"));
+}
+
+/// The user's words to a working sub-agent stay their words, also when they
+/// paste the mail of another one. An agent's message stays a notice when the
+/// order of the steers is lost.
+#[test]
+fn a_steer_is_mail_only_when_an_agent_wrote_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, child, _) = root_turn_with_child(dir.path());
+    let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
+    let block = r#"<child_message message_id="m1" from="c9" purpose="result">"#;
+    let words = format!("look\n\n{frame}\n\n{block}\n{{}}\n</child_message>");
+    assert!(is_accepted(&message(&tree, 3, "c1", &words)));
+    let carried = tree.store.load(ID).unwrap().unwrap();
+    let mut carried = carried.rows().commands().values();
+    assert!(carried.any(|command| command.message_ids == ["m1"]));
+    let (_, command, text) = unresolved(&tree, "c1").remove(0);
+    let accept = facts("c1", 2, vec![took(&command, 1)]);
+    send(&tree, &child, 2, accept, 205);
+    send(&tree, &child, 3, heard("c1", 3, turn(1), true, &text), 206);
+    let user = TranscriptRow::Steer {
+        text: words,
+        sent_at_ms: Some(1_003),
+    };
+    assert_eq!(transcript(&tree, "c1").last(), Some(&user));
+
+    for (seq, words) in [(3, "one"), (4, "two")] {
+        let mail = TopologyTool::MessageAgent(mail_to("c1", words));
+        tool(&tree, seq, words, mail);
+    }
+    let steers = unresolved(&tree, "c1");
+    assert_eq!(steers.len(), 2, "{steers:?}");
+    let all = steers.iter().map(|(_, id, _)| took(id, 1)).collect();
+    send(&tree, &child, 4, facts("c1", 4, all), 207);
+    let mut page = heard("c1", 5, turn(1), true, &steers[0].2);
+    if let TreeRequest::Facts(page) = &mut page {
+        page.reads[0].1 = ReadValue::Items(None);
+    }
+    send(&tree, &child, 5, page, 208);
+    let page = heard("c1", 6, turn(1), true, &steers[1].2);
+    send(&tree, &child, 6, page, 209);
+    let from = crate::hosted::projection_text::short_agent(ID);
+    let two = TranscriptRow::info(NoticeScope::Tree, format!("coordinate · {from} · two"));
+    assert_eq!(transcript(&tree, "c1").last(), Some(&two));
+}
+
+/// The parent is told of the user's message to a sub-agent, without a line of
+/// its own. When the user repeats that notice as a steer, alone or with the
+/// notice of a move behind it, all of it shows.
+#[test]
+fn a_steer_that_repeats_a_notice_is_shown_whole() {
+    let moved = crate::orchestration::tree::account_notice("claude", "claude/next");
+    for behind in ["", &moved] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tree, _, root) = root_turn_with_child(dir.path());
+        assert!(is_accepted(&message(&tree, 3, "c1", "look")));
+        let (_, notice, text) = unresolved(&tree, ID).remove(0);
+        let copy = format!("{text}{behind}");
+        let mut request = root_submission("copy", &copy);
+        if let TreeRequest::Submit { submission } = &mut request {
+            submission.kind = SubmissionKind::SendNowSteer;
+            submission.target_turn_id = Some(turn(50).to_string());
+        }
+        send(&tree, "home", 4, request, 210);
+        let both = vec![took(&notice, 50), took("copy", 50)];
+        send(&tree, &root, 3, facts(ID, 2, both), 211);
+        let mut page = heard(ID, 3, turn(50), true, &text);
+        if let TreeRequest::Facts(page) = &mut page {
+            page.reads[0].1 = ReadValue::Items(None);
+        }
+        send(&tree, &root, 4, page, 212);
+        send(&tree, &root, 5, heard(ID, 4, turn(50), true, &copy), 213);
+        let copy = TranscriptRow::Steer {
+            text: copy,
+            sent_at_ms: None,
+        };
+        assert_eq!(transcript(&tree, ID).last(), Some(&copy));
+    }
 }

@@ -25,37 +25,33 @@ use super::{
 
 /// `node`'s commands that carry mail, as long as their turn may still take the
 /// text: until a fact names them, and while their turn is open.
-fn mail_commands(tree: &ProductAgentTree, node: &str, views: &SessionViews) -> Vec<MailCommand> {
-    let commands = || {
-        let commands = tree.commands().values();
-        commands.filter(|command| command.recipient == node)
-    };
+fn mail_commands(
+    tree: &ProductAgentTree,
+    node: &str,
+    views: &SessionViews,
+) -> Result<Vec<MailCommand>> {
     let open = |turn: &str| views.state.open_turns.contains_key(turn);
-    commands()
-        .filter(|command| command.fact.is_none() || command.turn_id.as_deref().is_some_and(open))
-        .filter_map(|command| {
-            let mut mail = Vec::new();
-            let mut next = Some(command);
-            while let Some(command) = next {
-                let framed = tree.hosted_framed_mail(command);
-                if !framed.is_empty() {
-                    mail.push(framed.to_vec());
-                }
-                // A prompt sent again holds the frame of the first one. The
-                // command that opened a turn was accepted before its steers.
-                next = account::continued_turn(&command.command_id).and_then(|turn| {
-                    commands()
-                        .filter(|command| command.turn_id.as_deref() == Some(turn))
-                        .min_by_key(|command| command.accepted_seq)
-                });
-            }
-            (!mail.is_empty()).then(|| MailCommand {
+    let mut carrying = Vec::new();
+    for command in tree.commands().values().filter(|command| {
+        command.recipient == node
+            && (command.fact.is_none() || command.turn_id.as_deref().is_some_and(open))
+    }) {
+        // A prompt sent again holds the mail it first came with.
+        let mut mail = account::resent_mail(tree, &command.command_id)?;
+        let framed = command.framed_mail();
+        if !framed.is_empty() {
+            mail.insert(0, framed.to_vec());
+        }
+        if !mail.is_empty() {
+            carrying.push(MailCommand {
                 command_id: command.command_id.clone(),
                 text: command.text.clone(),
                 mail,
-            })
-        })
-        .collect()
+                steer: command.kind == AgentCommandKind::Wake,
+            });
+        }
+    }
+    Ok(carrying)
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -115,7 +111,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 ..ProductIntents::default()
             }
         };
-        intents.mail = mail_commands(tree, &node, &views);
+        intents.mail = mail_commands(tree, &node, &views)?;
         if facts.records.len() > MAX_LINE_FACT_RECORDS
             || facts.reads.len() > MAX_LINE_FACT_READS
             || facts.cell_answers.len() > MAX_LINE_FACT_ANSWERS
@@ -215,6 +211,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 );
             }
         };
+        if node == tree.root_agent_id {
+            let last = projection.views.state.last_root_turn.as_ref();
+            account::keep_framed_mail(tree, last, &intents.mail)?;
+        }
         // The steps follow the page's records; a root turn's terminal ends
         // every nested call its cells left running.
         let terminal = records.iter().any(|record| {
