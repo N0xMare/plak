@@ -32,6 +32,9 @@ pub enum LocalTimerKind {
     JobWatch,
     /// Resubmit a root turn once its account's usage limit resets.
     LimitReset,
+    /// Ask the gateway how the logins of an app went. The key is the time
+    /// Home stops asking.
+    SignInWatch,
 }
 
 impl LocalTimerKind {
@@ -48,6 +51,7 @@ impl LocalTimerKind {
             Self::VcsStep => "vcs_step",
             Self::JobWatch => "job_watch",
             Self::LimitReset => "limit_reset",
+            Self::SignInWatch => "sign_in_watch",
         }
     }
 
@@ -64,6 +68,7 @@ impl LocalTimerKind {
             "vcs_step" => Ok(Self::VcsStep),
             "job_watch" => Ok(Self::JobWatch),
             "limit_reset" => Ok(Self::LimitReset),
+            "sign_in_watch" => Ok(Self::SignInWatch),
             _ => Err(sql::Error::Shape),
         }
     }
@@ -99,6 +104,16 @@ pub struct Timer {
     pub effect: DueTimer,
 }
 
+impl Timer {
+    /// The key of a local timer of `kind`.
+    pub(super) fn local(&self, kind: LocalTimerKind) -> Option<&str> {
+        match &self.effect {
+            DueTimer::Local { kind: held, key } if *held == kind => Some(key),
+            _ => None,
+        }
+    }
+}
+
 pub(super) const SCHEMA: &[(&str, &str)] = &[
     (
         "object_protocol_timer",
@@ -114,12 +129,14 @@ pub(super) const SCHEMA: &[(&str, &str)] = &[
 ];
 
 pub(super) fn rebuild(tx: &impl Sql, generation: u64, now: i64) -> Result<()> {
-    // Image releases are themselves the durable work record. Unlike the
-    // drive timer they cannot be inferred from the remaining queue.
+    // Image releases and sign-in watches are themselves the durable work
+    // record. Unlike the drive timer they cannot be inferred from the
+    // remaining queue.
     let release = Text(LocalTimerKind::ImageRelease.name());
+    let watch = Text(LocalTimerKind::SignInWatch.name());
     tx.run(
-        "DELETE FROM object_protocol_timer WHERE kind<>?1",
-        &[release],
+        "DELETE FROM object_protocol_timer WHERE kind NOT IN (?1,?2)",
+        &[release, watch],
     )?;
     tx.run(
         "UPDATE object_protocol_timer SET generation=?1",

@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use plakd_wire_types::projects;
+use plakd_wire_types::sign_in;
 use plakd_wire_types::v14::{self, AGENT_UPDATES, BlobRefusal};
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
@@ -380,6 +381,11 @@ impl Connection {
     /// The client named [`v14::ROOT_ACCOUNT_CAP`] in its hello.
     fn takes_root_account(&self) -> bool {
         self.caps.iter().any(|cap| cap == v14::ROOT_ACCOUNT_CAP)
+    }
+
+    /// The client named [`sign_in::CAPABILITY`] in its hello.
+    fn takes_sign_ins(&self) -> bool {
+        self.caps.iter().any(|cap| cap == sign_in::CAPABILITY)
     }
 
     /// Rows refuse fields they do not know, so only a client that asked is

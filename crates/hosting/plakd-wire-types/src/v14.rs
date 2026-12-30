@@ -231,6 +231,13 @@ pub enum HostFrameV14 {
         #[cfg_attr(feature = "schema", schemars(range(max = 30000)))]
         retry_after_ms: Option<u32>,
     },
+    /// Somebody signed in to a provider account through this host, sent when
+    /// both sides named [`sign_in::CAPABILITY`](crate::sign_in::CAPABILITY).
+    SignIn {
+        account: String,
+        /// Whether it is certain; otherwise the account may be signed in.
+        known: bool,
+    },
 }
 
 fn retry_hint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {

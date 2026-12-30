@@ -17,6 +17,7 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/gateway/status` | `GET`, `HEAD`, `POST` | Gateway readiness; `POST` also refreshes due subscription tokens. |
 | `/api/gateway/accounts` | `GET`, `HEAD` | Gateway readiness without allowances; see [Gateway](gateway.md#gateway-status-on-the-host). |
 | `/api/gateway/account/<account>` | `GET`, `HEAD`, `POST` | One account's row and allowance; `POST` also refreshes that account's token if due. |
+| `/api/gateway/sign-in/{offer,start,complete,poll,cancel}` | `POST` | Signs in to a provider account; see [Gateway](gateway.md#signing-in-from-an-app). A refusal is `422` with its reason. |
 | `/api/runners/status` | `GET`, `HEAD` | Relay presence and known roots of each paired runner. |
 | `/api/machines` | `GET`, `HEAD` | What every paired machine is doing; see [Runners](runners.md#read-what-machines-are-doing). |
 | `/api/machines/<name>` | `GET`, `HEAD` | One machine, with its threads, disks, networks, processes and last hour. |

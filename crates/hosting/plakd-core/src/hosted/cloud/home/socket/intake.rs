@@ -442,6 +442,26 @@ where
         Ok(())
     }
 
+    /// Tells the sockets that asked for it that somebody signed in to the
+    /// provider `account`, or may have when it is not `known`.
+    pub(in super::super) fn signed_in(&self, account: &str, known: bool) -> Result<()> {
+        let mut drains = Vec::new();
+        for socket in self.host.sockets()? {
+            let Some(connection) = self.open_connection(&socket).filter(|connection| {
+                connection.generation.is_some() && connection.takes_sign_ins()
+            }) else {
+                continue;
+            };
+            if self.claim(&connection.conn, |work| {
+                work.noted.sign_ins.push((account.to_owned(), known));
+            }) {
+                drains.push((socket, connection));
+            }
+        }
+        self.start(drains);
+        Ok(())
+    }
+
     /// Detaches the other sockets attached to `tree` after `conn` released it.
     pub(super) fn release_peers(&self, conn: &str, tree: &str) -> Result<()> {
         let mut drains = Vec::new();

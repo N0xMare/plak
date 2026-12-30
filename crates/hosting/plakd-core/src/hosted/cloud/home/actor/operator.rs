@@ -21,6 +21,7 @@ pub fn body_limit(kind: &str) -> usize {
         // Every folder path at its longest.
         "putProject" => 512 * 1024,
         "sessionRead" => 64 * 1024,
+        "signIn" => plakd_wire_types::sign_in::BODY_BYTES,
         _ => 0,
     }
 }
@@ -174,6 +175,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 self.gateway_account(field("account"), operation["refresh"] == true)
                     .await
             }
+            "signIn" => self.sign_in(identity, field("step"), body).await,
             "runnersStatus" => {
                 #[derive(Serialize)]
                 struct Status {

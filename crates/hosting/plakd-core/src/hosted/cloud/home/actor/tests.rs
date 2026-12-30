@@ -1,3 +1,5 @@
+mod sign_in;
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -11,6 +13,7 @@ use super::super::{
     SessionCreation, SessionExport,
 };
 use super::*;
+use crate::hosted::cloud::gateway::Script;
 use crate::hosted::cloud::line::{ExportReply, LineExport, LineHistory, QueueEdit, seed_fixture};
 use crate::hosted::cloud::sql::{NativeDatabase, Sql as _};
 use crate::hosted::cloud::tree::{ForkSource, TreeRequest};
@@ -37,6 +40,8 @@ struct Mock {
     lineless: Cell<bool>,
     asked: Cell<u32>,
     routes: Cell<u32>,
+    gateway: std::cell::OnceCell<Script>,
+    tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
 }
 
 fn actor() -> Rc<HomeActor<Mock>> {
@@ -60,6 +65,8 @@ fn actor() -> Rc<HomeActor<Mock>> {
         lineless: Cell::new(false),
         asked: Cell::new(0),
         routes: Cell::new(0),
+        gateway: std::cell::OnceCell::new(),
+        tasks: RefCell::default(),
     })
     .unwrap();
     actor
@@ -147,8 +154,8 @@ impl HomeHost for Mock {
     fn accept(&self, _: &str) -> Result<usize> {
         unreachable!()
     }
-    fn spawn(&self, _: LocalFuture<'static, ()>) {
-        unreachable!()
+    fn spawn(&self, task: LocalFuture<'static, ()>) {
+        self.tasks.borrow_mut().push(task);
     }
     fn root_turn<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         unreachable!()
@@ -236,7 +243,8 @@ impl HomePlatform for Mock {
         self.revoked.borrow_mut().push(principal.to_owned());
     }
     fn gateway_transport(&self) -> Option<(&dyn HttpTransport, &str)> {
-        None
+        let script = self.gateway.get()?;
+        Some((script, "fixture"))
     }
     fn runner_config(&self) -> Option<Arc<RunnerConfig>> {
         self.routes.set(self.routes.get() + 1);

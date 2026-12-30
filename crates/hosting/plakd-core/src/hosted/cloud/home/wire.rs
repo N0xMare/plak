@@ -8,6 +8,7 @@ mod viewport;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::tree::RootAccountRequest;
 use plakd_wire_types::projects::CAPABILITY;
+use plakd_wire_types::sign_in;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{AccountChoiceRefusal, SessionIntent, wire};
@@ -239,6 +240,7 @@ const CAPS: &[&str] = &[
     CAPABILITY,
     v14::ROOT_ACCOUNT_CAP,
     v14::QUEUE_ANSWERS,
+    sign_in::CAPABILITY,
 ];
 
 /// Admits the first protocol frame: the `welcome` frame and the optional
@@ -963,6 +965,14 @@ fn text(frame: &impl Serialize) -> Result<String, WireError> {
     let mut line = wire::encode_line(frame)?;
     line.pop();
     Ok(line)
+}
+
+/// Somebody signed in to the provider `account`.
+pub(super) fn signed_in(account: &str, known: bool) -> Result<String, WireError> {
+    text(&v14::HostFrameV14::SignIn {
+        account: account.to_owned(),
+        known,
+    })
 }
 
 pub(super) fn ok(id: RequestId, answer: Answer) -> Result<String, WireError> {

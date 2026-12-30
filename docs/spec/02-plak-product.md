@@ -1389,11 +1389,12 @@ The closed gateway configuration and defaults are owned by
 `crates/hosting/plakd-gateway/src/server_config.rs`. Unknown keys refuse.
 `status --dry-run` prints its paths without taking the holder lock.
 
-**Protocol.** The service advertises gateway protocols 2 and 3 at
+**Protocol.** The service advertises gateway protocols 3 and 4 at
 `GET /versions`, with its process instance, over the same credential store,
 leases and binding facts (chapter 01 section 7.5). Callers negotiate the
-highest common version. Hosted lines require v3 and its response journal.
-The gateway relays at most one upstream exchange per relay request or v3
+highest common version. Hosted lines require the response journal of v3.
+Logins for a caller require v4.
+The gateway relays at most one upstream exchange per relay request or
 transmission and grants no session or store authority.
 
 **Capacity.** Exceeding `max_inflight` or `max_inflight_per_caller` is busy.
@@ -1411,8 +1412,10 @@ maximum envelope before reading, hold it through forwarding and refuse
 exhaustion as pre-dispatch busy.
 
 **Callers and audit.** Only the gateway writes its caller registry and
-flags. A caller key is scoped to source networks and to relay and admin
-account sets. Audit records bounded metadata, never headers, bodies,
+flags. A caller key is scoped to source networks and to relay, admin and
+login account sets. A build that does not know a stored scope refuses the
+registry and does not start, so an operator takes `login` away
+(`caller login <id> --off`) before a downgrade past v4. Audit records bounded metadata, never headers, bodies,
 queries, keys, tokens or pastes (chapter 04 section 2.11); a hosted
 line's relays carry an untrusted label naming its tree and agent, which
 the relay's audit line records. Local
@@ -1452,7 +1455,7 @@ pinned authenticated `GET` relays
 session, fall back to a public or cached catalog, or dispatch inference.
 
 **Hosted callers.** Lines reach the gateway over the `GATEWAY` binding with
-the `GATEWAY_KEY` caller key, using gateway protocol v3. A Workers VPC
+the `GATEWAY_KEY` caller key, using gateway protocol v3 or v4. A Workers VPC
 binding carries the same HTTP account and relay exchanges (chapter 04
 section 2.11); once its single TCP listener is on loopback, that gateway
 cannot also serve remote callers over TCP. A bound VPC caller cannot infer
@@ -1495,6 +1498,22 @@ status and allowance; `POST` additionally runs that account's fenced refresh
 when due. Neither reads another account, so one slow provider delays only
 its own row. A path outside the account grammar, an account the gateway
 does not know and an account the key may not relay answer `404`.
+
+**Logins.** `POST /api/gateway/sign-in/{offer,start,complete,poll,cancel}`
+relay a browser principal's login to a Codex, Claude or Grok account to a v4
+gateway that gave the host the `login` scope for it. DTOs, refusals and states
+are in `crates/hosting/plakd-wire-types/src/sign_in.rs`; a refusal is `422`
+with its code, and one for want of the scope names the caller to permit.
+`offer` returns the compatibility notice the user accepts by starting, `start`
+the provider's page, the short code where there is one, the time left and an
+attempt. Chapter 04 section 3.6 owns what the attempt binds. An attempt of
+another user, a changed or an expired one is `unknown`, as is a login the
+gateway no longer knows; a client never shows `unknown` or a lost answer as a
+failure. Home stores no attempt. From a start until none is open it asks the
+gateway for its logins on a timer
+(`crates/hosting/plakd-core/src/hosted/cloud/home/actor/sign_in.rs`), because
+a device-code login ends without a client, and sends one `sign_in` frame per
+login that succeeded or may have to each socket whose Hello names `sign_ins`.
 
 ### 4.8 The hosted host
 

@@ -9,9 +9,9 @@ use tokio::time::Instant;
 use super::*;
 
 #[derive(Default)]
-struct Script {
+pub(in super::super) struct Script {
     replies: Mutex<VecDeque<HttpResponseFuture>>,
-    calls: Mutex<Vec<(String, Value)>>,
+    pub(in super::super) calls: Mutex<Vec<(String, Value)>>,
 }
 
 impl Script {
@@ -19,7 +19,7 @@ impl Script {
         self.replies.lock().unwrap().push_back(reply);
     }
 
-    fn reply(&self, status: u16, body: Value) {
+    pub(in super::super) fn reply(&self, status: u16, body: Value) {
         self.chunks(status, vec![body.to_string().into_bytes()]);
     }
 
