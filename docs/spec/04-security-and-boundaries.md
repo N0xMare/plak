@@ -719,8 +719,9 @@ authenticates the attempt it hands out for that user, under a key derived
 from its caller key and held in memory alone. An attempt survives its
 connection, not a change of that key. The host MUST NOT store or log the
 challenge, the attempt or pasted input. It tells every connected device which
-account was logged in, also when the outcome is unknown, and the gateway
-audits the account, the caller and the end. No agent tool or `plak` command
+account was logged in, also when the outcome is unknown or the gateway tells it
+nothing of the login any more, and the gateway audits the account, the caller
+and the end. No agent tool or `plak` command
 reaches a login. Validate input without consuming
 or exchanging it; check consent, deadline and CAS again at completion.
 Classify failure at the real effect boundary, not by wording.

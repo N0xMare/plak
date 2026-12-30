@@ -240,7 +240,8 @@ impl<'a> SignIns<'a> {
 }
 
 /// This host's logins at the gateway: those that go on, and those that ended
-/// and are not in `seen`. None when it does not tell.
+/// and are not in `seen`, on the accounts it may sign in to now. None when the
+/// gateway does not answer.
 pub(crate) async fn report(
     transport: &dyn HttpTransport,
     key: &str,
@@ -249,6 +250,10 @@ pub(crate) async fn report(
     let gateway = Gateway { transport, key };
     match gateway.admin(&AdminRequest::LoginReport { seen }).await {
         Ok(AdminResponse::LoginReport { logins }) => Some(logins),
+        // It lets this host see none any more, as when its key was replaced.
+        Err(Failure::Gateway(code)) if !matches!(&*code, "refused" | "busy" | "internal") => {
+            Some(Vec::new())
+        }
         _ => None,
     }
 }

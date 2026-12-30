@@ -42,6 +42,10 @@ struct Mock {
     routes: Cell<u32>,
     gateway: std::cell::OnceCell<Script>,
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
+    /// The connection of the one socket, if there is one.
+    device: RefCell<Option<String>>,
+    /// The frames it was sent.
+    sent: RefCell<Vec<Value>>,
 }
 
 fn actor() -> Rc<HomeActor<Mock>> {
@@ -67,6 +71,8 @@ fn actor() -> Rc<HomeActor<Mock>> {
         routes: Cell::new(0),
         gateway: std::cell::OnceCell::new(),
         tasks: RefCell::default(),
+        device: RefCell::default(),
+        sent: RefCell::default(),
     })
     .unwrap();
     actor
@@ -108,7 +114,7 @@ impl HomeHost for Mock {
         if self.fail_sockets.get() {
             return Err(Error::Protocol("socket enumeration failed"));
         }
-        Ok(vec![])
+        Ok(self.device.borrow().iter().map(|_| 0).collect())
     }
     fn fork_source<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         Box::pin(async {
@@ -137,16 +143,21 @@ impl HomeHost for Mock {
         Box::pin(std::future::pending())
     }
     fn attachment(&self, _: &usize) -> Result<Option<String>> {
-        unreachable!()
+        Ok(self.device.borrow().clone())
     }
-    fn save(&self, _: &usize, _: &str) -> Result<()> {
-        unreachable!()
+    fn save(&self, _: &usize, connection: &str) -> Result<()> {
+        *self.device.borrow_mut() = Some(connection.to_owned());
+        Ok(())
     }
     fn buffered(&self, _: &usize) -> Result<Option<u64>> {
-        unreachable!()
+        Ok(Some(0))
     }
-    fn send(&self, _: &usize, _: &[String]) -> Result<()> {
-        unreachable!()
+    fn send(&self, _: &usize, frames: &[String]) -> Result<()> {
+        let frames = frames.iter().map(|frame| serde_json::from_str(frame));
+        self.sent
+            .borrow_mut()
+            .extend(frames.map(std::result::Result::unwrap));
+        Ok(())
     }
     fn close(&self, _: &usize, _: u16, _: &str) -> Result<()> {
         unreachable!()

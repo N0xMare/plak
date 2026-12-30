@@ -104,9 +104,10 @@ The host keeps its key and what else it may do. It still cannot sign out,
 refresh by force, set keys, or add or remove accounts, and a signed-in account
 can only be renewed as the same provider account. Taking the permission away
 ends the sign-ins that are open, and so do `caller rm`, `caller rotate` and
-`disable`. One that the gateway is already finishing may still sign in. `audit`
-shows each sign-in with its account, its caller and how it ended, never its link
-or code.
+`disable`. One that the gateway is already finishing may still sign in. The host
+cannot see how that ends, so it tells every device that the account may have
+been signed in, also when the sign-in was ended. `audit` shows each sign-in with
+its account, its caller and how it ended, never its link or code.
 
 To start a sign-in accepts the account's compatibility notice, and that stays
 when the sign-in is then given up or fails. A login that only waited for a new
