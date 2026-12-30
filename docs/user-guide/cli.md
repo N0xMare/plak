@@ -240,15 +240,17 @@ codex mcp add plak -- plak mcp
 | --- | --- | --- |
 | `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
 | `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
-| `plak_wait` | `session`, `timeout_seconds` | `running`, or `idle` with the last turn's `outcome` and `text` |
+| `plak_wait` | `session`, `timeout_seconds` | `running`, which means ask again, or `idle` with the last turn's `outcome` and `text` |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
 | `plak_list` | `include_archived` | Up to 50 sessions with activity, machine, workspace and title |
 | `plak_stop` | `session`, `mode` (`interrupt`, `stop`) | The session's state once it is idle, waiting up to 30 s |
 | `plak_catalog` | none | The host's defaults, machines with presence and roots, profiles, templates and account readiness |
 
 A tool call never waits longer than 50 seconds, because MCP clients
-commonly end a call after 60. A turn still going returns `"state":
-"running"`, and the agent calls `plak_wait` until it reads `idle`.
+commonly end a call after 60. When the wait runs out it returns `"state":
+"running"`, which means ask again: the agent calls `plak_wait` until it reads
+`idle`. The last turn can be over by then, because a wait makes sure that no
+queued prompt follows.
 `wait_seconds: 0` returns once the turn is admitted. `plak_read` without
 `since` shows the last turn; `since: "start"` and then each result's `next`
 page forward through the whole transcript.
@@ -285,6 +287,6 @@ refused, and the command to try next. With `--json` it is also a
 | 2 | Bad arguments, or no such session |
 | 3 | The host refused the request |
 | 4 | The turn was interrupted or stopped |
-| 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; the session keeps running and its ID is printed. Also when the host did not answer a request within 60 seconds |
+| 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; running out of time stops nothing in the session, whose ID is printed. Also when the host did not answer a request within 60 seconds |
 | 6 | Could not connect or authenticate; nothing was sent |
 | 7 | Outcome unknown: the prompt may have been delivered, or the host does not say how it ended; do not resend it, read `plak log SESSION` |

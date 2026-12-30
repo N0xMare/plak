@@ -94,8 +94,8 @@ fn tools() -> Value {
                 "wait_seconds": wait("Default 50; 0 returns once the prompt is admitted")}),
             &["session", "prompt"]),
         tool("plak_wait",
-            "Wait for a session to go idle. Returns {session, state}: \"running\", or \"idle\" \
-    with the last turn's outcome and text.",
+            "Wait for a session to go idle. Returns {session, state}: \"running\" means ask \
+    again, \"idle\" adds the last turn's outcome and text.",
             json!({"session": session, "timeout_seconds": wait("Default 50")}),
             &["session"]),
         tool("plak_read",
@@ -616,7 +616,10 @@ async fn wait(
     report(&mut connection, &mut view, &row.session, finished).await
 }
 
-/// A turn's result: still running, or ended with its outcome and answer. A prompt refused or withdrawn before it started is a failure, and so is one whose outcome is unknown.
+/// A turn's result: `running`, or ended with its outcome and answer. `running`
+/// means that the caller asks again: the wait can run out just after the last
+/// turn ended, before that is certain. A prompt refused or withdrawn before it
+/// started is a failure, and so is one whose outcome is unknown.
 async fn report(
     connection: &mut Connection,
     view: &mut View,

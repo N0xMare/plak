@@ -58,7 +58,7 @@ pub struct RunArgs {
     /// Attach an image (PNG, JPEG, GIF or WebP).
     #[arg(long, value_name = "FILE")]
     pub image: Vec<PathBuf>,
-    /// Stop waiting after this long; the session keeps running.
+    /// Stop waiting after this long, without asking the session to stop.
     #[arg(long, value_parser = crate::duration, value_name = "DUR")]
     pub timeout: Option<Duration>,
     /// Return once the turn is admitted or the prompt refused.
@@ -90,7 +90,7 @@ pub struct SendArgs {
     /// Attach an image (PNG, JPEG, GIF or WebP).
     #[arg(long, value_name = "FILE")]
     pub image: Vec<PathBuf>,
-    /// Stop waiting after this long; the session keeps running.
+    /// Stop waiting after this long, without asking the session to stop.
     #[arg(long, value_parser = crate::duration, value_name = "DUR")]
     pub timeout: Option<Duration>,
     /// Return once the turn is admitted or the prompt refused.
@@ -598,7 +598,7 @@ pub fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> F
             let waited = timeout.unwrap_or_default().as_secs();
             return Failure::new(
                 exit,
-                format!("timed out after {waited}s; session {session} keeps running"),
+                format!("timed out after {waited}s; session {session} was not asked to stop"),
             )
             .hint(format!("plak wait {session}"));
         }
