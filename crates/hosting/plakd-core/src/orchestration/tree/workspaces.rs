@@ -301,6 +301,7 @@ impl ProductAgentTree {
             row.status = WorkspaceStatus::Discarding;
             row.adopter_agent_id = None;
         }
+        self.forget_conflict(id);
         Ok(intent)
     }
 

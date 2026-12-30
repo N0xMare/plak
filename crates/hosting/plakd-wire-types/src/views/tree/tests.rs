@@ -3,6 +3,7 @@ use crate::topology::{
     AttemptStatus, CandidateId, NodeDisposition, NodeStatus, Tier, TreeAdmissionState,
     WorkspaceMode, WorkspaceStatus,
 };
+use crate::views::ResultState;
 use crate::views::navigator::{AttemptUsage, BlockedObservation};
 
 #[test]
@@ -56,6 +57,7 @@ fn view() -> TreeView {
                 workspace_mode: WorkspaceMode::Inherit,
                 workspace_status: Some(WorkspaceStatus::Active),
                 candidate_id: None,
+                result: None,
                 blocked: None,
                 usage: None,
                 active_turn: true,
@@ -93,6 +95,7 @@ fn view() -> TreeView {
                 workspace_mode: WorkspaceMode::Fork,
                 workspace_status: Some(WorkspaceStatus::Adopting),
                 candidate_id: Some(CandidateId::from_persisted("cand-c1-a2".to_owned())),
+                result: Some(ResultState::Conflicts),
                 blocked: Some(BlockedObservation {
                     quota: "weekly".to_owned(),
                     account: "codex".to_owned(),

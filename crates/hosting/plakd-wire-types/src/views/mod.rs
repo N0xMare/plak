@@ -35,6 +35,7 @@ pub use resume::ResumeSessionEntry;
 pub use templates::TemplateRow;
 pub use tool_operation::ToolOperation;
 pub use tree::{
-    ChildProgress, InterruptCauseView, LossContinuationView, NodeDormancy, NodeView, TreeView,
+    ChildProgress, InterruptCauseView, LossContinuationView, NodeDormancy, NodeView, ResultState,
+    TreeView,
 };
 pub use usage_repair::{KeySource, UsageCredentialState, UsageRepair};

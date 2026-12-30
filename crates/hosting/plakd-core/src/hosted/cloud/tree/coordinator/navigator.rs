@@ -95,6 +95,7 @@ fn node_view(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> O
         },
         workspace_status: workspace.map(|workspace| workspace.status),
         candidate_id: attempt.and_then(|attempt| attempt.candidate_id.clone()),
+        result: tree.result_state(id),
         blocked: attempt
             .and_then(|attempt| attempt.blocked.as_ref())
             .map(|blocked| BlockedObservation {

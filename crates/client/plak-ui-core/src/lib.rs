@@ -46,7 +46,7 @@ pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
     Period, Reset, Usage, Used,
 };
-pub use agents::{Agent, AgentAction, AgentState, Agents};
+pub use agents::{Agent, AgentAction, AgentState, AgentWork, Agents};
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use folder::{
@@ -78,6 +78,7 @@ pub const CAPS: &[&str] = &[
     v14::ROOT_ACCOUNT_CAP,
     v14::QUEUE_ANSWERS,
     v14::AGENT_UPDATES,
+    v14::AGENT_RESULTS,
     CAPABILITY,
 ];
 

@@ -996,6 +996,7 @@ impl ProductAgentTree {
             .saturating_add(1);
         let attempt = AttemptRecord::open(node, u32::try_from(seq).unwrap_or(u32::MAX), now);
         self.attempts.insert(attempt.attempt_id.clone(), attempt);
+        self.forget_conflict(&Self::copy_workspace_id(id));
         self.bump();
     }
 

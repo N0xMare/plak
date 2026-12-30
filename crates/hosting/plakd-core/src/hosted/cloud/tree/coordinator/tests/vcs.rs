@@ -16,6 +16,7 @@ use futures_util::StreamExt as _;
 use plakd_runner::remote_vcs::vcs_runner_extension;
 use plakd_runner::{RunnerIdentity, RunnerOptions, RunnerService, WorkspaceCatalog};
 use plakd_wire_types::projects::Repository;
+use plakd_wire_types::views::ResultState;
 use plakous::runner::protocol::VersionTriple;
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use plakous::tools::{
@@ -584,6 +585,20 @@ fn candidate(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> CandidateId
     .expect("the seal recorded a candidate")
 }
 
+/// What a client is told became of the result of `agent`'s current attempt.
+fn result(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> Option<ResultState> {
+    let mut nodes = tree.topology_view().unwrap().unwrap().nodes.into_iter();
+    nodes.find(|node| node.agent_id == agent).unwrap().result
+}
+
+/// The rows that keep a refused adopt.
+fn refusals(tree: &TreeCoordinator<NativeDatabase>) -> usize {
+    rows(tree, |rows| {
+        let kinds = rows.operations().values().map(|row| &row.tool_name);
+        kinds.filter(|kind| *kind == "vcs_adopt_conflict").count()
+    })
+}
+
 fn adopt(agent: &str) -> TopologyTool {
     TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
         agent_id: agent.to_owned(),
@@ -637,6 +652,8 @@ fn two_forked_children_seal_and_only_one_lands() {
             );
         }
         assert_eq!(seed(&fixture), "seed\n", "nothing lands before an adopt");
+        let results = || [&one, &two].map(|agent| result(&tree, agent));
+        assert_eq!(results(), [Some(ResultState::Waiting); 2]);
 
         let parked = fixture.call(&tree, "adopt-one", adopt(&one));
         assert_eq!(parked, json!({"kind": "pending"}));
@@ -645,6 +662,8 @@ fn two_forked_children_seal_and_only_one_lands() {
         assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
         assert_eq!(seed(&fixture), "one\n");
         assert_eq!(copy(&tree, &one).1, WorkspaceStatus::Adopted);
+        let [applied, waiting] = [ResultState::Applied, ResultState::Waiting].map(Some);
+        assert_eq!(results(), [applied, waiting]);
 
         fixture.call(&tree, "adopt-two", adopt(&two));
         settle_stages(&tree, &host).await;
@@ -660,12 +679,15 @@ fn two_forked_children_seal_and_only_one_lands() {
             std::fs::read_to_string(two_path.join("SEED.txt")).unwrap(),
             "two\n"
         );
+        assert_eq!(results(), [applied, Some(ResultState::Conflicts)]);
 
         fixture.call(&tree, "discard-two", discard(&two));
+        assert_eq!(refusals(&tree), 0, "forgotten once the discard starts");
         settle_stages(&tree, &host).await;
         let discarded = fixture.call(&tree, "discard-two", discard(&two));
         assert_eq!(discarded["result"]["status"], "discarded", "{discarded}");
         assert_eq!(copy(&tree, &two).1, WorkspaceStatus::Discarded);
+        assert_eq!(results(), [applied, Some(ResultState::Discarded)]);
         assert!(!two_path.exists(), "the copy is removed");
         assert!(rows(&tree, |rows| !rows.candidates().contains_key(&second)));
         assert!(one_path.is_dir(), "the adopted copy is kept");
@@ -684,6 +706,68 @@ fn two_forked_children_seal_and_only_one_lands() {
                 "{op}: {effects:?}"
             );
         }
+    });
+}
+
+/// A result refused for a conflict says so, also after a reset, and is tried
+/// again as before: the try forgets the refusal, and the result lands once
+/// the parent's checkout allows it. Another task has a result of its own.
+#[test]
+fn a_refused_result_says_so_until_it_is_tried_again_or_its_child_is_retasked() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, _) = idle_child(&fixture, &tree, &host, "one", Some("one\n")).await;
+        let parent = |text: &str| std::fs::write(fixture.repo.join("SEED.txt"), text).unwrap();
+        parent("parent\n");
+        fixture.call(&tree, "adopt-1", adopt(&child));
+        settle_stages(&tree, &host).await;
+        assert_eq!(result(&tree, &child), Some(ResultState::Conflicts));
+        drop(tree);
+        let (tree, host) = fixture.reopen(200);
+        assert_eq!(result(&tree, &child), Some(ResultState::Conflicts));
+
+        parent("seed\n");
+        let parked = fixture.call(&tree, "adopt-2", adopt(&child));
+        assert_eq!(parked, json!({"kind": "pending"}));
+        assert_eq!(refusals(&tree), 0);
+        assert_eq!(result(&tree, &child), Some(ResultState::Waiting));
+        settle_stages(&tree, &host).await;
+        assert_eq!(seed(&fixture), "one\n");
+        assert_eq!(result(&tree, &child), Some(ResultState::Applied));
+
+        // The copy stays adopted, whatever becomes of the second result.
+        let retask = async |key: &str, seq: (i64, u8), text: &str| {
+            fixture.call(&tree, key, followup(&child, Some(false)));
+            settle_stages(&tree, &host).await;
+            assert_eq!((refusals(&tree), result(&tree, &child)), (0, None));
+            run_followup(&fixture, &tree, &host, &child, seq, |copy| {
+                std::fs::write(copy.join("SEED.txt"), text).unwrap();
+            })
+            .await;
+            assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopted);
+            assert_eq!(result(&tree, &child), Some(ResultState::Waiting));
+        };
+        retask("second", (3, 2), "two\n").await;
+        parent("parent\n");
+        fixture.call(&tree, "adopt-3", adopt(&child));
+        settle_stages(&tree, &host).await;
+        assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopted);
+        assert_eq!(result(&tree, &child), Some(ResultState::Conflicts));
+
+        // A host that does not know the refusal keeps it beside the next result.
+        let sql = |text: &str| {
+            let store = rusqlite::Connection::open(fixture.dir.join("tree.sqlite")).unwrap();
+            store.execute_batch(text).unwrap();
+        };
+        sql("CREATE TABLE refused AS SELECT * FROM agent_operations
+             WHERE tool_name = 'vcs_adopt_conflict'");
+        retask("third", (5, 3), "three\n").await;
+        drop((tree, host));
+        sql("INSERT INTO agent_operations SELECT * FROM refused; DROP TABLE refused");
+        let (tree, _) = fixture.reopen(300);
+        assert_eq!(refusals(&tree), 1);
+        assert_eq!(result(&tree, &child), Some(ResultState::Waiting));
     });
 }
 
@@ -1025,6 +1109,7 @@ fn an_idle_copy_is_reclaimed_after_the_epochs_idle_seconds() {
             assert!(!path.exists());
             assert!(rows(&tree, |rows| rows.candidates().contains_key(&sealed)));
             assert_eq!(fixture.runner.effects(), ["mint", "seal", "unmint"]);
+            assert_eq!(result(&tree, &child), Some(ResultState::Waiting));
             // Its candidate still lands from the pin the launch checkout keeps.
             fixture.call(&tree, "adopt", adopt(&child));
             settle_stages(&tree, &host).await;
@@ -1032,6 +1117,7 @@ fn an_idle_copy_is_reclaimed_after_the_epochs_idle_seconds() {
             assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
             assert_eq!(seed(&fixture), "one\n");
             assert_eq!(copy(&tree, &child).1, WorkspaceStatus::CleanRemoved);
+            assert_eq!(result(&tree, &child), Some(ResultState::Applied));
         });
     }
 }

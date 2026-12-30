@@ -235,6 +235,7 @@ impl Request {
 /// `welcome` give them.
 const CAPS: &[&str] = &[
     v14::AGENT_UPDATES,
+    v14::AGENT_RESULTS,
     CAPABILITY,
     v14::ROOT_ACCOUNT_CAP,
     v14::QUEUE_ANSWERS,
