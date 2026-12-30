@@ -339,14 +339,8 @@ impl RelayClient {
                 .await?,
         )
         .map_err(|_| RelayCallError::InvalidReply)?;
-        let minimum = if self.is_bound_http() {
-            crate::gateway::protocol::PROTOCOL_VERSION
-        } else {
-            crate::gateway::protocol::PREVIOUS_VERSION
-        };
         let Some(selected) =
             crate::gateway::protocol::negotiate(SUPPORTED_VERSIONS, &reply.versions)
-                .filter(|selected| *selected >= minimum)
         else {
             return Err(RelayCallError::VersionMismatch {
                 supported: reply.versions,
@@ -518,14 +512,13 @@ impl RelayClient {
                 .map_err(|_| unsent(ErrorKind::Internal, "relay_envelope"))?;
             let mut headers =
                 self.headers(Some(crate::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE));
-            let (resume, locator) =
-                if version == crate::gateway::protocol::PROTOCOL_VERSION && control.resumable() {
-                    let (resume, locator) = self.reserve(&hop, &envelope, &control).await?;
-                    resume.mark(&mut headers)?;
-                    (Some(resume), Some(locator))
-                } else {
-                    (None, None)
-                };
+            let (resume, locator) = if control.resumable() {
+                let (resume, locator) = self.reserve(&hop, version, &envelope, &control).await?;
+                resume.mark(&mut headers)?;
+                (Some(resume), Some(locator))
+            } else {
+                (None, None)
+            };
             let hop_request = Request::new(
                 Origin::gateway(),
                 Method::POST,

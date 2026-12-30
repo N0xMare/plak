@@ -5,8 +5,9 @@
 //!
 //! Each request names the authority it needs. `relay` covers the reads
 //! ([`AdminRequest::List`], [`AdminRequest::Status`],
-//! [`AdminRequest::Allowance`]); `admin` covers account changes and remote
-//! disable; the local administrator (a same-UID peer on the gateway's own
+//! [`AdminRequest::Allowance`]); `login` covers the login calls alone;
+//! `admin` covers account changes, logins included, and remote disable; the
+//! local administrator (a same-UID peer on the gateway's own
 //! socket) alone manages callers, enables, drains, and replaces an account
 //! with a different provider account. The gateway is the only writer of its
 //! caller and kill-switch files, so even local verbs arrive as these calls.
@@ -85,6 +86,17 @@ pub enum AdminRequest {
         /// The account.
         account: GatewayAccount,
     },
+    /// Read the notice a login of this account accepts. Refused, as the login
+    /// would be, when the caller may not start one.
+    LoginOffer {
+        /// The account.
+        account: GatewayAccount,
+    },
+    /// Read the caller's own logins, pending and settled.
+    LoginReport {
+        /// Settled logins the caller has taken note of, to forget.
+        seen: Vec<UuidText>,
+    },
     /// Begin a login: accept the exact notice and open the provider flow.
     LoginStart {
         /// The account.
@@ -144,6 +156,13 @@ pub enum AdminRequest {
         /// The caller.
         caller: CallerId,
     },
+    /// Replace a caller's scopes and keep its key; local administrator only.
+    CallerScopes {
+        /// The caller.
+        caller: CallerId,
+        /// All the scopes its key has from now on.
+        scopes: ScopeSet,
+    },
     /// Revoke a caller; local administrator only.
     CallerRemove {
         /// The caller.
@@ -186,6 +205,18 @@ pub enum LoginPhase {
     Cancelled,
     /// The attempt expired.
     Expired,
+}
+
+/// One of a caller's logins.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRow {
+    /// The attempt.
+    pub attempt: UuidText,
+    /// The account it signs in.
+    pub account: GatewayAccount,
+    /// Where it is, or how it ended.
+    pub phase: LoginPhase,
 }
 
 /// The settled outcome of an account's last claimed refresh.
@@ -311,7 +342,21 @@ pub enum AdminResponse {
         /// Current facts.
         facts: Box<AccountFacts>,
     },
-    /// A login opened; show this where the command ran.
+    /// The answer to [`AdminRequest::LoginOffer`].
+    LoginOffer {
+        /// The account.
+        account: GatewayAccount,
+        /// The compatibility profile the login uses.
+        profile: BoundedText<128>,
+        /// The notice revision to accept.
+        notice_revision: BoundedText<128>,
+    },
+    /// The answer to [`AdminRequest::LoginReport`].
+    LoginReport {
+        /// The caller's logins, oldest first.
+        logins: Vec<LoginRow>,
+    },
+    /// A login opened; show this only to who started it.
     Challenge {
         /// The pending attempt.
         attempt: UuidText,
@@ -361,6 +406,13 @@ pub enum AdminResponse {
     Callers {
         /// Every caller, revoked ones included.
         callers: Vec<CallerRow>,
+    },
+    /// A caller's scopes were replaced.
+    CallerChanged {
+        /// The caller.
+        caller: CallerId,
+        /// Its scopes now.
+        scopes: ScopeSet,
     },
     /// A caller was revoked.
     CallerRemoved {

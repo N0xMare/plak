@@ -206,11 +206,11 @@ async fn bound_preparation_waits_only_for_marked_read_only_busy() -> TestResult 
                 })?,
             ),
         ),
-        ("/v3/refresh", busy()),
-        ("/v3/refresh", busy()),
-        ("/v3/facts", busy()),
+        ("/v4/refresh", busy()),
+        ("/v4/refresh", busy()),
+        ("/v4/facts", busy()),
         (
-            "/v3/facts",
+            "/v4/facts",
             reply(
                 200,
                 vec![],
@@ -224,7 +224,7 @@ async fn bound_preparation_waits_only_for_marked_read_only_busy() -> TestResult 
             ),
         ),
         (
-            "/v3/facts",
+            "/v4/facts",
             Err(HttpTransportError::new(
                 HttpTransportErrorKind::Exchange,
                 "opaque binding failure",

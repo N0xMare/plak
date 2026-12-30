@@ -114,8 +114,22 @@ enum CallerAction {
         /// Allow admin for these accounts, in the same form as `--relay`.
         #[arg(long = "admin", value_name = "ACCOUNTS")]
         admin: Vec<String>,
+        /// Allow signing in to these accounts and nothing else, in the same
+        /// form as `--relay`.
+        #[arg(long = "login", value_name = "ACCOUNTS")]
+        login: Vec<String>,
         #[arg(long)]
         key_out: Option<PathBuf>,
+    },
+    /// Allow a caller to sign in to these accounts too, or to none any more
+    /// with `--off`. Its key and what else it may do stay.
+    Login {
+        id: String,
+        /// An exact account, `<kind>/*` or `*`.
+        #[arg(required_unless_present = "off", conflicts_with = "off")]
+        accounts: Vec<String>,
+        #[arg(long)]
+        off: bool,
     },
     List,
     Rm {
@@ -211,6 +225,7 @@ fn run(command: Command) -> plakd_gateway::Result<()> {
                 sources,
                 relay,
                 admin,
+                login,
                 key_out,
             } => plakd_gateway::caller_add(
                 address,
@@ -218,9 +233,13 @@ fn run(command: Command) -> plakd_gateway::Result<()> {
                 &sources,
                 &relay,
                 &admin,
+                &login,
                 key_out.as_deref(),
                 stdout,
             ),
+            CallerAction::Login { id, accounts, .. } => {
+                plakd_gateway::caller_login(address, &id, &accounts, stdout)
+            }
             CallerAction::List => plakd_gateway::caller_list(address, stdout),
             CallerAction::Rm { id } => plakd_gateway::caller_remove(address, &id),
             CallerAction::Rotate { id } => plakd_gateway::caller_rotate(address, &id, stdout),
@@ -357,6 +376,7 @@ mod tests {
                         sources,
                         relay,
                         admin,
+                        login,
                         key_out,
                     },
             } = parsed(&[
@@ -371,6 +391,8 @@ mod tests {
                 "openai/work",
                 "--relay",
                 "claude/*",
+                "--login",
+                "claude",
             ])
             else {
                 panic!("expected caller add");
@@ -378,6 +400,7 @@ mod tests {
             assert_eq!(id, "fixture");
             assert_eq!(sources, ["127.0.0.1/32"]);
             assert_eq!(relay, ["anthropic", "openai/work", "claude/*"]);
+            assert_eq!(login, ["claude"]);
             assert!(admin.is_empty() && key_out.is_none());
             assert!(matches!(
                 parsed(&["disable", "--account", "codex", "--cut"]),
@@ -390,5 +413,20 @@ mod tests {
     fn caller_add_needs_a_source() {
         let words = ["plak-gateway", "caller", "add", "host"].map(OsString::from);
         assert!(Cli::try_parse_from(words).is_err());
+    }
+
+    /// Taking the permission away is said, never the result of a forgotten
+    /// account.
+    #[test]
+    fn caller_login_names_accounts_or_says_off() {
+        for (words, valid) in [
+            (&["claude", "codex"][..], true),
+            (&["--off"], true),
+            (&[], false),
+            (&["claude", "--off"], false),
+        ] {
+            let command = [&["plak-gateway", "caller", "login", "host"], words].concat();
+            assert_eq!(Cli::try_parse_from(command).is_ok(), valid, "{words:?}");
+        }
     }
 }

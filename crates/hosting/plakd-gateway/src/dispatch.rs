@@ -27,7 +27,7 @@ pub(crate) struct GatewayState {
     pub config: ServerConfig,
     pub callers: Mutex<Callers>,
     pub flags: Mutex<Flags>,
-    pub audit: Audit,
+    pub audit: Arc<Audit>,
     pub accounts: AccountWorker,
     pub inflight: AtomicU32,
     pub caller_inflight: Mutex<std::collections::HashMap<String, u32>>,
@@ -242,7 +242,7 @@ fn admin(
     if let Some((owner, attempt_account)) = attempt_meta.as_ref() {
         let owner_ok = owner == principal;
         let scope_ok = principal.is_local_admin()
-            || scopes.is_some_and(|set| set.allows(Capability::Admin, attempt_account));
+            || scopes.is_some_and(|set| login_allowed(set, attempt_account));
         if !owner_ok || !scope_ok {
             return deny(Some(attempt_account), GatewayRefusal::ScopeDenied {});
         }
@@ -265,8 +265,21 @@ fn admin(
         } => caller_add(state, &caller, &scopes, &sources),
         AdminRequest::CallerList {} => caller_list(state),
         AdminRequest::CallerRotate { caller } => caller_rotate(state, &caller),
-        AdminRequest::CallerRemove { caller } => caller_remove(state, &caller),
-        AdminRequest::Disable { target, cut } => disable(state, &target, cut),
+        AdminRequest::CallerScopes { caller, scopes } => {
+            let response = caller_scopes(state, caller, scopes);
+            stop_refused_logins(state);
+            response
+        }
+        AdminRequest::CallerRemove { caller } => {
+            let response = caller_remove(state, &caller);
+            stop_refused_logins(state);
+            response
+        }
+        AdminRequest::Disable { target, cut } => {
+            let response = disable(state, &target, cut);
+            stop_refused_logins(state);
+            response
+        }
         AdminRequest::Enable { target } => enable(state, &target),
         AdminRequest::Drain {} => {
             state.draining.store(true, Ordering::Relaxed);
@@ -410,6 +423,7 @@ fn admin_scope(
         AdminRequest::CallerAdd { .. }
         | AdminRequest::CallerList {}
         | AdminRequest::CallerRotate { .. }
+        | AdminRequest::CallerScopes { .. }
         | AdminRequest::CallerRemove { .. }
         | AdminRequest::Enable { .. }
         | AdminRequest::Drain {} => None,
@@ -418,14 +432,43 @@ fn admin_scope(
         | AdminRequest::KeyClear { account }
         | AdminRequest::Logout { account, .. }
         | AdminRequest::Refresh { account }
-        | AdminRequest::Remove { account }
-        | AdminRequest::LoginStart { account, .. } => {
+        | AdminRequest::Remove { account } => {
             (!scopes.allows(Capability::Admin, account)).then_some(GatewayRefusal::ScopeDenied {})
         }
+        AdminRequest::LoginOffer { account } | AdminRequest::LoginStart { account, .. } => {
+            (!login_allowed(scopes, account)).then_some(GatewayRefusal::ScopeDenied {})
+        }
+        // The attempt's own account is checked once it is known.
         AdminRequest::LoginComplete { .. }
         | AdminRequest::LoginPoll { .. }
-        | AdminRequest::LoginCancel { .. } => any_scope(scopes, Capability::Admin),
+        | AdminRequest::LoginCancel { .. }
+        | AdminRequest::LoginReport { .. } => {
+            any_scope(scopes, Capability::Login).and(any_scope(scopes, Capability::Admin))
+        }
     }
+}
+
+/// Whether `scopes` permit signing in to `account`.
+fn login_allowed(scopes: &ScopeSet, account: &GatewayAccount) -> bool {
+    scopes.allows(Capability::Login, account) || scopes.allows(Capability::Admin, account)
+}
+
+/// Ends the pending logins whose caller may no longer finish them. A device
+/// login would otherwise complete by itself. It does not wait for the account
+/// worker, which must not delay a kill switch.
+fn stop_refused_logins(state: &Arc<GatewayState>) {
+    let held = Arc::clone(state);
+    state.accounts.post(move |accounts| {
+        accounts.retain_logins(|owner, account| {
+            let Principal::Caller(caller) = owner else {
+                return true;
+            };
+            blocked(&held, owner, Some(account)).is_none()
+                && lock(&held.callers)
+                    .scopes(caller)
+                    .is_some_and(|scopes| login_allowed(scopes, account))
+        });
+    });
 }
 
 /// Refuses unless some scope grants `capability`, on any account.
@@ -576,6 +619,13 @@ fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
     }
 }
 
+fn caller_scopes(state: &GatewayState, caller: CallerId, scopes: ScopeSet) -> AdminResponse {
+    match lock(&state.callers).set_scopes(&caller, scopes.clone()) {
+        Ok(()) => AdminResponse::CallerChanged { caller, scopes },
+        Err(error) => caller_refusal(error),
+    }
+}
+
 fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
     match lock(&state.callers).remove(caller) {
         Ok(()) => AdminResponse::CallerRemoved {
@@ -715,6 +765,8 @@ fn admin_verb(request: &AdminRequest) -> &'static str {
         AdminRequest::Logout { .. } => "logout",
         AdminRequest::Refresh { .. } => "refresh",
         AdminRequest::Remove { .. } => "remove",
+        AdminRequest::LoginOffer { .. } => "login_offer",
+        AdminRequest::LoginReport { .. } => "login_report",
         AdminRequest::LoginStart { .. } => "login_start",
         AdminRequest::LoginComplete { .. } => "login_complete",
         AdminRequest::LoginPoll { .. } => "login_poll",
@@ -725,6 +777,7 @@ fn admin_verb(request: &AdminRequest) -> &'static str {
         AdminRequest::CallerAdd { .. } => "caller_add",
         AdminRequest::CallerList {} => "caller_list",
         AdminRequest::CallerRotate { .. } => "caller_rotate",
+        AdminRequest::CallerScopes { .. } => "caller_scopes",
         AdminRequest::CallerRemove { .. } => "caller_remove",
         AdminRequest::Drain {} => "drain",
     }
@@ -737,6 +790,7 @@ fn admin_account(request: &AdminRequest) -> Option<GatewayAccount> {
         | AdminRequest::Logout { account, .. }
         | AdminRequest::Refresh { account }
         | AdminRequest::Remove { account }
+        | AdminRequest::LoginOffer { account }
         | AdminRequest::LoginStart { account, .. }
         | AdminRequest::Allowance { account } => Some(account.clone()),
         AdminRequest::Disable {
@@ -756,6 +810,7 @@ fn local_only(request: &AdminRequest) -> bool {
         AdminRequest::CallerAdd { .. }
             | AdminRequest::CallerList {}
             | AdminRequest::CallerRotate { .. }
+            | AdminRequest::CallerScopes { .. }
             | AdminRequest::CallerRemove { .. }
             | AdminRequest::Enable { .. }
             | AdminRequest::Drain {}
@@ -763,7 +818,7 @@ fn local_only(request: &AdminRequest) -> bool {
 }
 
 /// The refusal's wire `reason`, which the audit records.
-fn refusal_name(refusal: &AdminRefusal) -> Option<String> {
+pub(crate) fn refusal_name(refusal: &AdminRefusal) -> Option<String> {
     let value = serde_json::to_value(refusal).ok()?;
     Some(value.get("reason")?.as_str()?.to_owned())
 }

@@ -26,6 +26,7 @@ mod adoption;
 pub(crate) mod fixture;
 pub(crate) mod gateway_seed;
 mod key_check;
+mod login;
 mod mcp_custody;
 mod openai_compat;
 mod resume;
@@ -55,7 +56,8 @@ pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayStat
     let config = ServerConfig::parse(paths, &text).unwrap();
     let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
     let account_limit = super::account_limit::AccountLimit::for_config(&config);
-    let accounts = open_accounts_with(&config, paths, &instance);
+    let audit = open_audit(paths);
+    let accounts = open_accounts_with(&config, paths, &instance, Arc::clone(&audit));
     // The worker thread detaches; it ends when the state drops its queue.
     let (accounts, _thread) =
         AccountWorker::start(accounts, Arc::new(super::holder::HolderLock::vacant())).unwrap();
@@ -64,7 +66,7 @@ pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayStat
         config,
         callers: Mutex::new(Callers::load(&super::server_config::callers_path(paths)).unwrap()),
         flags: Mutex::new(Flags::load(&super::server_config::flags_path(paths)).unwrap()),
-        audit: super::audit::Audit::open(super::server_config::audit_dir(paths), 30, None).unwrap(),
+        audit,
         accounts,
         inflight: std::sync::atomic::AtomicU32::new(0),
         caller_inflight: Mutex::new(std::collections::HashMap::new()),
@@ -88,7 +90,12 @@ pub(crate) fn open_accounts(paths: &AccountHome) -> GatewayAccounts {
     );
     let config = ServerConfig::parse(paths, &text).unwrap();
     let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
-    open_accounts_with(&config, paths, &instance)
+    open_accounts_with(&config, paths, &instance, open_audit(paths))
+}
+
+fn open_audit(paths: &AccountHome) -> Arc<super::audit::Audit> {
+    let dir = super::server_config::audit_dir(paths);
+    Arc::new(super::audit::Audit::open(dir, 30, None).unwrap())
 }
 
 /// The accounts are built off any test runtime: their executor is one.
@@ -96,9 +103,10 @@ fn open_accounts_with(
     config: &ServerConfig,
     paths: &AccountHome,
     instance: &UuidText,
+    audit: Arc<super::audit::Audit>,
 ) -> GatewayAccounts {
     let (config, paths, instance) = (config.clone(), paths.clone(), instance.clone());
-    std::thread::spawn(move || GatewayAccounts::open(&config, paths, instance).unwrap())
+    std::thread::spawn(move || GatewayAccounts::open(&config, paths, instance, audit).unwrap())
         .join()
         .unwrap()
 }
@@ -209,7 +217,7 @@ fn admin(
     let response = handle(
         state,
         peer,
-        &request("POST", &Endpoint::Admin.path(2), key, body),
+        &request("POST", &Endpoint::Admin.path(3), key, body),
     );
     assert_eq!(
         response.status,
@@ -278,7 +286,7 @@ fn relay_scope_cannot_disable_and_admin_scope_can() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(2),
+            &Endpoint::Admin.path(3),
             Some(&relay),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::All {},
@@ -435,7 +443,7 @@ fn kill_switch_is_per_account_and_per_caller() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Facts.path(2),
+            &Endpoint::Facts.path(3),
             Some(&key),
             call::encode(&FactsRequest {
                 accounts: vec![codex],
@@ -464,7 +472,7 @@ fn kill_switch_is_per_account_and_per_caller() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(2),
+            &Endpoint::Admin.path(3),
             Some(&key),
             call::encode(&AdminRequest::List {}).unwrap(),
         ),
@@ -489,7 +497,7 @@ fn audit_records_metadata_and_not_the_secret() {
             .unwrap(),
         },
     );
-    drop(state);
+    state.audit.flush();
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
     assert_ne!(lines.len(), 0);
@@ -505,7 +513,7 @@ async fn custodied_facts_audit_includes_time_since_authentication() {
     use plakous::gateway::server::GatewayService as _;
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let gateway = super::product::ProductGateway::new(&paths, state);
+    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state));
     let principal = gateway
         .authenticate(&ServerPeer::Unix { same_user: true }, None)
         .unwrap();
@@ -515,10 +523,10 @@ async fn custodied_facts_audit_includes_time_since_authentication() {
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     gateway
-        .call(&principal, 2, Endpoint::Facts, &body)
+        .call(&principal, 3, Endpoint::Facts, &body)
         .await
         .unwrap();
-    drop(gateway);
+    state.audit.flush();
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
     let entry: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
@@ -555,8 +563,7 @@ async fn upstream_failure_audit_appends_only_closed_transport_fields() {
         outcome: RelayOutcome::UpstreamFailed(failure.transmission()),
         upstream_failure: Some(failure),
     });
-    drop(gateway);
-    drop(state);
+    state.audit.flush();
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
     let entry: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
@@ -597,7 +604,7 @@ fn a_login_start_reaches_the_store_and_its_refusal_is_audited() {
             refusal: plakous::gateway::protocol::admin::AdminRefusal::NoticeMismatch {}
         }
     );
-    drop(state);
+    state.audit.flush();
     let lines = super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None)
         .unwrap()
         .join("\n");
@@ -666,7 +673,7 @@ fn account_verbs_run_end_to_end_on_the_store() {
         &local(),
         &request(
             "POST",
-            &Endpoint::Facts.path(2),
+            &Endpoint::Facts.path(3),
             None,
             call::encode(&FactsRequest {
                 accounts: vec![GatewayAccount::new("unknown").unwrap()],
@@ -685,7 +692,7 @@ fn an_authenticated_relay_is_refused_internal_without_an_upstream() {
     let response = handle(
         &state,
         &local(),
-        &request("POST", &Endpoint::Relay.path(2), None, Vec::new()),
+        &request("POST", &Endpoint::Relay.path(3), None, Vec::new()),
     );
     assert_eq!(response.status, 422);
     assert!(matches!(
@@ -718,7 +725,7 @@ fn saturation_and_drain_block_facts_but_keep_local_admin_available() {
             &local(),
             &request(
                 "POST",
-                &Endpoint::Admin.path(2),
+                &Endpoint::Admin.path(3),
                 None,
                 dispatch::encode(&verb).unwrap(),
             ),
@@ -824,7 +831,7 @@ impl KillFixture {
             peer,
             &request(
                 "POST",
-                &Endpoint::Facts.path(2),
+                &Endpoint::Facts.path(3),
                 key,
                 call::encode(&FactsRequest {
                     accounts: vec![self.account.clone()],
@@ -848,7 +855,7 @@ impl KillFixture {
             peer,
             &request(
                 "POST",
-                &Endpoint::Admin.path(2),
+                &Endpoint::Admin.path(3),
                 key,
                 call::encode(call).unwrap(),
             ),
@@ -1332,8 +1339,7 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
     );
     assert!(state.relays.lock().unwrap().is_empty());
 
-    drop(gateway);
-    drop(state);
+    state.audit.flush();
     // Audit lines must record real callers, never "unknown".
     let lines =
         super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None).unwrap();
@@ -1425,7 +1431,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(2),
+            &Endpoint::Admin.path(3),
             Some(&admin_only),
             call::encode(&AdminRequest::Status {
                 accounts: Vec::new(),
@@ -1443,7 +1449,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(2),
+            &Endpoint::Admin.path(3),
             Some(&narrow),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::Caller {
@@ -1462,7 +1468,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(2),
+            &Endpoint::Admin.path(3),
             Some(&relay_only),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::Caller {
@@ -1544,7 +1550,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
                 &tcp("127.0.0.1"),
                 &request(
                     "POST",
-                    &Endpoint::Admin.path(2),
+                    &Endpoint::Admin.path(3),
                     Some(attacker_key),
                     call::encode(&req).unwrap(),
                 ),
@@ -1589,7 +1595,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             &tcp("127.0.0.1"),
             &request(
                 "POST",
-                &Endpoint::Admin.path(2),
+                &Endpoint::Admin.path(3),
                 Some(&claude_admin),
                 call::encode(&req).unwrap(),
             ),
@@ -1607,15 +1613,15 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             },
         },
     );
-    // The owner still reaches its attempt after re-enable.
-    let cancelled = admin(
+    // The kill switch ended the attempt, so enabling brings no login back.
+    let ended = admin(
         &state,
         &tcp("127.0.0.1"),
         Some(&claude_admin),
-        &AdminRequest::LoginCancel { attempt },
+        &AdminRequest::LoginPoll { attempt },
     );
     assert!(matches!(
-        cancelled,
+        ended,
         AdminResponse::Progress {
             phase: LoginPhase::Cancelled,
             ..
@@ -2026,7 +2032,7 @@ fn caller_add_grants_kind_wildcards_and_refuses_malformed_scopes() {
 
     let owned = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
     let granted = |relay: &[&str], admin: &[&str]| {
-        super::caller_scopes(&owned(relay), &owned(admin)).map(|scopes| {
+        super::caller_scopes(&owned(relay), &owned(admin), &[]).map(|scopes| {
             scopes
                 .scopes()
                 .iter()
@@ -2040,7 +2046,7 @@ fn caller_add_grants_kind_wildcards_and_refuses_malformed_scopes() {
         granted(&["openai/work", "*"], &["codex/*"]).unwrap(),
         ["relay:*", "relay:openai/work", "admin:codex/*"]
     );
-    let claude = super::caller_scopes(&owned(&["claude/*"]), &[]).unwrap();
+    let claude = super::caller_scopes(&owned(&["claude/*"]), &[], &[]).unwrap();
     let account = |name: &str| GatewayAccount::new(name).unwrap();
     assert!(claude.allows(Capability::Relay, &account("claude")));
     assert!(claude.allows(Capability::Relay, &account("claude/work")));

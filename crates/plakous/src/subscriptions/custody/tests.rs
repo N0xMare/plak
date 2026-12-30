@@ -557,7 +557,7 @@ fn advertised_gateway_endpoint(
     use crate::gateway::server::Peer;
     use crate::gateway::{GatewayEndpoint, InMemoryGateway};
 
-    let unsupported = versions == [1];
+    let unsupported = versions == [2];
     let body = call::encode(&VersionsReply {
         versions,
         instance: server.instance().clone(),

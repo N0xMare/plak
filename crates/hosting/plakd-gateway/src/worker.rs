@@ -85,6 +85,14 @@ impl AccountWorker {
         self.run_until(Instant::now() + WORKER_WAIT, operation).ok()
     }
 
+    /// Hands `operation` to the worker without waiting for it.
+    pub(crate) fn post(&self, operation: impl FnOnce(&mut GatewayAccounts) + Send + 'static) {
+        let calls = crate::dispatch::lock(&self.calls);
+        if let Some(calls) = calls.as_ref() {
+            let _ = calls.send(Box::new(operation));
+        }
+    }
+
     fn run_until<T: Send + 'static>(
         &self,
         deadline: Instant,

@@ -37,10 +37,11 @@ pub use secret::{SecretText, SecretTextTooLarge};
 pub use text::{BoundedText, HexDigest, TextError, UuidText};
 
 /// The newest protocol version this crate speaks.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
-/// The previous protocol, without resumable delivery.
-pub const PREVIOUS_VERSION: u16 = 2;
+/// The previous protocol, without login offers and reports or a change of a
+/// caller's scopes.
+pub const PREVIOUS_VERSION: u16 = 3;
 
 /// Every version this crate speaks, ascending: its own and the immediately
 /// previous version.
@@ -105,11 +106,11 @@ pub enum Endpoint {
     Refresh,
     /// `POST /v<N>/admin`: one admin call ([`admin::AdminRequest`]).
     Admin,
-    /// Reserves a single-use v3 transmission.
+    /// Reserves a single-use transmission.
     Reserve,
-    /// Attaches to a v3 transmission at an encoded-frame boundary.
+    /// Attaches to a transmission at an encoded-frame boundary.
     Attach,
-    /// Explicitly cancels a v3 transmission.
+    /// Explicitly cancels a transmission.
     Cancel,
 }
 
@@ -125,7 +126,7 @@ impl Endpoint {
         Self::Cancel,
     ];
 
-    /// Whether the endpoint was introduced in v3.
+    /// Whether the endpoint controls a resumable transmission.
     #[must_use]
     pub const fn resumable(self) -> bool {
         matches!(self, Self::Reserve | Self::Attach | Self::Cancel)

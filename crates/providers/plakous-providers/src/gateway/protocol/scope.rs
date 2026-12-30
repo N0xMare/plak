@@ -5,8 +5,8 @@
 //! key's scopes and the source networks it may arrive from. A scope list is
 //! comma-separated `<capability>:<accounts>`, such as `relay:*,admin:codex/*`,
 //! where `<accounts>` is `*`, `<kind>/*` (the kind's default and named
-//! accounts) or one exact account. A key holds `relay` unless `admin` is
-//! granted explicitly; a same-UID peer on the gateway's own socket is the
+//! accounts) or one exact account. A key holds `relay` unless `admin` or
+//! `login` is granted explicitly; a same-UID peer on the gateway's own socket is the
 //! local administrator and needs no key.
 
 use std::fmt;
@@ -145,6 +145,8 @@ pub enum Capability {
     Relay,
     /// Login, logout, keys, removal, forced refresh and remote disable.
     Admin,
+    /// Login alone.
+    Login,
 }
 
 impl Capability {
@@ -152,6 +154,7 @@ impl Capability {
         match self {
             Self::Relay => "relay",
             Self::Admin => "admin",
+            Self::Login => "login",
         }
     }
 }
@@ -247,6 +250,7 @@ fn parse_scope(text: &str) -> Result<Scope, TextError> {
     let capability = match capability {
         "relay" => Capability::Relay,
         "admin" => Capability::Admin,
+        "login" => Capability::Login,
         _ => return Err(TextError::new("scope capability is unknown")),
     };
     let accounts = match accounts {

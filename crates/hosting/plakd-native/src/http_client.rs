@@ -688,25 +688,14 @@ fn validate_gateway_request(
     path_and_query: &str,
     request: &HttpRequest,
 ) -> Result<(), HttpTransportError> {
-    const TRANSMISSION_HEADER: &str = "plak-gateway-transmission";
+    use plakous::gateway::protocol::resume::TRANSMISSION_HEADER;
+    use plakous::gateway::protocol::{Endpoint, SUPPORTED_VERSIONS};
     let method = request.method();
     let discovery = method == "GET" && path_and_query == "/versions";
-    let valid_post = method == "POST"
-        && matches!(
-            path_and_query,
-            "/v2/facts"
-                | "/v2/refresh"
-                | "/v2/relay"
-                | "/v2/admin"
-                | "/v3/facts"
-                | "/v3/refresh"
-                | "/v3/relay"
-                | "/v3/admin"
-                | "/v3/reserve"
-                | "/v3/attach"
-                | "/v3/cancel"
-        );
-    if !(discovery || valid_post) {
+    let endpoint = Endpoint::parse(path_and_query)
+        .filter(|(version, _)| method == "POST" && SUPPORTED_VERSIONS.contains(version))
+        .map(|(_, endpoint)| endpoint);
+    if !discovery && endpoint.is_none() {
         return Err(invalid("gateway method or path is not allowed"));
     }
     if discovery && !request.body_bytes().is_empty() {
@@ -718,12 +707,12 @@ fn validate_gateway_request(
         let lower = name.to_ascii_lowercase();
         let journal_probe = lower == "prefer"
             && value == b"wait=0"
-            && matches!(path_and_query, "/v3/attach" | "/v3/cancel");
+            && matches!(endpoint, Some(Endpoint::Attach | Endpoint::Cancel));
         let allowed = lower == plakous::gateway::protocol::KEY_HEADER
             || lower == "content-type"
-            || (lower == TRANSMISSION_HEADER && path_and_query == "/v3/relay")
+            || (lower == TRANSMISSION_HEADER && endpoint == Some(Endpoint::Relay))
             || (lower == plakous::gateway::protocol::LABEL_HEADER
-                && path_and_query.ends_with("/relay"))
+                && endpoint == Some(Endpoint::Relay))
             || journal_probe;
         if !allowed || !seen.insert(lower.clone()) {
             return Err(invalid(
@@ -909,6 +898,8 @@ mod tests {
             HttpRequest::new("GET", "http://gateway.invalid:8080/versions")
                 .header(plakous::gateway::protocol::KEY_HEADER, "k"),
             HttpRequest::new("POST", "http://gateway.invalid/v3/unknown")
+                .header(plakous::gateway::protocol::KEY_HEADER, "k"),
+            HttpRequest::new("POST", "http://gateway.invalid/v2/facts")
                 .header(plakous::gateway::protocol::KEY_HEADER, "k"),
             HttpRequest::new("GET", "http://gateway.invalid/versions"),
             HttpRequest::new("GET", "http://gateway.invalid/versions")

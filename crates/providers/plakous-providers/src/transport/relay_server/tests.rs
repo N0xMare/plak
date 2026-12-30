@@ -778,7 +778,11 @@ async fn cold_attach_replays_zero_after_delivery_or_consumes_an_unclaimed_reserv
     use crate::transport::relay::RelayBodyFrame;
     use plakous_model::ModelDispatchFence;
 
-    for cut in 0..3 {
+    // A gateway of the previous version resumes too, and a locator stored
+    // before either end was updated stays usable.
+    let versions = crate::gateway::protocol::SUPPORTED_VERSIONS;
+    for (cut, version) in (0..3).flat_map(|cut| versions.iter().map(move |version| (cut, *version)))
+    {
         let sent = cut != 0;
         let release = Arc::new(Notify::new());
         let fixture = upstream(if cut == 1 {
@@ -804,7 +808,12 @@ async fn cold_attach_replays_zero_after_delivery_or_consumes_an_unclaimed_reserv
                 admitted.lock().await.take().unwrap().await.is_ok()
             })
         });
-        let client = relayed(endpoint.clone());
+        let gateway = RelayClient::new(endpoint.clone(), None)
+            .unwrap()
+            .with_test_version(version);
+        let client = Client::new_http1(Limits::default())
+            .unwrap()
+            .with_relay(Arc::new(gateway));
         let exchange = client.execute(
             logical_request(),
             control()
@@ -817,6 +826,7 @@ async fn cold_attach_replays_zero_after_delivery_or_consumes_an_unclaimed_reserv
             locator = locator_rx.recv() => locator.unwrap(),
         };
         let locator: RelayTransmission = serde_json::from_str(&captured.reference).unwrap();
+        assert_eq!(locator.protocol, version);
         assert_eq!(locator.deadline_unix_ms, captured.deadline_unix_ms);
         assert_eq!(fixture.accepted.load(Ordering::SeqCst), 0);
         if sent {
@@ -1257,7 +1267,7 @@ async fn nothing_is_dialed_before_the_whole_request_is_read() {
     };
     let mut io = gateway.open();
     io.write_all(
-        b"POST /v2/relay HTTP/1.1\r\nhost: gateway.invalid\r\ncontent-type: application/vnd.plak.relay\r\ncontent-length: 4096\r\n\r\n\x00\x00\x01\x00{",
+        b"POST /v3/relay HTTP/1.1\r\nhost: gateway.invalid\r\ncontent-type: application/vnd.plak.relay\r\ncontent-length: 4096\r\n\r\n\x00\x00\x01\x00{",
     )
     .await
     .unwrap();
@@ -1301,7 +1311,7 @@ async fn a_lost_hop_maps_by_how_much_of_the_relay_request_the_gateway_holds() {
                         continue;
                     }
                     if whole.starts_with(b"GET /versions") {
-                        let body = br#"{"versions":[2],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#;
+                        let body = br#"{"versions":[3],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#;
                         let reply = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
                             body.len()
@@ -1368,7 +1378,7 @@ async fn calls_and_versions_are_path_versioned() {
         reply.contains("plak-gateway-error: version_unsupported"),
         "{reply}"
     );
-    assert!(reply.contains("\"supported\":[2,3]"), "{reply}");
+    assert!(reply.contains("\"supported\":[3,4]"), "{reply}");
 }
 
 #[tokio::test]
@@ -1385,7 +1395,7 @@ async fn draining_flushes_an_accepted_reply_and_closes_the_connection() {
     let serving = server.clone();
     let task = tokio::spawn(async move { serving.serve(socket, Peer::InProcess).await });
     caller
-        .write_all(b"POST /v2/facts HTTP/1.1\r\nhost: g\r\ncontent-length: 2\r\n\r\n{}")
+        .write_all(b"POST /v3/facts HTTP/1.1\r\nhost: g\r\ncontent-length: 2\r\n\r\n{}")
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(1), gate.entered.notified())
@@ -1691,7 +1701,7 @@ async fn header_read_timeout_and_body_timeout_bound_stalled_callers() {
     let serving = server.clone();
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
-        .write_all(b"POST /v2/relay HTTP/1.1\r\nhost: g\r\n")
+        .write_all(b"POST /v3/relay HTTP/1.1\r\nhost: g\r\n")
         .await
         .unwrap();
     let mut buf = Vec::new();
@@ -1707,7 +1717,7 @@ async fn header_read_timeout_and_body_timeout_bound_stalled_callers() {
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
         .write_all(
-            b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
+            b"POST /v3/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
         )
         .await
         .unwrap();
@@ -1749,7 +1759,7 @@ async fn gateway_http_timeout_proves_no_upstream_dispatch() {
                         super::bytes_reply(
                         http::StatusCode::OK,
                         "application/json",
-                        br#"{"versions":[1,2],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#.to_vec(),
+                        br#"{"versions":[2,3],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#.to_vec(),
                     )
                     } else {
                         super::body_timeout_reply()
@@ -1808,7 +1818,7 @@ async fn connection_cap_refuses_excess_connections_and_recovers() {
     let s2 = server.clone();
     let t2 = tokio::spawn(async move { s2.serve(second_server, Peer::InProcess).await });
     second_client
-        .write_all(b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 10\r\n\r\n")
+        .write_all(b"POST /v3/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 10\r\n\r\n")
         .await
         .unwrap();
     let mut overflow = Vec::new();
@@ -1917,7 +1927,7 @@ async fn admit_relay_runs_before_request_budget_and_buffer_hold_releases_before_
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
         .write_all(
-            b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
+            b"POST /v3/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
         )
         .await
         .unwrap();

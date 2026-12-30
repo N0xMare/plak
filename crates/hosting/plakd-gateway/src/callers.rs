@@ -121,6 +121,24 @@ impl Callers {
         Ok(key)
     }
 
+    /// Replaces the scopes of a live caller, whose key stays.
+    pub(crate) fn set_scopes(
+        &mut self,
+        caller: &CallerId,
+        scopes: ScopeSet,
+    ) -> Result<(), CallerError> {
+        let index = self.live_index(caller)?;
+        let mut next = self.records.clone();
+        next[index].scopes = scopes;
+        self.store(next)
+    }
+
+    /// The scopes of a live caller.
+    pub(crate) fn scopes(&self, caller: &CallerId) -> Option<&ScopeSet> {
+        let index = self.live_index(caller).ok()?;
+        Some(&self.records[index].scopes)
+    }
+
     pub(crate) fn remove(&mut self, caller: &CallerId) -> Result<(), CallerError> {
         let index = self.live_index(caller)?;
         let mut next = self.records.clone();

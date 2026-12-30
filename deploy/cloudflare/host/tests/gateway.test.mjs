@@ -164,7 +164,7 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             });
             if (!/^\d+\n$/u.test(port)) return false;
             connector = connectorOrigin(Number(port));
-            const res = await dial(connector, "/v2/facts", "POST", json, factsBody).catch(() => null);
+            const res = await dial(connector, "/v3/facts", "POST", json, factsBody).catch(() => null);
             if (!res) return false;
             await res.arrayBuffer();
             return res.status === 401;
@@ -210,13 +210,13 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             ["GET", "https://elsewhere.invalid/versions", { [CALLER]: key }],
             ["GET", ORIGIN + "/versions?another=destination", { [CALLER]: key }],
             ["GET", ORIGIN + "/versions", {}],
-            ["POST", ORIGIN + "/v2/facts\n", { [CALLER]: key }],
-            ["POST", ORIGIN + "/v2/reserve", { [CALLER]: key }],
+            ["POST", ORIGIN + "/v3/facts\n", { [CALLER]: key }],
+            ["POST", ORIGIN + "/v2/facts", { [CALLER]: key }],
             ["POST", ORIGIN + "/v3/facts", { [CALLER]: key, "plak-gateway-transmission": "invalid" }],
             ["POST", ORIGIN + "/v3/relay", { [CALLER]: key, prefer: "wait=0" }],
             ["POST", ORIGIN + "/v3/attach", { [CALLER]: key, prefer: "wait=1" }],
-            ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "x-forwarded-for": "127.0.0.1" }],
-            ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "plak-gateway-label": "tree:t/agent:root" }],
+            ["POST", ORIGIN + "/v3/facts", { [CALLER]: key, "x-forwarded-for": "127.0.0.1" }],
+            ["POST", ORIGIN + "/v3/facts", { [CALLER]: key, "plak-gateway-label": "tree:t/agent:root" }],
         ]) {
             assert.throws(() => prepare(method, url, fields), /invalid gateway/);
         }
@@ -224,16 +224,16 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
 
         const discovery = prepare("GET", ORIGIN + "/versions", { [CALLER]: key });
         assert.equal((await gatewayHead(discovery))[0], 200);
-        assert.deepEqual(JSON.parse(await readAll(discovery)).versions, [2, 3]);
-        await refusal(post("/v3/attach", encode({})), 403, "scope_denied");
-        await refusal(post("/v2/facts", factsBody, "not-a-key"), 401, "unauthenticated");
-        await refusal(post("/v2/facts", factsBody, blocked), 401, "unauthenticated");
-        const spoofed = await dial(connector, "/v2/facts", "POST",
+        assert.deepEqual(JSON.parse(await readAll(discovery)).versions, [3, 4]);
+        await refusal(post("/v4/attach", encode({})), 403, "scope_denied");
+        await refusal(post("/v3/facts", factsBody, "not-a-key"), 401, "unauthenticated");
+        await refusal(post("/v3/facts", factsBody, blocked), 401, "unauthenticated");
+        const spoofed = await dial(connector, "/v3/facts", "POST",
             { ...json, [CALLER]: blocked, "x-forwarded-for": "192.0.2.1" }, factsBody);
         assert.equal(spoofed.status, 401);
         await spoofed.arrayBuffer();
-        await refusal(post("/v2/facts", encode({ accounts: ["openai"] })), 403, "scope_denied");
-        const admin = post("/v2/admin", encode({ request: "drain" }));
+        await refusal(post("/v3/facts", encode({ accounts: ["openai"] })), 403, "scope_denied");
+        const admin = post("/v3/admin", encode({ request: "drain" }));
         assert.equal((await gatewayHead(admin))[0], 200);
         assert.deepEqual(JSON.parse(await readAll(admin)), {
             response: "refused", refusal: { reason: "local_admin_required" },
@@ -241,21 +241,21 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
 
         redirect = true;
         const start = submissions;
-        const redirected = post("/v2/facts", factsBody);
+        const redirected = post("/v3/facts", factsBody);
         assert.equal((await gatewayHead(redirected))[0], 302);
         await assert.rejects(gatewayHead(redirected));
         abortGateway(redirected);
         assert.equal(submissions, start + 1);
         redirect = false;
 
-        const facts = post("/v2/facts", factsBody);
+        const facts = post("/v3/facts", factsBody);
         assert.equal((await gatewayHead(facts))[0], 200);
         // Carry the u64 fence as JSON digits; a JS number can round it.
         const [fact] = JSON.parse(await readAll(facts), (name, value, context) =>
             name === "generation" ? JSON.rawJSON(context.source) : value).facts;
         assert.equal(fact.account, "anthropic");
         const label = "tree:3f2a9c10-0000-4000-8000-000000000000/agent:c1";
-        const relay = prepare("POST", ORIGIN + "/v2/relay", { [CALLER]: key,
+        const relay = prepare("POST", ORIGIN + "/v4/relay", { [CALLER]: key,
             "content-type": "application/vnd.plak.relay", "plak-gateway-label": label }, relayBody(fact));
         const [status, headers] = await gatewayHead(relay);
         assert.equal(status, 200, new Headers(headers).get(ERROR) ?? "relay status");
@@ -270,7 +270,7 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
 
         await cli("gateway", "drain");
         await until(async () => {
-            const duringDrain = post("/v2/facts", factsBody);
+            const duringDrain = post("/v3/facts", factsBody);
             try {
                 const [, headers] = await gatewayHead(duringDrain);
                 return new Headers(headers).get(ERROR) === "busy";
@@ -293,7 +293,7 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
         const audited = (await cli("gateway", "audit")).trim().split("\n").map(line => JSON.parse(line));
         assert.equal(audited.find(record => record.verb === "relay")?.label, label);
         const stopped = submissions;
-        const offline = post("/v2/facts", factsBody);
+        const offline = post("/v3/facts", factsBody);
         await assert.rejects(gatewayHead(offline));
         abortGateway(offline);
         assert.equal(submissions, stopped + 1);
