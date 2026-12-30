@@ -194,10 +194,12 @@ pub(super) fn map_codex_error(error: AuthError) -> NativeSubscriptionError {
         AuthError::WrittenByNewerBuild => NativeSubscriptionError::CredentialWrittenByNewerBuild,
         AuthError::ProfileChanged => NativeSubscriptionError::CredentialProfileChanged,
         // A login stored by an earlier build (no selection epoch) needs a new login.
-        AuthError::Unavailable | AuthError::LoginRequired => {
+        AuthError::Unavailable | AuthError::Custody(_) | AuthError::LoginRequired => {
             NativeSubscriptionError::CredentialUnavailable
         }
-        AuthError::Catalog => NativeSubscriptionError::ModelUnavailable,
+        AuthError::Catalog | AuthError::RequestedModelNotAdmitted => {
+            NativeSubscriptionError::ModelUnavailable
+        }
         AuthError::CatalogCredential => NativeSubscriptionError::CatalogCredentialRejected,
         AuthError::CatalogAuthorizationHeader => {
             NativeSubscriptionError::CatalogAuthorizationHeaderRejected

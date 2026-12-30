@@ -1050,6 +1050,10 @@ impl ClaudeNativeAuthManager {
             .ok_or(ClaudeNativeAuthError::NotReady)?;
         let custodian = self.dispatch_custodian();
         let facts = custodian.facts(&self.slot).await?;
+        if facts.expected_fence().is_none() {
+            let facts = Box::new(facts);
+            return Err(CustodyError::NotReady { facts }.into());
+        }
         let uuid = facts
             .wire_identity
             .get(CLAUDE_ACCOUNT_UUID_IDENTITY)
@@ -1338,24 +1342,32 @@ impl ClaudeOfflineSelectedSlot {
         )?))
     }
 
-    /// The slot's lifecycle; a record or payload from a newer build reads as
-    /// such without being opened.
+    /// The slot's lifecycle, as its custodian finds it when it opens the
+    /// login: one from a newer build, a payload that this build cannot use, and
+    /// an expired grant whose account is unknown are not ready.
     ///
     /// # Errors
     /// Returns the store's refusal.
     pub fn status(&self) -> Result<crate::auth::OfflineCredentialLifecycle, ClaudeNativeAuthError> {
         use crate::auth::{OfflineCredentialLifecycle, PrivateStoreError};
         use crate::oauth::{OAuthError, OAuthProvider as _};
-        let newer = self.0.inspect_payload(|payload| {
-            matches!(
-                crate::oauth::claude::Claude.decode_payload(payload.expose_secret()),
-                Err(OAuthError::Newer)
-            )
+        let payload = self.0.inspect_payload(|payload| {
+            crate::oauth::claude::Claude.decode_payload(payload.expose_secret())
         });
-        match (newer, self.0.offline_lifecycle()) {
-            (Ok(Some(true)) | Err(PrivateStoreError::WrittenByNewerBuild), _)
+        match (payload, self.0.offline_lifecycle()) {
+            (Ok(Some(Err(OAuthError::Newer))) | Err(PrivateStoreError::WrittenByNewerBuild), _)
             | (_, Err(PrivateStoreError::WrittenByNewerBuild)) => {
                 Ok(OfflineCredentialLifecycle::WrittenByNewerBuild)
+            }
+            (Ok(Some(Err(_))), Ok(OfflineCredentialLifecycle::Ready)) => {
+                Ok(OfflineCredentialLifecycle::LoginRequired)
+            }
+            (Ok(Some(Ok((tokens, _)))), Ok(OfflineCredentialLifecycle::Ready))
+                if tokens.account_uuid.is_none()
+                    && crate::oauth::unix_seconds()
+                        .is_none_or(|now| tokens.access_expires_at_unix <= now) =>
+            {
+                Ok(OfflineCredentialLifecycle::RefreshRequired)
             }
             (_, status) => Ok(status?),
         }

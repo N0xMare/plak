@@ -249,3 +249,23 @@ pub(super) async fn check_share<S>(
     assert_eq!(share.counts(), (2, 2));
     Ok(())
 }
+
+/// The catalog is read and valid, and only lacks the model.
+#[tokio::test]
+async fn a_codex_model_that_the_account_lacks_is_named_as_the_reason() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let catalog = crate::subscriptions::GatewayCodexCatalog::read(
+        &fixture.gateway,
+        Arc::new(plakous_model::FixedClock::new(now()?)),
+        "codex",
+        super::request_gate()?,
+    )
+    .await?;
+    assert!(catalog.supports_parallel_tools(super::MODEL).is_ok());
+    let refused = catalog.supports_parallel_tools("gpt-of-another-plan").err();
+    assert_eq!(
+        refused.map(|error| error.to_string()).as_deref(),
+        Some("the session's account does not offer its model")
+    );
+    Ok(())
+}

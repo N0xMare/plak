@@ -67,6 +67,9 @@ pub enum NativeCodexAuthError {
     /// Credential is absent, revoked, expired, or quarantined.
     #[error("native Codex credential is unavailable")]
     Unavailable,
+    /// The login's custodian refused.
+    #[error(transparent)]
+    Custody(crate::auth::custody::CustodyError),
     /// Credential account continuity no longer matches the admitted route.
     #[error("native Codex credential account changed")]
     AccountChanged,
@@ -76,6 +79,9 @@ pub enum NativeCodexAuthError {
     /// Model catalog data was invalid or stale.
     #[error("native Codex model catalog failed validation")]
     Catalog,
+    /// The account's catalog does not list the requested model.
+    #[error("the requested native Codex model is not in the account's catalog")]
+    RequestedModelNotAdmitted,
     /// The stored login cannot be used by this build (for example it was
     /// made by an earlier build without a login selection epoch); log in again.
     #[error("native Codex login must be renewed with a new login")]

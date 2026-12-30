@@ -1254,26 +1254,11 @@ impl GatewayAccounts {
             if account.is_named() && !subscriptions.account_exists(provider).await? {
                 return Err(NativeSubscriptionError::CredentialUnavailable);
             }
-            match subscriptions.status(provider).await {
-                Ok(status) => Ok(OfflineStatus {
-                    compatibility: status.compatibility(),
-                    credential: Some(status.credential()),
-                }),
-                Err(NativeSubscriptionError::CredentialProfileChanged) => {
-                    let compatibility = match subscriptions.compatibility_status(provider).await {
-                        Ok(compatibility) => compatibility,
-                        Err(NativeSubscriptionError::InvalidReceipt) => {
-                            CompatibilityStatus::Required
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    Ok(OfflineStatus {
-                        compatibility,
-                        credential: None,
-                    })
-                }
-                Err(error) => Err(error),
-            }
+            let (compatibility, credential) = subscriptions.stored_status(provider).await?;
+            Ok(OfflineStatus {
+                compatibility,
+                credential,
+            })
         })?
         .map_err(AccountError::Subscription)
     }

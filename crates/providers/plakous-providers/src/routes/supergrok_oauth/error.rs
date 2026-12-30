@@ -21,6 +21,9 @@ pub enum XaiNativeAuthError {
     /// The selected slot is not Ready.
     #[error("the selected xAI credential is not ready")]
     NotReady,
+    /// The login's custodian refused.
+    #[error(transparent)]
+    Custody(CustodyError),
     /// The callback was malformed or failed correlation.
     #[error("the xAI OAuth callback is invalid")]
     InvalidCallback,
@@ -119,9 +122,8 @@ impl From<CustodyError> for XaiNativeAuthError {
             CustodyError::NotReady { facts } => Self::of_status(facts.status),
             CustodyError::FenceMoved { .. } => Self::SelectionChanged,
             CustodyError::AccountChanged => Self::AccountChanged,
-            CustodyError::Unavailable | CustodyError::Busy { .. } => Self::Transport(None),
             CustodyError::Store => Self::InvalidStoredCredential,
-            _ => Self::NotReady,
+            error => Self::Custody(error),
         }
     }
 }

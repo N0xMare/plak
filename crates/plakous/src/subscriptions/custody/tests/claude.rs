@@ -19,7 +19,7 @@ use crate::gateway::pins::anthropic::{CLAUDE_CREDENTIAL_HEADERS, CLAUDE_UPSTREAM
 use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
 use crate::subscriptions::custody::SubscriptionCustodian;
 use crate::subscriptions::state::tests::child_catalog::{
-    CLAUDE_ACCOUNT, claude_generation, claude_selection, seed_claude,
+    CLAUDE_ACCOUNT, claude_generation, claude_selection, seed_claude, seed_claude_with,
 };
 use crate::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
 
@@ -325,5 +325,66 @@ async fn a_claude_session_asks_the_gateway_once_per_setup_and_not_again_per_roun
     // once and claims the one refresh a turn-scoped resolution makes.
     assert_eq!(configure, (1, 1));
     assert_eq!(rounds, [(0, 0), (0, 0)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_route_offers_a_sign_in_only_for_a_missing_login() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed_claude(&paths, "access-one", "refresh-one")?;
+    let upstream = upstream().await?;
+    let mut local = at_review(&paths, PROVIDER)?;
+    local.claude_test_transport = Some(dialing(&upstream)?);
+    let custodian = SubscriptionCustodian::new(local, PROVIDER);
+    let now = NativeSubscriptions::notice(PROVIDER)?.reviewed_at() + 60;
+    let selected = claude_selection(MODEL)?;
+    super::a_sign_in_is_offered_only_for_a_missing_login(&custodian, async |altered| {
+        let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+            "claude",
+            altered,
+            CLAUDE_UPSTREAM_PINS,
+        );
+        let server = InProcessGateway::server(custody, upstream.client.clone());
+        let gateway =
+            GatewayCustody::connect(InProcessGateway::endpoint_for(&server), None, |kind| {
+                (kind == "claude").then_some(CLAUDE_CREDENTIAL_HEADERS)
+            })?;
+        let clock = plakous_model::FixedClock::new(plakous_model::Timestamp::new(now, 0)?);
+        let route = crate::subscriptions::claude_with_gateway(
+            &gateway,
+            Arc::new(clock),
+            "claude",
+            super::request_gate()?,
+            &selected,
+            plakous_model::SessionLineage::Root,
+        );
+        Ok(route.await.err())
+    })
+    .await
+}
+
+/// Whoever lists an account hears of a login that no route can use, before
+/// anything opened it.
+#[tokio::test]
+async fn a_stored_login_that_no_route_can_use_is_not_listed_as_ready() -> TestResult {
+    use crate::subscriptions::NativeAuthStatus;
+    let nameless = |expires: u64| serde_json::json!({"account_uuid": null, "expires_at": expires});
+    for (status, changed) in [
+        (NativeAuthStatus::Ready, serde_json::json!({})),
+        (
+            NativeAuthStatus::LoginRequired,
+            serde_json::json!({"version": 2}),
+        ),
+        (NativeAuthStatus::RefreshRequired, nameless(1)),
+        // The gateway still finds its account.
+        (NativeAuthStatus::Ready, nameless(4_000_000_000)),
+    ] {
+        let root = tempfile::tempdir()?;
+        let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+        seed_claude_with(&paths, "access-one", "refresh-one", &changed)?;
+        let listed = at_review(&paths, PROVIDER)?.status(PROVIDER).await?;
+        assert_eq!(listed.credential(), status, "{changed}");
+    }
     Ok(())
 }

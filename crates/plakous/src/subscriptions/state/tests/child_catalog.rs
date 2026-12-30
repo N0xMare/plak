@@ -244,6 +244,17 @@ pub(in crate::subscriptions) fn seed_claude(
     access: &str,
     refresh: &str,
 ) -> TestResult {
+    seed_claude_with(paths, access, refresh, &serde_json::json!({}))
+}
+
+/// As [`seed_claude`], with the fields of `changed` in the stored login.
+#[cfg(feature = "claude")]
+pub(in crate::subscriptions) fn seed_claude_with(
+    paths: &SubscriptionPaths,
+    access: &str,
+    refresh: &str,
+    changed: &serde_json::Value,
+) -> TestResult {
     let provider = NativeProvider::Claude;
     let notice = NativeSubscriptions::notice(provider).unwrap();
     let now = notice.reviewed_at() + 60;
@@ -270,7 +281,7 @@ pub(in crate::subscriptions) fn seed_claude(
             ],
         )?
     );
-    let payload = serde_json::to_vec(&serde_json::json!({
+    let mut payload = serde_json::json!({
         "account_uuid": CLAUDE_ACCOUNT,
         "version": 3,
         "client_id": client_id,
@@ -279,7 +290,11 @@ pub(in crate::subscriptions) fn seed_claude(
         "refresh_token": refresh,
         "expires_at": 4_000_000_000_u64,
         "grant_binding": grant,
-    }))?;
+    });
+    for (field, value) in changed.as_object().into_iter().flatten() {
+        payload[field] = value.clone();
+    }
+    let payload = serde_json::to_vec(&payload)?;
     store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         profile,
         plakous_providers::auth::AccountBinding::new(grant)?,

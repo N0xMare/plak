@@ -137,6 +137,7 @@ def sandbox(args, root, binaries, stack):
     gateway, host, runner, client = [binaries / name for name in NAMES]
     if args.provider_port:
         env['PLAK_TEST_PROVIDER_PORT'] = str(args.provider_port)
+        env['PLAK_TEST_GATEWAY_ANTHROPIC_PORT'] = str(args.provider_port)
 
     def run(*cmd):
         return subprocess.check_output(
@@ -345,7 +346,7 @@ def main():
     parser.add_argument(
         '--provider-port',
         type=int,
-        help='loopback port of a scripted provider for sign-ins (builds the gateway with test-support)',
+        help='loopback port of a scripted provider for sign-ins and Claude (builds the gateway with test-support)',
     )
     args = parser.parse_args()
     for name in ['workspace', 'assets_dir']:

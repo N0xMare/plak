@@ -21,7 +21,7 @@ use plakous_model::{
     ProviderRouteSelection, RuntimeModelAuthority, SelectedProviderConfiguration, Timestamp,
 };
 use plakous_providers::auth::custody::{
-    AccountFacts, Consent, CredentialCustodian, CustodyError, CustodySlot,
+    AccountFacts, Consent, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus,
 };
 
 use super::NativeProvider;
@@ -43,21 +43,27 @@ pub enum GatewaySubscriptionError {
     /// The gateway login has not accepted the pinned compatibility notice.
     #[error("the gateway login has not accepted the current compatibility notice")]
     AcceptanceRequired,
+    /// The gateway serves another compatibility notice than this build pins.
+    #[error("the gateway and this host are of different versions")]
+    OtherNotice,
     /// The pinned compatibility profile is no longer active.
     #[error("the subscription compatibility profile is inactive")]
     ProfileInactive,
+    /// The account's catalog does not list the selected model.
+    #[error("the session's account does not offer its model")]
+    ModelNotOffered,
     /// The Claude login, catalog or dispatch refused.
     #[cfg(feature = "claude")]
     #[error(transparent)]
-    Claude(#[from] plakous_providers::routes::claude_oauth::ClaudeNativeAuthError),
+    Claude(plakous_providers::routes::claude_oauth::ClaudeNativeAuthError),
     /// The Codex login, catalog or dispatch refused.
     #[cfg(feature = "codex")]
     #[error(transparent)]
-    Codex(#[from] plakous_providers::routes::codex_oauth::NativeCodexAuthError),
+    Codex(plakous_providers::routes::codex_oauth::NativeCodexAuthError),
     /// The SuperGrok login, catalog or dispatch refused.
     #[cfg(feature = "grok")]
     #[error(transparent)]
-    Grok(#[from] plakous_providers::routes::supergrok_oauth::XaiNativeAuthError),
+    Grok(plakous_providers::routes::supergrok_oauth::XaiNativeAuthError),
     /// The resolved model's live authority was not revalidated.
     #[error("subscription model authority was not revalidated")]
     Authority,
@@ -76,6 +82,47 @@ pub enum GatewaySubscriptionError {
     Configuration(String),
 }
 
+#[cfg(feature = "claude")]
+impl From<plakous_providers::routes::claude_oauth::ClaudeNativeAuthError>
+    for GatewaySubscriptionError
+{
+    fn from(error: plakous_providers::routes::claude_oauth::ClaudeNativeAuthError) -> Self {
+        use plakous_providers::routes::claude_oauth::ClaudeNativeAuthError as Claude;
+        match error {
+            Claude::Custody(error) => Self::Custody(error),
+            error => Self::Claude(error),
+        }
+    }
+}
+
+#[cfg(feature = "codex")]
+impl From<plakous_providers::routes::codex_oauth::NativeCodexAuthError>
+    for GatewaySubscriptionError
+{
+    fn from(error: plakous_providers::routes::codex_oauth::NativeCodexAuthError) -> Self {
+        use plakous_providers::routes::codex_oauth::NativeCodexAuthError as Codex;
+        match error {
+            Codex::RequestedModelNotAdmitted => Self::ModelNotOffered,
+            Codex::Custody(error) => Self::Custody(error),
+            error => Self::Codex(error),
+        }
+    }
+}
+
+#[cfg(feature = "grok")]
+impl From<plakous_providers::routes::supergrok_oauth::XaiNativeAuthError>
+    for GatewaySubscriptionError
+{
+    fn from(error: plakous_providers::routes::supergrok_oauth::XaiNativeAuthError) -> Self {
+        use plakous_providers::routes::supergrok_oauth::XaiNativeAuthError as Grok;
+        match error {
+            Grok::RequestedModelNotAdmitted => Self::ModelNotOffered,
+            Grok::Custody(error) => Self::Custody(error),
+            error => Self::Grok(error),
+        }
+    }
+}
+
 /// A Responses compile failure, typed where the caller can correct it.
 #[cfg(any(feature = "codex", feature = "grok"))]
 fn responses_configuration(
@@ -90,6 +137,39 @@ fn responses_configuration(
     }
 }
 
+impl GatewaySubscriptionError {
+    /// Whether a sign-in to the account is known to end this failure.
+    #[must_use]
+    pub fn needs_login(&self) -> bool {
+        match self {
+            Self::AcceptanceRequired => true,
+            // The gateway keeps a login that a newer build wrote.
+            Self::Custody(CustodyError::NotReady { facts }) => !matches!(
+                facts.status,
+                CustodyStatus::Ready
+                    | CustodyStatus::Refreshing
+                    | CustodyStatus::WrittenByNewerBuild
+            ),
+            #[cfg(feature = "codex")]
+            Self::Codex(error) => {
+                use plakous_providers::routes::codex_oauth::NativeCodexAuthError as Codex;
+                matches!(error, Codex::LoginRequired | Codex::ProfileChanged)
+            }
+            #[cfg(feature = "grok")]
+            Self::Grok(error) => {
+                use plakous_providers::routes::supergrok_oauth::XaiNativeAuthError as Grok;
+                matches!(
+                    error,
+                    Grok::NotLoggedIn
+                        | Grok::RefreshQuarantined
+                        | Grok::StoredCredentialFormatRetired
+                )
+            }
+            _ => false,
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, GatewaySubscriptionError>;
 
 /// Why a fresh resolution of a windowed route failed, as its remedy needs.
@@ -101,41 +181,23 @@ type Result<T> = std::result::Result<T, GatewaySubscriptionError>;
 fn route_failure(error: GatewaySubscriptionError) -> super::gateway_reresolve::RouteFailure {
     use super::gateway_reresolve::RouteFailure;
     use GatewaySubscriptionError as Error;
-    let login = match &error {
-        Error::Custody(CustodyError::AccountChanged) | Error::ParallelTools { .. } => {
-            return RouteFailure::Changed;
-        }
-        Error::Custody(CustodyError::NotReady { .. } | CustodyError::UnknownAccount)
-        | Error::AcceptanceRequired => true,
+    let changed = match &error {
+        Error::Custody(CustodyError::AccountChanged) | Error::ParallelTools { .. } => true,
         #[cfg(feature = "codex")]
         Error::Codex(error) => {
             use plakous_providers::routes::codex_oauth::NativeCodexAuthError as Codex;
-            match error {
-                Codex::AccountChanged | Codex::SelectionChanged => return RouteFailure::Changed,
-                Codex::Unavailable
-                | Codex::LoginRequired
-                | Codex::ProfileChanged
-                | Codex::WrittenByNewerBuild => true,
-                _ => false,
-            }
+            matches!(error, Codex::AccountChanged | Codex::SelectionChanged)
         }
         #[cfg(feature = "grok")]
         Error::Grok(error) => {
             use plakous_providers::routes::supergrok_oauth::XaiNativeAuthError as Grok;
-            match error {
-                Grok::AccountChanged | Grok::SelectionChanged => return RouteFailure::Changed,
-                Grok::NotLoggedIn
-                | Grok::NotReady
-                | Grok::RefreshQuarantined
-                | Grok::InvalidStoredCredential
-                | Grok::StoredCredentialFormatRetired
-                | Grok::StoredCredentialWrittenByNewerBuild => true,
-                _ => false,
-            }
+            matches!(error, Grok::AccountChanged | Grok::SelectionChanged)
         }
         _ => false,
     };
-    if login {
+    if changed {
+        RouteFailure::Changed
+    } else if error.needs_login() {
         RouteFailure::Login(error.to_string())
     } else {
         RouteFailure::Resolution(error.to_string())
@@ -206,16 +268,25 @@ async fn accepted(
 ) -> Result<(CustodySlot, AccountFacts)> {
     let slot = CustodySlot::new(account).map_err(|_| GatewaySubscriptionError::Account)?;
     let facts = gateway.custodian().facts(&slot).await?;
-    match &facts.profile {
-        Some(shown) if shown.id == profile && shown.contract_revision == notice => {
-            match shown.consent {
-                Consent::Current => Ok((slot, facts)),
-                Consent::Required => Err(GatewaySubscriptionError::AcceptanceRequired),
-                Consent::Inactive => Err(GatewaySubscriptionError::ProfileInactive),
-            }
-        }
-        _ => Err(GatewaySubscriptionError::AcceptanceRequired),
+    let consent = match &facts.profile {
+        Some(shown) if shown.id == profile && shown.contract_revision == notice => shown.consent,
+        _ => return Err(GatewaySubscriptionError::OtherNotice),
+    };
+    if consent == Consent::Inactive {
+        return Err(GatewaySubscriptionError::ProfileInactive);
     }
+    // What the login itself lacks says more than its consent.
+    if !matches!(
+        facts.status,
+        CustodyStatus::Ready | CustodyStatus::Refreshing
+    ) {
+        let facts = Box::new(facts);
+        return Err(CustodyError::NotReady { facts }.into());
+    }
+    if consent == Consent::Required {
+        return Err(GatewaySubscriptionError::AcceptanceRequired);
+    }
+    Ok((slot, facts))
 }
 
 /// The resolved model's live authority.

@@ -22,7 +22,7 @@ use crate::subscriptions::NativeProvider;
 use crate::subscriptions::SubscriptionPaths;
 use crate::subscriptions::catalog_share::read_grok_catalog;
 use crate::subscriptions::custody::SubscriptionCustodian;
-use crate::subscriptions::state::tests::child_catalog::seed_grok;
+use crate::subscriptions::state::tests::child_catalog::{grok_selection, seed_grok};
 
 const SUPERGROK: &str = "https://cli-chat-proxy.grok.com";
 
@@ -118,6 +118,41 @@ fn now() -> TestResult<Timestamp> {
 }
 
 #[tokio::test]
+async fn a_grok_route_offers_a_sign_in_only_for_a_missing_login() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed_grok(&paths, "fixture-grok-subject")?;
+    let upstream = upstream().await?;
+    let custodian =
+        SubscriptionCustodian::new(at_review(&paths, NativeProvider::Xai)?, NativeProvider::Xai);
+    let selected = grok_selection(GROK_MODEL)?;
+    super::a_sign_in_is_offered_only_for_a_missing_login(&custodian, async |altered| {
+        let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+            "grok",
+            altered,
+            SUPERGROK_UPSTREAM_PINS,
+        );
+        let server = InProcessGateway::server(custody, upstream.client.clone())
+            .with_dial_override(SUPERGROK, upstream.origin.clone());
+        let gateway =
+            GatewayCustody::connect(InProcessGateway::endpoint_for(&server), None, |kind| {
+                (kind == "grok").then_some(SUPERGROK_CREDENTIAL_HEADERS)
+            })?;
+        let share = GrokShare::default();
+        let route = crate::subscriptions::grok_with_gateway(
+            &gateway,
+            Arc::new(plakous_model::SystemClock),
+            "grok",
+            super::request_gate()?,
+            &selected,
+            &share,
+        );
+        Ok(route.await.err())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn grok_shares_only_a_ready_unchanged_login() -> TestResult {
     let fixture = Fixture::new().await?;
     check_share(fixture.facts().await?, async |facts, share| {
@@ -150,5 +185,27 @@ async fn a_shared_grok_catalog_of_another_login_revision_or_window_is_read_live(
         *share.kept() = Some((key.clone(), refused));
         assert_eq!(fixture.read(&facts, &share).await?, 1);
     }
+    Ok(())
+}
+
+/// The catalog is read and valid, and only lacks the model.
+#[tokio::test]
+async fn a_grok_model_that_the_account_lacks_is_named_as_the_reason() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let mut refused = Vec::new();
+    for model in [GROK_MODEL, "grok-4.6"] {
+        let (selected, share) = (grok_selection(model)?, GrokShare::default());
+        let route = crate::subscriptions::grok_with_gateway(
+            &fixture.gateway,
+            Arc::new(plakous_model::FixedClock::new(now()?)),
+            "grok",
+            super::request_gate()?,
+            &selected,
+            &share,
+        );
+        refused.push(route.await.err().map(|error| error.to_string()));
+    }
+    let reason = "the session's account does not offer its model".to_owned();
+    assert_eq!(refused, [None, Some(reason)]);
     Ok(())
 }

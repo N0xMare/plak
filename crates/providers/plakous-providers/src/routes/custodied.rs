@@ -329,8 +329,6 @@ pub(crate) struct CatalogFetch<'a> {
 )]
 pub(crate) enum CatalogFetchError {
     Custody(CustodyError),
-    /// The login has no fence in this status.
-    NotReady(CustodyStatus),
     /// The account, selection or authority changed across the refresh.
     SelectionChanged,
     /// The login supplied other credential headers than the route sends.
@@ -350,6 +348,15 @@ impl From<CustodyError> for CatalogFetchError {
     }
 }
 
+/// The fence of a login that `facts` show usable.
+fn fence_of(facts: &AccountFacts) -> Result<ExpectedFence, CustodyError> {
+    facts
+        .expected_fence()
+        .ok_or_else(|| CustodyError::NotReady {
+            facts: Box::new(facts.clone()),
+        })
+}
+
 /// Refreshes a due login, checks it still names the same account, selection
 /// and authority, and GETs the catalog under its fence within 30 seconds.
 /// Returns the refreshed facts, their fence and the JSON body.
@@ -358,9 +365,7 @@ pub(crate) async fn fetch_catalog(
 ) -> Result<(AccountFacts, ExpectedFence, Zeroizing<Vec<u8>>), CatalogFetchError> {
     let (custodian, slot) = (fetch.custodian, fetch.slot);
     let before = custodian.facts(slot).await?;
-    let expected = before
-        .expected_fence()
-        .ok_or(CatalogFetchError::NotReady(before.status))?;
+    let expected = fence_of(&before)?;
     let facts = custodian
         .refresh(slot, RefreshRequest::IfDue { expected })
         .await?;
@@ -388,9 +393,7 @@ async fn fetch_at(
         credential_headers,
         retries,
     } = fetch;
-    let fence = facts
-        .expected_fence()
-        .ok_or(CatalogFetchError::NotReady(facts.status))?;
+    let fence = fence_of(&facts)?;
     let mut fields = custodian.fields(slot, &fence).await?;
     let _hold = fields.take_hold();
     if !fields.names().eq(credential_headers.iter().copied()) {

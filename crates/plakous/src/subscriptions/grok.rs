@@ -12,6 +12,7 @@ use super::{
     SubscriptionResolutionEvidence, SubscriptionUsageRead, credential_refresh_observer,
     run_blocking, unix_now,
 };
+use plakous_providers::auth::custody::CustodyError;
 use plakous_providers::codec::responses::ResponsesHttpConfig;
 use plakous_providers::routes::supergrok_oauth::{
     self as xai, XaiNativeAuthError as AuthError, XaiNativeAuthManager as Manager,
@@ -95,6 +96,8 @@ fn map_xai_offline_status(status: xai::XaiOfflineCredentialStatus) -> NativeAuth
 pub(super) fn map_xai_error(error: AuthError) -> NativeSubscriptionError {
     login_error!(error,
         AuthError::Custodied => Refusal::GatewayCustody,
+        AuthError::Custody(CustodyError::Unavailable | CustodyError::Busy { .. }) => Refusal::Transport(None),
+        AuthError::Custody(_) => Refusal::CredentialUnavailable,
         AuthError::CatalogUnavailable | AuthError::RequestedModelNotAdmitted
             | AuthError::Model => Refusal::ModelUnavailable,
         AuthError::Request => Refusal::Transport(None),

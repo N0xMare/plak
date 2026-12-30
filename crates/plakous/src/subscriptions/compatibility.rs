@@ -1,11 +1,11 @@
 //! Compatibility acceptance and local credential status.
 
 use super::{
-    CompatibilityStatus, NativeProvider, NativeSubscriptionError, NativeSubscriptionStatus,
-    NativeSubscriptions,
+    CompatibilityStatus, NativeAuthStatus, NativeProvider, NativeSubscriptionError,
+    NativeSubscriptionStatus, NativeSubscriptions,
 };
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use super::{NativeAuthStatus, PrivateFilesystemLock, SubscriptionState, run_blocking};
+use super::{PrivateFilesystemLock, SubscriptionState, run_blocking};
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 impl NativeSubscriptions {
@@ -149,6 +149,31 @@ impl NativeSubscriptions {
             lock.verify()?;
             Ok(compatibility)
         })
+    }
+
+    /// [`Self::status`] for a gateway, which tells a record that
+    /// [`Self::status`] refuses as another profile's apart from a fault: its
+    /// credential is `None`, and a login replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed for unsafe or malformed explicit storage.
+    #[doc(hidden)]
+    pub async fn stored_status(
+        &self,
+        provider: NativeProvider,
+    ) -> Result<(CompatibilityStatus, Option<NativeAuthStatus>), NativeSubscriptionError> {
+        match self.status(provider).await {
+            Ok(status) => Ok((status.compatibility(), Some(status.credential()))),
+            Err(NativeSubscriptionError::CredentialProfileChanged) => {
+                let compatibility = match self.compatibility_status(provider).await {
+                    Err(NativeSubscriptionError::InvalidReceipt) => CompatibilityStatus::Required,
+                    compatibility => compatibility?,
+                };
+                Ok((compatibility, None))
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 

@@ -216,7 +216,6 @@ impl From<custodied::CatalogFetchError> for Error {
         use custodied::CatalogFetchError as Fetch;
         match error {
             Fetch::Custody(error) => error.into(),
-            Fetch::NotReady(_) => Self::Unavailable,
             Fetch::SelectionChanged => Self::SelectionChanged,
             Fetch::CredentialHeaders | Fetch::CredentialValue => Self::CatalogCredential,
             Fetch::Request(_) => Self::Validation,
@@ -233,7 +232,8 @@ impl From<CatalogError> for Error {
             CatalogError::Drift(reason) => Self::CompatibilityDrift(reason),
             CatalogError::Invalid => Self::CatalogDocument,
             CatalogError::Changed => Self::SelectionChanged,
-            _ => Self::Catalog,
+            CatalogError::Missing => Self::RequestedModelNotAdmitted,
+            CatalogError::Unavailable => Self::Catalog,
         }
     }
 }

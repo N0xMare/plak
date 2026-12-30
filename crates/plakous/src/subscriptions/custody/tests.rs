@@ -12,6 +12,7 @@ use plakous_model::{
     ModelOperationRoot, ModelPreparationContext, ModelRequest, Provenance, RequestMetadata, RunId,
     SessionId, SessionLineage, TextBlock, TurnId,
 };
+use plakous_providers::auth::custody;
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
@@ -29,8 +30,8 @@ use crate::gateway::test_upstream::{Upstream, upstream_with};
 use crate::subscriptions::custody::SubscriptionCustodian;
 use crate::subscriptions::state::tests::child_catalog::{MODEL, seed, selection};
 use crate::subscriptions::{
-    NativeProvider, NativeSubscriptionError, NativeSubscriptions, ResolvedProvider,
-    SubscriptionPaths, SubscriptionRequestLimits,
+    GatewaySubscriptionError, NativeProvider, NativeSubscriptionError, NativeSubscriptions,
+    ResolvedProvider, SubscriptionPaths, SubscriptionRequestLimits,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -117,6 +118,17 @@ fn limits() -> TestResult<SubscriptionRequestLimits> {
         Some(Duration::from_secs(300)),
         0,
     )?)
+}
+
+fn request_gate()
+-> TestResult<Arc<plakous_model::subscription_limit::TurnScopedSubscriptionRequestGate>> {
+    use plakous_model::subscription_limit::{
+        SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,
+    };
+    Ok(Arc::new(TurnScopedSubscriptionRequestGate::new(
+        limits()?,
+        Arc::new(SystemSubscriptionGateClock::default()),
+    )))
 }
 
 /// The non-secret session binding a host freezes for a resolved provider.
@@ -365,17 +377,28 @@ impl plakous_model::HttpTransport for Loopback {
 }
 
 /// A gateway's custodian that counts the facts and refresh calls reaching
-/// it: each is one `POST /v3/facts` or `/v3/refresh` from the caller.
+/// it: each is one `POST /v3/facts` or `/v3/refresh` from the caller. From
+/// their `from`th read on the facts are what `alter` makes of them.
 struct Counted {
     inner: SubscriptionCustodian,
+    from: usize,
+    alter: Alter,
     facts: std::sync::atomic::AtomicUsize,
     refreshes: std::sync::atomic::AtomicUsize,
 }
 
+type Alter = fn(custody::AccountFacts) -> Result<custody::AccountFacts, custody::CustodyError>;
+
 impl Counted {
     fn new(inner: SubscriptionCustodian) -> Arc<Self> {
+        Self::altered(inner, 0, Ok)
+    }
+
+    fn altered(inner: SubscriptionCustodian, from: usize, alter: Alter) -> Arc<Self> {
         Arc::new(Self {
             inner,
+            from,
+            alter,
             facts: std::sync::atomic::AtomicUsize::new(0),
             refreshes: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -388,27 +411,28 @@ impl Counted {
     }
 }
 
-impl plakous_providers::auth::custody::CredentialCustodian for Counted {
+impl custody::CredentialCustodian for Counted {
     fn facts<'a>(
         &'a self,
-        slot: &'a plakous_providers::auth::custody::CustodySlot,
-    ) -> plakous_providers::auth::custody::CustodyFuture<
-        'a,
-        plakous_providers::auth::custody::AccountFacts,
-    > {
-        self.facts
+        slot: &'a custody::CustodySlot,
+    ) -> custody::CustodyFuture<'a, custody::AccountFacts> {
+        let before = self
+            .facts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.inner.facts(slot)
+        Box::pin(async move {
+            let facts = self.inner.facts(slot).await?;
+            if before + 1 < self.from {
+                return Ok(facts);
+            }
+            (self.alter)(facts)
+        })
     }
 
     fn refresh<'a>(
         &'a self,
-        slot: &'a plakous_providers::auth::custody::CustodySlot,
-        request: plakous_providers::auth::custody::RefreshRequest,
-    ) -> plakous_providers::auth::custody::CustodyFuture<
-        'a,
-        plakous_providers::auth::custody::AccountFacts,
-    > {
+        slot: &'a custody::CustodySlot,
+        request: custody::RefreshRequest,
+    ) -> custody::CustodyFuture<'a, custody::AccountFacts> {
         self.refreshes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.refresh(slot, request)
@@ -416,14 +440,187 @@ impl plakous_providers::auth::custody::CredentialCustodian for Counted {
 
     fn fields<'a>(
         &'a self,
-        slot: &'a plakous_providers::auth::custody::CustodySlot,
-        expected: &'a plakous_providers::auth::custody::ExpectedFence,
-    ) -> plakous_providers::auth::custody::CustodyFuture<
-        'a,
-        plakous_providers::auth::custody::CredentialFields,
-    > {
+        slot: &'a custody::CustodySlot,
+        expected: &'a custody::ExpectedFence,
+    ) -> custody::CustodyFuture<'a, custody::CredentialFields> {
         self.inner.fields(slot, expected)
     }
+}
+
+/// Whichever read of the facts meets it, `configure` offers a sign-in for a
+/// login that is missing and for nothing else.
+async fn a_sign_in_is_offered_only_for_a_missing_login(
+    inner: &SubscriptionCustodian,
+    configure: impl AsyncFn(Arc<Counted>) -> TestResult<Option<GatewaySubscriptionError>>,
+) -> TestResult {
+    use custody::{AccountFacts, CustodyError, CustodyStatus};
+    fn offline(facts: AccountFacts, status: CustodyStatus) -> AccountFacts {
+        AccountFacts {
+            status,
+            profile: facts.profile,
+            ..AccountFacts::signed_out(facts.slot)
+        }
+    }
+    // The login is ready and its consent current, for another notice than this
+    // build pins.
+    let other: Alter = |mut facts| {
+        if let Some(profile) = &mut facts.profile {
+            profile.contract_revision.push_str(".other");
+        }
+        Ok(facts)
+    };
+    let cases: [(&[usize], Alter, bool, &str); 7] = [
+        (&[1], other, false, "are of different versions"),
+        (
+            &[1, 2],
+            |_| Err(CustodyError::Busy { retry_after_ms: 1 }),
+            false,
+            "custodian is busy",
+        ),
+        (
+            &[1, 2],
+            |_| Err(CustodyError::Disabled),
+            false,
+            "custody is disabled",
+        ),
+        (
+            &[1, 2],
+            |_| Err(CustodyError::ScopeDenied),
+            false,
+            "custody scope denied",
+        ),
+        (
+            &[1, 2],
+            |facts| Ok(offline(facts, CustodyStatus::SignedOut)),
+            true,
+            "",
+        ),
+        (
+            &[1, 2],
+            |facts| Ok(offline(facts, CustodyStatus::WrittenByNewerBuild)),
+            false,
+            "",
+        ),
+        // Nothing is altered before that read, so it configures.
+        (&[usize::MAX], |_| Err(CustodyError::Store), false, ""),
+    ];
+    for (reads, alter, login, reason) in cases {
+        for from in reads {
+            let failure = configure(Counted::altered(inner.clone(), *from, alter)).await?;
+            let case = format!("{reason} from read {from}: {failure:?}");
+            assert_eq!(failure.is_none(), *from == usize::MAX, "{case}");
+            let Some(failure) = failure else { continue };
+            assert_eq!(failure.needs_login(), login, "{case}");
+            assert!(failure.to_string().contains(reason), "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_codex_route_offers_a_sign_in_only_for_a_missing_login() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed(&paths, super::super::unix_now()?)?;
+    let upstream = upstream().await?;
+    let custodian = SubscriptionCustodian::new(
+        NativeSubscriptions::new(paths.clone()),
+        NativeProvider::Codex,
+    );
+    a_sign_in_is_offered_only_for_a_missing_login(&custodian, async |altered| {
+        let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+            "codex",
+            altered,
+            CODEX_UPSTREAM_PINS,
+        );
+        let server = InProcessGateway::server(custody, upstream.client.clone())
+            .with_dial_override("https://chatgpt.com", upstream.origin.clone());
+        let gateway =
+            GatewayCustody::connect(InProcessGateway::endpoint_for(&server), None, |kind| {
+                (kind == "codex").then_some(CODEX_CREDENTIAL_HEADERS)
+            })?;
+        let read = crate::subscriptions::GatewayCodexCatalog::read(
+            &gateway,
+            Arc::new(plakous_model::SystemClock),
+            "codex",
+            request_gate()?,
+        );
+        Ok(read.await.err())
+    })
+    .await
+}
+
+/// Which failures a sign-in is known to end, by what the gateway's login does
+/// about each: it replaces a login that ended, is quarantined or that this
+/// build cannot read, and neither one that a newer build wrote nor anything
+/// that is no login.
+#[test]
+fn only_failures_that_a_sign_in_ends_offer_one() -> TestResult {
+    use GatewaySubscriptionError as Failure;
+    use custody::{AccountFacts, CustodyError, CustodySlot, CustodyStatus};
+    use plakous_providers::routes::codex_oauth::NativeCodexAuthError as Codex;
+    let slot = CustodySlot::new("codex")?;
+    let not_ready = |status| {
+        Failure::Custody(CustodyError::NotReady {
+            facts: Box::new(AccountFacts {
+                status,
+                ..AccountFacts::signed_out(slot.clone())
+            }),
+        })
+    };
+    let moved = CustodyError::FenceMoved {
+        facts: Box::new(AccountFacts::signed_out(slot.clone())),
+    };
+    #[allow(unused_mut, reason = "a build without the other routes")]
+    let mut ends = vec![
+        not_ready(CustodyStatus::SignedOut),
+        not_ready(CustodyStatus::Revoked),
+        not_ready(CustodyStatus::RefreshRequired),
+        not_ready(CustodyStatus::Quarantined),
+        not_ready(CustodyStatus::LoginRequired),
+        not_ready(CustodyStatus::ProfileChanged),
+        Failure::AcceptanceRequired,
+        Codex::LoginRequired.into(),
+        Codex::ProfileChanged.into(),
+    ];
+    #[allow(unused_mut, reason = "a build without the other routes")]
+    let mut stays = vec![
+        not_ready(CustodyStatus::WrittenByNewerBuild),
+        not_ready(CustodyStatus::Refreshing),
+        Failure::OtherNotice,
+        Failure::ProfileInactive,
+        Failure::ModelNotOffered,
+        moved.into(),
+        CustodyError::UnknownAccount.into(),
+        CustodyError::Unavailable.into(),
+        CustodyError::Store.into(),
+        Codex::WrittenByNewerBuild.into(),
+        Codex::Unavailable.into(),
+    ];
+    #[cfg(feature = "claude")]
+    {
+        use plakous_providers::routes::claude_oauth::ClaudeNativeAuthError as Claude;
+        stays.push(Claude::InvalidStoredCredential.into());
+    }
+    #[cfg(feature = "grok")]
+    {
+        use plakous_providers::routes::supergrok_oauth::XaiNativeAuthError as Grok;
+        ends.extend([
+            Grok::NotLoggedIn.into(),
+            Grok::RefreshQuarantined.into(),
+            Grok::StoredCredentialFormatRetired.into(),
+        ]);
+        stays.extend([
+            Grok::StoredCredentialWrittenByNewerBuild.into(),
+            Grok::InvalidStoredCredential.into(),
+        ]);
+    }
+    for (login, failures) in [(true, ends), (false, stays)] {
+        for failure in failures {
+            assert_eq!(failure.needs_login(), login, "{failure:?}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "anthropic")]
@@ -828,10 +1025,7 @@ async fn a_quarantined_login_reports_its_status_and_refuses_fields_not_ready() -
     assert_eq!(facts.status, CustodyStatus::Quarantined);
     let instance = new_instance().ok_or("instance")?;
     assert_eq!(
-        plakous_providers::auth::custody::gateway::gateway_refusal(
-            refusal.as_ref().ok_or("refusal")?,
-            &instance
-        ),
+        custody::gateway::gateway_refusal(refusal.as_ref().ok_or("refusal")?, &instance),
         GatewayRefusal::CredentialNotReady {
             status: CredentialStatus::Quarantined
         }

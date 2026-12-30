@@ -2743,6 +2743,10 @@ async fn a_changed_notice_revision_requires_acceptance_and_keeps_the_ready_login
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_profile_id_change_requires_acceptance_and_a_new_login() -> Result<(), Box<dyn Error>> {
+    use crate::subscriptions::custody::SubscriptionCustodian;
+    use plakous_providers::auth::custody::{
+        Consent, CredentialCustodian as _, CustodySlot, CustodyStatus,
+    };
     for provider in [
         NativeProvider::Codex,
         NativeProvider::Xai,
@@ -2798,6 +2802,18 @@ async fn a_profile_id_change_requires_acceptance_and_a_new_login() -> Result<(),
             Err(NativeSubscriptionError::CredentialProfileChanged),
             "{provider:?}"
         );
+        // A gateway tells its host that this is a matter of the login, and that
+        // the notice is accepted.
+        let kind = match provider {
+            NativeProvider::Codex => "codex",
+            NativeProvider::Xai => "grok",
+            NativeProvider::Claude => "claude",
+        };
+        let custodian = SubscriptionCustodian::new(subscriptions.clone(), provider);
+        let facts = custodian.facts(&CustodySlot::new(kind)?).await?;
+        assert_eq!(facts.status, CustodyStatus::ProfileChanged, "{kind}");
+        let consent = facts.profile.map(|profile| profile.consent);
+        assert_eq!(consent, Some(Consent::Current), "{kind}");
         assert_eq!(
             subscriptions.logout_local(provider).await?,
             NativeAuthStatus::Revoked,

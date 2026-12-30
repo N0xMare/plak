@@ -172,22 +172,27 @@ impl SubscriptionCustodian {
     /// and otherwise from the offline status alone.
     async fn current(&self, slot: &CustodySlot) -> Result<AccountFacts, CustodyError> {
         let subscriptions = self.account(slot)?;
-        let status = subscriptions
-            .status(self.provider)
-            .await
-            .map_err(|error| custody_error(&error))?;
-        let mut facts = if status.compatibility() == CompatibilityStatus::Current
-            && opens_online(status.credential())
+        let (compatibility, credential) = self.stored(&subscriptions).await?;
+        let mut facts = if compatibility == CompatibilityStatus::Current
+            && credential.is_some_and(opens_online)
         {
             let login = self.login(&subscriptions).await?;
             retry_busy(|| login.facts(slot)).await?
         } else {
             let mut facts = AccountFacts::signed_out(slot.clone());
-            facts.status = auth_status(status.credential());
+            facts.status = credential.map_or(CustodyStatus::ProfileChanged, auth_status);
             facts
         };
-        facts.profile = Some(self.profile(status.compatibility())?);
+        facts.profile = Some(self.profile(compatibility)?);
         Ok(facts)
+    }
+
+    async fn stored(
+        &self,
+        subscriptions: &NativeSubscriptions,
+    ) -> Result<(CompatibilityStatus, Option<NativeAuthStatus>), CustodyError> {
+        let stored = subscriptions.stored_status(self.provider).await;
+        stored.map_err(|error| custody_error(&error))
     }
 
     fn profile(&self, compatibility: CompatibilityStatus) -> Result<ProfileFacts, CustodyError> {
@@ -207,11 +212,7 @@ impl SubscriptionCustodian {
 
     async fn with_profile(&self, mut facts: AccountFacts) -> Result<AccountFacts, CustodyError> {
         let subscriptions = self.account(&facts.slot)?;
-        let compatibility = subscriptions
-            .status(self.provider)
-            .await
-            .map_err(|error| custody_error(&error))?
-            .compatibility();
+        let (compatibility, _) = self.stored(&subscriptions).await?;
         facts.profile = Some(self.profile(compatibility)?);
         Ok(facts)
     }
@@ -279,13 +280,8 @@ impl CredentialCustodian for SubscriptionCustodian {
     ) -> CustodyFuture<'a, CredentialFields> {
         Box::pin(async move {
             let subscriptions = self.account(slot)?;
-            let status = subscriptions
-                .status(self.provider)
-                .await
-                .map_err(|error| custody_error(&error))?;
-            if status.compatibility() != CompatibilityStatus::Current
-                || status.credential() != NativeAuthStatus::Ready
-            {
+            let stored = self.stored(&subscriptions).await?;
+            if stored != (CompatibilityStatus::Current, Some(NativeAuthStatus::Ready)) {
                 return Err(CustodyError::NotReady {
                     facts: Box::new(self.current(slot).await?),
                 });

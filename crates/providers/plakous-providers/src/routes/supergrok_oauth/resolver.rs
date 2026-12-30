@@ -441,7 +441,6 @@ impl From<custodied::CatalogFetchError> for Error {
         use custodied::CatalogFetchError as Fetch;
         match error {
             Fetch::Custody(error) => error.into(),
-            Fetch::NotReady(status) => Self::of_status(status),
             Fetch::SelectionChanged => Self::SelectionChanged,
             Fetch::CredentialHeaders => Self::InvalidStoredCredential,
             Fetch::CredentialValue => Self::Request,

@@ -41,7 +41,7 @@ impl From<CustodyError> for Error {
             CustodyError::AccountChanged => Self::AccountChanged,
             CustodyError::FenceMoved { .. } => Self::SelectionChanged,
             CustodyError::Store => Self::Store,
-            _ => Self::Unavailable,
+            error => Self::Custody(error),
         }
     }
 }
