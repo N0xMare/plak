@@ -134,6 +134,23 @@ impl TranscriptRow {
         })
     }
 
+    /// The notice for a prompt that waits for `reason`, which a sign-in to
+    /// `login` ends.
+    #[must_use]
+    pub fn prompt_waiting(
+        reason: &str,
+        login: Option<crate::notice_remedy::AccountTarget>,
+    ) -> Self {
+        let row = Self::warning(
+            NoticeScope::Retry,
+            format!("{PROMPT_WAITING}: {reason}{PROMPT_RETRIES}"),
+        );
+        match login {
+            Some(account) => row.with_remedy(crate::notice_remedy::NoticeRemedy::Login { account }),
+            None => row,
+        }
+    }
+
     /// Attach one semantic operator remedy without embedding frontend instructions.
     #[must_use]
     pub fn with_remedy(mut self, remedy: crate::notice_remedy::NoticeRemedy) -> Self {
@@ -493,6 +510,9 @@ pub const PROMPT_IN_DOUBT: &str = "outcome is unknown";
 /// configure or open failure before it can start the turn. The host removes
 /// the notice once the prompt starts or is given up.
 pub const PROMPT_WAITING: &str = "prompt has not started";
+/// What a [`PROMPT_WAITING`] notice says after its reason.
+const PROMPT_RETRIES: &str =
+    ". plak keeps retrying and starts it once it can; interrupt withdraws it";
 /// The notice for a root prompt the operator interrupted before it started.
 pub const PROMPT_WITHDRAWN: &str = "prompt was withdrawn before it started";
 /// The lead of the notice for a turn the host gave up after an interruption.
@@ -519,6 +539,17 @@ impl NoticeRow {
     #[must_use]
     pub const fn placement(&self) -> NoticePlacement {
         self.scope.placement()
+    }
+
+    /// Why a prompt has not started, when this is the notice for that.
+    #[must_use]
+    pub fn waiting(&self) -> Option<&str> {
+        if self.scope != NoticeScope::Retry {
+            return None;
+        }
+        let reason = self.text.strip_prefix(PROMPT_WAITING)?;
+        let reason = reason.strip_prefix(": ").unwrap_or(reason);
+        Some(reason.strip_suffix(PROMPT_RETRIES).unwrap_or(reason))
     }
 }
 

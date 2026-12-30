@@ -559,7 +559,11 @@ fn deferred(actor: &LineActor<Host>, command: &str) -> Vec<String> {
         .transaction(|protocol| protocol.pending(TREE, 32))
         .unwrap()
         .into_iter()
-        .filter(|frame| frame.msg_id == format!("line-deferred:{command}"))
+        .filter(|frame| {
+            frame
+                .msg_id
+                .starts_with(&format!("line-deferred:{command}:"))
+        })
         .map(|frame| frame.body.to_string())
         .collect()
 }

@@ -1,6 +1,4 @@
-use plakd_wire_types::views::transcript::{
-    PROMPT_IN_DOUBT, PROMPT_NOT_ADMITTED, PROMPT_WAITING, PROMPT_WITHDRAWN,
-};
+use plakd_wire_types::views::transcript::{PROMPT_IN_DOUBT, PROMPT_NOT_ADMITTED, PROMPT_WITHDRAWN};
 use plakous::sessions::SessionLocator;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,7 +27,8 @@ use super::{
 pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
 /// The id prefix of a root prompt's waiting notice; the command id follows.
-const PROMPT_WAITING_NOTICE: &str = "prompt-waiting:";
+/// The host before this one reads the ids that this one stores.
+pub(super) const PROMPT_WAITING_NOTICE: &str = "prompt-waiting:";
 
 /// The host's instruction when child results arrive at an idle root.
 pub(super) const WAKE_PROMPT: &str = "Background processes finished or sub-agent results arrived while you were idle; continue the current task, or reply briefly if nothing remains.";
@@ -899,15 +898,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// A root line's unstarted prompt waits on a transient failure: the
-    /// root's transcript says why and that the line keeps retrying. The
-    /// line sends this once per command; a child's waits silently.
+    /// root's transcript says in `row` why and that the line keeps retrying.
+    /// The line sends this again when the reason changed; a child's waits
+    /// silently.
     pub(super) fn line_deferred(
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
         waiting: &NodeLineId,
         command: &str,
-        reason: &str,
+        row: TranscriptRow,
     ) -> Result<Value> {
         let Some(node) = Self::line_command_node(tree, line, waiting, command) else {
             return refusal(
@@ -921,21 +921,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if node == tree.root_agent_id && waiting {
             let session = rows::root_session_id(tx, tree)?;
             let notice_id = format!("{PROMPT_WAITING_NOTICE}{command}");
-            if rows::notice_ids(tx, &session, &notice_id)?.contains(&notice_id) {
-                return encode(ControlReply::Accepted);
+            match rows::notices(tx, &session, &notice_id)?.first() {
+                Some(held) if held.row == row => return encode(ControlReply::Accepted),
+                Some(_) => {
+                    rows::update_notice(tx, &session, &notice_id, &notice_id, |held| *held = row)?;
+                }
+                None => rows::post_notice(tx, &session, Some(notice_id), row)?,
             }
-            rows::post_notice(
-                tx,
-                &session,
-                Some(notice_id),
-                TranscriptRow::warning(
-                    NoticeScope::Retry,
-                    format!(
-                        "{PROMPT_WAITING}: {reason}. plak keeps retrying and starts it once it can; \
-                         interrupt withdraws it"
-                    ),
-                ),
-            )?;
             tree.hosted_transcript_changed();
         }
         encode(ControlReply::Accepted)

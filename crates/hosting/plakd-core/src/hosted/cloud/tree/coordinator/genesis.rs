@@ -391,6 +391,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .as_deref()
                     .and_then(listed_title),
             };
+            let unstarted: Vec<_> = (tree.hosted_unstarted_lines())
+                .map(|(line, account)| {
+                    serde_json::json!({"line": line_object(line), "account": account})
+                })
+                .collect();
             let projection = TreeProjection {
                 proto: 1,
                 stream: Stream {
@@ -419,6 +424,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "remote_runners": tree.hosted_remote_runner_ids(),
                     // `busy` by machine, for what each one is doing.
                     "working_runners": tree.hosted_working_runner_ids(),
+                    // `busy` counts no prompt that has not started. Home wakes
+                    // these after a sign-in to their account.
+                    "unstarted": unstarted,
                     "archived": session.archived,
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,

@@ -247,6 +247,20 @@ impl ProductAgentTree {
             .collect()
     }
 
+    /// The lines that no turn runs on and that have a command which has not
+    /// started one, as while it waits for a sign-in, each with its account.
+    pub(crate) fn hosted_unstarted_lines(&self) -> impl Iterator<Item = (&NodeLineId, &str)> {
+        let commands = self.commands.values();
+        let waiting: BTreeSet<&str> = commands
+            .filter(|command| command.unresolved() && command.turn_id.is_none())
+            .map(|command| command.recipient.as_str())
+            .collect();
+        let nodes = self.nodes.values();
+        nodes
+            .filter(move |node| !node.active_turn && waiting.contains(node.agent_id.as_str()))
+            .filter_map(|node| Some((node.line_id.as_ref()?, node.account.as_str())))
+    }
+
     /// A new child and a re-task both take one live slot and one attempt.
     /// The attempt bound counts attempts opened since `prompt_since`, when
     /// the root's current user prompt was submitted.

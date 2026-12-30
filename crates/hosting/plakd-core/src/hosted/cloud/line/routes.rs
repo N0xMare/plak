@@ -8,6 +8,7 @@ use plakous::agent::ModelReresolver;
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
 use plakous::gateway::GatewayCustody;
+use plakous::gateway::custody::{CustodyError, CustodyStatus};
 use plakous::model::{
     CachePolicy, Clock, ConfiguredLanguageModel, ConfiguredTool, LocalDurabilityDisposition,
     ModelAdapterProfileId, OutputBoundDisposition, ParallelToolDisposition,
@@ -461,6 +462,21 @@ pub(super) fn subscription_failure(error: GatewaySubscriptionError) -> Configure
         | GatewaySubscriptionError::Unavailable
         | GatewaySubscriptionError::ParallelTools { .. }
         | GatewaySubscriptionError::Configuration(_) => refused(error),
+        GatewaySubscriptionError::Custody(CustodyError::ScopeDenied) => {
+            transient("this host's gateway key does not cover the session's account")
+        }
+        GatewaySubscriptionError::Custody(CustodyError::Disabled) => {
+            transient("the gateway's kill switch stops the session's account")
+        }
+        GatewaySubscriptionError::Custody(CustodyError::Unavailable) => {
+            transient("the gateway does not answer")
+        }
+        GatewaySubscriptionError::Custody(CustodyError::NotReady { facts })
+            if facts.status == CustodyStatus::WrittenByNewerBuild =>
+        {
+            transient("a newer version of the gateway wrote the account's login")
+        }
+        _ if error.needs_login() => ConfigureFailure::LoginRequired,
         _ => transient(error),
     }
 }

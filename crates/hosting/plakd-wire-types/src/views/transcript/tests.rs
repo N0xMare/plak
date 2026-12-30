@@ -188,3 +188,25 @@ fn group_enders_match_the_spec() {
         .ends_group()
     );
 }
+
+#[test]
+fn prompt_waiting_round_trips_and_ignores_other_scopes() {
+    let TranscriptRow::Notice(row) = TranscriptRow::prompt_waiting("claude needs a sign-in", None)
+    else {
+        panic!("expected notice");
+    };
+    assert_eq!(row.waiting(), Some("claude needs a sign-in"));
+    let TranscriptRow::Notice(old) = TranscriptRow::warning(
+        NoticeScope::Retry,
+        format!("{PROMPT_WAITING}: gateway down. plak keeps retrying"),
+    ) else {
+        panic!("expected notice");
+    };
+    assert_eq!(old.waiting(), Some("gateway down. plak keeps retrying"));
+    let TranscriptRow::Notice(other) =
+        TranscriptRow::error(NoticeScope::Turn, format!("{PROMPT_WAITING}: unrelated"))
+    else {
+        panic!("expected notice");
+    };
+    assert_eq!(other.waiting(), None);
+}

@@ -326,3 +326,58 @@ async fn a_native_host_configures_a_line_up_to_its_gateway() {
         Some(CompositionSelection::CodeModePy)
     );
 }
+
+/// What the user reads of a prompt that waits: what is wrong, and whether a
+/// sign-in helps.
+#[test]
+fn a_subscription_account_that_cannot_serve_says_what_is_wrong() {
+    use plakous::gateway::custody::{AccountFacts, CustodyError, CustodySlot, CustodyStatus};
+    use plakous::subscriptions::GatewaySubscriptionError as Failure;
+    let facts = |status| {
+        Box::new(AccountFacts {
+            status,
+            ..AccountFacts::signed_out(CustodySlot::new("claude").unwrap())
+        })
+    };
+    let not_ready = |status| {
+        let facts = facts(status);
+        CustodyError::NotReady { facts }.into()
+    };
+    for failure in [
+        Failure::AcceptanceRequired,
+        not_ready(CustodyStatus::SignedOut),
+    ] {
+        let mapped = subscription_failure(failure);
+        assert!(
+            matches!(mapped, ConfigureFailure::LoginRequired),
+            "{mapped:?}"
+        );
+    }
+    for (failure, reason) in [
+        (
+            not_ready(CustodyStatus::WrittenByNewerBuild),
+            "a newer version of the gateway wrote the account's login",
+        ),
+        (
+            CustodyError::ScopeDenied.into(),
+            "this host's gateway key does not cover the session's account",
+        ),
+        (
+            CustodyError::Disabled.into(),
+            "the gateway's kill switch stops the session's account",
+        ),
+        (
+            CustodyError::Unavailable.into(),
+            "the gateway does not answer",
+        ),
+        (
+            Failure::ModelNotOffered,
+            "the session's account does not offer its model",
+        ),
+    ] {
+        let ConfigureFailure::Transient(said) = subscription_failure(failure) else {
+            panic!("{reason}: it may recover, and no sign-in helps");
+        };
+        assert_eq!(said.to_string(), reason);
+    }
+}

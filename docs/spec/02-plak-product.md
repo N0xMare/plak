@@ -856,11 +856,30 @@ provider account, or its kind holds until something outside the line changes
 refused only because the selected credential cannot produce fresh runtime
 authority now, with no changed binding input or account, is an outage of the
 credential's authority: it backs off as a transient configure failure does
-and never counts toward the bound. While a root's unstarted prompt waits on
-such a backoff, the line reports it to the tree once per command, and the
-root's transcript shows one retry notice that gives the redacted reason and
-says plak keeps retrying; the notice goes when the prompt starts, settles or
-is withdrawn. An interrupt while no root turn runs withdraws that prompt
+and never counts toward the bound. A prompt that finds no other one running
+ends the configure backoff that an earlier failure left, as does the next
+prompt after a withdrawn one, so each is tried and answered for at once.
+While a root's unstarted prompt waits on
+such a backoff or for a runner channel, the line reports to the tree each
+failure whose reason is not the one it reported last. It queues no report
+while the tree has yet to take one of that prompt, so an unreachable tree
+piles up none. When the tree takes a report and a later try failed too, the
+line tries once more at once, so the tree does not keep a reason that no
+longer holds. The root's transcript shows one retry notice that gives the
+latest redacted reason and says plak keeps retrying. Its row changes in place
+under the id `prompt-waiting:<command>`, which the previous host release
+reads, and an attached transcript's position digests that row. Only when a
+sign-in to the line's account is known to end the wait does the notice have
+the `login` remedy that names the account, and the backoff then grows to an
+hour (`LOGIN_RETRY_MS`), because Home wakes the line after a sign-in through
+it (section 4.7): a login that is missing, ended or unusable, or whose notice
+is not accepted, but not one that a newer build wrote, which the gateway
+keeps, nor another notice revision at the gateway. The notice goes when the
+prompt starts, settles or is withdrawn. Clients show it as the state of the
+prompt and not as a row or step of the transcript, with the reason, the
+sign-in where the remedy names an account, and the way to withdraw the prompt.
+`Recover` has a line that backs off try at once, and starts no second try
+while one runs. An interrupt while no root turn runs withdraws that prompt
 unless the session's feed recorded its start, and the tree withdraws it as a
 deleted follow-up. Any other open failure, including one of the line's own
 session store, backs off and counts toward that bound. A reset after
@@ -1565,6 +1584,13 @@ and none for a login it does not watch.
 One may have when the gateway does not know its outcome, tells nothing of it,
 as after the scope was withdrawn or a restart, or does not answer until the
 watch ends.
+Once a login is over, however it ended, because opening it already accepted
+the notice, Home also has each line whose work on that account has not started
+try at once. A session's directory row names those lines, the sub-agents' too
+(`unstarted`). Home forgets the login only after that, so a restart in between
+wakes them again, and it waits for no line longer than a few seconds. A line
+that it could not reach, and one that waits for a login made at the gateway,
+starts with its next try.
 
 ### 4.8 The hosted host
 

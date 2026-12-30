@@ -2039,7 +2039,7 @@ fn late_mail_from_the_user_does_not_join_another_turn() {
     assert_eq!(stopping, applied(EffectOutcome::Rejected));
 }
 
-fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
+pub(super) fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
     serde_json::to_value(CommandEffect {
         line_id: line_id(),
         expected_locator: None,
@@ -2334,7 +2334,7 @@ fn closable_for_delete_includes_deferred_unstarted_turns_and_close_settles_them(
     );
     // Deferring on a gateway outage makes the unstarted turns closable only
     // once the actor is idle.
-    line.tx(|p| defer_configure(p, "gateway unreachable", 10));
+    line.tx(|p| defer_configure(p, "gateway unreachable", None, 10));
     assert_eq!(
         line.tx(|p| closable_for_delete(p, false, 10)),
         Vec::<String>::new()

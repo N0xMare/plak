@@ -26,6 +26,7 @@ pub mod topology;
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedSeq, FeedTurnOutcome};
 use std::collections::BTreeMap;
 
+use plakd_wire_types::notice_remedy::AccountTarget;
 use plakd_wire_types::topology::AttemptId;
 use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::model::{HistorySegment, ModelId};
@@ -972,6 +973,11 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
     if !queued_behind && running {
         return Ok(false);
     }
+    if !running {
+        // The backoff is that of an earlier prompt, or of a line that opened
+        // before it had one. This one learns at once whether it can start.
+        tx.run("DELETE FROM line_configure_retry", &[])?;
+    }
     tx.run(
         "INSERT INTO line_turn SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
         &[Text(id), Text(&command.text)],
@@ -1621,6 +1627,10 @@ pub fn defer_drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Resu
 pub const MAX_LINE_FAILURES: u32 = 8;
 /// Bounds for the backoff between those attempts.
 pub const LINE_RETRY_MS: (i64, i64) = (2_000, 300_000);
+/// The longest backoff of a prompt that waits for a sign-in. Nothing changes
+/// until somebody signs in, and Home tells the line of a sign-in through it
+/// ([`QueueEdit::SignedIn`]): this only finds one made at the gateway.
+pub const LOGIN_RETRY_MS: i64 = 3_600_000;
 
 /// What a failed start or reopen does next.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1664,27 +1674,30 @@ fn retry_failure<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Resul
     if !(1..i64::from(MAX_LINE_FAILURES)).contains(&failures) {
         return Ok(None);
     }
-    let at = retry_at(now, failures);
+    let at = retry_at(now, failures, LINE_RETRY_MS.1);
     defer_drive(protocol, at)?;
     Ok(Some(at))
 }
 
-fn retry_at(now: i64, attempts: i64) -> i64 {
-    let (first, cap) = LINE_RETRY_MS;
+fn retry_at(now: i64, attempts: i64, cap: i64) -> i64 {
+    let (first, _) = LINE_RETRY_MS;
     now.saturating_add((first << (attempts - 1).clamp(0, 16)).min(cap))
 }
 
 /// Backs a transient configure failure off without counting it toward the
 /// refusal bound: an outage of the settings read, gateway or discovery never
-/// ends a line. The delay doubles up to `LINE_RETRY_MS.1`, and the drive
-/// timer and the earliest next attempt move together. An unstarted turn
-/// that waits on it is reported to the tree once, with `reason`.
+/// ends a line. The delay doubles up to `LINE_RETRY_MS.1`, or
+/// `LOGIN_RETRY_MS` while an unstarted turn waits for a sign-in, and the
+/// drive timer and the earliest next attempt move together. An unstarted
+/// turn that waits on it is reported to the tree, with `reason` and the
+/// account whose sign-in ends it, unless the tree was last told the same.
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
 pub fn defer_configure<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     reason: &str,
+    login: Option<AccountTarget>,
     now: i64,
 ) -> Result<i64> {
     let tx = protocol.sql();
@@ -1700,14 +1713,20 @@ pub fn defer_configure<S: Sql>(
         )?
         .unwrap_or(0)
         .saturating_add(1);
-    let at = retry_at(now, attempts);
+    let state = require_state(protocol)?;
+    let cap = if login.is_some() && state.turn.as_ref().is_some_and(waiting_to_start) {
+        LOGIN_RETRY_MS
+    } else {
+        LINE_RETRY_MS.1
+    };
+    let at = retry_at(now, attempts, cap);
     tx.run(
         "INSERT INTO line_configure_retry VALUES(1,?1,?2)
          ON CONFLICT(singleton) DO UPDATE SET attempts=excluded.attempts,
          not_before=excluded.not_before",
         &[I64(attempts), I64(at)],
     )?;
-    notify_deferred(protocol, reason, now, at)
+    notify_deferred(protocol, reason, login, now, at)
 }
 
 /// How soon a line configures again after its runner had no free channel.
@@ -1717,7 +1736,7 @@ pub const RUNNER_BUSY_RETRY_MS: i64 = 1_000;
 /// because every one is in use: the drive tries again after
 /// `RUNNER_BUSY_RETRY_MS`. The refusal is no configure failure: it counts no
 /// attempt and leaves the configure backoff as it was. An unstarted turn
-/// that waits on it is reported to the tree once, with `reason`.
+/// that waits on it is reported to the tree as in [`defer_configure`].
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
@@ -1729,15 +1748,20 @@ pub fn defer_busy<S: Sql>(
     notify_deferred(
         protocol,
         reason,
+        None,
         now,
         now.saturating_add(RUNNER_BUSY_RETRY_MS),
     )
 }
 
-/// Tells the tree once that the unstarted turn waits, with `reason`.
+/// Tells the tree that the unstarted turn waits until `at`, with `reason`,
+/// unless that is what it was last told of the turn. While it has yet to take
+/// one report of the turn no other is queued, so that an unreachable tree
+/// piles up none: [`recheck_reported`] then finds what holds by then.
 fn notify_deferred<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     reason: &str,
+    login: Option<AccountTarget>,
     now: i64,
     at: i64,
 ) -> Result<i64> {
@@ -1748,24 +1772,61 @@ fn notify_deferred<S: Sql>(
     let Some(turn) = state.turn.filter(waiting_to_start) else {
         return Ok(at);
     };
-    let msg_id = format!("line-deferred:{}", turn.command);
+    let told = format!("line-deferred:{}:", turn.command);
     let request = TreeRequest::LineDeferred {
         line: state.line,
         command: turn.command,
         reason: reason.to_owned(),
+        login,
     };
-    // One notice per command: a later retry finds the message pending or
-    // recently settled.
-    match enqueue(
+    let said = plakous::model::sha256_hex(&[&serde_json::to_vec(&request)?]);
+    if (protocol.last_sent(&state.tree, &told)?)
+        .is_some_and(|(last, pending)| pending || last.ends_with(&said))
+    {
+        return Ok(at);
+    }
+    let msg_id = format!("{told}{at}:{said}");
+    enqueue(
         protocol,
         &state.tree,
         &msg_id,
         request,
         now + FIRST_RETRY_MS,
-    ) {
-        Ok(()) | Err(Error::MessageIdInUse) => Ok(at),
-        Err(error) => Err(error),
+    )?;
+    Ok(at)
+}
+
+/// Has the line try now when the tree took a report of its unstarted turn and a
+/// later try failed too: the reason may be another by now, and the backoff
+/// would keep it from the tree for as long as an hour.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn recheck_reported<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    taken: &str,
+    now: i64,
+) -> Result<()> {
+    if taken.starts_with("line-deferred:")
+        && let Some(next) = configure_not_before(protocol)?
+        && let Some(turn) = require_state(protocol)?.turn.filter(waiting_to_start)
+        && let Some(told) = taken.strip_prefix(&format!("line-deferred:{}:", turn.command))
+        && !told.starts_with(&format!("{next}:"))
+    {
+        end_backoff(protocol, now)?;
     }
+    Ok(())
+}
+
+/// Has the line configure now if it backs off from that, and tells whether it
+/// did. A failure after it counts as the first again.
+fn end_backoff<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    let waits = configure_not_before(protocol)?.is_some();
+    if waits {
+        clear_configure_retry(protocol)?;
+        arm_drive(protocol, now)?;
+    }
+    Ok(waits)
 }
 
 /// Whether the runtime has not started `turn` as far as the line knows: no
@@ -1795,6 +1856,10 @@ pub fn withdraw_unstarted<S: Sql>(
     }
     withdraw_queued(protocol, &state, command, now)?;
     clear_failures(protocol)?;
+    if (require_state(protocol)?.turn).is_some_and(|next| waiting_to_start(&next)) {
+        // As for a new prompt, see `queue_turn`.
+        clear_configure_retry(protocol)?;
+    }
     Ok(true)
 }
 
@@ -1814,7 +1879,8 @@ pub fn configure_not_before<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Resu
     )?)
 }
 
-/// Clears the transient configure backoff after a configure succeeds.
+/// Clears the transient configure backoff, after a configure succeeds or for
+/// a turn that has not waited yet.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
@@ -2815,6 +2881,9 @@ pub enum QueueEdit {
     /// backing off a failed start or reopen now, or reopen the session of an
     /// idle one, whose last turn may need it.
     Recover,
+    /// Somebody signed in to the line's account, or may have: end only its
+    /// configure backoff, and leave a line without one alone.
+    SignedIn,
     /// The operator's interrupt of a prompt the line has not started:
     /// withdraw it instead of starting it.
     Withdraw,
@@ -2961,6 +3030,7 @@ pub fn edit_queue<S: Sql>(
             arm_drive(protocol, now)?;
             return Ok(true);
         }
+        QueueEdit::SignedIn => return end_backoff(protocol, now),
         QueueEdit::Withdraw => {
             // Only the drive can withdraw, once the feed confirms no start.
             let Some(turn) = state.turn.filter(waiting_to_start) else {
@@ -3019,7 +3089,11 @@ pub fn edit_queue<S: Sql>(
         }
         QueueEdit::SendNow { .. } => Some(0),
         QueueEdit::Move { new_index, .. } => Some((*new_index).min(queued.len() - 1)),
-        QueueEdit::Resume | QueueEdit::Recover | QueueEdit::Withdraw | QueueEdit::DiscardHeld => {
+        QueueEdit::Resume
+        | QueueEdit::Recover
+        | QueueEdit::SignedIn
+        | QueueEdit::Withdraw
+        | QueueEdit::DiscardHeld => {
             return Ok(false);
         }
     };

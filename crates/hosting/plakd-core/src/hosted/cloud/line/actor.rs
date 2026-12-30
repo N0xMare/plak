@@ -20,6 +20,7 @@ use std::rc::Rc;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
+use plakd_wire_types::notice_remedy::AccountTarget;
 use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::agent::NormalizedModelEventKind;
 use plakous::agent::{
@@ -264,6 +265,8 @@ pub enum ConfigureFailure {
     Refused(String),
     /// The settings read, gateway or discovery may succeed later.
     Transient(HostError),
+    /// As [`Self::Transient`], once somebody signs in to the line's account.
+    LoginRequired,
 }
 
 /// The spans one cold session setup waited on, in milliseconds, which the
@@ -1697,24 +1700,27 @@ impl<H: LineHost> LineActor<H> {
         if configured.is_err() {
             self.drop_unowned().await;
         }
-        match configured {
-            Ok(builder) => Ok(Ok(builder)),
+        let account = &binding.account;
+        let (reason, login) = match configured {
+            Ok(builder) => return Ok(Ok(builder)),
             Err(ConfigureFailure::Refused(reason)) => {
                 self.host
                     .report(&format!("line configure refused: {reason}"));
                 let now = self.host.now_ms();
                 self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
-                Ok(Err(Step::Progress))
+                return Ok(Err(Step::Progress));
             }
-            Err(ConfigureFailure::Transient(error)) => {
-                self.host.report(&format!("line configure: {error}"));
-                self.mark(TimingPhase::ConfigureRetry, None);
-                let now = self.host.now_ms();
-                let reason = error.to_string();
-                self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
-                Ok(Err(Step::Deferred))
-            }
-        }
+            Err(ConfigureFailure::LoginRequired) => (
+                format!("{account} needs a sign-in"),
+                Some(AccountTarget::from_account(account)),
+            ),
+            Err(ConfigureFailure::Transient(error)) => (error.to_string(), None),
+        };
+        self.host.report(&format!("line configure: {reason}"));
+        self.mark(TimingPhase::ConfigureRetry, None);
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::defer_configure(protocol, &reason, login, now))?;
+        Ok(Err(Step::Deferred))
     }
 
     /// Waits for a free channel on the line's runner, which had none for
@@ -1776,7 +1782,7 @@ impl<H: LineHost> LineActor<H> {
         // it defers like a configure and never counts toward refusal.
         if error.authority_unavailable() && !open_is_final(error) {
             let now = self.host.now_ms();
-            self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
+            self.transaction(|protocol| super::defer_configure(protocol, &reason, None, now))?;
             return Ok(Step::Deferred);
         }
         if runner.is_some() || !open_is_final(error) {
@@ -2288,6 +2294,7 @@ impl<H: LineHost> LineActor<H> {
                             now + FIRST_RETRY_MS,
                             |protocol, envelope, receipt| {
                                 resend |= super::rewind_feed(protocol, receipt)?;
+                                super::recheck_reported(protocol, &envelope.msg_id, now)?;
                                 super::record_topology_receipt(protocol, envelope, receipt)
                             },
                         )? == Acknowledgement::Settled

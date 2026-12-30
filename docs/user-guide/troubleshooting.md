@@ -155,7 +155,25 @@ line again. The reason names the cause:
 | `the session cannot be reopened: its <input> changed since it was recorded`, or `... was created by an incompatible build` | The session froze its model and provider configuration when it was created, and they no longer match, for example because the provider changed the model's context window. Recover tries again and refuses again until they match. Fork the session to continue its history in a new one, or start a new session. |
 
 A transient failure while building a line (settings read, gateway custody,
-discovery) backs off for up to five minutes and does not refuse the line.
+discovery) backs off for up to five minutes, or up to an hour when only a
+sign-in helps, and does not refuse the line. The prompt waits meanwhile, and the
+app and `plak run` say why:
+
+| Reason | What to do |
+| --- | --- |
+| `<account> needs a sign-in` | Sign in from the app: what waits for the account then starts by itself. Or run `plak-gateway login <account>` on the gateway's machine and then send the prompt again as below, because the host does not hear of that login. |
+| `this host's gateway key does not cover the session's account` | Give the host a key with `relay` for that account (`plak-gateway caller add`), or start a session on an account it covers. |
+| `the gateway's kill switch stops the session's account` | `plak-gateway enable --account NAME`, or without `--account` when it stops them all, once whoever set it agrees. |
+| `the session's account does not offer its model` | The provider's model list for the account lacks the session's model, as another plan can. Start a session with another model, or correct the one in the template. |
+| `the gateway does not answer` | Start the gateway, and see [the gateway](#the-gateway). |
+| `a newer version of the gateway wrote the account's login` | Start that version of the gateway again. To keep the older one, run `plak-gateway login <account>` on the gateway's machine and answer `y` to `Replace it?`; the newer version must then log in again. |
+| `the gateway and this host are of different versions` | Install the same version of the gateway and the host. Each has its own compatibility notice of the provider, and a sign-in does not change that. |
+
+To have the host try at once, press Try now in the app where it offers that. In
+a terminal, take the prompt back with `plak interrupt SESSION` and send it again
+with `plak send`: a new prompt never waits for the backoff. A sub-agent that
+waits after `plak-gateway login` starts at its next try, within an hour.
+
 Eight consecutive refused starts without a retry hint settle the line
 `refused`. A seeded fork whose history does not match its recorded digest
 settles `seed_refused`.

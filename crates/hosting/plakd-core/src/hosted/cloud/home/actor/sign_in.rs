@@ -6,11 +6,16 @@
 //! until it was told of the end. When it is told nothing of that one, as after
 //! its permission for the account was taken away, the devices hear that the
 //! account may have been signed in.
+//!
+//! Work that waits for a sign-in to the account starts then: Home wakes its
+//! lines before it forgets the login, so that a restart in between wakes them
+//! again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::future::{join_all, select};
 use plakd_wire_types::sign_in::{
     AttemptRequest, CompleteRequest, OfferRequest, Progress, Refusal, Refused, StartRequest, State,
 };
@@ -22,10 +27,14 @@ use sha2::{Digest as _, Sha256};
 
 use super::{HomeActor, HomePlatform, HomeResponse, IngressIdentity, Result};
 use crate::hosted::cloud::gateway::sign_in::{self, SignIns, WATCH_MS};
+use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 
 /// How often Home asks for the logins it watches.
 const EVERY_MS: i64 = 10_000;
+/// How long Home waits for the lines that it wakes. One that did not answer by
+/// then finds the login at its next try.
+const WAKE_MS: u32 = 5_000;
 
 impl<P: HomePlatform> HomeActor<P> {
     /// One of the sign-in routes: its last segment and body.
@@ -141,8 +150,9 @@ impl<P: HomePlatform> HomeActor<P> {
         }));
     }
 
-    /// Tells the devices of the watched logins that signed in or may have, and
-    /// watches no longer those that are over.
+    /// Tells the devices of the watched logins that signed in or may have,
+    /// wakes the lines that wait for one, and watches no longer those that are
+    /// over.
     pub(super) async fn tell_sign_ins(&self) -> Result<()> {
         // One look at a time, so that each login is told once.
         let _turn = self.sign_ins.lock().await;
@@ -163,6 +173,7 @@ impl<P: HomePlatform> HomeActor<P> {
                 .map(|login| (mark(&login.attempt), login.phase));
             phases.collect::<HashMap<_, _>>()
         });
+        let mut over = Vec::new();
         for watch in watches {
             let phase = match &phases {
                 Some(phases) => phases.get(watch.login),
@@ -186,11 +197,36 @@ impl<P: HomePlatform> HomeActor<P> {
             if let Some(known) = known {
                 self.signed_in(watch.account, known)?;
             }
-            self.run(|tx| {
-                let protocol = tx.protocol();
-                protocol.cancel_timer(LocalTimerKind::SignInWatch, watch.key)
-            })?;
+            over.push(watch);
         }
+        if over.is_empty() {
+            return Ok(());
+        }
+        // Also after one that failed or was given up: it accepted the
+        // account's notice when it began, which may be all that was missing.
+        self.wake_lines(over.iter().map(|watch| watch.account).collect())
+            .await?;
+        self.run(|tx| {
+            let protocol = tx.protocol();
+            for watch in over {
+                protocol.cancel_timer(LocalTimerKind::SignInWatch, watch.key)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Has the lines with unstarted work on `accounts` try it now.
+    async fn wake_lines(&self, accounts: BTreeSet<&str>) -> Result<()> {
+        let lines = self.run(|tx| {
+            let lines = accounts.iter().map(|account| tx.unstarted_lines(account));
+            Ok(lines.collect::<Result<Vec<_>>>()?.concat())
+        })?;
+        if lines.is_empty() {
+            return Ok(());
+        }
+        // All at once, so that one which does not answer holds up no other.
+        let wakes = (lines.iter()).map(|line| self.host().edit_queue(line, &QueueEdit::SignedIn));
+        select(join_all(wakes), self.host().sleep(WAKE_MS)).await;
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 
 use futures_channel::oneshot;
 use futures_util::FutureExt as _;
+use plakd_wire_types::notice_remedy::AccountTarget;
 use plakous::sessions::SessionBackend;
 
 use super::*;
@@ -29,6 +30,10 @@ struct FakeHost {
     live: RefCell<Vec<serde_json::Value>>,
     /// Builds the line's agent; without one, configuring fails transiently.
     builder: Option<Box<dyn Fn() -> AgentBuilder>>,
+    /// Whether that is because nobody signed in to the account.
+    signed_out: Cell<bool>,
+    /// Holds the next configure until it resolves.
+    slow: RefCell<Option<oneshot::Receiver<()>>>,
     flush_wakes: Cell<u32>,
     alarm_writes: Cell<u32>,
     deleted_images: RefCell<Vec<String>>,
@@ -60,8 +65,18 @@ impl LineHost for FakeHost {
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
         self.configures.set(self.configures.get() + 1);
         let built = self.builder.as_ref().map(|build| build());
+        let slow = self.slow.take();
         Box::pin(async {
-            built.ok_or_else(|| ConfigureFailure::Transient("gateway unreachable".into()))
+            if let Some(slow) = slow {
+                let _ = slow.await;
+            }
+            built.ok_or_else(|| {
+                if self.signed_out.get() {
+                    ConfigureFailure::LoginRequired
+                } else {
+                    ConfigureFailure::Transient("gateway unreachable".into())
+                }
+            })
         })
     }
 
@@ -186,6 +201,8 @@ fn actor_with(
         answer: RefCell::default(),
         live: RefCell::new(Vec::new()),
         builder,
+        signed_out: Cell::new(false),
+        slow: RefCell::default(),
         flush_wakes: Cell::new(0),
         alarm_writes: Cell::new(0),
         deleted_images: RefCell::default(),
@@ -450,36 +467,15 @@ async fn a_line_records_no_composition_before_its_host_resolves_it() {
     assert_eq!(composition::pinned(fresh.host().database()).unwrap(), None);
 }
 
-/// A prompt that waits on a failing configure tells the tree once, with
-/// the reason, however often the line retries; the operator's withdraw
-/// then drops it unstarted and the tree hears it as a withdrawal.
+/// A prompt that waits on a failing configure tells the tree the reason, once
+/// while it stays the same; the operator's withdraw then drops it unstarted
+/// and the tree hears it as a withdrawal.
 #[tokio::test(flavor = "current_thread")]
-async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
+async fn a_waiting_prompt_is_reported_and_withdraws_unstarted() {
     let (open, gate) = oneshot::channel();
     drop(open);
     let actor = actor(gate);
-    let envelope = Envelope {
-        proto: LINE_REVISION,
-        stream: Stream {
-            src: TREE.to_owned(),
-            dst: line_object(&line_id()),
-        },
-        seq: 2,
-        msg_id: "cmd-1".to_owned(),
-        expect: crate::hosted::cloud::line::tests::expect("c1-a1", None),
-        body: crate::hosted::cloud::line::tests::submit("cmd-1", "hello"),
-    };
-    actor.receive(&envelope, 0).unwrap();
-    let kinds = |actor: &LineActor<FakeHost>, kind: &str| -> Vec<serde_json::Value> {
-        actor
-            .host()
-            .bodies
-            .borrow()
-            .iter()
-            .filter(|body| body["kind"] == kind)
-            .cloned()
-            .collect()
-    };
+    prompt(&actor, 2, "cmd-1", None);
     for _ in 0..5 {
         actor
             .host()
@@ -493,6 +489,7 @@ async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
     assert_eq!(deferred.len(), 1, "{deferred:?}");
     assert_eq!(deferred[0]["command"], "cmd-1");
     assert_eq!(deferred[0]["reason"], "gateway unreachable");
+    assert_eq!(deferred[0]["login"], json!(null));
 
     assert!(
         actor
@@ -517,6 +514,267 @@ async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
             .edit_queue(&super::super::QueueEdit::Withdraw)
             .unwrap()
     );
+}
+
+/// The line's next configure time.
+fn next_configure(actor: &LineActor<FakeHost>) -> i64 {
+    let next = actor.transaction(|protocol| super::super::configure_not_before(protocol));
+    next.unwrap().unwrap()
+}
+
+/// How long `actor` waits after each of its next `times` configures.
+async fn delays(actor: &LineActor<FakeHost>, times: usize) -> Vec<i64> {
+    let mut delays = Vec::new();
+    for _ in 0..times {
+        let before = actor.host().configures.get();
+        configure_now(actor).await;
+        assert_eq!(actor.host().configures.get(), before + 1);
+        delays.push(next_configure(actor) - actor.host().now.get());
+    }
+    delays
+}
+
+/// Runs what the alarm at the current time finds due.
+async fn alarm(actor: &LineActor<FakeHost>) {
+    let work = actor.take_alarm().unwrap();
+    super::super::ops::run_alarm_work(actor, work).await;
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// Only a prompt that waits for a sign-in is tried as rarely as once an hour.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prompt_that_waits_for_a_sign_in_is_tried_ever_more_rarely() {
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    actor.host().signed_out.set(true);
+    // Nobody waits for this line yet.
+    assert_eq!(delays(&actor, 10).await[7..], [256_000, 300_000, 300_000]);
+
+    prompt(&actor, 2, "cmd-1", None);
+    let waits = delays(&actor, 13).await;
+    assert_eq!(waits[..2], [2_000, 4_000]);
+    assert_eq!(waits[9..], [1_024_000, 2_048_000, HOUR_MS, HOUR_MS]);
+    actor.host().signed_out.set(false);
+    assert_eq!(delays(&actor, 2).await, [300_000; 2]);
+    actor.host().signed_out.set(true);
+    assert_eq!(delays(&actor, 1).await, [HOUR_MS]);
+}
+
+/// A sign-in, and the user's own wish, end the wait at once. During a try they
+/// start no second one beside it, but it may have read the account before the
+/// sign-in ended, so the next follows soon.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sign_in_ends_the_wait_of_a_line() {
+    use super::super::QueueEdit::{Recover, SignedIn};
+    for (edit, during) in [
+        (SignedIn, false),
+        (SignedIn, true),
+        (Recover, false),
+        (Recover, true),
+    ] {
+        let (open, gate) = oneshot::channel();
+        drop(open);
+        let actor = actor(gate);
+        assert!(!actor.edit_queue(&SignedIn).unwrap(), "nothing waits");
+        actor.host().signed_out.set(true);
+        prompt(&actor, 2, "cmd-1", None);
+        delays(&actor, 13).await;
+        let before = actor.host().configures.get();
+        let press = async || {
+            for _ in 0..2 {
+                actor.edit_queue(&edit).unwrap();
+                alarm(&actor).await;
+            }
+        };
+        if during {
+            actor.host().now.set(next_configure(&actor));
+            let (done, slow) = oneshot::channel();
+            *actor.host().slow.borrow_mut() = Some(slow);
+            let press = async {
+                tokio::task::yield_now().await;
+                press().await;
+                done.send(()).unwrap();
+            };
+            futures_util::future::join(actor.drive(), press).await;
+            alarm(&actor).await;
+        } else {
+            assert!(actor.edit_queue(&edit).unwrap());
+            alarm(&actor).await;
+        }
+        let case = format!("{edit:?} {during}");
+        assert_eq!(actor.host().configures.get(), before + 1, "{case}");
+        assert_eq!(next_configure(&actor), actor.host().now.get() + 2_000);
+    }
+}
+
+/// While the tree could not be reached the reason became another. The tree
+/// first takes the report that waited, and hears the current one right after.
+#[tokio::test(flavor = "current_thread")]
+async fn an_outdated_report_is_corrected_as_soon_as_the_tree_took_it() {
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    prompt(&actor, 2, "cmd-1", None);
+    actor.host().signed_out.set(true);
+    actor.host().failing.set(1_000);
+    delays(&actor, 13).await;
+    actor.host().signed_out.set(false);
+    assert_eq!(delays(&actor, 1).await, [300_000]);
+    let told = || {
+        let told = kinds(&actor, "line_deferred").into_iter();
+        told.map(|told| told["reason"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(told(), [""; 0]);
+
+    actor.host().failing.set(0);
+    let before = actor.host().configures.get();
+    actor.flush().await;
+    let now = actor.host().now.get();
+    for _ in 0..3 {
+        alarm(&actor).await;
+    }
+    assert_eq!(actor.host().now.get(), now);
+    assert_eq!(
+        told(),
+        ["openrouter needs a sign-in", "gateway unreachable"]
+    );
+    assert_eq!(actor.host().configures.get(), before + 1, "one try told it");
+
+    // One of a prompt that was taken back since has no try to give.
+    actor.host().failing.set(1_000);
+    actor.host().signed_out.set(true);
+    delays(&actor, 1).await;
+    let withdraw = &super::super::QueueEdit::Withdraw;
+    assert!(actor.edit_queue(withdraw).unwrap());
+    actor.drive().await;
+    prompt(&actor, 3, "cmd-2", None);
+    delays(&actor, 3).await;
+    let next = next_configure(&actor);
+    actor
+        .transaction(|protocol| {
+            super::super::recheck_reported(protocol, "line-deferred:cmd-1:1:x", next - 1)
+        })
+        .unwrap();
+    assert_eq!(next_configure(&actor), next);
+}
+
+/// The tree hears each reason again after another one, a busy runner's as any
+/// other, and in order. While it cannot be reached one report waits, whether
+/// the reason stays or alternates, and what holds by then follows it.
+#[tokio::test(flavor = "current_thread")]
+async fn reports_of_a_waiting_prompt_follow_its_reason_and_do_not_pile_up() {
+    use super::super::{defer_busy, defer_configure};
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    prompt(&actor, 2, "cmd-1", None);
+    let waits = |reason: &str| {
+        let now = actor.host().now.get() + 1_000;
+        actor.host().now.set(now);
+        let login = (reason == "login").then(|| AccountTarget::from_account("claude"));
+        actor
+            .transaction(|protocol| match reason {
+                "busy" => defer_busy(protocol, reason, now),
+                _ => defer_configure(protocol, reason, login, now),
+            })
+            .unwrap();
+    };
+    let pending = || {
+        let frames = actor.transaction(|protocol| protocol.pending(TREE, 64));
+        frames.unwrap().len()
+    };
+    let told = || {
+        let told = kinds(&actor, "line_deferred").into_iter();
+        told.map(|told| told["reason"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    actor.flush().await;
+    let sent = ["busy", "busy", "login", "login", "busy", "gateway", "busy"];
+    for reason in sent {
+        waits(reason);
+        actor.flush().await;
+    }
+    let mut heard = vec!["busy", "login", "busy", "gateway", "busy"];
+    assert_eq!(told(), heard);
+
+    for reasons in [["login", "login"], ["gateway", "busy"]] {
+        for _ in 0..10 {
+            reasons.into_iter().for_each(waits);
+        }
+        assert_eq!(pending(), 1, "{reasons:?}");
+        actor.flush().await;
+        assert_eq!(pending(), 0);
+        reasons.into_iter().for_each(waits);
+        actor.flush().await;
+        heard.push(reasons[0]);
+        if reasons[1] != reasons[0] {
+            // The first of the last two is the one that was told already.
+            heard.push(reasons[1]);
+        }
+        assert_eq!(told(), heard);
+    }
+}
+
+/// Hands `actor` the prompt `command`, which waits for the end of `behind`.
+fn prompt(actor: &LineActor<FakeHost>, seq: i64, command: &str, behind: Option<&str>) {
+    let envelope = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq,
+        msg_id: command.to_owned(),
+        expect: Expectations::default(),
+        body: crate::hosted::cloud::line::tests::root_effect(command, "hello", behind),
+    };
+    actor.receive(&envelope, 0).unwrap();
+}
+
+/// What `actor` sent of `kind`.
+fn kinds(actor: &LineActor<FakeHost>, kind: &str) -> Vec<serde_json::Value> {
+    let bodies = actor.host().bodies.borrow();
+    let of = bodies.iter().filter(|body| body["kind"] == kind);
+    of.cloned().collect()
+}
+
+/// A prompt is tried and answered for at once, whatever failed before it: the
+/// line that opened early, a prompt that was withdrawn since, or one that it
+/// was queued behind.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prompt_does_not_wait_out_the_backoff_of_an_earlier_failure() {
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    actor.host().signed_out.set(true);
+    // A long outage before anybody sends something.
+    delays(&actor, 10).await;
+    actor.flush().await;
+    assert!(kinds(&actor, "line_deferred").is_empty(), "nobody waits");
+
+    prompt(&actor, 2, "cmd-1", None);
+    let tried = async |command: &str, configures: u32| {
+        // Another wake waits for the retry.
+        for _ in 0..2 {
+            actor.drive().await;
+            actor.flush().await;
+        }
+        assert_eq!(actor.host().configures.get(), configures, "{command}");
+        let told = kinds(&actor, "line_deferred").pop().unwrap();
+        assert_eq!(told["command"], command);
+        assert_eq!(told["reason"], "openrouter needs a sign-in");
+        assert_eq!(told["login"], "open_router");
+        let withdraw = &super::super::QueueEdit::Withdraw;
+        assert!(actor.edit_queue(withdraw).unwrap());
+    };
+    tried("cmd-1", 11).await;
+    actor.drive().await;
+    prompt(&actor, 3, "cmd-2", None);
+    prompt(&actor, 4, "cmd-3", Some("cmd-2"));
+    tried("cmd-2", 12).await;
+    tried("cmd-3", 13).await;
 }
 
 /// What the line told Home its turn does: each send's agent and progress.

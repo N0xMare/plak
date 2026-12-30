@@ -1919,7 +1919,8 @@ export const outage = {
                 await turn(held, after);
                 await waits(held, after, 10);
                 const deferred = await sent("line_deferred", held);
-                check(deferred.length === 1 && deferred[0].reason.length > 0, held + " reported once", deferred);
+                check(deferred.length > 0 && deferred.every(body => body.reason.length > 0),
+                    held + " reported with its reason", deferred);
                 check((await line().editQueue({ op: "withdraw" })).applied === true, held + " withdraw applied");
                 await waitFor(held + " withdrawn", async () => (await sent("queue_withdrawn", held)).length === 1
                     && (await state()).turn === null);

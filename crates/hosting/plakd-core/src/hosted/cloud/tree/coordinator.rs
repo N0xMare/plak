@@ -397,7 +397,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 line: waiting,
                 command,
                 reason,
-            } => Self::line_deferred(tx, tree, &line, &waiting, &command, &reason),
+                login,
+            } => {
+                let row = TranscriptRow::prompt_waiting(&reason, login);
+                Self::line_deferred(tx, tree, &line, &waiting, &command, row)
+            }
             TreeRequest::LimitReset { turn, resets_at } => {
                 self.limit_reset(tx, tree, &line, turn, resets_at)
             }
@@ -577,6 +581,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let (effect, outcome) =
                     rows::settle_effect(tx, tree, frame, receipt).map_err(operation)?;
                 if outcome != ControlReply::Accepted {
+                    // Its refusal says more than that it waits.
+                    let ended = [effect.command.command_id.as_str()];
+                    Self::clear_prompt_waiting(tx, tree, &ended).map_err(operation)?;
                     let withdrawn = tree.withdraw_command(&effect.command.command_id);
                     // The client was told its prompt is accepted, and no
                     // feed fact will name a command the line refused.
@@ -798,7 +805,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             None => SessionViews::empty(),
         };
         let notices = if node == tree.root_agent_id {
-            rows::notices(tx, &id)?
+            rows::notices(tx, &id, "")?
         } else {
             Vec::new()
         };
@@ -948,8 +955,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             parts.push(encode(binding)?.to_string());
         }
         if let Some(session) = session {
-            // A notice's row never changes under its id.
             parts.extend(rows::notice_ids(tx, session, "")?);
+            // Of all notices, only the row of one that a prompt waits changes
+            // under its id.
+            for waiting in rows::notices(tx, session, topology::PROMPT_WAITING_NOTICE)? {
+                parts.push(encode(&waiting.row)?.to_string());
+            }
         }
         let parts: Vec<_> = parts.iter().map(String::as_str).collect();
         Ok(crate::hosted::sessions::digest_parts(&parts))

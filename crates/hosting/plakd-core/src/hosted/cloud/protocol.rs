@@ -300,6 +300,19 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         self.tx
     }
 
+    /// The last message to `dst` whose ID starts with `prefix`, among those
+    /// pending or recently settled: its ID, and whether it is pending.
+    pub fn last_sent(&self, dst: &str, prefix: &str) -> Result<Option<(String, bool)>> {
+        Ok(self.tx.optional(
+            "SELECT msg_id,pending FROM (
+                SELECT seq,msg_id,'pending' AS pending FROM object_protocol_outbox WHERE dst=?1
+                UNION ALL SELECT seq,msg_id,'' FROM object_protocol_settled WHERE dst=?1)
+             WHERE substr(msg_id,1,length(?2))=?2 ORDER BY seq DESC LIMIT 1",
+            &[Text(dst), Text(prefix)],
+            |row| Ok((row.text(0)?.to_owned(), !row.text(1)?.is_empty())),
+        )?)
+    }
+
     /// Queue a message with its cause. The encoder receives the peer's last
     /// admitted revision clamped to the local write range. When starting an
     /// idle stream, its timer uses the caller's `first_retry_at` deadline.

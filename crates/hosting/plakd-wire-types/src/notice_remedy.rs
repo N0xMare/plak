@@ -119,6 +119,19 @@ impl AccountTarget {
             _ => Self::Unspecified,
         }
     }
+
+    /// The account's name, as the gateway knows it.
+    #[must_use]
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Codex => Some("codex"),
+            Self::Grok => Some("grok"),
+            Self::Claude => Some("claude"),
+            Self::OpenRouter => Some("openrouter"),
+            Self::Unspecified => None,
+            Self::Named(named) => Some(named.as_str()),
+        }
+    }
 }
 
 #[cfg(test)]

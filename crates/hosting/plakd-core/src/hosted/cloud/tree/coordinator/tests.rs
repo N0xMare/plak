@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use plakd_wire_types::notice_remedy::AccountTarget;
 use plakous::agent::{CommandId, TurnUsage};
 use plakous::model::{EntryId, FinishReason, HistorySegmentKind, TurnId, TurnOrigin};
 use plakous::sessions::{
@@ -1453,6 +1454,49 @@ fn a_session_names_the_machines_its_agents_work_on() {
     let end = ended(&start.command.command_id, turn(1), completed());
     send(&tree, &line, 2, facts("c1", 2, vec![end]), 110);
     assert_eq!(working()["working_runners"], json!([]));
+}
+
+/// Home wakes these after a sign-in, and a sub-agent's also while its root
+/// waits for nothing. A follow-up behind a running turn waits for that turn.
+#[test]
+fn a_session_names_the_lines_whose_work_has_not_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let unstarted = || {
+        let row = tree.directory().unwrap().unwrap().projection.body.unwrap();
+        let mut lines = row["unstarted"].as_array().unwrap().clone();
+        lines.sort_by_key(ToString::to_string);
+        (row["busy"] == true, lines)
+    };
+    let [root, child] = [ID, "c1"].map(|node| line_object(&line_for_node(ID, node).unwrap()));
+    assert_eq!(unstarted(), (false, vec![]));
+
+    let first = "00000000-0000-4000-8000-0000000000d1";
+    send(&tree, "home", 2, root_submission(first, "go"), 11);
+    drain(&tree, dir, 11);
+    assert_eq!(
+        unstarted(),
+        (false, vec![json!({"line": root, "account": ""})])
+    );
+    let start = facts(ID, 1, vec![accepted(first, turn(1))]);
+    send(&tree, &root, 1, start, 12);
+    assert_eq!(unstarted(), (true, vec![]));
+    let next = "00000000-0000-4000-8000-0000000000d2";
+    send(&tree, "home", 3, root_submission(next, "then"), 13);
+    assert_eq!(unstarted(), (true, vec![]));
+
+    tool(&tree, 2, "spawn", spawn());
+    drain(&tree, dir, 100);
+    let start = tree.alarm(100).unwrap().remove(0);
+    let effect: CommandEffect = decode(&start.envelope.body).unwrap();
+    let waiting = json!({"line": child, "account": "test-account"});
+    assert_eq!(unstarted(), (true, vec![waiting]));
+    let start = vec![accepted(&effect.command.command_id, turn(2))];
+    send(&tree, &child, 1, facts("c1", 1, start), 100);
+    assert_eq!(unstarted(), (true, vec![]));
 }
 
 #[test]
@@ -3725,8 +3769,9 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
 }
 
 /// A root prompt its line holds through an outage shows one waiting notice,
-/// however often the line reports it; the notice goes once the prompt
-/// starts, and a withdrawal replaces it and leaves the session deletable.
+/// however often the line reports it, which says the latest reason; the
+/// notice goes once the prompt starts, and a withdrawal replaces it and leaves
+/// the session deletable.
 #[test]
 fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
     let dir = tempfile::tempdir().unwrap();
@@ -3743,10 +3788,13 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
             .filter(|notice| serde_json::to_string(&notice.row).unwrap().contains(text))
             .count()
     };
-    let deferred = |command: &str| TreeRequest::LineDeferred {
-        line: line.clone(),
-        command: command.to_owned(),
-        reason: "credential gateway unreachable".to_owned(),
+    // As a line stored it before it named a sign-in.
+    let deferred = |command: &str| {
+        let stored = json!({"kind": "line_deferred", "line": line, "command": command,
+            "reason": "credential gateway unreachable"});
+        let request: TreeRequest = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(encode(&request).unwrap(), stored);
+        request
     };
     let waiting = "prompt has not started: credential gateway unreachable";
 
@@ -3766,19 +3814,49 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
         .unwrap()
         .expect("the notice moved no cursor");
     assert_eq!(posted.sequence, before + 1);
+    // The gateway is back, and says what else is missing.
+    let signed_out = TreeRequest::LineDeferred {
+        line: line.clone(),
+        command: first.to_owned(),
+        reason: "claude/work needs a sign-in".to_owned(),
+        login: Some(AccountTarget::from_account("claude/work")),
+    };
+    for (seq, report, reason, remedy) in [
+        (
+            4,
+            signed_out,
+            "claude/work needs a sign-in",
+            json!({"code": "login", "account": "claude/work"}),
+        ),
+        (
+            5,
+            deferred(first),
+            "credential gateway unreachable",
+            json!(null),
+        ),
+    ] {
+        send(&tree, &src, seq, report, 12 + i64::from(seq == 5));
+        let notices = root_intents(&tree).notices;
+        let [notice] = &notices[..] else {
+            panic!("{notices:?}");
+        };
+        let row = serde_json::to_value(&notice.row).unwrap();
+        assert!(row["text"].as_str().unwrap().contains(reason), "{row}");
+        assert_eq!(row["remedy"], remedy);
+    }
     // The line starts the prompt once the gateway is back.
     let started = facts(
         ID,
         1,
         vec![accepted(first, turn(1)), ended(first, turn(1), completed())],
     );
-    send(&tree, &src, 4, started, 13);
+    send(&tree, &src, 6, started, 13);
     assert_eq!(rows(&tree, waiting), 0, "the started prompt still waits");
 
     let second = "00000000-0000-4000-8000-0000000000d2";
     send(&tree, "home", 3, root_submission(second, "again"), 14);
     drain(&tree, dir, 14);
-    send(&tree, &src, 5, deferred(second), 15);
+    send(&tree, &src, 7, deferred(second), 15);
     assert_eq!(rows(&tree, waiting), 1);
     assert!(
         !tree.close_for_delete(15, &[]).unwrap(),
@@ -3788,13 +3866,117 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
         line: line.clone(),
         command: second.to_owned(),
     };
-    send(&tree, &src, 6, withdrawn, 16);
+    send(&tree, &src, 8, withdrawn, 16);
     assert_eq!(rows(&tree, waiting), 0);
     assert_eq!(rows(&tree, "prompt was withdrawn before it started"), 1);
     assert!(
         tree.close_for_delete(17, &[]).unwrap(),
         "the session is busy"
     );
+}
+
+/// The line can tell that a prompt waits before its receipt arrives, which may
+/// still give the prompt up: the notice goes then too.
+#[test]
+fn a_waiting_notice_goes_with_a_prompt_that_its_receipt_gives_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let prompt = "00000000-0000-4000-8000-0000000000d1";
+    send(&tree, "home", 2, root_submission(prompt, "go"), 11);
+    let mut submitted = tree.alarm(11).unwrap().into_iter();
+    let submitted = submitted
+        .find(|delivery| decode::<CommandEffect>(&delivery.envelope.body).is_ok())
+        .unwrap();
+    let mut receipt = fake_line(dir, &submitted, true, false);
+    receipt.settlement = Settlement::Applied(json!("outcome_unknown"));
+    let waits = TreeRequest::LineDeferred {
+        line: line.clone(),
+        command: prompt.to_owned(),
+        reason: "gateway unreachable".to_owned(),
+        login: None,
+    };
+    send(&tree, &line_object(&line), 1, waits, 12);
+    let waiting = || {
+        let notices = root_intents(&tree).notices.into_iter();
+        notices
+            .filter(|notice| notice.notice_id.starts_with("prompt-waiting:"))
+            .count()
+    };
+    assert_eq!(waiting(), 1);
+    tree.acknowledge(&receipt, 20).unwrap();
+    assert_eq!(waiting(), 0);
+}
+
+/// A changed reason reaches a device that is attached, one that comes back with
+/// what it holds and a new one, and the notice keeps the id that the host from
+/// before gave it. An unchanged one is not sent again.
+#[test]
+fn a_changed_reason_reaches_every_device_under_the_same_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let prompt = "00000000-0000-4000-8000-0000000000d1";
+    send(&tree, "home", 2, root_submission(prompt, "go"), 11);
+    drain(&tree, dir, 11);
+    let waits = |seq: i64, reason: &str| {
+        let waits = TreeRequest::LineDeferred {
+            line: line.clone(),
+            command: prompt.to_owned(),
+            reason: reason.to_owned(),
+            login: None,
+        };
+        send(&tree, &line_object(&line), seq, waits, 11 + seq);
+    };
+    // The cursor and revision a device then holds, and the reason it was sent.
+    let read = |read: Value| {
+        let mut request = json!({"attachment": 1, "generation": "2", "seq": 1});
+        let fields = read.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(fields);
+        let request = serde_json::from_value(request).unwrap();
+        let view = serde_json::to_value(tree.wire_attach(ID, &request).unwrap().unwrap()).unwrap();
+        let frames = view["frames"].as_array().unwrap().iter();
+        let frames = frames.map(|frame| serde_json::from_str(frame.as_str().unwrap()).unwrap());
+        let snapshot = frames
+            .into_iter()
+            .find(|frame: &Value| frame["items"].is_array());
+        let reason = snapshot.as_ref().map(|snapshot| {
+            let rows = snapshot["items"].as_array().unwrap().iter();
+            let mut texts = rows.filter_map(|item| item["row"]["text"].as_str());
+            let text = texts.find(|text| text.starts_with("prompt has not started"));
+            let reason = text
+                .unwrap()
+                .strip_prefix("prompt has not started: ")
+                .unwrap();
+            reason.split('.').next().unwrap().to_owned()
+        });
+        let revision = snapshot.map(|snapshot| snapshot["revision"].clone());
+        (view["cursor"].clone(), revision, reason)
+    };
+    waits(1, "reason 0");
+    let (mut cursor, mut held, reason) = read(json!({}));
+    assert_eq!(reason.unwrap(), "reason 0");
+    for (seq, nth) in (2..).zip([1, 0]) {
+        let reason = Some(format!("reason {nth}"));
+        assert_eq!(read(json!({"cursor": cursor})).2, None, "nothing changed");
+        waits(seq, &format!("reason {nth}"));
+        let ids = root_intents(&tree).notices.into_iter();
+        let ids: Vec<_> = ids.map(|notice| notice.notice_id).collect();
+        assert_eq!(ids, [format!("prompt-waiting:{prompt}")]);
+
+        let back = json!({"cursor": cursor, "retained": held, "id": "1"});
+        assert_eq!(read(back).2, reason, "one that comes back");
+        assert_eq!(read(json!({"id": "1"})).2, reason, "a new one");
+        let (now, revision, sent) = read(json!({"cursor": cursor}));
+        assert_eq!(sent, reason, "the attached one");
+        (cursor, held) = (now, revision);
+    }
 }
 
 /// A line's notices reach its session as warnings once each per message:

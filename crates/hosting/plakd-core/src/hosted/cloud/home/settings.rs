@@ -287,6 +287,26 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(sessions)
     }
 
+    /// The lines of any session whose work on `account` has not started. A row
+    /// stored before the tree named them has none.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub(super) fn unstarted_lines(&self, account: &str) -> Result<Vec<String>> {
+        let mut lines = Vec::new();
+        self.object.sql().visit(
+            "SELECT json_extract(value,'$.line')
+             FROM home_directory, json_each(row,'$.unstarted')
+             WHERE row IS NOT NULL AND json_extract(value,'$.account')=?1",
+            &[Text(account)],
+            |row| {
+                lines.push(row.text(0)?.to_owned());
+                Ok(())
+            },
+        )?;
+        Ok(lines)
+    }
+
     /// Settle the operation only with the corresponding proof, and only if the
     /// pin still matches the one observed when proof acquisition began.
     pub fn apply_pairing_proof(

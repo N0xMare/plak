@@ -279,8 +279,9 @@ pub(in super::super) fn remove_notice(tx: &impl Sql, id: &str, notice_id: &str) 
     Ok(())
 }
 
-/// Changes the row of `notice_id`, which keeps its place. It goes by `name`
-/// from then on, since clients are sent a notice again only under a new id.
+/// Changes the row of `notice_id`, which keeps its place and goes by `name`
+/// from then on. Clients are sent it again under a new id, or when their
+/// transcript's position names its row.
 pub(in super::super) fn update_notice(
     tx: &impl Sql,
     id: &str,
@@ -288,7 +289,7 @@ pub(in super::super) fn update_notice(
     name: &str,
     update: impl FnOnce(&mut TranscriptRow),
 ) -> Result<()> {
-    let mut held = notices(tx, id)?
+    let mut held = notices(tx, id, notice_id)?
         .into_iter()
         .find(|notice| notice.notice_id == notice_id)
         .ok_or_else(|| TreeStoreError::corrupt("missing notice"))?;
@@ -300,7 +301,7 @@ pub(in super::super) fn update_notice(
 
 pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntents> {
     let mut intents = host_intents(tx, id)?;
-    intents.notices = notices(tx, id)?;
+    intents.notices = notices(tx, id, "")?;
     for row in cells::scan(tx, &format!("{SUBMISSIONS} ORDER BY s.rowid"), &[Text(id)])? {
         let (submission, anchor) = verified(tx, &row, id)?;
         intents
@@ -355,7 +356,12 @@ pub(in super::super) fn host_intents(tx: &impl Sql, id: &str) -> Result<ProductI
     Ok(intents)
 }
 
-pub(in super::super) fn notices(tx: &impl Sql, id: &str) -> Result<Vec<OperatorNotice>> {
+/// The notices of `id` whose ids start with `prefix`, in their order.
+pub(in super::super) fn notices(
+    tx: &impl Sql,
+    id: &str,
+    prefix: &str,
+) -> Result<Vec<OperatorNotice>> {
     cells::scan(
         tx,
         concat!(
@@ -363,9 +369,10 @@ pub(in super::super) fn notices(tx: &impl Sql, id: &str) -> Result<Vec<OperatorN
             sql_i64!("anchor"),
             ",",
             sql_i64!("ordinal"),
-            ",row,origin FROM operator_notices WHERE session_id=?1 ORDER BY anchor,ordinal"
+            ",row,origin FROM operator_notices
+             WHERE session_id=?1 AND substr(notice_id,1,length(?2))=?2 ORDER BY anchor,ordinal"
         ),
-        &[Text(id)],
+        &[Text(id), Text(prefix)],
     )?
     .into_iter()
     .map(|row| {

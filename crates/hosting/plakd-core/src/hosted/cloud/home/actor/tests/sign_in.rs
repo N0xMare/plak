@@ -1,4 +1,5 @@
 use super::*;
+use crate::hosted::cloud::LocalTimerKind;
 
 const LOGIN: &str = "00000000-0000-4000-8000-0000000000b1";
 /// The attempt of a later sign-in to the same account.
@@ -275,4 +276,91 @@ async fn an_attempt_that_this_host_did_not_give_out_costs_no_call_to_the_gateway
         settle(&actor).await;
     }
     assert_eq!(script.calls.lock().unwrap().len(), 0);
+}
+
+/// Lists a session whose `lines` have work that has not started.
+fn list_waiting(actor: &HomeActor<Mock>, tree: &str, busy: bool, lines: &[(&str, &str)]) {
+    let lines = lines.iter();
+    let lines = lines.map(|(line, account)| json!({"line": line, "account": account}));
+    let row = json!({"session": tree, "busy": busy, "account": "claude",
+        "unstarted": lines.collect::<Vec<_>>()});
+    actor
+        .project_directory(&projection(tree, Some(row)), &[])
+        .unwrap();
+}
+
+/// The lines woken since the last look.
+fn woken(actor: &HomeActor<Mock>) -> Vec<String> {
+    let edited = actor.host().edited.take().into_iter();
+    let mut lines: Vec<_> = edited
+        .map(|(line, edit)| {
+            assert_eq!(edit, QueueEdit::SignedIn);
+            line
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// However it ended, and with no device connected: also one that failed has
+/// accepted the notice. Only what waits on that account is woken, a sub-agent
+/// also under a root that works or runs on another account.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sign_in_that_is_over_wakes_what_waits_on_its_account() {
+    for (phase, wakes) in [
+        ("awaiting_input", false),
+        ("exchanging", false),
+        ("succeeded", true),
+        ("outcome_unknown", true),
+        ("cancelled", true),
+        ("failed", true),
+    ] {
+        let actor = started().await;
+        *actor.host().device.borrow_mut() = None;
+        list_waiting(&actor, "t1", false, &[("line:root", "codex")]);
+        list_waiting(&actor, "t2", true, &[("line:child", "codex")]);
+        list_waiting(&actor, "t3", false, &[("line:other", "codex/work")]);
+        list_waiting(&actor, "t4", false, &[]);
+        let old = json!({"session": "t5", "busy": false, "account": "codex"});
+        let old = projection("t5", Some(old));
+        actor.project_directory(&old, &[]).unwrap();
+        assert_eq!(woken(&actor), [""; 0], "it was only opened");
+        looked(&actor, 10_000, &[logins(&[(LOGIN, phase)])]).await;
+        let all = ["line:child", "line:root"];
+        assert_eq!(woken(&actor), all[..if wakes { 2 } else { 0 }], "{phase}");
+        looked(&actor, 20_000, &[logins(&[(LOGIN, phase)])]).await;
+        assert_eq!(woken(&actor), [""; 0], "{phase} is told once");
+    }
+}
+
+/// A line that does not answer holds up neither the devices nor the other
+/// lines, and Home gives it up. A restart before that wakes them all again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_line_that_cannot_be_woken_holds_up_nothing() {
+    let actor = started().await;
+    let waiting = [("line:a", "codex"), ("line:b", "codex")];
+    list_waiting(&actor, "t1", false, &waiting);
+    actor.host().silent_line.set(Some("line:a"));
+    let script = actor.host().gateway.get().unwrap();
+    let succeeded = logins(&[(LOGIN, "succeeded")]);
+    script.reply(200, succeeded.clone());
+    // Home stops while it waits for the line: the login watch is still armed.
+    assert!(actor.tell_sign_ins().now_or_never().is_none());
+    settle(&actor).await;
+    assert_eq!(told(&actor), [signed_in(true)]);
+    assert_eq!(woken(&actor), ["line:b"]);
+    let watches = actor
+        .run(|tx| tx.protocol().due_timers(i64::MAX, u32::MAX))
+        .unwrap();
+    assert!(
+        watches
+            .iter()
+            .any(|t| t.local(LocalTimerKind::SignInWatch).is_some()),
+        "login watch must stay armed until wakes finish"
+    );
+
+    *actor.host().meanwhile.borrow_mut() = Some(Box::new(|| true));
+    looked(&actor, 20_000, std::slice::from_ref(&succeeded)).await;
+    assert_eq!(woken(&actor), ["line:b"]);
+    assert_eq!(looked(&actor, 40_000, &[]).await, 0, "it is given up");
 }

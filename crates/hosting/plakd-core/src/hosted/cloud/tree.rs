@@ -15,6 +15,7 @@ use crate::orchestration::protocol::{
 };
 use crate::orchestration::tree::{AttemptRecord, MailRecord, NodeLineId, NodeRecord};
 use plakd_wire_types::CompositionSelection;
+use plakd_wire_types::notice_remedy::AccountTarget;
 
 use super::{Envelope, Stream};
 
@@ -575,7 +576,7 @@ pub enum TreeRequest {
     },
     /// A line's unstarted turn waits on a configure or session open that
     /// backs off a transient failure, such as a credential gateway outage.
-    /// Sent once per command.
+    /// Sent again when the reason changed.
     LineDeferred {
         /// The waiting line.
         line: NodeLineId,
@@ -583,6 +584,9 @@ pub enum TreeRequest {
         command: String,
         /// Redacted reason of the latest failure.
         reason: String,
+        /// The account whose sign-in ends it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login: Option<AccountTarget>,
     },
 }
 

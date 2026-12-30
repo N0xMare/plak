@@ -50,6 +50,9 @@ struct Mock {
     device: RefCell<Option<String>>,
     /// The frames it was sent.
     sent: RefCell<Vec<Value>>,
+    /// The lines that were edited, and the one that never answers.
+    edited: RefCell<Vec<(String, QueueEdit)>>,
+    silent_line: Cell<Option<&'static str>>,
 }
 
 fn actor() -> Rc<HomeActor<Mock>> {
@@ -78,6 +81,8 @@ fn actor() -> Rc<HomeActor<Mock>> {
         tasks: RefCell::default(),
         device: RefCell::default(),
         sent: RefCell::default(),
+        edited: RefCell::default(),
+        silent_line: Cell::default(),
     })
     .unwrap();
     actor
@@ -184,10 +189,18 @@ impl HomeHost for Mock {
     }
     fn edit_queue<'a>(
         &'a self,
-        _: &'a str,
-        _: &'a QueueEdit,
+        line: &'a str,
+        edit: &'a QueueEdit,
     ) -> LocalFuture<'a, Result<Option<bool>>> {
-        unreachable!()
+        Box::pin(async move {
+            if self.silent_line.get() == Some(line) {
+                std::future::pending::<()>().await;
+            }
+            self.edited
+                .borrow_mut()
+                .push((line.to_owned(), edit.clone()));
+            Ok(Some(true))
+        })
     }
     fn topology<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         unreachable!()
