@@ -415,13 +415,7 @@ impl ProductGateway {
             account: account.clone(),
         };
         let scopes = principal.scopes();
-        dispatch::gate_admin(
-            &self.state,
-            &principal.principal,
-            scopes,
-            &request,
-            &account,
-        )?;
+        dispatch::permit(&self.state, &principal.principal, scopes, &request, None)?;
         let custody = Arc::clone(&self.custody);
         let claimed = account.clone();
         let facts = claim(hold, async move {
@@ -443,13 +437,8 @@ impl ProductGateway {
         let request = AdminRequest::Allowance {
             account: account.clone(),
         };
-        dispatch::gate_admin(
-            &self.state,
-            &principal.principal,
-            principal.scopes(),
-            &request,
-            account,
-        )?;
+        let scopes = principal.scopes();
+        dispatch::permit(&self.state, &principal.principal, scopes, &request, None)?;
         let response = super::allowance::read(&self.home, account).await;
         self.record(principal, "allowance", Some(account), None);
         encode(&response)

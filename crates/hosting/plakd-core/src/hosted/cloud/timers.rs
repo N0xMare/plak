@@ -32,8 +32,8 @@ pub enum LocalTimerKind {
     JobWatch,
     /// Resubmit a root turn once its account's usage limit resets.
     LimitReset,
-    /// Ask the gateway how the logins of an app went. The key is the time
-    /// Home stops asking.
+    /// Ask the gateway how a login of an app went. The key is the time Home
+    /// stops asking, then the account.
     SignInWatch,
 }
 

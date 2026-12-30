@@ -1654,7 +1654,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         },
     ] {
         assert_eq!(
-            dispatch::gate_admin(&state, &caller_principal, None, &request, &sandbox),
+            dispatch::permit(&state, &caller_principal, None, &request, None),
             Err(GatewayRefusal::ScopeDenied {})
         );
     }

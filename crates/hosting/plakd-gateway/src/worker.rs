@@ -119,20 +119,21 @@ impl AccountWorker {
             })
     }
 
-    /// Runs `request`, unless `still` refuses it when its turn comes: what
-    /// `caller` may do can change while it waits.
+    /// Runs `request` with the scopes that `permitted` gives it when its turn
+    /// comes, unless that refuses it: what `caller` may do can change while it
+    /// waits.
     pub(crate) fn call(
         &self,
         deadline: Instant,
         caller: &Principal,
-        scopes: Option<&ScopeSet>,
         request: AdminRequest,
-        still: impl FnOnce() -> Result<(), GatewayRefusal> + Send + 'static,
+        permitted: impl FnOnce(&AdminRequest) -> Result<Option<ScopeSet>, GatewayRefusal>
+        + Send
+        + 'static,
     ) -> Result<AdminResponse, GatewayRefusal> {
         let caller = caller.clone();
-        let scopes = scopes.cloned();
         let ran = self.run_until(deadline, move |accounts| {
-            still()?;
+            let scopes = permitted(&request)?;
             Ok(accounts.call(&caller, scopes.as_ref(), request))
         });
         match ran {
@@ -315,11 +316,10 @@ mod tests {
             worker.call(
                 Instant::now() + WORKER_WAIT,
                 &Principal::LocalAdmin,
-                None,
                 AdminRequest::Status {
                     accounts: Vec::new()
                 },
-                || Ok(()),
+                |_| Ok(None),
             ),
             Ok(AdminResponse::Status { .. })
         ));
@@ -329,9 +329,8 @@ mod tests {
             worker.call(
                 Instant::now() + WORKER_WAIT,
                 &Principal::LocalAdmin,
-                None,
                 AdminRequest::List {},
-                || Ok(()),
+                |_| Ok(None),
             ),
             Ok(AdminResponse::Refused {
                 refusal: AdminRefusal::Unavailable {}

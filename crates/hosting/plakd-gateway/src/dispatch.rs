@@ -238,30 +238,8 @@ fn admin(
             refusal: AdminRefusal::LocalAdminRequired {},
         });
     }
-    let exempt = admin_exempt(principal, &call);
-    if let Some(blocked) = killed(state, principal).filter(|_| !exempt) {
-        return deny(account.as_ref(), blocked);
-    }
-    if let Some(refusal) = admin_scope(principal, scopes, &call) {
+    if let Err(refusal) = permit(state, principal, scopes, &call, attempt_meta.as_ref()) {
         return deny(account.as_ref(), refusal);
-    }
-    if let Some((owner, attempt_account)) = attempt_meta.as_ref() {
-        let owner_ok = owner == principal;
-        let scope_ok = principal.is_local_admin()
-            || scopes.is_some_and(|set| login_allowed(set, attempt_account));
-        if !owner_ok || !scope_ok {
-            return deny(Some(attempt_account), GatewayRefusal::ScopeDenied {});
-        }
-    }
-    // A flag verb names its target; that account's flag does not block it.
-    let flag_verb = matches!(
-        call,
-        AdminRequest::Disable { .. } | AdminRequest::Enable { .. }
-    );
-    if let Some(account) = account.as_ref().filter(|_| !exempt && !flag_verb)
-        && let Some(refusal) = blocked(state, principal, Some(account))
-    {
-        return deny(Some(account), refusal);
     }
     let response = match call {
         AdminRequest::CallerAdd {
@@ -282,17 +260,16 @@ fn admin(
             AdminResponse::Draining {}
         }
         other => {
-            let starts = matches!(other, AdminRequest::LoginStart { .. });
-            let starts = account.clone().filter(|_| starts);
             let (held, owner, record) = (Arc::clone(state), principal.clone(), record.cloned());
-            let still = move || {
-                starts.map_or(Ok(()), |account| {
-                    may_start_login(&held, &owner, record.as_ref(), &account)
-                })
+            // Asked right before the call takes effect, so that what is
+            // withdrawn later finds the login in the book.
+            let permitted = move |call: &AdminRequest| {
+                let scopes = record.map(|record| scopes_now(&held, &record, call));
+                let scopes = scopes.transpose()?;
+                permit(&held, &owner, scopes.as_ref(), call, attempt_meta.as_ref())?;
+                Ok(scopes)
             };
-            let answer = state
-                .accounts
-                .call(deadline, principal, scopes, other, still);
+            let answer = state.accounts.call(deadline, principal, other, permitted);
             match answer {
                 Ok(response) => filter_admin_response(principal, scopes, response),
                 Err(refusal) => return deny(account.as_ref(), refusal),
@@ -470,25 +447,56 @@ pub(crate) fn login_allowed(scopes: &ScopeSet, account: &GatewayAccount) -> bool
     scopes.allows(Capability::Login, account) || scopes.allows(Capability::Admin, account)
 }
 
-/// Refuses a login whose caller lost the right to start it after the call was
-/// admitted. The account worker asks right before it opens the login, so that
-/// what is withdrawn later finds the login in the book.
-fn may_start_login(
+/// Refuses `call` unless `principal` may make it with `scopes`: the kill
+/// switch, then the verb's scope, then whose `attempt` it is, then the
+/// account's flag. A call for the account worker is asked twice, when it is
+/// admitted and when its turn comes.
+pub(crate) fn permit(
     state: &GatewayState,
     principal: &Principal,
-    record: Option<&CallerRecord>,
-    account: &GatewayAccount,
+    scopes: Option<&ScopeSet>,
+    call: &AdminRequest,
+    attempt: Option<&(Principal, GatewayAccount)>,
 ) -> Result<(), GatewayRefusal> {
-    if let Some(refusal) = blocked(state, principal, Some(account)) {
+    let exempt = admin_exempt(principal, call);
+    if let Some(blocked) = killed(state, principal).filter(|_| !exempt) {
+        return Err(blocked);
+    }
+    if let Some(refusal) = admin_scope(principal, scopes, call) {
         return Err(refusal);
     }
-    let Some(record) = record else {
-        return Ok(());
+    if let Some((owner, account)) = attempt {
+        let scope_ok =
+            principal.is_local_admin() || scopes.is_some_and(|set| login_allowed(set, account));
+        if owner != principal || !scope_ok {
+            return Err(GatewayRefusal::ScopeDenied {});
+        }
+    }
+    // A flag verb names its target; that account's flag does not block it.
+    let flag_verb = matches!(
+        call,
+        AdminRequest::Disable { .. } | AdminRequest::Enable { .. }
+    );
+    let account = admin_account(call).or_else(|| attempt.map(|(_, account)| account.clone()));
+    account
+        .filter(|_| !exempt && !flag_verb)
+        .and_then(|account| blocked(state, principal, Some(&account)))
+        .map_or(Ok(()), Err)
+}
+
+/// The scopes `call` runs with now, when it was admitted with `record`.
+fn scopes_now(
+    state: &GatewayState,
+    record: &CallerRecord,
+    call: &AdminRequest,
+) -> Result<ScopeSet, GatewayRefusal> {
+    let starts = match call {
+        AdminRequest::LoginStart { account, .. } => Some(account),
+        _ => None,
     };
     lock(&state.callers)
-        .scopes_now(record)
-        .filter(|scopes| login_allowed(scopes, account))
-        .map(|_| ())
+        .scopes_now(record, starts)
+        .cloned()
         .ok_or(GatewayRefusal::ScopeDenied {})
 }
 
@@ -715,6 +723,12 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
             DisableTarget::Account { account } => flags.disable_account(account.clone()),
             DisableTarget::Caller { caller } => flags.disable_caller(caller.clone()),
         };
+        let (caller, accounts) = match target {
+            DisableTarget::All {} => (None, AccountGlob::Any),
+            DisableTarget::Account { account } => (None, AccountGlob::Exact(account.clone())),
+            DisableTarget::Caller { caller } => (Some(caller), AccountGlob::Any),
+        };
+        lock(&state.callers).note_stopped(caller, &accounts);
         let target = target.clone();
         end_logins(state, move |owner, on| match &target {
             DisableTarget::All {} => true,
@@ -789,24 +803,6 @@ pub(crate) fn gate_relay(
         Capability::Relay,
         std::slice::from_ref(account),
     ) {
-        return Err(refusal);
-    }
-    blocked(state, principal, Some(account)).map_or(Ok(()), Err)
-}
-
-/// The admin `request` on `account` the service answers itself: the kill
-/// switch, then the verb's scope, then the account's flag.
-pub(crate) fn gate_admin(
-    state: &GatewayState,
-    principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    request: &AdminRequest,
-    account: &GatewayAccount,
-) -> Result<(), GatewayRefusal> {
-    if let Some(refusal) = killed(state, principal) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = admin_scope(principal, scopes, request) {
         return Err(refusal);
     }
     blocked(state, principal, Some(account)).map_or(Ok(()), Err)

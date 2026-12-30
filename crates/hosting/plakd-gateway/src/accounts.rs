@@ -1837,9 +1837,8 @@ mod tests {
             state.accounts.call(
                 Instant::now() + crate::worker::WORKER_WAIT,
                 &Principal::LocalAdmin,
-                None,
                 AdminRequest::List {},
-                || Ok(()),
+                |_| Ok(None),
             ),
             Ok(AdminResponse::Accounts { .. })
         ));

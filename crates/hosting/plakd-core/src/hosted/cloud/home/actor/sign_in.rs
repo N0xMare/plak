@@ -2,8 +2,12 @@
 //! telling every connected device of it.
 //!
 //! A device login finishes at the gateway by itself, also when the app that
-//! started it is gone. So Home asks the gateway for its logins until none is
-//! open, and keeps nothing but the time it stops asking.
+//! started it is gone. So Home watches the account of each one it opened, and
+//! asks the gateway until it was told of the end. When it is told of none, as
+//! after its permission for the account was taken away, the devices hear that
+//! the account may have been signed in.
+
+use std::collections::HashSet;
 
 use plakd_wire_types::sign_in::{
     AttemptRequest, CompleteRequest, OfferRequest, Progress, Refusal, Refused, StartRequest, State,
@@ -51,10 +55,11 @@ impl<P: HomePlatform> HomeActor<P> {
                     .await;
                 if opened.is_ok() {
                     let now = self.now();
-                    let until = now.saturating_add(WATCH_MS).to_string();
+                    let until = now.saturating_add(WATCH_MS);
+                    let watch = format!("{until} {}", request.account);
                     self.run(|tx| {
                         let protocol = tx.protocol();
-                        protocol.set_timer(LocalTimerKind::SignInWatch, &until, now + EVERY_MS)
+                        protocol.set_timer(LocalTimerKind::SignInWatch, &watch, now + EVERY_MS)
                     })?;
                     self.publish_alarm().await?;
                 }
@@ -90,90 +95,127 @@ impl<P: HomePlatform> HomeActor<P> {
             .as_ref()
             .is_ok_and(|progress| progress.state.over())
         {
-            self.look_for_sign_ins(Vec::new());
+            self.look_for_sign_ins();
         }
         reply(progress)
     }
 
-    /// Takes the due `timers` and looks for the logins they watch.
+    /// Looks for the logins that the due `timers` watch.
     pub(super) fn watch_sign_ins(&self, timers: &[Timer]) -> Result<()> {
         let now = self.now();
-        let watched = self.run(|tx| {
+        let due = self.run(|tx| {
             let protocol = tx.protocol();
-            let mut watched = Vec::new();
+            let mut due = false;
             for timer in timers {
-                let Some(until) = timer.local(LocalTimerKind::SignInWatch) else {
-                    continue;
-                };
-                if protocol.take_timer(timer, now)?
-                    && until.parse::<i64>().is_ok_and(|until| now < until)
+                let kind = LocalTimerKind::SignInWatch;
+                if timer.local(kind).is_some()
+                    && protocol.take_timer(timer, now)?
+                    && let Some(watch) = Watch::of(timer)
                 {
                     // Set before the look, which may not come back.
-                    let next = now + EVERY_MS;
-                    protocol.set_timer(LocalTimerKind::SignInWatch, until, next)?;
-                    watched.push(until.to_owned());
+                    protocol.set_timer(kind, watch.key, now + EVERY_MS)?;
+                    due = true;
                 }
             }
-            Ok(watched)
+            Ok(due)
         })?;
-        if !watched.is_empty() {
-            self.look_for_sign_ins(watched);
+        if due {
+            self.look_for_sign_ins();
         }
         Ok(())
     }
 
-    /// Tells the devices of the logins that ended, and stops the watches
-    /// `watched` when none is left.
-    fn look_for_sign_ins(&self, watched: Vec<String>) {
+    fn look_for_sign_ins(&self) {
         let Some(this) = self.this.upgrade() else {
             return;
         };
         self.host().spawn(Box::pin(async move {
             // The next look tries again.
-            let _ = this.tell_sign_ins(&watched).await;
+            let _ = this.tell_sign_ins().await;
         }));
     }
 
-    pub(super) async fn tell_sign_ins(&self, watched: &[String]) -> Result<()> {
+    /// Tells the devices of the watched logins that signed in or may have, and
+    /// watches no longer those that are over.
+    pub(super) async fn tell_sign_ins(&self) -> Result<()> {
         // One look at a time, so that each login is told once.
         let _turn = self.sign_ins.lock().await;
-        let Some((transport, key)) = self.host().gateway_transport() else {
+        // Read before the gateway is asked, which knows of all these logins.
+        let timers = self.run(|tx| tx.protocol().due_timers(i64::MAX, u32::MAX))?;
+        let watches: Vec<_> = timers.iter().filter_map(Watch::of).collect();
+        if watches.is_empty() {
             return Ok(());
-        };
-        let Some(logins) = sign_in::report(transport, key, Vec::new()).await else {
-            return Ok(());
-        };
-        let (mut open, mut ended) = (false, Vec::new());
-        for login in logins {
-            let known = match login.phase {
-                LoginPhase::Succeeded => Some(true),
-                LoginPhase::OutcomeUnknown => Some(false),
-                LoginPhase::Failed | LoginPhase::Cancelled | LoginPhase::Expired => None,
-                LoginPhase::Starting
-                | LoginPhase::AwaitingInput
-                | LoginPhase::Exchanging
-                | LoginPhase::Cancelling => {
-                    open = true;
-                    continue;
-                }
-            };
-            if let Some(known) = known {
-                self.signed_in(login.account.as_str(), known)?;
-            }
-            ended.push(login.attempt);
         }
-        // A login the gateway still tells of would be told to the devices
-        // again.
-        let settled = ended.is_empty() || sign_in::report(transport, key, ended).await.is_some();
-        if !open && settled {
-            self.run(|tx| {
-                let protocol = tx.protocol();
-                let mut watched = watched.iter();
-                watched.try_for_each(|key| protocol.cancel_timer(LocalTimerKind::SignInWatch, key))
-            })?;
+        let gateway = self.host().gateway_transport();
+        let logins = match gateway {
+            Some((transport, key)) => sign_in::report(transport, key, Vec::new()).await,
+            None => None,
+        };
+        let (mut told, mut seen) = (HashSet::new(), Vec::new());
+        for watch in watches {
+            if logins.is_none() && self.now() < watch.until {
+                continue;
+            }
+            let of = logins.iter().flatten();
+            let of: Vec<_> = of
+                .filter(|login| login.account.as_str() == watch.account)
+                .collect();
+            let is = |phase| of.iter().any(|login| login.phase == phase);
+            if told.insert(watch.account) {
+                if is(LoginPhase::Succeeded) {
+                    self.signed_in(watch.account, true)?;
+                } else if of.is_empty() || is(LoginPhase::OutcomeUnknown) {
+                    // The gateway tells of none when it took the permission
+                    // away or was restarted. One that had begun to finish may
+                    // have signed in all the same.
+                    self.signed_in(watch.account, false)?;
+                }
+                let ended = of.iter().filter(|login| !goes_on(login.phase));
+                seen.extend(ended.map(|login| login.attempt.clone()));
+            }
+            if !of.iter().any(|login| goes_on(login.phase)) {
+                self.run(|tx| {
+                    let protocol = tx.protocol();
+                    protocol.cancel_timer(LocalTimerKind::SignInWatch, watch.key)
+                })?;
+            }
+        }
+        if let Some((transport, key)) = gateway.filter(|_| !seen.is_empty()) {
+            // So that a later login of the account is not taken for these.
+            sign_in::report(transport, key, seen).await;
         }
         Ok(())
     }
+}
+
+/// A login that Home opened, as its timer's key names it.
+struct Watch<'a> {
+    key: &'a str,
+    /// When Home gives up on a gateway that does not answer.
+    until: i64,
+    account: &'a str,
+}
+
+impl<'a> Watch<'a> {
+    fn of(timer: &'a Timer) -> Option<Self> {
+        let key = timer.local(LocalTimerKind::SignInWatch)?;
+        let (until, account) = key.split_once(' ')?;
+        Some(Self {
+            key,
+            until: until.parse().ok()?,
+            account,
+        })
+    }
+}
+
+const fn goes_on(phase: LoginPhase) -> bool {
+    matches!(
+        phase,
+        LoginPhase::Starting
+            | LoginPhase::AwaitingInput
+            | LoginPhase::Exchanging
+            | LoginPhase::Cancelling
+    )
 }
 
 fn read<T: DeserializeOwned>(body: &str) -> Option<T> {

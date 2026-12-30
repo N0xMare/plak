@@ -6,6 +6,7 @@ use plakous::gateway::protocol::{BoundedText, SecretText};
 
 use super::*;
 use crate::auth::Principal;
+use crate::callers::CallerRecord;
 use crate::login_log::LoginLog;
 
 fn account(text: &str) -> GatewayAccount {
@@ -479,64 +480,199 @@ fn a_rotated_key_ends_the_logins_of_its_caller() {
     assert_eq!(call(&state, &old, &start("claude")).status, 401);
 }
 
-/// It would open one that nothing ends any more.
+/// The caller as a call with `key` was admitted.
+fn admitted(state: &Arc<GatewayState>, key: &str) -> CallerRecord {
+    let key = CallerKey::parse(key).unwrap();
+    let callers = state.callers.lock().unwrap();
+    callers.authenticate(&key).cloned().unwrap()
+}
+
+/// The answer to `request`, which was admitted with `record` and runs now.
+fn late(
+    state: &Arc<GatewayState>,
+    record: &CallerRecord,
+    request: &AdminRequest,
+) -> Result<AdminResponse, GatewayRefusal> {
+    let answer = dispatch::serve_authed(
+        state,
+        &Principal::Caller(record.caller.clone()),
+        Some(record),
+        (PROTOCOL_VERSION, Endpoint::Admin),
+        &call::encode(request).unwrap(),
+        std::time::Instant::now(),
+    );
+    answer.map(|answer| call::decode(&answer).unwrap())
+}
+
+fn rotate(id: &str) -> AdminRequest {
+    AdminRequest::CallerRotate { caller: caller(id) }
+}
+
+fn off_and_on(target: &DisableTarget) -> [AdminRequest; 2] {
+    let (target, back) = (target.clone(), target.clone());
+    [
+        AdminRequest::Disable { target, cut: false },
+        AdminRequest::Enable { target: back },
+    ]
+}
+
+/// It would open one that nothing ends any more, or bring back a link and
+/// accept the notice of an account that was taken away, also when that is back
+/// by the time its turn comes.
 #[test]
-fn a_login_admitted_before_its_permission_went_does_not_start_after() {
+fn a_login_admitted_before_a_withdrawal_does_not_start_after() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let start_as = |key: &str, change: &AdminRequest| {
-        let key = CallerKey::parse(key).unwrap();
-        let admitted = state.callers.lock().unwrap().authenticate(&key).cloned();
-        let admitted = admitted.unwrap();
-        admin(&state, &local(), None, change);
-        dispatch::serve_authed(
-            &state,
-            &Principal::Caller(admitted.caller.clone()),
-            Some(&admitted),
-            (PROTOCOL_VERSION, Endpoint::Admin),
-            &call::encode(&start("claude")).unwrap(),
-            std::time::Instant::now(),
-        )
+    let ask = |request: &AdminRequest| admin(&state, &local(), None, request);
+    let AdminResponse::LoginOffer {
+        notice_revision, ..
+    } = ask(&AdminRequest::LoginOffer {
+        account: account("claude"),
+    })
+    else {
+        panic!("expected the notice");
     };
-    let app = || caller("app");
-    let key = mint(&state, "app", "relay:*,login:claude", "127.0.0.1");
-    // Another caller's change is none of its business.
-    mint(&state, "other", "relay:*,login:claude", "127.0.0.1");
-    let others = AdminRequest::CallerRemove {
-        caller: caller("other"),
+    let start = AdminRequest::LoginStart {
+        account: account("claude"),
+        notice_revision,
+        replace_newer: false,
     };
-    assert!(start_as(&key, &others).is_ok());
-    let rotate = AdminRequest::CallerRotate { caller: app() };
-    let denied = Err(GatewayRefusal::ScopeDenied {});
-    assert_eq!(start_as(&key, &rotate), denied);
-
-    for (id, change) in [
-        (
-            "off",
-            AdminRequest::CallerLogin {
-                caller: caller("off"),
-                accounts: vec![],
-            },
-        ),
+    let accepted = || {
+        let status = ask(&AdminRequest::Status {
+            accounts: vec![account("claude")],
+        });
+        let AdminResponse::Status { rows } = status else {
+            panic!("expected the status");
+        };
+        let profile = rows[0].facts.profile.clone();
+        profile.unwrap().consent == plakous::gateway::protocol::facts::Consent::Current
+    };
+    let login = |id: &str, accounts: Vec<AccountGlob>| AdminRequest::CallerLogin {
+        caller: caller(id),
+        accounts,
+    };
+    let claude = || vec![AccountGlob::Exact(account("claude"))];
+    let one = |id: &str| DisableTarget::Caller { caller: caller(id) };
+    let on = |on: &str| DisableTarget::Account {
+        account: account(on),
+    };
+    let [stop, _] = off_and_on(&one("stopped"));
+    for (id, changes) in [
+        ("off", vec![login("off", vec![])]),
+        ("back", vec![login("back", vec![]), login("back", claude())]),
         (
             "rm",
-            AdminRequest::CallerRemove {
+            vec![AdminRequest::CallerRemove {
                 caller: caller("rm"),
-            },
+            }],
         ),
-        (
-            "disabled",
-            AdminRequest::Disable {
-                target: DisableTarget::Caller {
-                    caller: caller("disabled"),
-                },
-                cut: false,
-            },
-        ),
+        ("rotated", vec![rotate("rotated")]),
+        ("stopped", vec![stop]),
+        ("caller", Vec::from(off_and_on(&one("caller")))),
+        ("account", Vec::from(off_and_on(&on("claude")))),
+        ("all", Vec::from(off_and_on(&DisableTarget::All {}))),
     ] {
         let key = mint(&state, id, "relay:*,login:claude", "127.0.0.1");
-        assert_eq!(start_as(&key, &change), denied, "{id}");
+        let record = admitted(&state, &key);
+        for change in &changes {
+            ask(change);
+        }
+        let answer = late(&state, &record, &start);
+        assert_eq!(answer, Err(GatewayRefusal::ScopeDenied {}), "{id}");
+        assert!(!accepted(), "{id}");
     }
+
+    // What was taken from another caller, or on another account, is none of
+    // its business, nor is what was taken before.
+    let key = mint(&state, "app", "relay:*,login:claude", "127.0.0.1");
+    for change in off_and_on(&on("claude")) {
+        ask(&change);
+    }
+    let record = admitted(&state, &key);
+    ask(&rotate("off"));
+    for change in off_and_on(&on("codex")) {
+        ask(&change);
+    }
+    let answer = late(&state, &record, &start);
+    assert!(matches!(answer, Ok(AdminResponse::Challenge { .. })));
+    assert!(accepted());
+}
+
+fn reports(seen: &[UuidText]) -> AdminRequest {
+    AdminRequest::LoginReport {
+        seen: seen.to_vec(),
+    }
+}
+
+/// It is told of no account that was taken away since, and what it says it saw
+/// there hides nothing when the account is back.
+#[test]
+fn a_report_admitted_before_a_withdrawal_neither_tells_nor_notes_what_went() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    // `codex` is left to it, so that it may still ask.
+    let scopes = "relay:*,admin:codex,login:claude";
+    let key = mint(&state, "app", scopes, "127.0.0.1");
+    let attempt = seed(&state, "app", "claude");
+    let record = admitted(&state, &key);
+    give(&state, "app", &[]);
+    for seen in [&[][..], std::slice::from_ref(&attempt)] {
+        assert_eq!(
+            late(&state, &record, &reports(seen)),
+            Ok(AdminResponse::LoginReport { logins: vec![] })
+        );
+    }
+    give(&state, "app", &["claude"]);
+    let cancelled = told(&attempt, "claude", LoginPhase::Cancelled);
+    assert_eq!(report(&state, &key, vec![]), [cancelled]);
+}
+
+/// Its caller and scopes are the same, and the login is one of whoever has the
+/// new key.
+#[test]
+fn a_call_admitted_with_a_key_that_was_replaced_since_reaches_no_login() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let key = mint(&state, "app", "relay:*,login:claude", "127.0.0.1");
+    let record = admitted(&state, &key);
+    let rotated = admin(&state, &local(), None, &rotate("app"));
+    let AdminResponse::CallerKeyIssued { key, .. } = rotated else {
+        panic!("expected a new key");
+    };
+    let attempt = seed(&state, "app", "claude");
+    let requests = [reports(&[]), reports(std::slice::from_ref(&attempt))];
+    for request in requests.into_iter().chain(on_attempt(&attempt)) {
+        let answer = late(&state, &record, &request);
+        assert_eq!(answer, Err(GatewayRefusal::ScopeDenied {}), "{request:?}");
+    }
+    let open = told(&attempt, "claude", LoginPhase::AwaitingInput);
+    assert_eq!(report(&state, key.expose(), vec![]), [open]);
+}
+
+/// The call was let in before, and waits for its turn.
+#[test]
+fn the_kill_switch_stops_a_call_that_waits_for_its_turn() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let key = mint(&state, "app", "relay:*,login:claude", "127.0.0.1");
+    seed(&state, "app", "claude");
+    let record = admitted(&state, &key);
+    let release = busy(&state);
+    let answer = std::thread::scope(|scope| {
+        let waits = scope.spawn(|| late(&state, &record, &reports(&[])));
+        // Counted just before it is let in.
+        while state.inflight.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let [stop, _] = off_and_on(&DisableTarget::Caller {
+            caller: caller("app"),
+        });
+        admin(&state, &local(), None, &stop);
+        drop(release);
+        waits.join().unwrap()
+    });
+    assert_eq!(answer, Err(GatewayRefusal::ScopeDenied {}));
 }
 
 /// A command of protocol 3 cannot read `login`, so its rows tell what else the

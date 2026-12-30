@@ -432,9 +432,13 @@ key. Pending attempts bind both
 principal and account. Narrowed scopes, a removed caller, a rotated key and a
 kill switch end the pending attempts they no longer permit, unless their
 completion has begun. What they end is settled when they are applied, whatever
-is permitted later, and a start admitted before them opens none after. A rotated
-key ends every attempt of its caller. List, status and login reports are
-scope-filtered; self-disable requires matching scope.
+is permitted later. A rotated key ends every attempt of its caller.
+A call for the account worker is admitted, and permitted again when it runs:
+the key it came with must still be its caller's, and the kill switch and the
+scopes of that moment decide what it may do, read or acknowledge. A start that
+crosses a withdrawal of its account is refused, though the account was given
+back since, before it reads a challenge or records an acceptance. List, status
+and login reports are scope-filtered; self-disable requires matching scope.
 
 Each product host requires a reachable gateway; Unix must match the
 exclusive holder's advertised socket for that home. Startup retries and
@@ -715,8 +719,9 @@ authenticates the attempt it hands out for that user, under a key derived
 from its caller key and held in memory alone. An attempt survives its
 connection, not a change of that key. The host MUST NOT store or log the
 challenge, the attempt or pasted input. It tells every connected device which
-account was logged in, also when the outcome is unknown, and the gateway
-audits the account, the caller and the end. No agent tool or `plak` command
+account was logged in, also when the outcome is unknown or the gateway tells it
+nothing of the login any more, and the gateway audits the account, the caller
+and the end. No agent tool or `plak` command
 reaches a login. Validate input without consuming
 or exchanging it; check consent, deadline and CAS again at completion.
 Classify failure at the real effect boundary, not by wording.
