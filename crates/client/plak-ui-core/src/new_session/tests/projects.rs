@@ -176,7 +176,7 @@ fn a_picked_project_runs_where_it_was_used_last_and_a_folder_stays_a_folder() {
 
     // The user's profile comes before the project's.
     picks(&mut client, Pick::Project(PLAK.into()));
-    picks(&mut client, Pick::Profile("team".into()));
+    picks(&mut client, Pick::Profile(Some("team".into())));
     let profile = client.new_session().plan().profile.as_deref();
     assert_eq!(profile, Some("team"));
 
@@ -285,7 +285,7 @@ fn a_machine_without_the_project_clones_it_unless_a_clone_is_in_the_way() {
     let asked = picks(&mut client, Pick::Machine("tars3-id".into()));
     assert_eq!(paths(&asked), [of_tars3]);
     assert_eq!(planned(&client), ("tars3", None, false), "not known yet");
-    picks(&mut client, Pick::Profile("team".into()));
+    picks(&mut client, Pick::Profile(Some("team".into())));
     assert_eq!(planned(&client), ("tars3", None, false), "still not");
     let found = |client: &Client| client.new_session().plan().found.clone();
 
@@ -580,7 +580,7 @@ fn a_session_whose_clone_failed_can_be_prepared_again_as_it_was() {
         }
     };
     choose(&mut client);
-    picks(&mut client, Pick::Profile("team".into()));
+    picks(&mut client, Pick::Profile(Some("team".into())));
     let (kind, account) = ("claude".into(), "claude/two".into());
     picks(&mut client, Pick::Account(AccountChoice { kind, account }));
     let as_it_was = client.new_session().plan().clone();

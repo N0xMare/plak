@@ -45,7 +45,8 @@ pub enum Pick {
     Machine(String),
     /// Whichever machine suits best.
     AnyMachine,
-    Profile(String),
+    /// The one with this `id`. `None` leaves it to the project and the host.
+    Profile(Option<String>),
     Account(AccountChoice),
 }
 
@@ -102,7 +103,8 @@ pub struct Plan {
     pub suits: Option<Suits>,
     /// The project's needs, while there is a machine.
     pub needs: Vec<Requirement>,
-    /// `None` leaves it to the host, which told of none.
+    /// `None` is the host's default when that has no name. Its accounts and
+    /// its machine are not known then.
     pub profile: Option<String>,
     /// The machine that the profile's root template is bound to, by name. The
     /// host refuses every other one.
@@ -351,7 +353,6 @@ impl NewSession {
         project
             .and_then(|project| named(&project.profile))
             .or_else(|| named(&profiles.current))
-            .or_else(|| profiles.rows.first())
     }
 
     /// The ready accounts of each kind that the profile uses.
@@ -388,7 +389,7 @@ impl NewSession {
         }
         self.picks.machine = Some(PickedMachine::Named(row.runner.clone()));
         if let Some(profile) = &row.profile {
-            self.pick(Pick::Profile(profile.clone()));
+            self.pick(Pick::Profile(Some(profile.clone())));
         }
         let started = self.cloned.get(&row.session);
         for choice in started.map_or_default(|started| started.accounts.clone()) {
@@ -418,7 +419,7 @@ impl NewSession {
                 self.pick_machine(PickedMachine::Named(named));
             }
             Pick::AnyMachine => self.pick_machine(PickedMachine::Any),
-            Pick::Profile(id) => self.picks.profile = Some(id),
+            Pick::Profile(id) => self.picks.profile = id,
             Pick::Account(choice) => {
                 self.picks.accounts.insert(choice.kind, choice.account);
             }

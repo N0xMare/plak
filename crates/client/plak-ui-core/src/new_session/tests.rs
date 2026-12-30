@@ -217,6 +217,31 @@ fn the_place_used_last_and_the_default_profile_are_filled_in() {
 }
 
 #[test]
+fn a_default_without_a_name_is_left_to_the_host() {
+    let mut all = options();
+    all["profiles"]["current"] = Value::Null;
+    // So that no profile is bound to a machine without the folder.
+    all["templates"] = json!([]);
+    let (mut client, _) = offered(all);
+    let sent = |client: &mut Client| {
+        let (ticket, op) = start(client);
+        answer_with(client, ticket, Err(NoAnswer::Refused("no".into())));
+        serde_json::to_value(&op).unwrap()
+    };
+    let op = sent(&mut client);
+    assert_eq!(
+        (op.get("profile"), op.get("accounts")),
+        (None, None),
+        "{op}"
+    );
+    pick(&mut client, Pick::Profile(Some("alone".into())));
+    assert_eq!(sent(&mut client)["profile"], "alone");
+    pick(&mut client, Pick::Profile(None));
+    assert_eq!(client.new_session().plan().gone, []);
+    assert_eq!(sent(&mut client).get("profile"), None);
+}
+
+#[test]
 fn another_machine_keeps_the_folders_name_and_never_guesses_one() {
     let (mut client, _) = offered(options());
     pick(&mut client, Pick::Machine("tars1-id".into()));
@@ -239,7 +264,7 @@ fn another_machine_keeps_the_folders_name_and_never_guesses_one() {
 fn a_profile_bound_to_a_machine_runs_there() {
     let (mut client, _) = offered(options());
     assert_eq!(client.new_session().plan().bound, None);
-    pick(&mut client, Pick::Profile("alone".into()));
+    pick(&mut client, Pick::Profile(Some("alone".into())));
     assert_eq!(client.new_session().plan().bound.as_deref(), Some("tars3"));
     assert_eq!(place(&client).0, Some("tars3"));
     // It has no folder of that name, and no other machine will do.
@@ -413,7 +438,7 @@ fn the_ready_account_with_the_most_left_of_its_tightest_limit_is_filled_in() {
     };
     pick(&mut client, choice("claude/one"));
     assert_eq!(accounts(&client), ["claude/one", "codex/a"]);
-    pick(&mut client, Pick::Profile("alone".into()));
+    pick(&mut client, Pick::Profile(Some("alone".into())));
     assert_eq!(accounts(&client), ["claude/one"]);
 }
 
@@ -443,7 +468,7 @@ fn nothing_takes_the_place_of_a_pick_that_is_gone() {
     let mut not_ready = all.clone();
     not_ready["accounts"][0]["rows"][2]["ready"] = json!(false);
     let machine = Pick::Machine("tars1-id".into());
-    let profile = Pick::Profile("alone".into());
+    let profile = Pick::Profile(Some("alone".into()));
     let [no_tars1, no_two] = [
         Gone::Machine("tars1".into()),
         Gone::Account("claude/two".into()),
