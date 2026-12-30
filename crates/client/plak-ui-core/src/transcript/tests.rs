@@ -1666,3 +1666,30 @@ fn a_reply_that_is_only_late_is_not_taken_for_one_given_up() {
         assert_eq!(screen.id_of("Again"), streaming(2));
     }
 }
+
+/// A provider request that is sent again streams the same reply anew. Its text
+/// from before goes at once, also while the host has more to say of the rows
+/// before it, and an earlier reply that can still be stored stays.
+#[test]
+fn a_reply_asked_for_again_shows_only_its_new_text() {
+    let user = (key(10), TranscriptRow::user("go"));
+    for again in ["", "Se", "Second", "Other"] {
+        let mut screen = rounds();
+        screen.origins.insert(live_key(3), 2);
+        for (live, text) in [(1, "First"), (2, "Second")] {
+            screen.set(
+                &[user.clone(), (live_key(live), assistant(text))],
+                Some("t"),
+            );
+        }
+        assert_eq!(screen.texts(), ["go", "First", "Second"]);
+        let next = (live_key(3), assistant(again));
+        screen.set(&[user.clone(), next.clone()], Some("t"));
+        assert_eq!(screen.texts(), ["go", "First", again]);
+        // The first one is stored after that.
+        let first = (key(12), assistant("First"));
+        screen.set(&[user.clone(), first, next], Some("t"));
+        assert_eq!(screen.texts(), ["go", "First", again]);
+        assert_eq!(screen.id_of("First"), streaming(1));
+    }
+}
