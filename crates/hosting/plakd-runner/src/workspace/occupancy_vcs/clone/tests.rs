@@ -35,7 +35,9 @@ fn a_clone_arrives_whole_and_a_repeated_one_finds_it() {
     clone_repository(&repository, &path).unwrap();
     assert_eq!(names(root.path()), ["plak", "plak.git"]);
     assert_eq!(std::fs::read(path.join("SEED.txt")).unwrap(), b"seed\n");
-    let remotes = folder::remotes(&path.join(".git/config"));
+    let roots = [root.path().canonicalize().unwrap()];
+    let checkout = contained::checkout(&roots, &roots[0].join("plak"));
+    let remotes = checkout.unwrap().unwrap().remotes;
     assert_eq!(
         (remotes[0].name.as_str(), &remotes[0].repository),
         ("origin", &repository)
@@ -257,6 +259,25 @@ fn a_clone_that_has_no_checkout_any_more_is_not_reused() {
     }
     std::fs::write(&config, own).unwrap();
     clone_repository(&repository, &path).unwrap();
+}
+
+/// The mark is in the git directory, which a worktree shares with its clone.
+#[test]
+fn a_worktree_of_a_clone_inside_it_is_not_that_clone() {
+    let (root, repository) = root();
+    let path = root.path().join("plak");
+    clone_repository(&repository, &path).unwrap();
+    let inner = root.path().join("inner");
+    std::fs::rename(&path, &inner).unwrap();
+    let added = Command::new("git")
+        .args(["worktree", "add", "-q", "--detach", "../plak"])
+        .current_dir(&inner)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    std::fs::rename(&inner, path.join("inner")).unwrap();
+    std::fs::write(path.join(".git"), "gitdir: inner/.git/worktrees/plak\n").unwrap();
+    assert!(!cloned_before(&repository, &path));
 }
 
 /// git repeats a setting it cannot read, whatever it holds.

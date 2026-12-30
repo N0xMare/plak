@@ -857,7 +857,9 @@ fn apply_command<S: Sql>(
     let id = command.command_id.as_str();
     if effect.line_id != state.line
         || CommandId::new(id).is_err()
-        || TextBlock::new(command.text.as_str(), None).is_err()
+        // Home lets a user's message have no text only if it has images.
+        || !(command.text.is_empty() && effect.root.is_some())
+            && TextBlock::new(command.text.as_str(), None).is_err()
     {
         return Ok(REJECTED);
     }

@@ -31,6 +31,11 @@ fn failed(problem: &str) -> Recovery {
     Recovery::Needed { problem }
 }
 
+fn unsure(reason: &str) -> Recovery {
+    let reason = reason.into();
+    Recovery::Unsure { reason }
+}
+
 const NEEDED: Option<Recovery> = Some(Recovery::Needed { problem: None });
 
 #[test]
@@ -129,6 +134,41 @@ fn a_recovery_that_changes_nothing_says_so_and_can_be_asked_for_again() {
     assert_eq!(app.client.recovery(), NEEDED);
 }
 
+/// The list can end one cut and show the next before the first one's answer
+/// or timer comes. Neither is about the next one.
+#[test]
+fn a_second_cut_is_not_taken_for_the_first() {
+    for clears in [true, false] {
+        for taken in [true, false] {
+            let mut app = needing();
+            app.act(Action::Recover);
+            let first = app.asked();
+            if taken {
+                app.answer(first, Ok(accepted()));
+            }
+            if clears {
+                list(&mut app, json!({}));
+            }
+            list(&mut app, cut_short(9));
+            assert_eq!(app.client.recovery(), NEEDED, "{clears} {taken}");
+            app.act(Action::Recover);
+            let second = app.asked();
+
+            if taken {
+                let (wait, _) = app.waits.remove(0);
+                app.act(Action::Waited(wait));
+            } else {
+                app.answer(first, Err(NoAnswer::Refused("refused".into())));
+            }
+            let under_way = Some(Recovery::UnderWay);
+            assert_eq!(app.client.recovery(), under_way, "{clears} {taken}");
+            assert_eq!(app.waits, []);
+            app.answer(second, Ok(accepted()));
+            assert_eq!(app.waits.len(), 1);
+        }
+    }
+}
+
 #[test]
 fn a_session_whose_clone_failed_offers_no_recovery() {
     // The host lists it as one that needs a recovery, and refuses any.
@@ -143,22 +183,19 @@ fn a_session_whose_clone_failed_offers_no_recovery() {
 }
 
 #[test]
-fn a_recovery_the_host_refused_or_did_not_answer_says_so() {
+fn a_refused_recovery_failed_and_one_without_an_answer_may_be_done() {
     let refused = NoAnswer::Refused("session_unavailable (detail=…)".into());
     let unknown = NoAnswer::Unknown("timed out waiting for the answer".into());
-    for (answer, said) in [
-        (Err(refused), "the host refused"),
-        (
-            Err(unknown),
-            "timed out waiting for the answer; it may be done",
-        ),
-        (Ok(attached(1)), UNEXPECTED),
+    for (answer, told) in [
+        (Err(refused), failed("the host refused")),
+        (Err(unknown), unsure("timed out waiting for the answer")),
+        (Ok(attached(1)), unsure(UNEXPECTED)),
     ] {
         let mut app = needing();
         app.act(Action::Recover);
         let ticket = app.asked();
         assert_eq!(app.answer(ticket, answer), [Change::Recovery]);
-        assert_eq!(app.client.recovery(), Some(failed(said)));
+        assert_eq!(app.client.recovery(), Some(told));
         app.quiet();
         // It is asked for again only when the user wants it.
         app.act(Action::Recover);
@@ -174,8 +211,8 @@ fn without_the_host_nothing_is_asked_for_and_the_next_list_tells() {
         app.act(Action::Recover);
         let ticket = app.asked();
         app.act(lost());
-        let ended = "the connection ended before the host answered; it may be done";
-        assert_eq!(app.client.recovery(), Some(failed(ended)));
+        let ended = Some(unsure("the connection ended before the host answered"));
+        assert_eq!(app.client.recovery(), ended);
         app.act(Action::Recover);
         app.quiet();
 
@@ -188,7 +225,7 @@ fn without_the_host_nothing_is_asked_for_and_the_next_list_tells() {
         app.answer(attach, Ok(attached(2)));
         app.act(page(2, 1, 0, &[]));
         assert_eq!(*app.client.open().unwrap().load(), Load::Live);
-        let expected = (!done).then(|| failed(ended));
+        let expected = ended.filter(|_| !done);
         assert_eq!(app.client.recovery(), expected);
         app.act(Action::Recover);
         assert_eq!(app.asked.len(), usize::from(!done));

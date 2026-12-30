@@ -813,13 +813,14 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
     // The answer is what both sides know, and the connection keeps it.
     let named = self::sockets(json!({}));
     let hello = json!({"frame": "hello", "proto": 14, "binary_id": "client",
-        "caps": ["later", "agent_updates", "agent_updates"]});
+        "caps": ["later", "agent_results", "agent_updates", "agent_updates"]});
     named
         .route(&0, &hello.to_string(), true, false)
         .await
         .unwrap();
-    assert_eq!(reply(&named)["caps"], json!(["agent_updates"]));
-    assert_eq!(saved(&named)["caps"], json!(["agent_updates"]));
+    let known = json!(["agent_updates", "agent_results"]);
+    assert_eq!(reply(&named)["caps"], known);
+    assert_eq!(saved(&named)["caps"], known);
 
     let refused = self::sockets(json!({}));
     refused.route(&0, "{}", true, false).await.unwrap();
@@ -1289,7 +1290,7 @@ async fn a_submission_takes_its_uploaded_chunks_in_order_and_shows_the_accepted_
             request.request_id.as_str(),
             request.text.as_str()
         ),
-        (TREE, DRAFT, "[image: shot.png]")
+        (TREE, DRAFT, "")
     );
     assert!(request.has_images && request.target_turn_id.is_none());
     assert_eq!(images[0].bytes, b"\x89PNG!");
@@ -2099,6 +2100,30 @@ fn node(id: String, status: &str, ended: Option<u64>, prompt: usize, about: usiz
             "dormancy": {"parked": false, "conversation_retired": false,
                 "workspace_reclaimed": false, "closed": status == "closed"},
             "interrupt_cause": null, "continuation": null})
+}
+
+/// Rows refuse fields they do not know, so only a client that named
+/// `agent_results` is told what became of an agent's result.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_client_that_asked_is_told_what_became_of_a_result() {
+    let sockets = attached(None);
+    let new = peer(&sockets, "new", json!({"caps": ["agent_results"]}));
+    let old = peer(&sockets, "old", json!({"caps": ["agent_updates"]}));
+    let mut tree = topology_tree(3);
+    let mut agent = node("c1".to_owned(), "completed", Some(5), 0, 4);
+    agent["result"] = json!("conflicts");
+    tree["nodes"] = json!([agent]);
+    sockets.host().answer("topology", Some(tree));
+    for (socket, result) in [(new, Some(&json!("conflicts"))), (old, None)] {
+        let ask = intent(1, &json!({"kind": "refresh_topology_tree"}), &[]);
+        sockets.route(&socket, &ask, false, false).await.unwrap();
+        let sent = peer_sent(&sockets, socket).concat();
+        let node = &sent[1]["observation"]["body"]["nodes"][0];
+        assert_eq!(
+            (&node["agent_id"], node.get("result")),
+            (&json!("c1"), result)
+        );
+    }
 }
 
 /// A tree over the frame bound still reaches the client: without prompts and

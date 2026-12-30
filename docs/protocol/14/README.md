@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`ab6a8ddcee974aa560caa6f3b497be7b49f367ba3836c97a2ace6ed59e634b88`.
+`ff74a66be30f4719b7e6e1127ddbede455d6f7b49a33916e35a99a5df68b1754`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -88,6 +88,12 @@ resets it; retained catch-up patches are still numbered from one.
   Each side ignores a name it doesn't know, and an older host answers an
   empty list. With `agent_updates` the host sends `agent_transcript_stream`
   and `agent_activity` on this connection; without it, it sends neither.
+- `agent_results` in `hello.caps`: in `topology_navigator_snapshot`, each node
+  whose current attempt sealed work has `result`, which says what became of it:
+  `waiting`, `applied`, `conflicts` when the last try to adopt it was refused
+  for a conflict, or `discarded`. `workspace_status` tells only the state of the
+  copy, which stays `adopted` through a later attempt and becomes
+  `clean_removed` with or without an adoption.
 - `queue_answers` in `hello.caps`: `edit_queued`, `delete_queued`,
   `move_queued` and `send_queued_now` are answered after the new queue, with
   what became of them: accepted, or refused, as `queue_item_changed` when the

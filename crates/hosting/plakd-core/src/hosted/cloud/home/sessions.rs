@@ -283,7 +283,7 @@ impl SubmitSession {
         request_uuid(&self.request_id)
             && request_uuid(&self.tree_id)
             && target_ok
-            && !self.text.trim().is_empty()
+            && (self.has_images || !self.text.trim().is_empty())
             && self.text.len() <= 256 * 1024
     }
 }

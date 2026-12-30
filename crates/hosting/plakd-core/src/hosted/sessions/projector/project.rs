@@ -545,4 +545,29 @@ mod image_row_tests {
             assert_eq!(rows, [TranscriptRow::user(shown)]);
         }
     }
+
+    /// So does the mail of sub-agents that a message took along.
+    #[test]
+    fn mail_is_no_part_of_a_message_with_images() {
+        let frame = crate::hosted::projection_text::CHILD_MAIL_FRAME;
+        let block = "<child_message message_id=\"m\" from=\"c1\" purpose=\"finding\">";
+        let mail = format!("\n\n{frame}\n\n{block}\nstale\n</child_message>");
+        for (words, shown) in [
+            ("look", "look\n[image: png 1x1 1 KB]"),
+            ("", "[image: png 1x1 1 KB]"),
+        ] {
+            let item = ReadItem {
+                actor: ReadActor::User,
+                harness_authored: false,
+                parts: vec![
+                    ReadPart::Text(format!("{words}{mail}")),
+                    ReadPart::Image("[image: png 1x1 1 KB]".to_owned()),
+                ],
+            };
+            let mut rows = Vec::new();
+            item.project(&mut rows, 0, None, true, Vec::push, |_, _| {});
+            let line = TranscriptRow::info(NoticeScope::Tree, "finding · #c1 · stale");
+            assert_eq!(rows, [TranscriptRow::user(shown), line]);
+        }
+    }
 }

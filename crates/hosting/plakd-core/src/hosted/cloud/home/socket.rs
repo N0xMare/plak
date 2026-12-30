@@ -367,6 +367,11 @@ impl Connection {
         self.caps.iter().any(|cap| cap == AGENT_UPDATES)
     }
 
+    /// The client named [`v14::AGENT_RESULTS`] in its hello.
+    fn takes_agent_results(&self) -> bool {
+        self.caps.iter().any(|cap| cap == v14::AGENT_RESULTS)
+    }
+
     /// The client named [`v14::QUEUE_ANSWERS`] in its hello.
     fn takes_queue_answers(&self) -> bool {
         self.caps.iter().any(|cap| cap == v14::QUEUE_ANSWERS)

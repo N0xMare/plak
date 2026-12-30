@@ -1476,6 +1476,28 @@ mod tests {
         // A row the page cut is a prefix of the prompt.
         assert!(row("long pro", Some(9)).shows("long prompt text", 0));
         assert!(!row("other", Some(9)).shows("long prompt text", 0));
+        // It can be cut anywhere in its image lines.
+        for lines in [
+            "",
+            "\n",
+            "\n[ima",
+            "\n[image: png 1x",
+            "\n[image: png]\n[im",
+        ] {
+            let cut = row(&format!("long{lines}"), Some(9));
+            assert!(cut.shows("long", 2), "{lines:?}");
+        }
+        assert!(!row("long\n[image: png 1x", Some(9)).shows("long", 0));
+        assert!(!row("longer", Some(9)).shows("long", 1));
+        // An older host gave a message without text the names of its images.
+        let named = row(
+            "[image: a.png]\n[image: b.gif]\n[image: png 1x1 1 KB]\n[image: gif 1x1 1 KB]",
+            None,
+        );
+        assert!(named.shows("", 2));
+        assert!(!named.shows("", 1));
+        assert!(!named.shows("", 3));
+        assert!(!named.shows("look", 2));
     }
 
     #[test]

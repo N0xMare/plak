@@ -26,6 +26,8 @@ use crate::wire::{Answer, Skipped, unexpected};
 const LIVE_START: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 /// The wait after a failed resync before the next.
 const RESYNC_PAUSE: Duration = Duration::from_secs(10);
+/// The start of the line a message's row has for each of its images.
+const IMAGE: &str = "[image: ";
 /// The lead of the host's notice for a prompt the session refused.
 pub(crate) const NOT_ADMITTED: &str = "prompt was not admitted";
 /// The lead of the host's notice for a prompt withdrawn before it started.
@@ -131,25 +133,34 @@ impl Row {
 
     /// Whether this is the row the host builds for a message of `text` with
     /// `images` images: the text, then one `[image: …]` line per image. A row
-    /// the page cut must be a prefix of it.
+    /// the page cut must be a prefix of it. Hosts once put a like line for each
+    /// image in place of the text of a message without any.
     pub fn shows(&self, text: &str, images: usize) -> bool {
         let (TranscriptRow::User { text: body, .. } | TranscriptRow::Steer { text: body, .. }) =
             &self.row
         else {
             return false;
         };
+        let (body, text) = (body.trim(), text.trim());
         if self.truncated.is_some() {
-            return text.starts_with(body.as_str());
+            return text.starts_with(body)
+                || body.strip_prefix(text).is_some_and(|lines| {
+                    let lines = lines.trim_start();
+                    images > 0 && (lines.starts_with(IMAGE) || IMAGE.starts_with(lines))
+                });
         }
-        let mut body = body.as_str();
-        for _ in 0..images {
-            let (head, line) = body.rsplit_once('\n').unwrap_or(("", body));
-            if !(line.starts_with("[image: ") && line.ends_with(']')) {
-                return false;
-            }
-            body = head;
-        }
-        body.trim() == text.trim()
+        let before_images = |body: &'_ str| {
+            (0..images).try_fold(body.len(), |end, _| {
+                let start = body[..end].rfind('\n').unwrap_or(0);
+                let line = body[start..end].trim();
+                (line.starts_with(IMAGE) && line.ends_with(']')).then_some(start)
+            })
+        };
+        let Some(end) = before_images(body) else {
+            return false;
+        };
+        let own = body[..end].trim();
+        own == text || text.is_empty() && before_images(own) == Some(0)
     }
 
     /// Why the host dropped a message it had accepted, when this is its notice

@@ -6,6 +6,7 @@
 use plakd_wire_types::vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, OwnedAdopt, VcsCall, VcsError, VcsSnapshot,
 };
+use plakd_wire_types::views::ResultState;
 use serde_json::{Value, json};
 
 use super::intents::{VcsStageIntent, VcsStageKind, encode_call};
@@ -39,6 +40,14 @@ const VCS_ADOPT_FAULT: &str = "vcs_adopt_fault";
 
 fn adopt_fault_id(workspace_id: &str) -> String {
     format!("plak:vcs_adopt_fault:{workspace_id}")
+}
+
+/// The operation kind that keeps the candidate whose adopt was refused for a
+/// conflict. It only says what happened: nothing decides by it.
+const VCS_ADOPT_CONFLICT: &str = "vcs_adopt_conflict";
+
+fn adopt_conflict_id(workspace_id: &str) -> String {
+    format!("plak:vcs_adopt_conflict:{workspace_id}")
 }
 
 impl CandidateRecord {
@@ -84,6 +93,37 @@ impl ProductAgentTree {
             self.operations
                 .contains_key(&sealed_id(&attempt.attempt_id))
         })
+    }
+
+    /// What became of the candidate of `agent_id`'s current attempt.
+    pub(crate) fn result_state(&self, agent_id: &str) -> Option<ResultState> {
+        let id = self.attempt(agent_id)?.candidate_id.as_ref()?;
+        // Discarding a copy drops the record of its unadopted candidates.
+        let Some(candidate) = self.candidates.get(id) else {
+            return Some(ResultState::Discarded);
+        };
+        let copy = &candidate.workspace_id;
+        let status = self.workspaces.get(copy).map(|row| row.status);
+        // A host that does not know the record leaves an old one behind, so it
+        // names its candidate and comes last.
+        let refused = self.operations.get(&adopt_conflict_id(copy));
+        Some(if candidate.adopted_by.is_some() {
+            ResultState::Applied
+        } else if matches!(
+            status,
+            Some(WorkspaceStatus::Discarding | WorkspaceStatus::Discarded)
+        ) {
+            ResultState::Discarded
+        } else if refused.is_some_and(|row| row.canonical_request == id.as_str()) {
+            ResultState::Conflicts
+        } else {
+            ResultState::Waiting
+        })
+    }
+
+    /// Forgets that an adopt from copy `workspace_id` met a conflict.
+    pub(super) fn forget_conflict(&mut self, workspace_id: &str) {
+        self.operations.remove(&adopt_conflict_id(workspace_id));
     }
 
     /// Opens the seal of `agent_id`'s copy: the node goes `sealing` and
@@ -397,6 +437,7 @@ impl ProductAgentTree {
             row.adopter_agent_id = Some(caller.to_owned());
         }
         self.operations.remove(&adopt_fault_id(&workspace_id));
+        self.forget_conflict(&workspace_id);
         self.bump();
         Ok(intent)
     }
@@ -457,6 +498,16 @@ impl ProductAgentTree {
                         return self.adopt_fault(intent, &reason);
                     }
                     AdoptFailure::Conflict { paths, .. } => {
+                        let id = adopt_conflict_id(&workspace_id);
+                        self.operations.insert(
+                            id.clone(),
+                            OperationRecord::intent(
+                                id,
+                                &intent.agent_id,
+                                VCS_ADOPT_CONFLICT,
+                                candidate_id.to_string(),
+                            ),
+                        );
                         let listed: Vec<String> = paths
                             .iter()
                             .map(|conflict| format!("{} ({})", conflict.path, conflict.kind))

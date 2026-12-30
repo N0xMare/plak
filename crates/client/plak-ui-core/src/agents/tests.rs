@@ -385,6 +385,47 @@ fn an_agent_says_what_becomes_of_it() {
 }
 
 #[test]
+fn an_agent_says_where_it_works_and_what_became_of_its_result() {
+    let own = |status: &str, result: Value| {
+        json!({"workspace_mode": "fork", "workspace_status": status,
+            "candidate_id": "cand-c1-a1", "result": result})
+    };
+    let again = |mut node: Value| {
+        node["attempts"] = json!([1, 2]);
+        node
+    };
+    let copy = |status: &str| json!({"workspace_mode": "fork", "workspace_status": status});
+    for (changes, work) in [
+        (json!({}), AgentWork::NoCopy),
+        // Its copy is still being made.
+        (json!({"has_session": false}), AgentWork::Unknown),
+        (copy("active"), AgentWork::OwnCopy),
+        // Its first result was applied, and it works on the second.
+        (again(copy("adopted")), AgentWork::OwnCopy),
+        (copy("discarded"), AgentWork::Discarded),
+        (own("active", json!("waiting")), AgentWork::Waiting),
+        (own("active", json!("conflicts")), AgentWork::Conflicts),
+        (own("adopting", json!("waiting")), AgentWork::Applying),
+        (again(own("adopted", json!("waiting"))), AgentWork::Waiting),
+        (again(own("adopted", json!("applied"))), AgentWork::Applied),
+        (own("clean_removed", json!("waiting")), AgentWork::Waiting),
+        (own("clean_removed", json!("applied")), AgentWork::Applied),
+        // Applied before its copy was given up.
+        (own("discarded", json!("applied")), AgentWork::Applied),
+        (own("discarded", json!("discarded")), AgentWork::Discarded),
+        // An older host tells only the state of the copy.
+        (own("active", Value::Null), AgentWork::NotApplied),
+        (own("adopted", Value::Null), AgentWork::Applied),
+        (again(own("adopted", Value::Null)), AgentWork::ResultUnknown),
+        (own("clean_removed", Value::Null), AgentWork::ResultUnknown),
+        (own("discarding", Value::Null), AgentWork::Discarded),
+    ] {
+        let node = serde_json::from_value(node("c1", Some("a"), changes.clone())).unwrap();
+        assert_eq!(AgentWork::of(&node), work, "{changes}");
+    }
+}
+
+#[test]
 fn what_an_agent_does_now_changes_without_a_new_tree() {
     let mut app = App::live();
     app.agent(AgentAction::Watch);

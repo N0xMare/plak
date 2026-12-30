@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use plak_client::Answer;
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
-use plakd_wire_types::topology::{AttemptStatus, NodeStatus};
+use plakd_wire_types::topology::{AttemptStatus, NodeStatus, WorkspaceMode, WorkspaceStatus};
 use plakd_wire_types::v14::{self, HostFrame, HostFrameV14, ObservationV14};
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::views::{LossContinuationView, NodeView};
+use plakd_wire_types::views::{LossContinuationView, NodeView, ResultState};
 use plakd_wire_types::wire::ClientDraftId;
 
 use crate::{Change, NoAnswer, Open, Out, Ticket, intent_op};
@@ -98,6 +98,58 @@ impl AgentState {
     }
 }
 
+/// Where a sub-agent works, and what became of the result of its last task.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentWork {
+    /// The host does not say whether it has a copy of its own.
+    Unknown,
+    /// In a folder itself, that of the agent above it or one on another
+    /// machine, so there is nothing to apply.
+    NoCopy,
+    /// In a copy of its own, with no result from this task so far.
+    OwnCopy,
+    /// Its copy has a result that nobody applied yet.
+    Waiting,
+    /// It is being applied, or how that ended is not known.
+    Applying,
+    Applied,
+    /// The last try to apply it met a conflict and changed nothing.
+    Conflicts,
+    /// Its copy was given up, or is about to be.
+    Discarded,
+    /// It was not applied. An older host does not say whether it conflicts.
+    NotApplied,
+    /// Its copy had a result, and an older host does not say what became of it.
+    ResultUnknown,
+}
+
+impl AgentWork {
+    fn of(node: &NodeView) -> Self {
+        let copy = match node.workspace_mode {
+            // One whose copy is not made yet is told as if it had none.
+            WorkspaceMode::Inherit if !node.has_session => return Self::Unknown,
+            WorkspaceMode::Inherit => return Self::NoCopy,
+            WorkspaceMode::Snapshot | WorkspaceMode::Fork => node.workspace_status,
+        };
+        match (copy, node.result) {
+            (Some(WorkspaceStatus::Adopting), _) => Self::Applying,
+            (_, Some(ResultState::Waiting)) => Self::Waiting,
+            (_, Some(ResultState::Applied)) => Self::Applied,
+            (_, Some(ResultState::Conflicts)) => Self::Conflicts,
+            (Some(WorkspaceStatus::Discarding | WorkspaceStatus::Discarded), _)
+            | (_, Some(ResultState::Discarded)) => Self::Discarded,
+            _ if node.candidate_id.is_none() => Self::OwnCopy,
+            (Some(WorkspaceStatus::Active), None) => Self::NotApplied,
+            // The copy stays adopted when its agent gets another task.
+            (Some(WorkspaceStatus::Adopted), None) if node.attempts.len() == 1 => Self::Applied,
+            // One that was cleaned up may leave a result that still waits.
+            (Some(WorkspaceStatus::Adopted | WorkspaceStatus::CleanRemoved) | None, None) => {
+                Self::ResultUnknown
+            }
+        }
+    }
+}
+
 /// A sub-agent in one of the two lists of [`Agents`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Agent {
@@ -105,6 +157,7 @@ pub struct Agent {
     /// known, although they are zero.
     pub node: NodeView,
     pub state: AgentState,
+    pub work: AgentWork,
     /// How many of the agents above it are in the same list.
     pub indent: usize,
 }
@@ -330,6 +383,7 @@ impl Agents {
             let above = parents[at].filter(|parent| works[*parent] == works[at]);
             indents[at] = above.map_or(0, |parent| indents[parent] + 1);
             let agent = Agent {
+                work: AgentWork::of(&node),
                 node,
                 state: states[at],
                 indent: indents[at],

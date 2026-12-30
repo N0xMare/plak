@@ -527,6 +527,24 @@ fn the_list_shows_a_session_that_waits_as_one_that_needs_nobody() {
 }
 
 #[test]
+fn a_session_that_no_longer_waits_is_told_as_one_that_needs_the_user() {
+    let mut app = App::limited(json!({"continue_at": RESET}));
+    // Its row is the same all along.
+    let same = || directory(false, vec![row("a", stopped())]);
+    app.act(same());
+    app.tell(limit(json!({})));
+    let changes = app.act(same());
+    let [Change::Wait { ticket, .. }] = changes[..] else {
+        panic!("{changes:?}");
+    };
+    let changes = app.act(Action::Waited(ticket));
+    let [Change::AskToTell(notice)] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(notice.sessions[0].row.session, "a");
+}
+
+#[test]
 fn a_row_says_itself_that_its_session_waits() {
     let mut app = App::open();
     let mut waits = stopped();

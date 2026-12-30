@@ -196,24 +196,34 @@ configuration that names another file, a `core.worktree` or a store of
 branches with an address. The git directory is the `.git` of the main folder,
 or the record of a worktree there; for a jj workspace it may be the one in
 jj's own store. `.git` and `.jj` are not links, nothing below `.jj` is one, and
-a `.git` beside `.jj` passes the same rule, because jj opens it. A `.git` that
-leads out of the roots or nowhere is refused too, never taken for a folder
-without a repository. Then git itself must find a checkout there, whose top
-folder and git directory are the expected ones, so a bare repository is
-refused; jj needs no such checkout.
+a `.git` beside `.jj` passes the same rule, because jj opens it. Then git
+itself must find a checkout there, whose top folder and git directory are the
+expected ones, so a bare repository is refused; jj needs no such checkout.
+
+One function reads every pointer: a `.git` file, a worktree's `commondir` and
+`gitdir`, and jj's `repo` and `git_target`. It ends the path where the tool
+that reads it does, and goes the way the system goes. A pointer that leads out
+of the roots, nowhere, or over a link is refused, also when the link leads
+back; git and jj write resolved paths. The way from one root to another may
+pass the folders that hold both. git and jj also keep lists of files beside
+each list: git's reftables and packs, and jj's tables. A name with a `/` in one
+is refused.
 
 One function makes this check, and no project read starts `git` or `jj` in a
 folder, or lists what its git data names, without it: to describe or list a
 folder, to name its main folder, to save it for a project, to reuse a finished
 clone or to start a project's session. A refusal names its kind; the list of
-clones leaves the folder out. The check sees the folder as it is then: a
-process that swaps a file between the check and the read is not stopped, and
-could read the same files itself. Git reads of a folder fetch no missing
-object. `git status` follows the `.git` of a repository inside the folder, so
-Plak looks for one first, without following links, and reports the number of
-uncommitted files as unknown unless git ignores the folder that holds it. jj
-does not enter such a folder. A clone starts git in `/`, so it does not read
-the root it goes to.
+clones leaves the folder out. A listing reads what the checkouts of one clone
+share once, and tells from its settings whether git would accept an ordinary
+one; every other read checks all of it anew. The check sees the folder as it is
+then: a process that swaps a file between the check and the read is not
+stopped, and could read the same files itself. Git reads of a folder fetch no
+missing object. `git status` follows the `.git` of a repository inside the
+folder, so Plak looks for one first, without following links, and reports the
+number of uncommitted files as unknown unless git ignores the folder that holds
+it. jj does not enter such a folder. The number is unknown too if a name in
+git's index leads out of the folder. A clone starts git in `/`, so it does not
+read the root it goes to.
 
 `gh` lists the repositories of the login the machine already has. The runner
 asks for their names, addresses and visibility, never for a token, and passes

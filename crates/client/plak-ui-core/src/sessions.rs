@@ -240,6 +240,9 @@ pub struct Sessions {
     groups: Option<Vec<SessionGroup>>,
     /// The times at which the same sessions are inactive as in `groups`.
     settled: Range<u64>,
+    /// The sessions that changed or left since [`Self::changed`], and how they
+    /// were before.
+    changed: Vec<(String, Option<Arc<Session>>)>,
 }
 
 impl Default for Sessions {
@@ -251,6 +254,7 @@ impl Default for Sessions {
             waits: None,
             groups: None,
             settled: 0..0,
+            changed: Vec::new(),
         }
     }
 }
@@ -307,33 +311,40 @@ impl Sessions {
         &self.held
     }
 
+    /// The sessions that changed or left since the last call, and how they were
+    /// before, if they were listed.
+    pub(crate) fn changed(&mut self) -> Vec<(String, Option<Arc<Session>>)> {
+        std::mem::take(&mut self.changed)
+    }
+
     /// Takes the whole directory, or the rows of it that changed.
     pub(crate) fn receive(&mut self, snapshot: bool, rows: Vec<SessionRow>, now: u64) -> bool {
-        let before = if snapshot {
+        let mut last = if snapshot {
             std::mem::take(&mut self.held)
         } else {
             BTreeMap::new()
         };
-        let mut changed = self.groups.is_none();
+        let noted = self.changed.len();
         for row in rows {
             let id = row.session.clone();
+            let was = self.held.remove(&id).or_else(|| last.remove(&id));
             if row.archived {
-                changed |= self.held.remove(&id).is_some();
+                if was.is_some() {
+                    self.changed.push((id, was));
+                }
                 continue;
             }
-            let until = self.until(&id);
-            let session = Session::new(row, until);
-            let was = before.get(&id).or_else(|| self.held.get(&id));
-            let session = if let Some(was) = was.filter(|was| ***was == session) {
-                Arc::clone(was)
+            let session = Session::new(row, self.until(&id));
+            if let Some(same) = was.as_ref().filter(|was| ***was == session) {
+                self.held.insert(id, Arc::clone(same));
             } else {
-                changed = true;
-                Arc::new(session)
-            };
-            self.held.insert(id, session);
+                self.held.insert(id.clone(), Arc::new(session));
+                self.changed.push((id, was));
+            }
         }
-        changed |= snapshot && before.len() != self.held.len();
-        if changed {
+        let left = last.into_iter().map(|(id, was)| (id, Some(was)));
+        self.changed.extend(left);
+        if self.groups.is_none() || self.changed.len() > noted {
             self.arrange(now)
         } else {
             self.tick(now)
@@ -356,7 +367,9 @@ impl Sessions {
         for (session, _) in was.into_iter().chain(waits) {
             let until = self.until(&session);
             if let Some(held) = self.held.get_mut(&session) {
-                *held = Arc::new(Session::new(held.row.clone(), until));
+                let now = Arc::new(Session::new(held.row.clone(), until));
+                let was = std::mem::replace(held, now);
+                self.changed.push((session, Some(was)));
             }
         }
         self.arrange_again(now)

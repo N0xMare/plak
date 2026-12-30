@@ -18,6 +18,8 @@ impl ReadItem {
         mut tool: impl FnMut(&mut T, &ReadPart),
     ) -> Option<String> {
         let mut text = String::new();
+        // What the host put behind the user's words: the images come first.
+        let mut behind = "";
         let mut prompt = (capture_prompt
             && self.actor == ReadActor::User
             && !self.harness_authored
@@ -40,12 +42,20 @@ impl ReadItem {
                 prompt = None;
             }
             if let Some(value) = value {
+                let own = match part {
+                    ReadPart::Text(_) if self.actor == ReadActor::User => own_words(value),
+                    _ => value,
+                };
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(value);
+                text.push_str(own);
+                if own.len() < value.len() {
+                    behind = &value[own.len()..];
+                }
                 continue;
             }
+            text.push_str(std::mem::take(&mut behind));
             self.prose(std::mem::take(&mut text), sent_at_ms, |row| emit(sink, row));
             match part {
                 ReadPart::Reasoning(value) if !value.trim().is_empty() => {
@@ -76,6 +86,7 @@ impl ReadItem {
                 _ => {}
             }
         }
+        text.push_str(behind);
         self.prose(text, sent_at_ms, |row| emit(sink, row));
         prompt
     }
@@ -116,4 +127,10 @@ impl ReadItem {
             ReadActor::Other => {}
         }
     }
+}
+
+/// `text` without the child mail and the host notice after it.
+fn own_words(text: &str) -> &str {
+    let own = crate::orchestration::tree::split_loss_notice(text).map_or(text, |(own, _)| own);
+    split_child_mail(own).map_or(own, |(words, _)| &own[..words.len()])
 }

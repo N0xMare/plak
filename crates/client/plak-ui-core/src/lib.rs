@@ -48,7 +48,7 @@ pub use accounts::{
     Account, AccountStatus, Accounts, Family, Figure, Fix, Gateway, GatewayState, Limit, Limits,
     Period, Reset, Usage, Used,
 };
-pub use agents::{Agent, AgentAction, AgentState, Agents};
+pub use agents::{Agent, AgentAction, AgentState, AgentWork, Agents};
 pub use controls::Control;
 pub use fetched::Fetched;
 pub use folder::{
@@ -82,6 +82,7 @@ pub const CAPS: &[&str] = &[
     v14::QUEUE_ANSWERS,
     v14::ROW_ORIGINS,
     v14::AGENT_UPDATES,
+    v14::AGENT_RESULTS,
     CAPABILITY,
 ];
 
@@ -174,6 +175,8 @@ pub enum Action {
     /// Whether the user has the open session in sight: the app is in front and
     /// shows it. Nothing is told of a session they look at.
     Look(bool),
+    /// The answer to [`Change::AskToTell`] when the user may be told.
+    Tell(Notice),
     /// Keep [`Client::monitor`] up to date with what is in sight, or stop.
     /// Nothing is asked for otherwise.
     Watch(Option<Watch>),
@@ -262,15 +265,13 @@ pub enum Change {
         session: Option<String>,
         control: Control,
         reason: String,
+        /// False when the host may have done it all the same.
+        known: bool,
     },
-    /// The host gave this queued message of the session this text, as this
-    /// client asked, which adds one to its revision. [`Open::queue`] can show
-    /// it earlier or later, and only the start of a long one.
-    Edited {
-        session: String,
-        id: String,
-        text: String,
-    },
+    /// The host gave this queued message of the session the text that this
+    /// client asked for. [`Open::queue`] can show it earlier or later, and only
+    /// the start of a long one.
+    Edited { session: String, id: String },
     /// This session is still on the list: its work would go on out of sight.
     /// The user decides.
     StillRuns {
@@ -297,7 +298,11 @@ pub enum Change {
     Accounts,
     /// What was read of one of them.
     Allowance,
-    /// Tell the user, who looks at none of these sessions. It can show on a
+    /// There is this to tell. When the user wants to hear of it and the system
+    /// allows it, which can take as long as they like, pass it to
+    /// [`Action::Tell`]. Otherwise it counts as never told.
+    AskToTell(Notice),
+    /// Tell the user now, who looks at none of these sessions. It can show on a
     /// locked screen: [`Session::title`] may be text of the transcript.
     Tell(Notice),
     /// [`Client::monitor`].
@@ -546,6 +551,7 @@ impl Client {
                 let row = |id: &str| self.sessions.get(id).or_else(|| self.archive.get(id));
                 open.attach(
                     |session| Some(row(session)?.row.node.clone()),
+                    self.sessions.groups().is_some() && self.archive.read(),
                     self.extended,
                     &mut self.out,
                 );
@@ -581,7 +587,9 @@ impl Client {
         }
         self.folder.ask(connected, &mut self.out);
         let mut changes = std::mem::take(&mut self.out.changes);
-        if changes.iter().any(|change| self.processes.note(change)) {
+        // More than one can fail at once, so each is looked at.
+        let failed = changes.iter().filter(|change| self.processes.note(change));
+        if failed.count() > 0 {
             changes.push(Change::Processes);
         }
         self.outboxes.retain(|(session, agent), outbox| {
@@ -622,6 +630,9 @@ impl Client {
             let outbox = self.outboxes.entry((session.clone(), None)).or_default();
             outbox.add(text, Vec::new(), false);
             self.enter(session);
+            if let Some(open) = &mut self.open {
+                open.made = true;
+            }
             self.out.changes.extend([Change::Started, Change::Open]);
         }
         let out = &mut self.out;
@@ -746,11 +757,8 @@ impl Client {
                 if snapshot && self.archive.wanted() {
                     self.archive.load(out);
                 }
-                // Without a change it has nothing to tell, unless the list is
-                // the first of a connection.
-                if changed || self.notices.behind {
-                    self.notices.listed(&self.sessions, out);
-                }
+                let news = self.sessions.changed();
+                self.notices.listed(news, &self.sessions, out);
                 changed.then_some(Change::Sessions)
             }
             Action::Frame(frame) => {
@@ -906,7 +914,7 @@ impl Client {
                 } else {
                     let reason = "there is no connection to the host".into();
                     let session = self.open.as_ref().map(|open| open.session().to_owned());
-                    out.fail(session, control, reason);
+                    out.fail(session, control, reason, true);
                 }
                 None
             }
@@ -977,6 +985,11 @@ impl Client {
             Action::RefreshAccounts(name) => {
                 self.accounts.refresh(name.as_deref(), now, out);
                 Some(Change::Accounts)
+            }
+            Action::Tell(notice) => {
+                let open = self.open.as_ref().map(Open::session);
+                self.notices.tell(&notice, open, &self.sessions, now, out);
+                None
             }
             Action::Look(looking) => {
                 self.notices.looking = looking;

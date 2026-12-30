@@ -21,9 +21,12 @@ use crate::{Change, NoAnswer, Out, Ticket, UNEXPECTED, intent_op};
 /// every state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Load {
-    /// It waits for the connection, for the session list to name the session,
-    /// or for its first page.
+    /// It waits for the connection, for the session list, or for its first
+    /// page.
     Loading,
+    /// Neither the session list nor the archived sessions name it, as when it
+    /// was deleted. It loads once one of them does.
+    Missing,
     /// The transcript follows the host.
     Live,
     /// The host ended it, as when the session was released. [`Action::Open`]
@@ -107,6 +110,8 @@ pub struct Open {
     session: String,
     agent: Option<String>,
     load: Load,
+    /// Whether the host just made it, and no list has to name it yet.
+    pub(crate) made: bool,
     /// The rows shown. It outlives its attachment.
     view: Option<View>,
     /// Whether the host sends to the view's attachment.
@@ -143,6 +148,7 @@ impl Open {
             session,
             agent,
             load: Load::Loading,
+            made: false,
             view: None,
             attached: false,
             transcript: Transcript::default(),
@@ -440,19 +446,24 @@ impl Open {
     }
 
     /// Attaches the session unless it is or is about to be. `node` looks its
-    /// address up in the session list. `sized` is whether the host says which
-    /// queued messages it cut.
+    /// address up in the session list and among the archived sessions, once
+    /// those are `listed`. `sized` is whether the host says which queued
+    /// messages it cut.
     pub(crate) fn attach(
         &mut self,
         node: impl Fn(&str) -> Option<NodeAddress>,
+        listed: bool,
         sized: bool,
         out: &mut Out,
     ) {
-        if self.load != Load::Loading || self.attached || self.asked.attach.is_some() {
+        let waits = matches!(self.load, Load::Loading | Load::Missing);
+        if !waits || self.attached || self.asked.attach.is_some() {
             return;
         }
         let held = self.view.as_ref().map(|view| view.node.clone());
         if let Some(node) = held.or_else(|| node(&self.session)) {
+            self.load = Load::Loading;
+            self.made = false;
             let ticket = out.request(v14::Op::Draft(OpV14::Attach {
                 node: node.clone(),
                 retained: None,
@@ -464,6 +475,8 @@ impl Open {
                 early: Vec::new(),
             });
             self.sized = sized;
+        } else if listed && !self.made {
+            self.load = Load::Missing;
         }
     }
 

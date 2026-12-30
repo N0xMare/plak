@@ -33,7 +33,9 @@ impl Ui {
                 Change::Wait { ticket, time } => {
                     assert_eq!((time, self.wait.replace(ticket)), (SETTLE, None));
                 }
-                Change::Tell(notice) => panic!("told at once: {notice:?}"),
+                Change::AskToTell(notice) | Change::Tell(notice) => {
+                    panic!("told at once: {notice:?}")
+                }
                 _ => {}
             }
         }
@@ -53,13 +55,24 @@ impl Ui {
         self.list(false, &[(session, changes)]);
     }
 
-    /// What is told once the wait is over, if there is one.
-    fn told(&mut self) -> Vec<Told> {
+    /// What there is to tell once the wait is over, if there is one.
+    fn asks(&mut self) -> Vec<Notice> {
         let Some(ticket) = self.wait.take() else {
             return Vec::new();
         };
         let changes = self.client.apply(Action::Waited(ticket), self.now);
-        let told = changes.into_iter().map(|change| {
+        let asks = changes.into_iter().map(|change| match change {
+            Change::AskToTell(notice) => notice,
+            change => panic!("{change:?}"),
+        });
+        asks.collect()
+    }
+
+    /// What is told once the user may be told of these.
+    fn tell(&mut self, asks: Vec<Notice>) -> Vec<Told> {
+        let actions = asks.into_iter().map(Action::Tell);
+        let told = actions.flat_map(|action| self.client.apply(action, self.now));
+        let told = told.map(|change| {
             let Change::Tell(Notice { news, sessions }) = change else {
                 panic!("{change:?}");
             };
@@ -67,6 +80,12 @@ impl Ui {
             (news, ids.collect())
         });
         told.collect()
+    }
+
+    /// What is told once the wait is over, to a user who allows it at once.
+    fn told(&mut self) -> Vec<Told> {
+        let asks = self.asks();
+        self.tell(asks)
     }
 }
 
@@ -93,6 +112,9 @@ fn one(news: News, session: &str) -> Vec<Told> {
 #[test]
 fn a_session_that_finishes_or_comes_to_need_the_user_is_told_once() {
     let mut ui = Ui::new(&[("a", busy()), ("b", busy()), ("old", limit("claude/one"))]);
+    let mut later = limit("claude/one");
+    later["updated_at"] = json!(NOW);
+    ui.say("old", later.clone());
     assert_eq!(ui.told(), [], "what was so before the app started");
     ui.say("old", idle());
     ui.say("empty", idle());
@@ -103,7 +125,7 @@ fn a_session_that_finishes_or_comes_to_need_the_user_is_told_once() {
     assert_eq!(ui.told(), one(News::NeedsYou, "b"));
     // More of the same is no news.
     ui.say("a", json!({"updated_at": NOW}));
-    ui.say("b", limit("claude/one"));
+    ui.say("b", later);
     assert_eq!(ui.told(), []);
     // One that starts with a need, as when its account has no allowance left.
     ui.say("new", limit("claude/one"));
@@ -199,6 +221,63 @@ fn a_session_that_goes_back_and_forth_tells_each_thing_once() {
     assert_eq!(round(&mut ui), []);
     ui.now += 1;
     assert_eq!(round(&mut ui), all);
+}
+
+#[test]
+fn one_change_in_a_long_list_looks_at_one_session() {
+    let ids: Vec<_> = (0..1000).map(|n| n.to_string()).collect();
+    let rows: Vec<_> = ids.iter().map(|id| (id.as_str(), busy())).collect();
+    let mut ui = Ui::new(&rows);
+    let sessions = &mut ui.client.sessions;
+    sessions.receive(false, vec![row("7", idle())], NOW);
+    let changed = sessions.changed().into_iter();
+    assert_eq!(changed.map(|(id, _)| id).collect::<Vec<_>>(), ["7"]);
+}
+
+#[test]
+fn what_was_never_shown_is_told_the_next_time() {
+    // The user does not want to hear of it, or the system does not allow it.
+    let mut ui = Ui::new(&[("a", busy())]);
+    for changes in [idle(), busy(), limit("claude/one"), busy()] {
+        ui.say("a", changes);
+        ui.asks();
+    }
+    ui.now += 70;
+    ui.say("a", idle());
+    assert_eq!(ui.told(), one(News::Finished, "a"));
+    ui.say("a", limit("claude/one"));
+    assert_eq!(ui.told(), one(News::NeedsYou, "a"));
+}
+
+#[test]
+fn what_changed_while_the_system_asked_the_user_is_told_as_it_is_now() {
+    let mut ui = Ui::new(&["a", "b", "c", "d"].map(|id| (id, busy())));
+    for id in ["a", "b", "c", "d"] {
+        ui.say(id, needs("approval_needed"));
+    }
+    let asks = ui.asks();
+    assert_eq!(asks[0].sessions.len(), 4);
+    // It went on, it is in sight, it is archived, and it needs something else.
+    ui.say("a", busy());
+    ui.act(Action::Open("b".into()));
+    ui.act(Action::Look(true));
+    ui.say("c", json!({"archived": true}));
+    ui.say("d", limit("claude/one"));
+    let later = ui.asks();
+    let [Change::Tell(notice)] = &ui.client.apply(Action::Tell(asks[0].clone()), ui.now)[..] else {
+        panic!("one notice");
+    };
+    let [session] = &notice.sessions[..] else {
+        panic!("one session");
+    };
+    let account = "claude/one";
+    assert_eq!(session.need(), Some(crate::Need::UsageLimit { account }));
+    // That was asked for too, and is told once.
+    assert_eq!(later[0].sessions.len(), 1);
+    assert_eq!(ui.tell(later), []);
+    // What was not told then is told when it comes again.
+    ui.say("a", needs("approval_needed"));
+    assert_eq!(ui.told(), one(News::NeedsYou, "a"));
 }
 
 #[test]

@@ -296,6 +296,14 @@ fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
     all.filter_map(Value::as_str)
 }
 
+/// The one name in `value`, or those in its list.
+fn each(value: Option<&Value>) -> impl Iterator<Item = &str> {
+    value
+        .and_then(Value::as_str)
+        .into_iter()
+        .chain(texts(value))
+}
+
 fn entries<'a>(document: &'a Value, table: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
     let table = document.pointer(table).and_then(Value::as_object);
     table.into_iter().flatten()
@@ -379,6 +387,9 @@ pub struct Draft {
     both: Vec<&'static str>,
     problems: Vec<(&'static str, String)>,
     failed: Option<NotSaved>,
+    /// The names and values that were sent, until the host tells which of them
+    /// it has.
+    sent: Vec<(String, Value)>,
 }
 
 impl Draft {
@@ -391,6 +402,7 @@ impl Draft {
             both: Vec::new(),
             problems: Vec::new(),
             failed: None,
+            sent: Vec::new(),
         }
     }
 
@@ -407,8 +419,12 @@ impl Draft {
         at(&self.value, path)
     }
 
-    /// Whether something would be lost without it.
+    /// Whether something would be lost without it. That is so too while the host
+    /// may have an older version of it.
     pub fn changed(&self) -> bool {
+        if !self.sent.is_empty() {
+            return true;
+        }
         if self.base.is_some() {
             return self.renamed() || self.changes().next().is_some();
         }
@@ -459,8 +475,17 @@ impl Draft {
         }
     }
 
-    /// Moves the changes onto the part as `document` has it.
+    /// Moves the changes onto the part as `document` has it, which was read
+    /// after all that was sent.
     fn rebase(&mut self, document: &Value) {
+        let sent = std::mem::take(&mut self.sent);
+        if let Some((name, _)) = sent.iter().find(|sent| self.landed(sent, document)) {
+            if let Part::Profile(own) | Part::Template(own) = &mut self.part {
+                *own = Some(name.clone());
+            }
+            self.both.clear();
+            self.failed = None;
+        }
         let Some(name) = self.part.name().or((self.part == Part::Host).then_some("")) else {
             return;
         };
@@ -469,26 +494,37 @@ impl Draft {
             return;
         };
         let mut value = theirs.clone();
-        let mut both = std::mem::take(&mut self.both);
-        for Field { path, .. } in self.changes() {
-            let was = self.base.as_ref().and_then(|base| at(base, path));
-            if at(theirs, path) != was && !both.contains(path) {
-                both.push(path);
+        for Field { path, .. } in self.part.fields() {
+            // What the field had here before: a change is what differs from any.
+            let sent = sent.iter().map(|(_, value)| at(value, path));
+            let base = self.base.as_ref().and_then(|base| at(base, path));
+            let had: Vec<_> = sent.chain([base]).collect();
+            let mine = at(&self.value, path);
+            if had.iter().all(|had| *had == mine) {
+                continue;
             }
-            put(&mut value, path, self.value(path).cloned());
+            if !had.contains(&at(theirs, path)) && !self.both.contains(path) {
+                self.both.push(path);
+            }
+            put(&mut value, path, mine.cloned());
         }
-        self.both = both;
         self.value = value;
         self.base = Some(theirs.clone());
     }
 
-    /// Whether `document` has all of the edit.
-    fn arrived(&self, document: &Value) -> bool {
-        let fields = self.part.fields().iter();
-        self.part.of(document, &self.name).is_some_and(|saved| {
-            fields
-                .map(|field| field.path)
-                .all(|path| at(saved, path) == self.value(path))
+    /// Whether `document` has what was sent.
+    fn landed(&self, (name, value): &(String, Value), document: &Value) -> bool {
+        let Some(saved) = self.part.of(document, name) else {
+            return false;
+        };
+        if self.part != Part::Host && self.part.name() != Some(name) {
+            // The name was free, and an old one goes in the same save.
+            let old = self.part.name();
+            return old.is_none_or(|old| self.part.of(document, old).is_none());
+        }
+        self.part.fields().iter().all(|Field { path, .. }| {
+            let was = self.base.as_ref().and_then(|base| at(base, path));
+            at(value, path) == was || at(value, path) == at(saved, path)
         })
     }
 
@@ -516,8 +552,24 @@ impl Draft {
     }
 
     /// What the host would refuse in `next`, which is `document` with the
-    /// edit. The first problem of a field is enough.
+    /// edit, and what would keep an agent from starting that was not wrong
+    /// before. The first problem of a field is enough.
     fn check(&self, document: &Value, next: &Value) -> Vec<(&'static str, String)> {
+        // With the new name only, so that what follows it is no change.
+        let before = self.base.clone().map(|value| {
+            let same = Self {
+                value,
+                ..self.clone()
+            };
+            same.applied(document)
+        });
+        let before = before.as_ref().unwrap_or(document);
+        let was = self.base.as_ref().and(self.part.of(before, &self.name));
+        let now = self.part.of(next, &self.name).unwrap_or(&self.value);
+        let newly = |path| {
+            let was = was.and_then(|was| at(was, path));
+            newly_unable(before, was, next, at(now, path))
+        };
         let mut all: Vec<_> = self.name_problem(document).into_iter().collect();
         for field in self.part.fields() {
             let problem = field.problem(self.value(field.path));
@@ -529,10 +581,13 @@ impl Draft {
                 all.extend(newly_against(document, next));
             }
             Part::Template(_) => {
-                all.extend(unfit(next, &self.value));
+                // Another provider is chosen here, with all that is wrong with it.
+                let was = was.filter(|was| at(was, "/account") == at(now, "/account"));
+                let known = was.map_or_default(|was| unfit(before, was));
+                let new = unfit(next, now).into_iter();
+                all.extend(new.filter(|problem| !known.contains(problem)));
                 if all.is_empty() {
-                    let helpers = unable(next, texts(self.value("/spawns")));
-                    all.extend(helpers.map(|said| ("/spawns", said)));
+                    all.extend(newly("/spawns").map(|said| ("/spawns", said)));
                 }
                 // One that could not start before does not keep this from it.
                 let was = |name| {
@@ -550,16 +605,14 @@ impl Draft {
                 }
             }
             Part::Profile(_) => {
-                let root = text(&self.value, "/root");
-                let lead = if root.is_empty() {
-                    Some("Choose one: no session can start without it.".into())
-                } else {
-                    unable(next, [root])
-                };
-                all.extend(lead.map(|said| ("/root", said)));
-                let helpers = unable(next, texts(self.value("/working_set")));
-                all.extend(helpers.map(|said| ("/working_set", said)));
-                if no_cells(next, &self.value) {
+                let same = was.filter(|was| at(was, "/root") == at(now, "/root"));
+                if at(now, "/root").is_none() && same.is_none() {
+                    let said = "Choose one: no session can start without it.";
+                    all.push(("/root", said.into()));
+                }
+                all.extend(newly("/root").map(|said| ("/root", said)));
+                all.extend(newly("/working_set").map(|said| ("/working_set", said)));
+                if no_cells(next, now) && !same.is_some_and(|was| no_cells(before, was)) {
                     all.push(("/root_composition", NO_CELLS.into()));
                 }
             }
@@ -668,7 +721,7 @@ fn unfit(document: &Value, template: &Value) -> Vec<(&'static str, String)> {
     let Some(known) = tools(account) else {
         return all;
     };
-    if let Some(tool) = texts(at(template, "/tools")).find(|tool| !known.contains(tool)) {
+    for tool in texts(at(template, "/tools")).filter(|tool| !known.contains(tool)) {
         let said = format!("This provider does not offer {tool}.");
         all.push(("/tools", said));
     }
@@ -726,16 +779,30 @@ fn against(
 /// The host's setting in `next` that keeps an agent of a profile from starting
 /// which could start with `document`.
 fn newly_against(document: &Value, next: &Value) -> Option<(&'static str, String)> {
-    let names = profiles(next).flat_map(|(_, profile)| {
-        std::iter::once(text(profile, "/root")).chain(texts(at(profile, "/working_set")))
-    });
-    reached(next, names)
-        .into_iter()
-        .find_map(|(name, template)| {
-            let (path, _, said) = against(next, template?)?;
-            let was = against(document, template?).is_some();
-            (!was).then(|| (path, format!("{name} could no longer start. {said}")))
-        })
+    let started = |template: &Value| unfit(document, template).is_empty();
+    profiles(next).find_map(|(_, profile)| {
+        let root = text(profile, "/root");
+        let helpers = || texts(at(profile, "/working_set"));
+        let template = |name| Part::Template(None).of(next, name);
+        // The profile can choose how its lead runs tools, in place of that one.
+        let own = at(profile, "/root_composition").is_none();
+        let wrong = unfit(document, template(root)?);
+        let led = wrong
+            .iter()
+            .all(|(path, _)| *path == "/composition" && !own);
+        if !led || no_cells(document, profile) || helpers().any(|name| template(name).is_none()) {
+            return None;
+        }
+        let names = std::iter::once(root).chain(helpers());
+        let could = |name: &str, template: &Value| name == root || started(template);
+        reached(next, names, could)
+            .into_iter()
+            .find_map(|(name, template)| {
+                let template = template.filter(|template| could(name, template))?;
+                let (path, _, said) = against(next, template)?;
+                Some((path, format!("{name} could no longer start. {said}")))
+            })
+    })
 }
 
 fn no_description(name: &str) -> String {
@@ -818,16 +885,18 @@ fn has_line_tools(document: &Value, template: &str) -> bool {
 }
 
 /// The templates `names` and all that agents of theirs can start, with `None`
-/// for one that is not there.
+/// for one that is not there. `starts` tells which can have agents.
 fn reached<'a>(
     document: &'a Value,
     names: impl IntoIterator<Item = &'a str>,
+    starts: impl Fn(&str, &Value) -> bool,
 ) -> BTreeMap<&'a str, Option<&'a Value>> {
     let mut pending: Vec<_> = names.into_iter().collect();
     let mut all = BTreeMap::new();
     while let Some(name) = pending.pop() {
         let template = Part::Template(None).of(document, name);
         if all.insert(name, template).is_none() {
+            let template = template.filter(|template| starts(name, template));
             pending.extend(texts(template.and_then(|template| at(template, "/spawns"))));
         }
     }
@@ -838,20 +907,43 @@ fn reached<'a>(
 /// description.
 fn undescribed(document: &Value) -> Option<&str> {
     let helpers = profiles(document).flat_map(|(_, profile)| texts(at(profile, "/working_set")));
-    let mut all = reached(document, helpers).into_iter();
+    let mut all = reached(document, helpers, |_, _| true).into_iter();
     let empty = |template| text(template, "/description").trim().is_empty();
     all.find_map(|(name, template)| template.is_some_and(empty).then_some(name))
 }
 
-/// Why a session with these templates could not start.
-fn unable<'a>(document: &'a Value, names: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut all = reached(document, names).into_iter();
-    all.find_map(|(name, template)| {
-        let Some(template) = template else {
-            return Some(format!("There is no agent template “{name}”."));
+/// What keeps the template `name`, and all that its agents can start, from
+/// starting.
+fn unable(document: &Value, name: &str) -> Vec<String> {
+    let all = reached(document, [name], |_, _| true).into_iter();
+    all.flat_map(|(name, template)| match template {
+        None => vec![format!("There is no agent template “{name}”.")],
+        Some(template) => {
+            let all = unfit(document, template).into_iter();
+            all.map(|(_, said)| format!("{name} cannot start. {said}"))
+                .collect()
+        }
+    })
+    .collect()
+}
+
+/// Why an agent of the templates `names` could not start: one that is chosen
+/// now, or one that was not wrong in this way `before`, where `was` had it.
+fn newly_unable(
+    before: &Value,
+    was: Option<&Value>,
+    next: &Value,
+    names: Option<&Value>,
+) -> Option<String> {
+    each(names).find_map(|name| {
+        let known = if each(was).any(|was| was == name) {
+            unable(before, name)
+        } else {
+            Vec::new()
         };
-        let (_, said) = unfit(document, template).into_iter().next()?;
-        Some(format!("{name} cannot start. {said}"))
+        unable(next, name)
+            .into_iter()
+            .find(|said| !known.contains(said))
     })
 }
 
@@ -888,8 +980,8 @@ fn parse(body: &Body) -> Option<Saved> {
 pub struct Settings {
     saved: Fetched<Saved>,
     drafts: Vec<Draft>,
-    /// The save that runs, and the edit as it was sent.
-    saving: Option<(Ticket, Option<Draft>)>,
+    /// The save that runs, and the edit that it is for.
+    saving: Option<(Ticket, Option<Part>)>,
     /// What was to be deleted, until the host tells whether it still has it, or
     /// the user goes on with its edit.
     deleted: Option<Part>,
@@ -1022,8 +1114,9 @@ impl Settings {
                     return;
                 };
                 set_default(&mut next, &profile);
-                let same = Draft::new(part, name, Some(profile.clone()), profile);
-                match same.check(&next, &next).into_iter().next() {
+                // Without a base: it is chosen now, whatever was wrong with it.
+                let chosen = Draft::new(part, name, None, profile);
+                match chosen.check(&next, &next).into_iter().next() {
                     Some((_, said)) => self.failed = Some(NotSaved::Unfit(said)),
                     None => drop(self.send(next, None, out)),
                 }
@@ -1082,20 +1175,21 @@ impl Settings {
         draft.failed = None;
         let next = draft.applied(document);
         draft.problems = draft.check(document, &next);
-        if draft.problems.is_empty() {
-            let sent = draft.clone();
-            self.send(next, Some(sent), out);
+        if draft.problems.is_empty() && self.send(next, Some(part.clone()), out) {
+            self.draft_mut(part).into_iter().for_each(|draft| {
+                draft.sent.push((draft.name.clone(), draft.value.clone()));
+            });
         }
     }
 
     /// Saves `next`, unless another save runs, and tells whether it does.
-    fn send(&mut self, next: Value, sent: Option<Draft>, out: &mut Out) -> bool {
+    fn send(&mut self, next: Value, part: Option<Part>, out: &mut Out) -> bool {
         let Some(saved) = self.saved.value().filter(|_| self.saving.is_none()) else {
             return false;
         };
         self.failed = None;
         let call = Call::put(ROUTE, saved.revision.clone(), next);
-        self.saving = Some((out.call(call), sent));
+        self.saving = Some((out.call(call), part));
         true
     }
 
@@ -1113,15 +1207,15 @@ impl Settings {
             }
             return true;
         }
-        let Some((_, sent)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
+        let Some((_, part)) = self.saving.take_if(|(asked, _)| *asked == ticket) else {
             return false;
         };
         let failed = match answer {
             Ok(body) => match parse(body) {
                 Some(saved) => {
                     self.saved.set(saved);
-                    if let Some(sent) = sent {
-                        self.finish(sent);
+                    if let Some(part) = part {
+                        self.finish(&part);
                     }
                     self.received();
                     return true;
@@ -1137,10 +1231,23 @@ impl Settings {
         if !matches!(failed, NotSaved::Unsure(_)) {
             self.deleted = None;
         }
-        if !matches!(failed, NotSaved::Refused(_)) {
+        let document = self.saved.value().and_then(|saved| saved.document.as_ref());
+        let mut drafts = self.drafts.iter_mut();
+        let mut draft = part.and_then(|part| drafts.find(|draft| draft.part == part));
+        // It did not follow what was read meanwhile, or an older save is open.
+        let mut behind = false;
+        if let Some(draft) = &mut draft {
+            if !matches!(failed, NotSaved::Unsure(_)) {
+                draft.sent.pop();
+            }
+            let name = draft.part.name().unwrap_or_default();
+            let now = document.and_then(|document| draft.part.of(document, name));
+            behind = !draft.sent.is_empty() || (draft.base.is_some() && draft.base.as_ref() != now);
+        }
+        if behind || !matches!(failed, NotSaved::Refused(_)) {
             self.saved.read(Call::get(ROUTE), out);
         }
-        match sent.and_then(|sent| self.draft_mut(&sent.part)) {
+        match draft {
             Some(draft) => {
                 if let NotSaved::Refused(reason) = &failed
                     && let Some(path) = refused_field(draft, reason)
@@ -1156,17 +1263,21 @@ impl Settings {
     }
 
     /// Ends the edit that was saved, unless it went on meanwhile.
-    fn finish(&mut self, sent: Draft) {
-        if let Some(draft) = self.draft_mut(&sent.part) {
-            match &mut draft.part {
-                Part::Host => {}
-                Part::Profile(name) | Part::Template(name) => *name = Some(sent.name),
-            }
-            draft.base = Some(sent.value);
-            draft.both.clear();
-            let saved = draft.part.clone();
-            (self.drafts).retain(|draft| draft.part != saved || draft.changed());
+    fn finish(&mut self, part: &Part) {
+        let Some(draft) = self.draft_mut(part) else {
+            return;
+        };
+        let Some((name, value)) = draft.sent.pop() else {
+            return;
+        };
+        if let Part::Profile(own) | Part::Template(own) = &mut draft.part {
+            *own = Some(name);
         }
+        draft.base = Some(value);
+        draft.sent.clear();
+        draft.both.clear();
+        let saved = draft.part.clone();
+        (self.drafts).retain(|draft| draft.part != saved || draft.changed());
     }
 
     /// Moves the edits onto the settings that were just read or saved.
@@ -1181,11 +1292,16 @@ impl Settings {
         {
             self.drafts.retain(|draft| draft.part != part);
         }
-        let unsure = |failed: &Option<NotSaved>| matches!(failed, Some(NotSaved::Unsure(_)));
-        (self.drafts).retain(|draft| !(unsure(&draft.failed) && draft.arrived(document)));
-        for draft in &mut self.drafts {
+        // The answer of a save that runs tells more of its edit than a read.
+        let saving = self.saving.as_ref().and_then(|(_, part)| part.as_ref());
+        self.drafts.retain_mut(|draft| {
+            if saving == Some(&draft.part) {
+                return true;
+            }
+            let sent = !draft.sent.is_empty();
             draft.rebase(document);
-        }
+            !sent || draft.changed()
+        });
         // What the host has now tells how those went.
         self.failed
             .take_if(|failed| matches!(failed, NotSaved::Unsure(_)));
