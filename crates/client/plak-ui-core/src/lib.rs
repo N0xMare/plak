@@ -989,8 +989,7 @@ impl Client {
                 Some(Change::Accounts)
             }
             Action::Tell(notice) => {
-                let open = self.open.as_ref().map(Open::session);
-                self.notices.tell(&notice, open, &self.sessions, now, out);
+                self.notices.tell(&notice, &self.sessions, now, out);
                 None
             }
             Action::Look(looking) => {
