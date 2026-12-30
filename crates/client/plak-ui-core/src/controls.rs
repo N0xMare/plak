@@ -16,7 +16,8 @@ use crate::{Change, NoAnswer, Open, Out, Ticket, UNEXPECTED, intent_op};
 /// twice.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Control {
-    /// Read the whole text of a queued message that is truncated.
+    /// Read the whole text of a queued message that is truncated. This ends the
+    /// read of an earlier revision, of which nothing more is told.
     ReadQueued {
         id: String,
     },
@@ -161,7 +162,8 @@ struct Asked {
     ticket: Ticket,
     /// The attachment that will hear whether a queued message was changed.
     attachment: Option<u64>,
-    /// The text read so far.
+    /// The revision of the queued message that is read, and the text so far.
+    revision: Option<u64>,
     text: String,
     /// The wait for the host's word on whether a queued message was changed.
     wait: Option<Ticket>,
@@ -196,6 +198,21 @@ pub(crate) struct Controls {
 
 impl Controls {
     pub(crate) fn ask(&mut self, control: Control, open: Option<&Open>, out: &mut Out) {
+        let mut revision = None;
+        if let Control::ReadQueued { id } = &control {
+            let mut items = open
+                .and_then(Open::queue)
+                .into_iter()
+                .flat_map(|queue| &queue.items);
+            revision = items.find(|item| item.id == *id).map(|item| item.revision);
+            let reads = |asked: &Asked| asked.control == control;
+            if let Some(at) = self.asked.iter().position(reads) {
+                if self.asked[at].revision == revision {
+                    return;
+                }
+                self.asked.remove(at);
+            }
+        }
         let changes = control.changes().filter(|_| !self.answers);
         let twice = changes.is_some_and(|(id, _)| {
             let mut asked = self
@@ -216,6 +233,7 @@ impl Controls {
                 ticket: out.request(op),
                 attachment: open.and_then(Open::live).map(|view| view.attachment),
                 control,
+                revision,
                 text: String::new(),
                 wait: None,
             }),

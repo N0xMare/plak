@@ -255,6 +255,61 @@ fn edits_only_what_is_whole(mut app: App, says: bool) {
 }
 
 #[test]
+fn a_read_of_a_queued_message_ends_once_that_changed() {
+    let cut = |revision| {
+        let items = vec![queued("one", revision, "lo", true)];
+        queue(items, QueueDrainState::LiveAutoDrain)
+    };
+    let part = |revision, last| {
+        Ok(Answer::V14(AnswerV14::QueueItem {
+            id: "one".into(),
+            revision,
+            offset: 0,
+            end: 4,
+            text: "long".into(),
+            last,
+        }))
+    };
+    let read = || Action::Control(Control::ReadQueued { id: "one".into() });
+    // What comes of the first read, after another device changed the message.
+    for late in [
+        Err(NoAnswer::Outdated("changed".into())),
+        Err(NoAnswer::Unknown("closed".into())),
+        part(1, false),
+        part(1, true),
+    ] {
+        let mut app = App::live(0, &[]);
+        app.act(cut(1));
+        app.act(read());
+        let first = app.asked();
+        // Nothing is read twice.
+        assert_eq!(app.act(read()), []);
+        app.quiet();
+
+        app.act(cut(2));
+        app.act(read());
+        assert_eq!(app.op()["revision"], 2);
+        let second = app.asked();
+        assert_eq!(app.answer(first, late), []);
+        app.quiet();
+        app.answer(second, part(2, true));
+        let shown = app.client.open().unwrap().queue().unwrap();
+        assert_eq!(shown.items, [queued("one", 2, "long", false)]);
+    }
+
+    // One that failed can be asked for again.
+    let mut app = App::live(0, &[]);
+    app.act(cut(1));
+    app.act(read());
+    let ticket = app.asked();
+    let read_one = Control::ReadQueued { id: "one".into() };
+    let told = app.answer(ticket, Err(NoAnswer::Refused("busy".into())));
+    assert_eq!(told, failed(&read_one, "busy"));
+    app.act(read());
+    app.asked();
+}
+
+#[test]
 fn a_control_that_was_not_done_is_told_once_and_never_asked_again() {
     let mut app = App::live(0, &[]);
     app.act(Action::Control(Control::StopProcesses));
