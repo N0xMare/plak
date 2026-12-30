@@ -942,7 +942,8 @@ A line also reports the warnings of its session: the skills its listing left
 out, and a compaction that failed. The root's are operator notices. A
 sub-agent's are rows of its own transcript, after the rows of every record
 applied by then, once per message, and they leave the cursor where it is. A
-page that comes before the tree knows the line was created is sent again.
+page that comes while the tree has no answer to the line's creation is sent
+again, whatever became of the sub-agent since.
 
 ### 14.4 Hosted placement
 

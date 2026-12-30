@@ -3735,6 +3735,78 @@ fn notices_page(notices: &[&str]) -> TreeRequest {
     TreeRequest::Facts(page)
 }
 
+/// Sends `page` as the first of `line`, and returns whether the tree leaves it
+/// to be sent again.
+fn sent_early(
+    tree: &TreeCoordinator<NativeDatabase>,
+    line: &str,
+    page: &TreeRequest,
+    now: i64,
+) -> bool {
+    let stream = Stream {
+        src: line.to_owned(),
+        dst: format!("tree:{ID}"),
+    };
+    let page = Envelope {
+        proto: 1,
+        stream: stream.clone(),
+        seq: 1,
+        msg_id: format!("{line}:1"),
+        expect: Expectations::default(),
+        body: encode(page).unwrap(),
+    };
+    tree.deliver(&stream, &[page], 0, now).is_err()
+}
+
+/// The texts of c1's transcript.
+fn child_texts(tree: &TreeCoordinator<NativeDatabase>) -> Vec<String> {
+    let rows = tree.attach("c1", None).unwrap().unwrap().transcript;
+    rows.into_iter()
+        .map(|row| serde_json::to_value(row).unwrap()["text"].to_string())
+        .collect()
+}
+
+/// A child stopped before the tree has the answer to its creation still shows
+/// what its line warned of meanwhile. A refused creation holds no page up.
+#[test]
+fn a_childs_warning_waits_for_the_answer_to_its_creation() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let page = notices_page(&["skill not listed: broken"]);
+    for mode in [None, Some(StopMode::Interrupt), Some(StopMode::Close)] {
+        for created in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path();
+            let tree = reopen(dir, 10);
+            create(&tree, None);
+            drain(&tree, dir, 10);
+            tool(&tree, 1, "spawn", spawn());
+            let line = line_object(&line_for_node(ID, "c1").unwrap());
+            let creation = tree.alarm(110).unwrap().remove(0);
+            if let Some(mode) = mode {
+                tool(&tree, 2, "stop", stop(mode));
+                assert_ne!(status(&tree, "c1"), NodeStatus::Pending);
+            }
+            assert!(sent_early(&tree, &line, &page, 111), "{mode:?}");
+            drop(tree);
+            let tree = reopen(dir, 112);
+            assert!(sent_early(&tree, &line, &page, 113), "{mode:?}");
+
+            let answer = fake_line(dir, &creation, created, false);
+            tree.acknowledge(&answer, 114).unwrap();
+            for now in [115, 116] {
+                assert!(!sent_early(&tree, &line, &page, now), "{mode:?} {created}");
+            }
+            let shown: &[&str] = if created {
+                &["\"skill not listed: broken\""]
+            } else {
+                &[]
+            };
+            assert_eq!(child_texts(&tree), shown, "{mode:?} {created}");
+        }
+    }
+}
+
 /// A sub-agent's line warns of the skills it left out before its first
 /// record, and of a compaction that failed during a turn. Each warning is in
 /// the sub-agent's own transcript once, where it happened, and what the line
@@ -3771,19 +3843,7 @@ fn a_childs_notices_are_in_its_own_transcript_where_they_happened() {
     let (broken, empty) = ("skill not listed: broken", "skill not listed: empty");
     let skills = notices_page(&[broken, empty, broken]);
     // The line can warn before the tree knows that it was created.
-    let stream = Stream {
-        src: line.clone(),
-        dst: format!("tree:{ID}"),
-    };
-    let early = Envelope {
-        proto: 1,
-        stream: stream.clone(),
-        seq: 1,
-        msg_id: format!("{line}:1"),
-        expect: Expectations::default(),
-        body: encode(&skills).unwrap(),
-    };
-    assert!(tree.deliver(&stream, &[early], 0, 105).is_err());
+    assert!(sent_early(&tree, &line, &skills, 105));
     drain(&tree, dir, 110);
     accept(&tree, 1, skills.clone(), 121);
     let warned = [
