@@ -408,7 +408,7 @@ fn a_save_without_an_answer_stays_open_until_a_read_works() {
 }
 
 #[test]
-fn a_correction_outlives_a_second_save_and_a_read_before_the_answer() {
+fn a_correction_outlives_a_second_save() {
     let outdated = || Err(NoAnswer::Outdated("changed".into()));
     let refused = || Err(NoAnswer::Refused("no".into()));
     // The first save landed without an answer, and the second did not land.
@@ -425,34 +425,83 @@ fn a_correction_outlives_a_second_save_and_a_read_before_the_answer() {
         assert!(draft.changed() && draft.both().count() == 0);
         assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
     }
-    // The host tells what it has while the save still runs.
-    for (lands, answer) in [
-        (true, None),
-        (true, Some(no_answer())),
-        (false, Some(refused())),
-    ] {
-        let mut host = Host::new();
-        let (ticket, call) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
-        host.set(&Part::Host, ROUNDS, "100");
-        if lands {
-            host.document = call.body.unwrap();
-        } else {
-            host.document["subagents"] = json!(false);
+}
+
+#[test]
+fn a_save_that_is_tried_again_undoes_nothing_of_another_device() {
+    let scout = template("scout");
+    let cases: [(&Part, &'static str, &str, Sets); 2] = [
+        (&Part::Host, ROUNDS, "100", &[(ROUNDS, &["250"])]),
+        (&scout, "/max_turns", "", &[("/max_turns", &["9"])]),
+    ];
+    // When the client asks for the settings: before the save, or while it runs.
+    for (part, path, was, sets) in cases {
+        for (before, answer) in [
+            (true, no_answer()),
+            (false, no_answer()),
+            (false, Err(NoAnswer::Refused("no".into()))),
+        ] {
+            let refused = matches!(answer, Err(NoAnswer::Refused(_)));
+            let mut host = Host::new();
+            let early = before.then(|| host.act(SettingsAction::Load)).flatten();
+            let (ticket, call) = host.saves(part, sets).unwrap();
+            host.set(part, path, was);
+            if !refused {
+                host.document = call.body.unwrap();
+                host.revision += 1;
+            }
+            host.document["templates"]["lead"]["description"] = json!("Theirs");
+            host.document["later"] = json!([3]);
+            host.revision += 1;
+            let late = host.act(SettingsAction::Load);
+            for (ticket, _) in early.into_iter().chain(late) {
+                let body = host.body();
+                host.answer(ticket, Ok(body));
+            }
+            assert!(host.draft(part).changed(), "it is not known yet");
+            let (read, _) = host.answer(ticket, answer).unwrap();
+            host.answer(read, Err(NoAnswer::Refused("busy".into())));
+            // It was made for what the client knew then, and the host says so.
+            if let Some((ticket, call)) = host.act(SettingsAction::Save(part.clone())) {
+                assert_eq!(call.revision.as_deref(), Some("7"));
+                let again = host.answer(ticket, Err(NoAnswer::Outdated("changed".into())));
+                host.tell(again);
+            }
+            if !refused {
+                assert!(host.draft(part).changed());
+                let saved = host.act(SettingsAction::Save(part.clone()));
+                host.take(saved);
+            }
+            let has = part.of(&host.document, "scout").unwrap();
+            assert_eq!(at(has, path).map_or(String::new(), Value::to_string), was);
+            let theirs = &host.document["templates"]["lead"]["description"];
+            assert_eq!(
+                (theirs, &host.document["later"]),
+                (&json!("Theirs"), &json!([3]))
+            );
         }
-        host.revision += 1;
-        let asked = host.act(SettingsAction::Load);
-        host.tell(asked);
-        assert!(host.draft(&Part::Host).changed(), "it is not known yet");
-        let body = host.body();
-        let again = host.answer(ticket, answer.unwrap_or(Ok(body)));
-        if again.is_some() {
-            host.tell(again);
-        }
-        let draft = host.draft(&Part::Host);
-        assert_eq!(draft.changed(), lands);
-        assert_eq!(draft.value(ROUNDS), Some(&json!(100)));
-        assert_eq!(draft.value("/subagents"), Some(&json!(lands)));
     }
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_tells_nothing_of_a_save() {
+    let mut host = Host::new();
+    let unreadable = || Body {
+        value: json!({"revision": "8"}),
+        revision: None,
+    };
+    let (ticket, _) = host.saves(&Part::Host, &[(ROUNDS, &["250"])]).unwrap();
+    let (read, _) = host.answer(ticket, no_answer()).unwrap();
+    host.set(&Part::Host, ROUNDS, "100");
+    host.answer(read, Ok(unreadable()));
+    let draft = host.draft(&Part::Host);
+    assert!(draft.changed() && matches!(draft.failed(), Some(NotSaved::Unsure(_))));
+    // Nor of what is saved without an edit.
+    let (ticket, _) = host.act(SettingsAction::Delete(profile("solo"))).unwrap();
+    let (read, _) = host.answer(ticket, no_answer()).unwrap();
+    host.answer(read, Ok(unreadable()));
+    let failed = host.client.settings().failed();
+    assert!(matches!(failed, Some(NotSaved::Unsure(_))));
 }
 
 #[test]
@@ -631,7 +680,7 @@ fn what_is_typed_after_a_delete_was_confirmed_is_kept() {
 #[test]
 fn what_no_session_can_start_with_is_not_made_default() {
     type Break = fn(&mut Value);
-    let cases: [(Break, &str); 4] = [
+    let cases: [(Break, &str); 5] = [
         (
             |all| all["profiles"]["solo"]["root"] = json!(null),
             "Choose one",
@@ -644,9 +693,15 @@ fn what_no_session_can_start_with_is_not_made_default() {
             |all| all["profiles"]["solo"]["working_set"] = json!(["gone"]),
             "“gone”",
         ),
-        // The lead starts this one.
         (
-            |all| all["templates"]["scout"]["protocol"] = json!("chat"),
+            |all| all["templates"]["lead"]["spawns"] = json!(["gone"]),
+            "“gone”",
+        ),
+        (
+            |all| {
+                all["templates"]["scout"]["protocol"] = json!("chat");
+                all["profiles"]["solo"]["working_set"] = json!(["scout"]);
+            },
             "scout cannot start",
         ),
     ];
@@ -1073,11 +1128,41 @@ fn what_was_wrong_before_does_not_keep_an_edit_from_being_saved() {
             &[("/root", &["scout"])],
             Some(("/root", "scout")),
         ),
+        // A lead agent has the helpers of its profile, not those of its template.
         (
             helper,
             &new,
             &[(NAME, &["new"]), ("/root", &["lead"])],
-            Some(("/root", "scout")),
+            None,
+        ),
+        (
+            helper,
+            &new,
+            &[
+                (NAME, &["new"]),
+                ("/root", &["lead"]),
+                ("/working_set", &["scout"]),
+            ],
+            Some(("/working_set", "scout")),
+        ),
+        (
+            |all| {
+                compat(all, "scout");
+                all["default_profile"]["working_set"] = json!([]);
+                all["profiles"]["main"]["working_set"] = json!([]);
+            },
+            &host,
+            NO_SERVER,
+            None,
+        ),
+        (
+            |all| {
+                compat(all, "lead");
+                all["templates"]["lead"]["spawns"] = json!(["gone"]);
+            },
+            &host,
+            NO_SERVER,
+            None,
         ),
         (
             helper,
@@ -1211,6 +1296,132 @@ fn what_was_wrong_before_does_not_keep_an_edit_from_being_saved() {
     ]);
 }
 
+/// As `resolve_line` has it: a profile's choice stands in for its lead agent's
+/// own, and a helper always has its own.
+#[test]
+fn a_lead_agent_is_judged_by_the_composition_it_gets() {
+    /// It could not run its own, and every profile chooses another.
+    fn replaced(all: &mut Value) {
+        compat(all, "lead");
+        all["templates"]["lead"]["composition"] = json!("code-mode-js");
+        all["templates"]["lead"]["description"] = json!("Leads");
+        composed(all, "direct");
+    }
+    const OWN: Sets = &[("/root_composition", &[""])];
+    const CELLS: Sets = &[("/composition", &["code-mode-py"])];
+    let (lead, scout, spare) = (template("lead"), template("scout"), template("spare"));
+    let (main, solo, new) = (profile("main"), profile("solo"), Part::Profile(None));
+    let profile = Some(("/root_composition", "Code Mode"));
+    let own = Some(("/composition", "Code Mode"));
+    try_all(&[
+        (replaced, &main, OWN, profile),
+        (replaced, &solo, OWN, profile),
+        (
+            replaced,
+            &main,
+            &[("/root_composition", &["plakous-default"])],
+            None,
+        ),
+        (replaced, &main, &[("/summary", &["Main"])], None),
+        (
+            replaced,
+            &new,
+            &[(NAME, &["new"]), ("/root", &["lead"])],
+            profile,
+        ),
+        (
+            replaced,
+            &new,
+            &[
+                (NAME, &["new"]),
+                ("/root", &["lead"]),
+                ("/root_composition", &["direct"]),
+            ],
+            None,
+        ),
+        (replaced, &lead, &[("/max_turns", &["9"])], None),
+        (replaced, &lead, CELLS, None),
+        // As a helper it has its own.
+        (
+            replaced,
+            &solo,
+            &[("/root", &["spare"]), ("/working_set", &["lead"])],
+            Some(("/working_set", "lead cannot start")),
+        ),
+        (
+            replaced,
+            &scout,
+            &[("/spawns", &["lead"])],
+            Some(("/spawns", "lead cannot start")),
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["composition"] = json!("direct");
+                all["templates"]["scout"]["spawns"] = json!(["lead"]);
+            },
+            &lead,
+            CELLS,
+            own,
+        ),
+        (|all| compat(all, "lead"), &lead, CELLS, own),
+        (
+            |all| {
+                compat(all, "lead");
+                all["default_profile"]["root_composition"] = json!("direct");
+                all["profiles"]["main"]["root_composition"] = json!("direct");
+            },
+            &lead,
+            CELLS,
+            own,
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["scout"]["spawns"] = json!(["lead"]);
+                all["default_profile"]["working_set"] = json!([]);
+                all["profiles"]["main"]["working_set"] = json!([]);
+                all["templates"]["lead"]["composition"] = json!("direct");
+            },
+            &lead,
+            CELLS,
+            None,
+        ),
+        // No profile has it yet, so nothing stands in for its own.
+        (|all| compat(all, "spare"), &spare, CELLS, own),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["account"] = json!("claude");
+            },
+            &lead,
+            &[("/account", &["openai-compat"])],
+            None,
+        ),
+        (
+            |all| {
+                replaced(all);
+                all["templates"]["lead"]["account"] = json!("claude");
+                all["profiles"]["solo"]["root_composition"] = json!(null);
+            },
+            &lead,
+            &[("/account", &["openai-compat"])],
+            own,
+        ),
+    ]);
+
+    let mut host = Host::new();
+    replaced(&mut host.document);
+    let asked = host.act(SettingsAction::Load);
+    host.tell(asked);
+    host.act(SettingsAction::Duplicate(main));
+    let saved = host.act(SettingsAction::Save(new));
+    host.take(saved);
+    assert_eq!(host.document["profiles"]["main-copy"]["root"], "lead");
+    let saved = host.act(SettingsAction::SetDefault("solo".into()));
+    host.take(saved);
+}
+
 #[test]
 fn the_hosts_own_reason_is_told_at_the_field_it_names() {
     let (host, scout) = (Part::Host, template("scout"));
@@ -1257,7 +1468,8 @@ fn the_hosts_own_reason_is_told_at_the_field_it_names() {
         host.act(SettingsAction::Edit(part.clone()));
         let (ticket, _) = host.act(SettingsAction::Save(part.clone())).unwrap();
         let said = format!("HTTP 400 from /api/settings: {reason}");
-        assert!(host.answer(ticket, Err(NoAnswer::Refused(said))).is_none());
+        let again = host.answer(ticket, Err(NoAnswer::Refused(said)));
+        host.tell(again);
         let draft = host.draft(part);
         if let Some(path) = path {
             assert_eq!(draft.problem(path), Some(reason));
