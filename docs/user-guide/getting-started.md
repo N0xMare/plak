@@ -6,6 +6,8 @@ Choose a path before installing:
   Cloudflare), install the executables below, then
   [configure the CLI](cli.md#configure-a-host). Ask the owner for a paired
   machine name and a workspace path on it.
+- To **run everything on one Linux machine**, follow
+  [Plak on one Linux machine](one-linux-machine.md).
 - To **self-host natively on Linux or macOS** (for example over a private
   Tailnet with `tailscale serve`), follow [Native self-hosting](self-hosting.md)
   or use the [Nix flake and NixOS/Home Manager modules](nix.md) to run

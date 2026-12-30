@@ -45,10 +45,11 @@ The account verbs (`accounts` through `remove`) go to this home's own running
 service over its Unix socket, as the local administrator. Start `serve` first.
 `plak-gateway gateway <verb>` is accepted as the same verb.
 
-The gateway installs no service definition. Run `plak-gateway serve` under
-your own service manager, with the same environment you use for the other
-verbs. It needs no network listener of its own beyond the ones in
-`gateway.toml`.
+The gateway installs no service definition. Run `plak-gateway serve` under your
+own service manager, such as the [systemd
+unit](one-linux-machine.md#3-start-the-gateway) for one Linux machine, with the
+same environment you use for the other verbs. It needs no network listener of
+its own beyond the ones in `gateway.toml`.
 
 ## Listeners
 

@@ -131,17 +131,20 @@ and prints the exact relay URL, runner public key, and a ready-to-run
 `plak-host runner pair` command (used when pairing with a native `plak-host`).
 You can also inspect the public key at any time with `plak-runner identity`.
 
-The uplink refuses
-to start when the URL's fingerprint is not this machine's, when the URL's
-home is this runner home's own host ID, or when the key or token file is
-unsafe. Key and token files must be owned by you, mode `0600` or `0400`, with
-one link, in a `0700` directory you own. Run the uplink under a supervisor.
-On Linux, under a systemd user service, the daemon it starts on demand runs as
-a separate transient service (systemd 254 or newer), so restarting the uplink
-does not stop the daemon or its jobs. If the kernel kills one job for memory,
-the daemon and the other jobs keep running. A systemd unit of your own that runs
-`plak-runner serve` needs `OOMPolicy=continue` for that. Under launchd on macOS, set
-`AbandonProcessGroup` to true or supervise `plak-runner serve` separately.
+The uplink refuses to start when the URL's fingerprint is not this machine's,
+when the URL's home is this runner home's own host ID, or when the key or token
+file is unsafe. Key and token files must be owned by you, mode `0600` or
+`0400`, with one link, in a `0700` directory you own. Run the uplink under a
+supervisor. On Linux, under a systemd user service, the daemon it starts on
+demand runs as a separate transient service (systemd 254 or newer), so
+restarting the uplink does not stop the daemon or its jobs. Run `sudo loginctl
+enable-linger <user>` once, or that manager and the runner stop when the user
+signs out and do not start with the machine; see the [unit for one Linux
+machine](one-linux-machine.md#5-pair-the-runner). If the kernel kills one job
+for memory, the daemon and the other jobs keep running. A systemd unit of your
+own that runs `plak-runner serve` needs `OOMPolicy=continue` for that. Under
+launchd on macOS, set `AbandonProcessGroup` to true or supervise `plak-runner
+serve` separately.
 
 ### 4. Pair
 

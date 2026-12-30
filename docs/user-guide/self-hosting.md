@@ -5,7 +5,8 @@ Cloudflare nor `workerd`. The host holds conversations and can direct work
 on paired machines. Run it as a dedicated, unprivileged user. Keep provider
 credentials on a separate [gateway](gateway.md) and checkouts on
 [runners](runners.md). Even on one box, use separate accounts: a runner
-shell can read everything its OS user can read.
+shell can read everything its OS user can read. To set up all of it on one
+Linux machine, follow [Plak on one Linux machine](one-linux-machine.md).
 
 ## Build and initialize
 
@@ -80,12 +81,11 @@ plak-host init --listen 127.0.0.1:8787 --web-origin "$origin" \
 ```
 
 Securely transfer **only** the caller key to the host user's
-`~/.plak/host/gateway.key` (mode `0600`). Do not copy the gateway home.
-Review `~/.plak/host/host.toml`. It uses absolute paths; keep configuration
-and state private, outside checkout roots and any web assets directory.
-There is no bundled web UI. To serve your own build set `assets_dir` to its
-absolute path; the host then shows a sign-in page to a browser that is not
-signed in.
+`~/.plak/host/gateway.key` (mode `0600`). Do not copy the gateway home. Review
+`~/.plak/host/host.toml`. It uses absolute paths; keep configuration and state
+private, outside checkout roots and any web assets directory. The host comes
+without a web page. To serve your own build set `assets_dir` to its absolute
+path; the host then shows a sign-in page to a browser that is not signed in.
 
 Create one token per device. Pass `--out PATH` to write each raw bearer
 atomically to an `0600` private file (`O_NOFOLLOW`, owner-only `0700` parent,
@@ -232,30 +232,11 @@ Drain any foreground instance first. A second process cannot take the same
 
 ### Linux: systemd
 
-Save as `/etc/systemd/system/plak-host.service`:
-
-```ini
-[Unit]
-Description=Plak actor host
-After=network-online.target
-
-[Service]
-Type=notify
-User=plakhost
-UMask=0077
-LimitNOFILE=8192:524288
-ExecStart=/usr/local/bin/plak-host serve --config /var/lib/plakhost/.plak/host/host.toml
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now plak-host`.
-Check `systemctl status plak-host`; readiness comes from `sd_notify`. On
-startup `plak-host serve` also raises its soft `RLIMIT_NOFILE` up to
-`max(8192, max_open_actors * 20)` within the hard limit, and `plak-host doctor`
-checks the daemon's effective open-file ceiling.
+[Plak on one Linux machine](one-linux-machine.md) has the users and the units
+of the host, the gateway and the runner. Check `systemctl status plak-host`;
+readiness comes from `sd_notify`. On startup `plak-host serve` also raises its
+soft `RLIMIT_NOFILE` up to `max(8192, max_open_actors * 20)` within the hard
+limit, and `plak-host doctor` checks the daemon's effective open-file ceiling.
 
 ### macOS: launchd
 
