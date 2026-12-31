@@ -203,6 +203,46 @@ fn verified(path: &Path, expected: &str) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// Replaces only the `principals` field of `incoming` with `target`'s existing
+/// `principals` array, keeping all other fields and exact JSON integer precision.
+pub fn preserve_principals(incoming: Value, target: &Value) -> Result<Value> {
+    let Value::Object(mut incoming_obj) = incoming else {
+        return Err(Error::Config(
+            "incoming settings must be a JSON object".into(),
+        ));
+    };
+    if incoming_obj.contains_key("document") {
+        return Err(Error::Config(
+            "incoming settings has an unexpected wrapper envelope (contains 'document')".into(),
+        ));
+    }
+    if incoming_obj
+        .get("principals")
+        .is_some_and(|value| !value.is_array())
+    {
+        return Err(Error::Config(
+            "incoming settings 'principals' must be an array".into(),
+        ));
+    }
+    let Value::Object(target_obj) = target else {
+        return Err(Error::Config(
+            "cannot preserve principals: target host has no settings yet".into(),
+        ));
+    };
+    let Some(Value::Array(principals)) = target_obj.get("principals") else {
+        return Err(Error::Config(
+            "cannot preserve principals: target host settings have no principals list".into(),
+        ));
+    };
+    if !principals.iter().all(Value::is_string) {
+        return Err(Error::Config(
+            "cannot preserve principals: target host principals must be strings".into(),
+        ));
+    }
+    incoming_obj.insert("principals".to_owned(), Value::Array(principals.clone()));
+    Ok(Value::Object(incoming_obj))
+}
+
 /// A locally verified plan; session bodies are checked again when submitted
 /// so memory stays bounded by a single export, even for a large fleet.
 pub struct Archive {
@@ -247,21 +287,47 @@ impl Archive {
         &self.manifest
     }
     pub async fn push_settings(&self, host: &Host, overwrite: bool) -> Result<()> {
+        self.push_settings_with_options(host, overwrite, false)
+            .await
+    }
+    pub async fn push_settings_with_options(
+        &self,
+        host: &Host,
+        overwrite: bool,
+        preserve: bool,
+    ) -> Result<()> {
         if !self.manifest.settings_present {
             return Ok(());
         }
         let (etag, current) = settings(host).await?;
-        if settings_present(&current)? && !overwrite {
-            return Err(Error::Config(
-                "target already has settings; use --skip-settings or --overwrite-settings".into(),
-            ));
-        }
+        let has_current = settings_present(&current)?;
+        let payload = if preserve {
+            if !has_current {
+                return Err(Error::Config(
+                    "cannot preserve principals: target host has no settings yet".into(),
+                ));
+            }
+            let incoming: Value = serde_json::from_slice(&self.settings)
+                .map_err(|_| Error::Config("invalid settings document".into()))?;
+            let target: Value = serde_json::from_slice(&current)
+                .map_err(|_| Error::Protocol("invalid target settings document".into()))?;
+            let merged = preserve_principals(incoming, &target)?;
+            serde_json::to_vec(&merged).map_err(|e| Error::Decode(e.into()))?
+        } else {
+            if has_current && !overwrite {
+                return Err(Error::Config(
+                    "target already has settings; use --skip-settings or --overwrite-settings"
+                        .into(),
+                ));
+            }
+            self.settings.clone()
+        };
         let reply = transport::admin_with_headers(
             host,
             "PUT",
             SETTINGS,
             &[("if-match", etag)],
-            Some(self.settings.clone()),
+            Some(payload),
         )
         .await?;
         match reply.status {
@@ -278,9 +344,22 @@ impl Archive {
         }
     }
     pub async fn import_session(&self, host: &Host, entry: &Entry) -> Result<Imported> {
+        self.import_session_with_adopt(host, entry, false).await
+    }
+    pub async fn import_session_with_adopt(
+        &self,
+        host: &Host,
+        entry: &Entry,
+        adopt: bool,
+    ) -> Result<Imported> {
         files::directory(&self.dir.join("sessions"))?;
         let bytes = verified(&self.dir.join(session_file(&entry.id)), &entry.sha256)?;
-        let reply = routes::import(host, bytes).await.map_err(redacted)?;
+        let reply = if adopt {
+            routes::import_adopt(host, bytes).await
+        } else {
+            routes::import(host, bytes).await
+        }
+        .map_err(redacted)?;
         let result: Imported = serde_json::from_value(reply)
             .map_err(|_| Error::Protocol("invalid import response".into()))?;
         if !valid_id(&result.tree_id)
@@ -340,4 +419,50 @@ fn settings_etags_are_quoted_canonical_revisions() {
         assert!(!valid_etag(&format!("\"{value}\"")));
     }
     assert!(!valid_etag("7"));
+}
+
+#[test]
+fn preserve_principals_replaces_only_principals_and_keeps_integer_precision() {
+    let incoming: Value = serde_json::from_str(
+        r#"{
+            "revision": 1,
+            "principals": ["source@example.test"],
+            "profiles": {"main": {"root": "lead"}},
+            "templates": {"lead": {"model": "gpt-5.4"}},
+            "prompts": {"system": "new"},
+            "exact_u64": 18446744073709551615,
+            "exact_safe_plus": 9007199254740993
+        }"#,
+    )
+    .unwrap();
+    let target = serde_json::json!({
+        "revision": 1,
+        "principals": ["target@example.test"],
+        "profiles": {"old": {}},
+        "prompts": {"system": "old"}
+    });
+    let merged = preserve_principals(incoming, &target).unwrap();
+    assert_eq!(
+        merged["principals"],
+        serde_json::json!(["target@example.test"])
+    );
+    assert_eq!(merged["profiles"]["main"]["root"], "lead");
+    assert_eq!(merged["templates"]["lead"]["model"], "gpt-5.4");
+    assert_eq!(merged["prompts"]["system"], "new");
+    assert_eq!(merged["exact_u64"].as_u64(), Some(u64::MAX));
+    assert_eq!(
+        merged["exact_safe_plus"].as_u64(),
+        Some(9_007_199_254_740_993)
+    );
+
+    assert!(preserve_principals(serde_json::json!({}), &Value::Null).is_err());
+    assert!(preserve_principals(serde_json::json!([]), &target).is_err());
+    assert!(
+        preserve_principals(
+            serde_json::json!({"revision": "1", "document": {}}),
+            &target
+        )
+        .is_err()
+    );
+    assert!(preserve_principals(serde_json::json!({"principals": 1}), &target).is_err());
 }

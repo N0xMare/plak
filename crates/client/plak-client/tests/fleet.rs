@@ -306,3 +306,113 @@ async fn late_busy_ends_export_without_publishing_or_fetching_the_next_session()
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn preserve_principals_and_adopt_fleet_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("archive");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = host(temp.path(), &listener);
+    let source_settings = json!({
+        "revision": 1,
+        "principals": ["alice@source.test"],
+        "profiles": {"main": {"root": "lead"}},
+        "prompts": {"system": "new prompt"}
+    })
+    .to_string();
+    let target_settings = json!({
+        "revision": 1,
+        "principals": ["bob@target.test"],
+        "profiles": {"old": {}},
+        "prompts": {"system": "old prompt"}
+    })
+    .to_string();
+    let expected_merged = json!({
+        "revision": 1,
+        "principals": ["bob@target.test"],
+        "profiles": {"main": {"root": "lead"}},
+        "prompts": {"system": "new prompt"}
+    })
+    .to_string();
+
+    let serve = async {
+        let mut socket = wire(&listener).await;
+        http(&listener, "GET /admin/settings", "", 200, &source_settings).await;
+        answer(
+            &mut socket,
+            "list_sessions",
+            json!({"answer": "sessions", "rows": [row("a", "idle", false)]}),
+        )
+        .await;
+        http(
+            &listener,
+            "GET /admin/sessions/a/export",
+            "",
+            200,
+            &export("a"),
+        )
+        .await;
+        // 1. Fresh host (null settings) refuses --preserve-principals.
+        http(&listener, "GET /admin/settings", "", 200, "null").await;
+        // 2. Concurrent write (412) fails cleanly with If-Match.
+        http(&listener, "GET /admin/settings", "", 200, &target_settings).await;
+        http(
+            &listener,
+            "PUT /admin/settings",
+            &expected_merged,
+            412,
+            OWNER,
+        )
+        .await;
+        // 3. Preserving principals succeeds and keeps target principals.
+        http(&listener, "GET /admin/settings", "", 200, &target_settings).await;
+        http(&listener, "PUT /admin/settings", &expected_merged, 204, "").await;
+        // 4. Adopted import hits POST /admin/import/adopt.
+        http(
+            &listener,
+            "POST /admin/import/adopt",
+            &export("a"),
+            200,
+            r#"{"kind":"created","session":"adopted-a","tree_id":"tree-a"}"#,
+        )
+        .await;
+    };
+    let client = async {
+        let mut connection = Connection::open(&host, "fixture").await.unwrap();
+        export_all(&mut connection, &dir, true, false, false)
+            .await
+            .unwrap();
+        let archive = Archive::open(&dir).unwrap();
+        let err = archive
+            .push_settings_with_options(&host, false, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no settings yet"), "{err}");
+
+        let err = archive
+            .push_settings_with_options(&host, false, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("412"), "{err}");
+        assert!(!err.contains(OWNER));
+
+        archive
+            .push_settings_with_options(&host, false, true)
+            .await
+            .unwrap();
+        let entry = &archive.manifest().sessions[0];
+        let imported = archive
+            .import_session_with_adopt(&host, entry, true)
+            .await
+            .unwrap();
+        assert_eq!(imported.session.as_deref(), Some("adopted-a"));
+        assert_eq!(imported.tree_id, "tree-a");
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(serve, client)
+    })
+    .await
+    .unwrap();
+}

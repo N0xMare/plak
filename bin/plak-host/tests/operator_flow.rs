@@ -1165,3 +1165,659 @@ fn end_to_end_operator_onboarding_hot_reload_backup_restore_and_fleet_migration(
     host_b.drain(daemon_b);
     gateway.drain(gw_proc);
 }
+
+fn run_client_raw(client_bin: &Path, home: &Path, config: &Path, args: &[&str]) -> Output {
+    Command::new(client_bin)
+        .args(args)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xc"))
+        .env("XDG_STATE_HOME", home.join("xs"))
+        .env("XDG_RUNTIME_DIR", home.join("xr"))
+        .env("PLAK_CONFIG", config)
+        .env_remove("PLAK_HOME")
+        .output()
+        .unwrap()
+}
+
+fn raw_http_post(addr: SocketAddr, path: &str, bearer: &str, body: &[u8]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let resp_body = text
+        .split_once("\r\n\r\n")
+        .map_or_else(String::new, |(_, b)| b.to_owned());
+    (status, resp_body)
+}
+
+#[test]
+fn cross_home_adopt_and_preserve_principals_round_trip() {
+    if !has_machine_id() {
+        eprintln!("operator_flow: skipping cross-home adopt test (missing valid /etc/machine-id)");
+        return;
+    }
+    let bins = sibling_bins();
+    let default_temp = tempfile::tempdir().unwrap();
+    let temp = if default_temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .as_os_str()
+        .len()
+        > 45
+    {
+        drop(default_temp);
+        tempfile::Builder::new()
+            .prefix("p")
+            .tempdir_in("/tmp")
+            .unwrap()
+    } else {
+        default_temp
+    };
+    let root = temp.path().canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    for xdg in ["xc", "xs", "xr"] {
+        let dir = root.join(xdg);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let secrets_dir = root.join("k");
+    fs::create_dir(&secrets_dir).unwrap();
+    fs::set_permissions(&secrets_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let workspace = root.join("w");
+    fs::create_dir(&workspace).unwrap();
+    let unconsented_ws = root.join("unconsented");
+    fs::create_dir(&unconsented_ws).unwrap();
+
+    let runner_home = root.join("r");
+    fs::create_dir(&runner_home).unwrap();
+    fs::set_permissions(&runner_home, fs::Permissions::from_mode(0o700)).unwrap();
+    let _runner_stop = RunnerStopGuard {
+        bin: bins.runner.clone(),
+        plak_home: runner_home.clone(),
+        home: root.clone(),
+    };
+
+    let upstream = FakeUpstream::start();
+    let (gateway, gw_proc) = GatewayInstance::start(&bins.gateway, &root, &upstream.base_url);
+    let gw_key_a = secrets_dir.join("gw-a.key");
+    let gw_key_b = secrets_dir.join("gw-b.key");
+    for (caller, out_path) in [("adopt-a", &gw_key_a), ("adopt-b", &gw_key_b)] {
+        gateway.run(&[
+            "caller",
+            "add",
+            caller,
+            "--source",
+            "127.0.0.1/32",
+            "--relay",
+            "openai-compat",
+            "--key-out",
+            out_path.to_str().unwrap(),
+        ]);
+    }
+
+    // Host A: distinct Home UUID A, principal alice@example.test, max_model_rounds = 12.
+    let host_a = HostInstance::new(&root, "a");
+    let home_id_a = host_a.json(&[
+        "init",
+        "--deployment",
+        "lab",
+        "--gateway-url",
+        &gateway.url(),
+        "--json",
+    ])["home_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    copy_private_file(&gw_key_a, &host_a.config_dir.join("gateway.key"));
+
+    let user_tok_a = secrets_dir.join("a-user.tok");
+    let owner_tok_a = secrets_dir.join("a-owner.tok");
+    host_a.json(&[
+        "token",
+        "add",
+        "--name",
+        "cli",
+        "--principal",
+        PRINCIPAL,
+        "--role",
+        "user",
+        "--out",
+        user_tok_a.to_str().unwrap(),
+        "--json",
+    ]);
+    host_a.json(&[
+        "token",
+        "add",
+        "--name",
+        "ops",
+        "--principal",
+        OWNER_PRINCIPAL,
+        "--role",
+        "owner",
+        "--out",
+        owner_tok_a.to_str().unwrap(),
+        "--json",
+    ]);
+
+    let settings_a_file = secrets_dir.join("settings-a.json");
+    host_a.json(&[
+        "settings",
+        "init",
+        "--principal",
+        PRINCIPAL,
+        "--account",
+        "openai=lead",
+        "--out",
+        settings_a_file.to_str().unwrap(),
+        "--json",
+    ]);
+    let mut settings_a: Value =
+        serde_json::from_str(&fs::read_to_string(&settings_a_file).unwrap()).unwrap();
+    settings_a["templates"]["lead"]["account"] = json!("openai-compat");
+    settings_a["templates"]["lead"]["model"] = json!("dev");
+    settings_a["templates"]["lead"]["effort"] = json!(null);
+    settings_a["max_model_rounds"] = json!(12);
+    settings_a["openai_compat"] = json!({
+        "base_url": upstream.base_url,
+        "context_window": 131_072
+    });
+    fs::write(
+        &settings_a_file,
+        serde_json::to_string_pretty(&settings_a).unwrap(),
+    )
+    .unwrap();
+
+    let daemon_a = host_a.start(&home_id_a);
+    host_a.json(&[
+        "settings",
+        "push",
+        settings_a_file.to_str().unwrap(),
+        "--json",
+    ]);
+
+    let client_cfg = secrets_dir.join("plak.toml");
+    run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "host",
+            "add",
+            "src",
+            &host_a.origin(),
+            "--bearer-file",
+            user_tok_a.to_str().unwrap(),
+            "--admin-file",
+            owner_tok_a.to_str().unwrap(),
+            "--default",
+        ],
+    );
+
+    let (uplink_a, _, _) = invite_enroll_and_pair_live(
+        &host_a,
+        &bins.runner,
+        &root,
+        &runner_home,
+        &workspace,
+        "workbox",
+        false,
+    );
+
+    // Run a real settled turn on Host A, then export both fleet archive and single session.
+    let run_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "run",
+            "--machine",
+            "workbox",
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--title",
+            "adopted-session",
+            "--json",
+            "say hello from host a",
+        ],
+    );
+    let result_line: Value = run_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["type"] == "result")
+        .unwrap();
+    assert_eq!(result_line["outcome"], "completed");
+    let sid_a = result_line["session"].as_str().unwrap().to_owned();
+
+    let fleet_dir = root.join("fleet-a");
+    run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &["export-all", fleet_dir.to_str().unwrap(), "--json"],
+    );
+    let single_export = root.join("single.json");
+    run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "export",
+            &sid_a,
+            "-o",
+            single_export.to_str().unwrap(),
+            "--json",
+        ],
+    );
+
+    uplink_a.stop();
+    host_a.drain(daemon_a);
+
+    // Host B: BRAND NEW distinct Home UUID B, distinct principal bob@example.test.
+    let target_principal = "bob@example.test";
+    let host_b = HostInstance::new(&root, "b");
+    let home_id_b = host_b.json(&[
+        "init",
+        "--deployment",
+        "lab",
+        "--gateway-url",
+        &gateway.url(),
+        "--json",
+    ])["home_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(home_id_a, home_id_b);
+    copy_private_file(&gw_key_b, &host_b.config_dir.join("gateway.key"));
+
+    let user_tok_b = secrets_dir.join("b-user.tok");
+    let owner_tok_b = secrets_dir.join("b-owner.tok");
+    host_b.json(&[
+        "token",
+        "add",
+        "--name",
+        "cli",
+        "--principal",
+        target_principal,
+        "--role",
+        "user",
+        "--out",
+        user_tok_b.to_str().unwrap(),
+        "--json",
+    ]);
+    host_b.json(&[
+        "token",
+        "add",
+        "--name",
+        "ops",
+        "--principal",
+        OWNER_PRINCIPAL,
+        "--role",
+        "owner",
+        "--out",
+        owner_tok_b.to_str().unwrap(),
+        "--json",
+    ]);
+
+    let daemon_b = host_b.start(&home_id_b);
+    let (uplink_b, _, _) = invite_enroll_and_pair_live(
+        &host_b,
+        &bins.runner,
+        &root,
+        &runner_home,
+        &workspace,
+        "workbox",
+        true,
+    );
+
+    run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "host",
+            "add",
+            "dst",
+            &host_b.origin(),
+            "--bearer-file",
+            user_tok_b.to_str().unwrap(),
+            "--admin-file",
+            owner_tok_b.to_str().unwrap(),
+        ],
+    );
+
+    // Before settings exist on Host B, --adopt refuses cleanly (no settings revision).
+    let no_settings_adopt = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            single_export.to_str().unwrap(),
+            "--adopt",
+        ],
+    );
+    assert!(!no_settings_adopt.status.success());
+    assert!(
+        String::from_utf8_lossy(&no_settings_adopt.stderr).contains("no settings revision"),
+        "{}",
+        String::from_utf8_lossy(&no_settings_adopt.stderr)
+    );
+
+    // Seed Host B rev 1 with its own principal bob@example.test and different settings.
+    host_b.json(&[
+        "settings",
+        "init",
+        "--principal",
+        target_principal,
+        "--account",
+        "openai=lead",
+        "--push",
+        "--json",
+    ]);
+
+    // Default `plak import` (without --adopt) refuses cross-home document.
+    let strict_refused = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &["--host", "dst", "import", single_export.to_str().unwrap()],
+    );
+    assert!(!strict_refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&strict_refused.stderr).contains(&home_id_a),
+        "{}",
+        String::from_utf8_lossy(&strict_refused.stderr)
+    );
+
+    // Non-owner bearer token on POST /admin/import/adopt is refused with HTTP 403.
+    let user_bearer_b = fs::read_to_string(&user_tok_b).unwrap().trim().to_owned();
+    let owner_bearer_b = fs::read_to_string(&owner_tok_b).unwrap().trim().to_owned();
+    let export_bytes = fs::read(&single_export).unwrap();
+    let (status, _) = raw_http_post(
+        host_b.addr,
+        "/admin/import/adopt",
+        &user_bearer_b,
+        &export_bytes,
+    );
+    assert_eq!(status, 403);
+
+    // Tampered history_digest on POST /admin/import/adopt is refused with HTTP 422.
+    let mut bad_digest: Value = serde_json::from_slice(&export_bytes).unwrap();
+    bad_digest["export"]["history_digest"] = json!("not-valid-hex");
+    let (status, _) = raw_http_post(
+        host_b.addr,
+        "/admin/import/adopt",
+        &owner_bearer_b,
+        bad_digest.to_string().as_bytes(),
+    );
+    assert_eq!(status, 422);
+
+    // `plak import-all --preserve-principals --adopt` migrates settings (keeping bob@example.test)
+    // and adopts the session from Host A onto Host B.
+    let import_all_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import-all",
+            fleet_dir.to_str().unwrap(),
+            "--preserve-principals",
+            "--adopt",
+            "--json",
+        ],
+    );
+    let imported: Value = serde_json::from_str(import_all_out.trim()).unwrap();
+    assert_eq!(imported["type"], "imported_all");
+    assert_eq!(imported["settings_pushed"], true);
+    assert_eq!(imported["sessions"], 1);
+    let adopted_sid = imported["results"][0]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Verify Host B preserved its own principal (never added alice@example.test)
+    // while adopting Host A's max_model_rounds and openai_compat template.
+    let settings_b = host_b.json(&["settings", "get", "--json"]);
+    assert_eq!(settings_b["revision"], 2);
+    assert_eq!(
+        settings_b["document"]["principals"],
+        json!([target_principal])
+    );
+    assert_eq!(settings_b["document"]["max_model_rounds"], 12);
+
+    // As bob@example.test, list, inspect transcript, AND execute a real follow-up turn on the adopted session!
+    let ls_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &["--host", "dst", "ls", "--all", "--json"],
+    );
+    let rows: Vec<Value> = ls_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session"], adopted_sid);
+    assert_eq!(rows[0]["title"], "adopted-session");
+    assert_eq!(rows[0]["machine"], "workbox");
+
+    let log_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &["--host", "dst", "log", &adopted_sid, "--full"],
+    );
+    assert!(
+        log_out.contains(TURN_ANSWER),
+        "adopted session missing restored transcript:\n{log_out}"
+    );
+
+    let followup_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "send",
+            &adopted_sid,
+            "--json",
+            "follow up on host b",
+        ],
+    );
+    let followup_result: Value = followup_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["type"] == "result")
+        .unwrap();
+    assert_eq!(followup_result["outcome"], "completed");
+    assert_eq!(followup_result["text"], TURN_ANSWER);
+
+    // Single `plak import --adopt` with mismatched runner_id and nonexistent settings_revision
+    // ALSO succeeds, boots, and accepts a real follow-up turn!
+    let mut mutated: Value = serde_json::from_slice(&export_bytes).unwrap();
+    mutated["source"]["runner"]["runner_id"] = json!("different-source-machine-id");
+    mutated["source"]["settings_revision"] = json!(999);
+    let rebound_file = root.join("rebound.json");
+    fs::write(&rebound_file, mutated.to_string()).unwrap();
+
+    let single_adopted = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            rebound_file.to_str().unwrap(),
+            "--adopt",
+            "--json",
+        ],
+    );
+    let single_res: Value = serde_json::from_str(single_adopted.trim()).unwrap();
+    let single_sid = single_res["session"].as_str().unwrap().to_owned();
+    let single_followup = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "send",
+            &single_sid,
+            "--json",
+            "follow up after runner rebind",
+        ],
+    );
+    let single_result: Value = single_followup
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["type"] == "result")
+        .unwrap();
+    assert_eq!(single_result["outcome"], "completed");
+
+    // Refusals under --adopt: unpaired runner name and unconsented workspace root.
+    let mut bad_runner = mutated.clone();
+    bad_runner["source"]["runner"]["name"] = json!("missing-box");
+    let bad_runner_file = root.join("bad-runner.json");
+    fs::write(&bad_runner_file, bad_runner.to_string()).unwrap();
+    let err = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            bad_runner_file.to_str().unwrap(),
+            "--adopt",
+        ],
+    );
+    assert!(!err.status.success());
+    assert!(
+        String::from_utf8_lossy(&err.stderr).contains("not paired"),
+        "{}",
+        String::from_utf8_lossy(&err.stderr)
+    );
+
+    let mut bad_ws = mutated.clone();
+    bad_ws["source"]["runner"]["workspace_root"] = json!(unconsented_ws.to_str().unwrap());
+    bad_ws["source"]["runner"]["workspace_cwd"] = json!(unconsented_ws.to_str().unwrap());
+    let bad_ws_file = root.join("bad-ws.json");
+    fs::write(&bad_ws_file, bad_ws.to_string()).unwrap();
+    let err = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            bad_ws_file.to_str().unwrap(),
+            "--adopt",
+        ],
+    );
+    assert!(!err.status.success());
+    assert!(
+        String::from_utf8_lossy(&err.stderr).contains("refused the workspace"),
+        "{}",
+        String::from_utf8_lossy(&err.stderr)
+    );
+
+    // A syntactically valid 64-hex tampered history_digest is still refused by the
+    // Line's cryptographic seed commitment (`seed_refused`) and cannot run a turn.
+    let mut tampered = mutated;
+    tampered["export"]["history_digest"] = json!("00".repeat(32));
+    let tampered_file = root.join("tampered-commitment.json");
+    fs::write(&tampered_file, tampered.to_string()).unwrap();
+    let tampered_imported = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            tampered_file.to_str().unwrap(),
+            "--adopt",
+            "--json",
+        ],
+    );
+    let tampered_sid = serde_json::from_str::<Value>(tampered_imported.trim()).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tampered_turn = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "send",
+            &tampered_sid,
+            "--json",
+            "must not run on tampered history",
+        ],
+    );
+    assert!(
+        !tampered_turn.status.success(),
+        "tampered seed_commitment must not complete a turn:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&tampered_turn.stdout),
+        String::from_utf8_lossy(&tampered_turn.stderr)
+    );
+
+    // Live `plak settings put --preserve-principals` updates Host B while keeping bob@example.test.
+    let mut settings_update = settings_a;
+    settings_update["max_model_rounds"] = json!(18);
+    let update_file = root.join("update-settings.json");
+    fs::write(&update_file, settings_update.to_string()).unwrap();
+    let put_out = run_client(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "settings",
+            "put",
+            update_file.to_str().unwrap(),
+            "--preserve-principals",
+            "--json",
+        ],
+    );
+    let put_json: Value = serde_json::from_str(put_out.trim()).unwrap();
+    assert_eq!(put_json["revision"], "3");
+    let settings_b_after = host_b.json(&["settings", "get", "--json"]);
+    assert_eq!(
+        settings_b_after["document"]["principals"],
+        json!([target_principal])
+    );
+    assert_eq!(settings_b_after["document"]["max_model_rounds"], 18);
+
+    uplink_b.stop();
+    host_b.drain(daemon_b);
+    gateway.drain(gw_proc);
+}

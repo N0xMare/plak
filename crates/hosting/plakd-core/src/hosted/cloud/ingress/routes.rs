@@ -111,7 +111,11 @@ pub enum AdminRoute {
     /// Read host diagnostics.
     Diagnostics,
     /// Import a settled session.
-    ImportSession,
+    ImportSession {
+        /// Rebind a cross-home export to this home's paired runner and latest settings revision.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        adopt: bool,
+    },
     /// Export a settled session.
     ExportSession {
         /// Session identifier.
@@ -336,7 +340,8 @@ pub(super) fn admin(req: &IngressRequest, preview: bool) -> Verdict<AdminRoute> 
             },
         ),
         ["diagnostics"] => ("GET", AdminRoute::Diagnostics),
-        ["import"] => ("POST", AdminRoute::ImportSession),
+        ["import"] => ("POST", AdminRoute::ImportSession { adopt: false }),
+        ["import", "adopt"] => ("POST", AdminRoute::ImportSession { adopt: true }),
         ["sessions", id, "export"] if session(id) => (
             "GET",
             AdminRoute::ExportSession {

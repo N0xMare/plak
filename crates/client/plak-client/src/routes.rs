@@ -23,6 +23,28 @@ pub async fn settings(host: &Host) -> Result<Value> {
     get(host, "/api/settings").await
 }
 
+/// The settings document and its validated canonical revision: `(revision, {"revision", "document"})`.
+pub async fn settings_with_revision(host: &Host) -> Result<(String, Value)> {
+    let body = Call::get("/api/settings").send(host).await?;
+    let canonical = |s: &str| s.parse::<u64>().is_ok_and(|n| n.to_string() == s);
+    let etag = body.revision.as_deref().filter(|s| canonical(s));
+    let declared = body.value["revision"].as_str().filter(|s| canonical(s));
+    let revision = match (etag, declared) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(crate::Error::Protocol(
+                "settings ETag did not match body revision".into(),
+            ));
+        }
+        (Some(rev), _) | (None, Some(rev)) => rev.to_owned(),
+        (None, None) => {
+            return Err(crate::Error::Protocol(
+                "missing or invalid settings revision".into(),
+            ));
+        }
+    };
+    Ok((revision, body.value))
+}
+
 /// Pushes `document` over `revision`; returns the new revision.
 pub async fn put_settings(host: &Host, revision: &str, document: &Value) -> Result<String> {
     let call = Call::put("/api/settings", revision.to_owned(), document.clone());
@@ -50,7 +72,16 @@ pub async fn export(host: &Host, session: &str) -> Result<Vec<u8>> {
 /// "tree_id"}`, or `{"kind": "pending", "tree_id"}` while the new tree has
 /// not acknowledged its genesis.
 pub async fn import(host: &Host, document: Vec<u8>) -> Result<Value> {
-    let path = "/admin/import";
+    import_at(host, "/admin/import", document).await
+}
+
+/// Restores `document` exported by another home onto this home's paired runner
+/// (matched by name) and latest settings revision.
+pub async fn import_adopt(host: &Host, document: Vec<u8>) -> Result<Value> {
+    import_at(host, "/admin/import/adopt", document).await
+}
+
+async fn import_at(host: &Host, path: &str, document: Vec<u8>) -> Result<Value> {
     let reply = transport::admin(host, "POST", path, Some(document)).await?;
     if !matches!(reply.status, 200 | 202) {
         return Err(refusal(path, &reply));

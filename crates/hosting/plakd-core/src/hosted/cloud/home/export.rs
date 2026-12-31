@@ -6,6 +6,8 @@
 //! root line is seeded from the document through the same seeded creation a
 //! fork uses; subagents, their histories and the tree's waits are not kept.
 
+use std::borrow::Cow;
+
 use plakd_wire_types::session_export::{FORMAT, PORTABLE_SESSION, PREVIOUS_VERSION, VERSION};
 use serde::{Deserialize, Serialize};
 
@@ -408,6 +410,70 @@ impl<S: Sql> HomeTransaction<'_, S> {
         candidate_session_id: &str,
         now: i64,
     ) -> Result<SessionCreation> {
+        self.import_session_mode(
+            identity,
+            request_id,
+            document,
+            false,
+            None,
+            workspace,
+            candidate_tree_id,
+            candidate_session_id,
+            now,
+        )
+    }
+
+    /// Reserve a new session adopted from another home's export `document`
+    /// under the owner's `request_id`. Looks up this home's currently paired
+    /// runner by `runner.name` (requiring it to match `checked_machine` when
+    /// supplied), rebinds `runner.runner_id` to that paired machine and
+    /// `settings_revision` to this home's latest settings revision, and
+    /// atomically stages the root history in SQLite while preserving the
+    /// frozen binding, seed commitment and workspace consent checks.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors import_session with the pre-checked target machine"
+    )]
+    pub fn adopt_session(
+        &self,
+        identity: &IngressIdentity,
+        request_id: &str,
+        document: &SessionExport,
+        checked_machine: Option<&str>,
+        workspace: &WorkspaceVerdict,
+        candidate_tree_id: &str,
+        candidate_session_id: &str,
+        now: i64,
+    ) -> Result<SessionCreation> {
+        self.import_session_mode(
+            identity,
+            request_id,
+            document,
+            true,
+            checked_machine,
+            workspace,
+            candidate_tree_id,
+            candidate_session_id,
+            now,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared transaction path for strict and adopted session imports"
+    )]
+    fn import_session_mode(
+        &self,
+        identity: &IngressIdentity,
+        request_id: &str,
+        document: &SessionExport,
+        adopt: bool,
+        checked_machine: Option<&str>,
+        workspace: &WorkspaceVerdict,
+        candidate_tree_id: &str,
+        candidate_session_id: &str,
+        now: i64,
+    ) -> Result<SessionCreation> {
         let refused = |message: String| {
             Ok(SessionCreation::Refused {
                 code: None,
@@ -417,9 +483,10 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if !request_uuid(request_id) {
             return Err(Error::Protocol("invalid import request id"));
         }
+        let mode = if adopt { "import_adopt" } else { "import" };
         let input = serde_json::to_string(&(
             &identity.principal,
-            "import",
+            mode,
             request_id,
             &document.export.line,
             &document.export.head,
@@ -430,27 +497,53 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         let source = &document.source;
         let runner = &source.runner;
-        if document.home_id != self.home_id {
-            return refused(format!(
-                "the document was exported by home `{}`; only that home restores it",
-                document.home_id
-            ));
-        }
-        if self
-            .runner_pin(&runner.name)?
-            .is_none_or(|pin| pin.machine != runner.runner_id)
-        {
-            return refused(format!(
-                "runner `{}` is no longer paired with machine `{}`",
-                runner.name, runner.runner_id
-            ));
-        }
-        if self.settings_at(source.settings_revision)?.is_none() {
-            return refused(format!(
-                "settings revision {} is not in this home",
-                source.settings_revision
-            ));
-        }
+        let resolved_source = if adopt {
+            let Some(pin) = self.runner_pin(&runner.name)? else {
+                return refused(format!(
+                    "runner `{}` is not paired with this home",
+                    runner.name
+                ));
+            };
+            if checked_machine.is_some_and(|machine| machine != pin.machine) {
+                return refused(format!(
+                    "runner `{}` pairing changed during import; try again",
+                    runner.name
+                ));
+            }
+            let latest = self.settings()?;
+            if latest.revision == 0 || latest.document.is_none() {
+                return refused(
+                    "this home has no settings revision; push settings first".to_owned(),
+                );
+            }
+            let mut adopted = source.clone();
+            adopted.runner.runner_id = pin.machine;
+            adopted.settings_revision = latest.revision;
+            Cow::Owned(adopted)
+        } else {
+            if document.home_id != self.home_id {
+                return refused(format!(
+                    "the document was exported by home `{}`; only that home restores it",
+                    document.home_id
+                ));
+            }
+            if self
+                .runner_pin(&runner.name)?
+                .is_none_or(|pin| pin.machine != runner.runner_id)
+            {
+                return refused(format!(
+                    "runner `{}` is no longer paired with machine `{}`",
+                    runner.name, runner.runner_id
+                ));
+            }
+            if self.settings_at(source.settings_revision)?.is_none() {
+                return refused(format!(
+                    "settings revision {} is not in this home",
+                    source.settings_revision
+                ));
+            }
+            Cow::Borrowed(source)
+        };
         if let Some(refused) = workspace_refusal(&runner.name, workspace)? {
             return Ok(refused);
         }
@@ -462,7 +555,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.reserve_seeded(
             request_id,
             &input,
-            source,
+            resolved_source.as_ref(),
             &document.export.history_digest,
             candidate_tree_id,
             candidate_session_id,

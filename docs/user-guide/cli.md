@@ -146,21 +146,27 @@ Row keys come from `--json` output.
 | `plak machines [dirs MACHINE [PATH]]` | Paired machines and presence, or directories to pick a workspace from |
 | `plak profiles` | Profiles, templates and accounts a new session can use |
 | `plak accounts [refresh [ACCOUNT]]` | Gateway account readiness and allowance |
-| `plak settings get`, `plak settings put FILE` | The settings document; `put` takes what `get` prints and is refused if the revision moved |
+| `plak settings get`, `plak settings put FILE [--preserve-principals]` | The settings document; `put` takes what `get` prints and is refused if the revision moved; `--preserve-principals` keeps the target host's `principals` and pushes against its current revision (accepting either a `get` envelope or a raw settings JSON object) |
 | `plak status` | Host protocol and build, gateway readiness and machine presence |
 | `plak diagnostics` | Owner: build, protocols, gateway, machines with roots, and every session's state and undelivered requests |
 | `plak export SESSION -o FILE` | Owner: write an idle session's backup to a new `0600` file |
 | `plak export-all DIR [--include-archived \| --active-only] [--skip-busy] [--force]` | Owner: save settings and all settled sessions (archived included by default) with a checksummed `manifest.json` |
-| `plak import FILE` | Owner: restore a backup (up to 32 MiB) as a new session |
-| `plak import-all DIR [--skip-settings \| --overwrite-settings] [--dry-run]` | Owner: verify archive checksums offline, push settings, restore sessions as new sessions and reapply titles/archive state |
+| `plak import FILE [--adopt]` | Owner: restore a backup (up to 32 MiB) as a new session; `--adopt` rebinds a cross-home backup to the target home's paired runner (matched by name) and latest settings revision |
+| `plak import-all DIR [--skip-settings \| --overwrite-settings] [--preserve-principals] [--adopt] [--dry-run]` | Owner: verify archive checksums offline, push settings, restore sessions as new sessions and reapply titles/archive state |
 | `plak wire schema` | The protocol 14 JSON Schema of this build |
 | `plak skill` | The agent skill that matches this build |
 | `plak mcp` | Serve sessions to an agent as MCP tools on stdio; see below |
 
 A backup keeps the root conversation, the session's binding, machine,
 workspace and transcript. It omits subagents, their conversations, the queue
-and the title. Only the original home can restore it, with the same machine
-paired under the same name and the workspace still allowed.
+and the title. By default, only the original home can restore it, with the same
+machine paired under the same name and the workspace still allowed. Pass
+`--adopt` (`POST /admin/import/adopt`) to restore a backup into a different
+home: the target home must already have settings pushed and a runner paired
+under the same name that still consents to the workspace root; the session's
+`runner_id` is rebound to that paired machine and its `settings_revision` to
+the target home's latest revision while preserving the frozen binding and seed
+commitment.
 
 **Exports do not pin settings revisions.** Deleting the last tree on an old
 revision prunes that revision, so Home refuses the import. Verify the restore
@@ -184,13 +190,27 @@ plak --host new import-all ./fleet-backup --dry-run
 plak --host new import-all ./fleet-backup
 ```
 
+To migrate into a host with a **different** Home UUID, different runner machine
+IDs (sharing the same runner names) or different existing principals:
+
+```sh
+plak --host old export-all ./fleet-backup
+plak --host new import-all ./fleet-backup --preserve-principals --adopt --dry-run
+plak --host new import-all ./fleet-backup --preserve-principals --adopt
+```
+
 `export-all` refuses busy sessions unless `--skip-busy` is passed (which
 records skipped IDs in `manifest.json`), includes archived sessions unless
 `--active-only` is set, and refuses a nonempty directory without `--force`.
 `import-all` verifies every SHA-256 checksum offline before contacting the
 target host, refuses to overwrite existing target settings unless
-`--overwrite-settings` (or `--skip-settings`) is passed, and reapplies each
-created session's title and archive state over wire protocol 14.
+`--overwrite-settings`, `--preserve-principals` or `--skip-settings` is passed
+(`--preserve-principals` replaces everything except the target host's existing
+`principals` under `If-Match` CAS, refusing if the target has no settings yet),
+and reapplies each created session's title and archive state over wire
+protocol 14. Pass `--adopt` to rebind sessions exported from another home onto
+the target home's paired runners (matched by name) and latest settings
+revision.
 
 When the host does not list one of the sessions yet, `import-all` goes on with
 the others, reports every result and exits 7. It warns with that session's tree

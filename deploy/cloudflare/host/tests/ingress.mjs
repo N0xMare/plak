@@ -675,6 +675,7 @@ export async function testIngress() {
         ["/admin/diagnostics", "GET", { kind: "diagnostics" }],
         ["/admin/sessions/9f2c-a.b_c/export", "GET", { kind: "exportSession", session: "9f2c-a.b_c" }],
         ["/admin/import", "POST", { kind: "importSession" }],
+        ["/admin/import/adopt", "POST", { kind: "importSession", adopt: true }],
     ]) {
         const body = method === "GET" ? null : "{}";
         await expect(route(path, admin, { method, body, headers: { "if-match": '"' + revision + '"' } }), 501, method + " " + path);
@@ -687,6 +688,7 @@ export async function testIngress() {
     await expect(route("/admin/runners/local-runner/pair", admin, { method: "DELETE" }), 405, "pair is POST only");
     for (const [path, method, allow] of [
         ["/admin/import", "GET", "POST"],
+        ["/admin/import/adopt", "GET", "POST"],
         ["/admin/diagnostics", "POST", "GET"],
         ["/admin/sessions/9f2c/export", "POST", "GET"],
     ]) {

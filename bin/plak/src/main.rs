@@ -147,9 +147,11 @@ enum Command {
     /// Restore a backup as a new session and print its ID. Needs the
     /// host's owner credential.
     #[command(
-        after_help = "Only the home that wrote the backup restores it, on the same \
-                            machine, while it still admits the workspace. The new session \
-                            has the root conversation only: subagents are not restored.\n\
+        after_help = "By default only the home that wrote the backup restores it, on the same \
+                            machine, while it still admits the workspace. Pass --adopt to rebind \
+                            a cross-home backup to this home's paired runner (matched by name) \
+                            and latest settings revision. The new session has the root \
+                            conversation only: subagents are not restored.\n\
                             Example: plak import 9f2c.json"
     )]
     Import(admin::ImportArgs),

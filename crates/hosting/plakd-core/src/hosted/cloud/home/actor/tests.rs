@@ -1221,3 +1221,151 @@ async fn a_repaired_alias_refuses_workspace_reads_before_decoding_the_verb() {
         Some(r#"{"error":"runner_unavailable"}"#)
     );
 }
+
+#[tokio::test]
+async fn adopt_import_rebinds_across_homes_and_refuses_unauthorized_or_invalid_inputs() {
+    let (_source_actor, _, exported) = with_source().await;
+    let mut parsed: Value = serde_json::from_str(&exported).unwrap();
+    parsed["home_id"] = json!("source-home-other");
+    parsed["source"]["runner"]["runner_id"] = json!("source-machine-old");
+    parsed["source"]["settings_revision"] = json!(77);
+    let cross_home_doc = parsed.to_string();
+
+    // Fresh target actor with no settings and no paired runner yet.
+    let target = HomeActor::admit(Mock {
+        db: NativeDatabase::hosted(rusqlite::Connection::open_in_memory().unwrap()),
+        now: Cell::new(0),
+        ids: Cell::new(0),
+        fail_arm: Cell::new(false),
+        alarm: Cell::new(None),
+        deliveries: RefCell::new(vec![]),
+        failures: Cell::new(0),
+        source: RefCell::new(None),
+        export: RefCell::new(String::new()),
+        checks: Cell::new(0),
+        revoked: RefCell::new(vec![]),
+        stops: RefCell::new(vec![]),
+        peak: Cell::new(0),
+        active: Cell::new(0),
+        fail_sockets: Cell::new(false),
+        presence: RefCell::new(String::new()),
+        lineless: Cell::new(false),
+        asked: Cell::new(0),
+        routes: Cell::new(0),
+        gateway: std::cell::OnceCell::new(),
+        meanwhile: RefCell::default(),
+        tasks: RefCell::default(),
+        device: RefCell::default(),
+        sent: RefCell::default(),
+        edited: RefCell::default(),
+        silent_line: Cell::default(),
+    })
+    .unwrap();
+    list_late(&target);
+
+    let owner = identity("owner");
+    let non_owner = identity("browser");
+    let adopt_op = json!({"kind": "importSession", "adopt": true});
+    let strict_op = json!({"kind": "importSession"});
+
+    // Non-owner caller is refused before reading body.
+    assert!(matches!(
+        target
+            .admin(&non_owner, &adopt_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        HomeResponse::Refused
+    ));
+
+    // Invalid envelope and malformed history_digest are refused with 422 even with adopt.
+    response(
+        target
+            .admin(&owner, &adopt_op, Some("{}".into()))
+            .await
+            .unwrap(),
+        422,
+    );
+    let mut bad_digest = parsed.clone();
+    bad_digest["export"]["history_digest"] = json!("not-a-hex-digest");
+    response(
+        target
+            .admin(&owner, &adopt_op, Some(bad_digest.to_string()))
+            .await
+            .unwrap(),
+        422,
+    );
+
+    // Unpaired runner name is refused with 409.
+    let err = response(
+        target
+            .admin(&owner, &adopt_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        409,
+    )
+    .unwrap();
+    assert!(err.contains("not paired"), "{err}");
+
+    // Pair `remote` on target with a brand new machine id, still without settings.
+    target
+        .run(|tx| {
+            tx.apply_pairing_proof(
+                PairingChange::Pair("remote"),
+                None,
+                &PairingProof::Bound(super::super::RunnerPin {
+                    machine: "target-machine-new".into(),
+                    runner_key: "target-runner-pub".into(),
+                    host_key: "target-host-pub".into(),
+                }),
+            )
+        })
+        .unwrap();
+    let err = response(
+        target
+            .admin(&owner, &adopt_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        409,
+    )
+    .unwrap();
+    assert!(err.contains("no settings revision"), "{err}");
+
+    // Push two settings revisions on target so latest revision is 2.
+    target
+        .run(|tx| {
+            tx.put_settings(0, &settings(&["target-user"]))?;
+            tx.put_settings(1, &settings(&["target-user"]))
+        })
+        .unwrap();
+
+    // Strict import without adopt still refuses cross-home document.
+    let strict_err = response(
+        target
+            .admin(&owner, &strict_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        409,
+    )
+    .unwrap();
+    assert!(strict_err.contains("source-home-other"), "{strict_err}");
+
+    // Owner import with adopt succeeds and rebinds runner_id and settings_revision.
+    let created = response(
+        target
+            .admin(&owner, &adopt_op, Some(cross_home_doc))
+            .await
+            .unwrap(),
+        200,
+    )
+    .unwrap();
+    let reply: Value = serde_json::from_str(&created).unwrap();
+    assert_eq!(reply["kind"], "created");
+    let frame = target.host().deliveries.borrow().last().unwrap().clone();
+    let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body).unwrap() else {
+        panic!("expected CreateTree");
+    };
+    assert_eq!(create.home_id, target.admitted().id());
+    assert_eq!(create.runner.name, "remote");
+    assert_eq!(create.runner.runner_id, "target-machine-new");
+    assert_eq!(create.settings_revision, 2);
+}

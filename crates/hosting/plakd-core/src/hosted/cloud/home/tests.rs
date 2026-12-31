@@ -2811,3 +2811,251 @@ fn a_message_to_a_sub_agent_sent_again_is_one_delivery() {
         Ok(())
     });
 }
+
+#[test]
+fn adopt_session_rebinds_home_runner_and_settings_while_preserving_guards() {
+    use super::super::line::{ExportReply, LineExport, LineHistory, seed_fixture};
+    use super::super::tree::{ForkSource, HistorySeed, TreeRequest};
+    use crate::orchestration::tree::hosted::line_for_node;
+    use plakd_wire_types::wire::WorkspaceRefusalKind;
+
+    const ADOPT_REQ: &str = "00000000-0000-4000-8000-000000000041";
+    const ADOPT_TREE: &str = "00000000-0000-4000-8000-000000000042";
+    const ADOPT_SESSION: &str = "00000000-0000-4000-8000-000000000043";
+
+    // Export a settled session from Home A (home-a, runner machine-a, settings rev 1).
+    let db_a = database();
+    let home_a = Home::open(&db_a, "home-a", 0).unwrap();
+    let browser_a = identity("alice");
+    let owner = identity("owner");
+    let line = line_for_node(TREE, TREE).unwrap();
+    let (history, _, _) = seed_fixture().unwrap();
+    let export = LineExport {
+        line: line.clone(),
+        head: "fixture-head".into(),
+        history: LineHistory::from_portable(&history).unwrap(),
+        history_digest: "ab".repeat(32),
+    };
+    let export_reply = serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap();
+    let (document, source_profile) = operation(&db_a, &home_a, |tx| {
+        tx.put_settings(0, &settings(&["alice"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        let created = NewSession {
+            request_id: REQUEST.into(),
+            runner: RunnerLabel {
+                name: "remote".into(),
+                runner_id: pin().machine,
+            },
+            workspace: "/work".into(),
+            profile: None,
+            template: None,
+            model: None,
+            accounts: Vec::new(),
+            project: None,
+        };
+        tx.new_session(
+            &browser_a,
+            &created,
+            &SessionPlace::folder(&created.workspace, WorkspaceVerdict::Unchecked, None),
+            TREE,
+            SESSION,
+            0,
+        )?;
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body)? else {
+            panic!("expected a create");
+        };
+        let source = ForkSource {
+            source_line: line.clone(),
+            source_head: "fixture-head".into(),
+            settings_revision: 9,
+            profile: source_create.profile.clone(),
+            runner: source_create.runner,
+            imported_rows: Vec::new(),
+        };
+        let text = SessionExport::assemble("home-a", SESSION, None, source, &export_reply)?
+            .expect("export assembly");
+        Ok((SessionExport::read(&text).unwrap(), source_create.profile))
+    });
+
+    // Target Home B has a distinct home_id, distinct runner machine_id, and settings rev 2.
+    let db_b = database();
+    let home_b = Home::open(&db_b, "home-b", 0).unwrap();
+    let target_pin = RunnerPin {
+        machine: "machine-b".into(),
+        runner_key: "runner-b-public".into(),
+        host_key: "host-b-public".into(),
+    };
+    let refusal = |outcome: SessionCreation| match outcome {
+        SessionCreation::Refused {
+            code: None,
+            message: Some(message),
+        } => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    operation(&db_b, &home_b, |tx| {
+        // Strict default import refuses cross-home document.
+        let strict_err = refusal(tx.import_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(strict_err.contains("`home-a`"), "{strict_err}");
+
+        // Adopt refuses when runner.name is not paired on target home.
+        let unpaired = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            None,
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(unpaired.contains("not paired"), "{unpaired}");
+
+        // Pair target runner, but target home still has no settings revision (rev 0).
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(target_pin.clone()),
+        )?;
+        let no_settings = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(
+            no_settings.contains("no settings revision"),
+            "{no_settings}"
+        );
+
+        // Push settings to rev 2 on target home.
+        tx.put_settings(0, &settings(&["bob"]))?;
+        tx.put_settings(1, &settings(&["bob", "carol"]))?;
+
+        // Checked machine mismatch (TOCTOU guard) refuses cleanly.
+        let drifted = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("stale-machine"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(drifted.contains("pairing changed"), "{drifted}");
+
+        // Unconsented workspace root is still refused under --adopt.
+        let refused_ws = WorkspaceVerdict::Refused {
+            refusal: WorkspaceRefusalKind::OutsideRoots,
+            canonical: None,
+        };
+        let ws_err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &refused_ws,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(
+            ws_err.contains("refused the workspace: outside_roots"),
+            "{ws_err}"
+        );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // Adopt succeeds: rebinds home_id, runner.runner_id, settings_revision while
+        // preserving frozen profile binding and seed commitment.
+        assert_eq!(
+            tx.adopt_session(
+                &owner,
+                ADOPT_REQ,
+                &document,
+                Some("machine-b"),
+                &WorkspaceVerdict::Valid,
+                ADOPT_TREE,
+                ADOPT_SESSION,
+                2,
+            )?,
+            SessionCreation::Pending {
+                tree_id: ADOPT_TREE.into()
+            }
+        );
+        assert_eq!(
+            tx.read_import_stage(&document.stage_key())?,
+            Some(export_reply.clone())
+        );
+        let frame = tx
+            .protocol()
+            .pending(&format!("tree:{ADOPT_TREE}"), 2)?
+            .remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
+            panic!("expected CreateTree");
+        };
+        assert_eq!(create.home_id, "home-b");
+        assert_eq!(create.runner.name, "remote");
+        assert_eq!(create.runner.runner_id, "machine-b");
+        assert_eq!(create.settings_revision, 2);
+        assert_eq!(create.profile, source_profile);
+        assert_eq!(
+            create.seed,
+            Some(HistorySeed {
+                source_line: line.clone(),
+                source_head: "fixture-head".into(),
+                history_digest: "ab".repeat(32),
+                moved: None,
+            })
+        );
+
+        // Replaying with the same request_id under adopt mode returns the reservation.
+        assert_eq!(
+            tx.adopt_session(
+                &owner,
+                ADOPT_REQ,
+                &document,
+                Some("machine-b"),
+                &refused_ws,
+                OTHER_TREE,
+                OTHER_TREE,
+                3,
+            )?,
+            SessionCreation::Pending {
+                tree_id: ADOPT_TREE.into()
+            }
+        );
+
+        // Reusing the same request_id under non-adopt mode is refused because input fences mode.
+        assert_eq!(
+            tx.import_session(
+                &owner,
+                ADOPT_REQ,
+                &document,
+                &WorkspaceVerdict::Valid,
+                OTHER_TREE,
+                OTHER_TREE,
+                3,
+            )?,
+            SessionCreation::REFUSED
+        );
+        Ok(())
+    });
+}

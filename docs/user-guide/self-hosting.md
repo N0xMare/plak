@@ -115,7 +115,10 @@ plak-host settings get
 `settings init` accepts repeatable `--principal` and `--account KIND=NAME`
 (or `KIND=NAME:MODEL`) flags and validates the generated JSON before writing
 or pushing. For later edits, run `plak-host settings push FILE` (or `-` for
-stdin). It replaces the settings the host holds at that moment, or only the
+stdin). Pass `--preserve-principals` to deploy a shared settings document
+across hosts while keeping the target host's existing `principals` under
+`If-Match` compare-and-swap (refusing if the target has no settings yet). It
+replaces the settings the host holds at that moment, or only the
 revision that `--if-match REV` names, and refuses to overwrite newer ones. Both commands refuse a template that
 no session could start from, such as one with a model or an effort that its
 [route](providers-and-accounts.md#hosted-routes) does not have. They cannot check
@@ -286,7 +289,9 @@ manual backups. Copy any snapshot you need to keep outside that directory.
    `plak-host settings get` too. For a [format cut](troubleshooting.md#upgrading-the-host)
    or moving a settled fleet across hosts, use `plak export-all <dir>` and
    `plak import-all <dir>` ([The `plak` command line](cli.md#fleet-migration))
-   into a fresh host initialized with the same `--home-id`.
+   into a fresh host initialized with the same `--home-id`, or pass
+   `--preserve-principals --adopt` when migrating into a host with a distinct
+   Home UUID or principals.
 2. Install the matching new binaries alongside the old ones (`install.sh --with-host`,
    Nix profile/NixOS rebuild, or source build), then switch the launch paths
    atomically. Do not overwrite running executables. Ensure the service

@@ -347,31 +347,40 @@ seeded creation builds a tree with only a root node, and no carrier restores
 a child's history together with the tree state it belongs to.
 
 Import restores a document as a new session of the home that wrote it,
-through the seeded creation a fork makes. Home refuses a document of another
-home, since its binding names that home's settings revision; a runner name no
-longer paired with the document's machine; a settings revision the home no
-longer keeps; and a workspace the runner's `workspace.validate` refuses. A
-runner that does not answer leaves the check to open, as for creation
-(section 4.4). Home stages the document's root export in its own storage
-under the seed `(line, head, digest)`. A seeded line reads the history from
-Home's stage before asking the source line, so a restore works after the
-source session was deleted, and still admits it only if its commitment
-equals the recorded digest; a tampered history settles `seed_refused`. The
-stage is dropped when the last session restored from it is deleted.
-Importing the same document twice creates two sessions.
+through the seeded creation a fork makes. By default (`POST /admin/import`),
+Home refuses a document of another home, since its binding names that home's
+settings revision; a runner name no longer paired with the document's machine;
+a settings revision the home no longer keeps; and a workspace the runner's
+`workspace.validate` refuses. Under owner-authorized adoption
+(`POST /admin/import/adopt`), Home accepts a document from another home: it
+still verifies the envelope, version, `history_digest`, seed commitment,
+`HISTORY_RPC_BYTES` bound, and workspace consent on the target runner, but
+rebinds `runner.runner_id` to this home's currently paired machine for
+`runner.name` (refusing if that runner name is not paired) and rebinds
+`settings_revision` to this home's latest settings revision (refusing if this
+home has no settings revision yet) while keeping the document's frozen binding
+and projected rows. A runner that does not answer leaves the check to open, as
+for creation (section 4.4). Home stages the document's root export in its own
+storage under the seed `(line, head, digest)`. A seeded line reads the history
+from Home's stage before asking the source line, so a restore works after the
+source session was deleted or moved across homes, and still admits it only if
+its commitment equals the recorded digest; a tampered history settles
+`seed_refused`. The stage is dropped when the last session restored from it is
+deleted. Importing the same document twice creates two sessions.
 
 The document carries canonical history segments, not runtime rows, so a
 runtime format cut that leaves the history and binding encodings alone does
 not change it. At such a cut the owner lets each session settle on the old
 build, exports it, deploys the new build and imports the document into the
-same home. A session whose turn has not settled cannot be exported, and the
-cut does not migrate one in place. A cut that changes those encodings bumps
-the document version, and the previous version's sessions do not cross it.
+same home (or adopts it into a fresh home with `POST /admin/import/adopt`). A
+session whose turn has not settled cannot be exported, and the cut does not
+migrate one in place. A cut that changes those encodings bumps the document
+version, and the previous version's sessions do not cross it.
 
 Readers admit version 16 and the previous version 15 by envelope only
 (chapter 00, persisted versions). Home restores only version 16 and refuses
-a version 15 document with its reason. Sessions of a retired hosted home are
-not moved into a fresh one.
+a version 15 document with its reason. Sessions of a retired hosted home move
+into a fresh one only under explicit owner adoption (`POST /admin/import/adopt`).
 
 #### 2.5.2 Session lifecycle: rename, archive, delete
 
@@ -1893,8 +1902,15 @@ portable exports of settled sessions (including archived sessions unless
 behind a checksummed `manifest.json`; `import-all` verifies every checksum
 offline (`--dry-run` plans without contacting a host), pushes settings unless
 `--skip-settings` is set (requiring `--overwrite-settings` when the target
-already has settings), imports each session through `/admin/import` into the
-matching home, and reapplies title and archive metadata over wire protocol 14.
+already has settings, or `--preserve-principals` to keep the target host's
+current `principals` under `If-Match` CAS while updating the rest of its
+settings), imports each session through `/admin/import` (or
+`/admin/import/adopt` with `--adopt` for cross-home migration), and reapplies
+title and archive metadata over wire protocol 14. `plak import --adopt` uses
+`/admin/import/adopt` for a single export document, and `plak settings put
+--preserve-principals` (also `plak-host settings push --preserve-principals`)
+keeps the target host's existing `principals` while replacing the rest of the
+settings document under `If-Match` compare-and-swap.
 A session whose import is pending (section 3.1) gets neither, and the command
 reports its tree and an unknown outcome. Other clients are maintained
 independently and speak wire protocol 14 (section 4.4); a deployment may serve an

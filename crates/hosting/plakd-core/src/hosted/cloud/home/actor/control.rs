@@ -227,6 +227,7 @@ impl<P: HomePlatform> HomeActor<P> {
     pub(super) async fn import_session(
         &self,
         identity: &IngressIdentity,
+        adopt: bool,
         body: Option<String>,
     ) -> Result<HomeResponse> {
         let Some(text) = body else {
@@ -251,10 +252,31 @@ impl<P: HomePlatform> HomeActor<P> {
             ));
         }
         let runner = &document.source.runner;
+        let target_machine = if adopt {
+            let (pin, has_settings) =
+                self.run(|tx| Ok((tx.runner_pin(&runner.name)?, tx.stored_settings()?.0 != 0)))?;
+            let Some(pin) = pin else {
+                return Ok(refuse(
+                    409,
+                    "import_refused",
+                    &format!("runner `{}` is not paired with this home", runner.name),
+                ));
+            };
+            if !has_settings {
+                return Ok(refuse(
+                    409,
+                    "import_refused",
+                    "this home has no settings revision; push settings first",
+                ));
+            }
+            pin.machine
+        } else {
+            runner.runner_id.clone()
+        };
         let path = runner.workspace_root.to_string_lossy();
         let (workspace, main) = join(
-            self.placement(&runner.name, &runner.runner_id, &path),
-            self.main_folder(&runner.name, &runner.runner_id, &path),
+            self.placement(&runner.name, &target_machine, &path),
+            self.main_folder(&runner.name, &target_machine, &path),
         )
         .await;
         let tree = self.host().random_id();
@@ -266,15 +288,28 @@ impl<P: HomePlatform> HomeActor<P> {
                 || self.owner(identity),
                 || {
                     self.run(|tx| {
-                        let created = tx.import_session(
-                            identity,
-                            &request,
-                            &document,
-                            &workspace,
-                            &tree,
-                            &session,
-                            self.now(),
-                        )?;
+                        let created = if adopt {
+                            tx.adopt_session(
+                                identity,
+                                &request,
+                                &document,
+                                Some(&target_machine),
+                                &workspace,
+                                &tree,
+                                &session,
+                                self.now(),
+                            )?
+                        } else {
+                            tx.import_session(
+                                identity,
+                                &request,
+                                &document,
+                                &workspace,
+                                &tree,
+                                &session,
+                                self.now(),
+                            )?
+                        };
                         if let (SessionCreation::Pending { .. }, Some(main)) = (&created, &main) {
                             tx.keep_folder(&tree, main, None)?;
                         }

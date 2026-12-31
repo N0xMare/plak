@@ -23,14 +23,22 @@ pub struct ExportArgs {
     force: bool,
 }
 #[derive(Args)]
+#[allow(clippy::struct_excessive_bools, reason = "command line flags")]
 pub struct ImportArgs {
     dir: PathBuf,
     /// Keep the target's settings.
-    #[arg(long, conflicts_with = "overwrite_settings")]
+    #[arg(long, conflicts_with_all = ["overwrite_settings", "preserve_principals"])]
     skip_settings: bool,
     /// Replace existing settings using the target's current `ETag`.
     #[arg(long)]
     overwrite_settings: bool,
+    /// Keep the target host's current `principals` while replacing the rest of its settings.
+    #[arg(long)]
+    preserve_principals: bool,
+    /// Adopt sessions exported by another home onto this home's paired runners
+    /// (matched by name) and latest settings revision.
+    #[arg(long)]
+    adopt: bool,
     /// Verify all checksums and print the plan without contacting a host.
     #[arg(long)]
     dry_run: bool,
@@ -74,10 +82,28 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
     let count = ids.len();
     if args.dry_run {
         if out.json {
-            out.object(&json!({"type":"import_plan","push_settings":settings,"overwrite_settings":args.overwrite_settings,"sessions":count,"ids":ids,"skipped_busy":manifest.skipped_busy}));
+            out.object(&json!({
+                "type": "import_plan",
+                "push_settings": settings,
+                "overwrite_settings": args.overwrite_settings,
+                "preserve_principals": args.preserve_principals,
+                "adopt": args.adopt,
+                "sessions": count,
+                "ids": ids,
+                "skipped_busy": manifest.skipped_busy,
+            }));
         } else {
-            let action = if settings { "push" } else { "skip" };
-            out.line(&format!("{action} settings; import {count} sessions"));
+            let action = if settings {
+                if args.preserve_principals {
+                    "push (preserving principals)"
+                } else {
+                    "push"
+                }
+            } else {
+                "skip"
+            };
+            let mode = if args.adopt { " (adopt)" } else { "" };
+            out.line(&format!("{action} settings; import {count} sessions{mode}"));
             for id in ids {
                 out.line(id);
             }
@@ -87,7 +113,7 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
     let host = crate::host(host)?;
     if settings {
         archive
-            .push_settings(&host, args.overwrite_settings)
+            .push_settings_with_options(&host, args.overwrite_settings, args.preserve_principals)
             .await
             .map_err(|e| Failure::after_send("push fleet settings", &e))?;
     }
@@ -96,22 +122,25 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
     let mut results: Vec<Value> = Vec::new();
     for entry in &manifest.sessions {
         let id = &entry.id;
-        let result = archive.import_session(&host, entry).await.map_err(|e| {
-            if out.json && !results.is_empty() {
-                out.object(&json!({"type":"partial_import","results":results}));
-            }
-            let mut failure = Failure::after_send(
-                &format!(
-                    "import {id} after {} imports; do not replay completed imports",
-                    results.len()
-                ),
-                &e,
-            );
-            if exit == Exit::Unknown {
-                failure.exit = exit;
-            }
-            failure
-        })?;
+        let result = archive
+            .import_session_with_adopt(&host, entry, args.adopt)
+            .await
+            .map_err(|e| {
+                if out.json && !results.is_empty() {
+                    out.object(&json!({"type":"partial_import","results":results}));
+                }
+                let mut failure = Failure::after_send(
+                    &format!(
+                        "import {id} after {} imports; do not replay completed imports",
+                        results.len()
+                    ),
+                    &e,
+                );
+                if exit == Exit::Unknown {
+                    failure.exit = exit;
+                }
+                failure
+            })?;
         let mut metadata_pending = entry.has_metadata();
         if metadata_pending && let Some(session) = result.session.as_deref() {
             if connection.is_none() {

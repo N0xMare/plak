@@ -25,6 +25,10 @@ pub struct ImportArgs {
     /// A document plak export wrote.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
+    /// Adopt a document exported by another home onto this home's paired runner
+    /// (matched by name) and latest settings revision.
+    #[arg(long)]
+    pub adopt: bool,
 }
 
 /// The documents this build admits, for messages.
@@ -131,9 +135,12 @@ pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<E
         )));
     }
     let host = crate::host(host)?;
-    let reply = routes::import(&host, document)
-        .await
-        .map_err(|error| Failure::after_send("import the session", &error))?;
+    let reply = if args.adopt {
+        routes::import_adopt(&host, document).await
+    } else {
+        routes::import(&host, document).await
+    }
+    .map_err(|error| Failure::after_send("import the session", &error))?;
     let tree = reply["tree_id"].as_str().unwrap_or_default();
     match reply["session"].as_str() {
         Some(session) if out.json => {

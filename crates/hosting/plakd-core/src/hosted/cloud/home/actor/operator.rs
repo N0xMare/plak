@@ -148,7 +148,10 @@ impl<P: HomePlatform> HomeActor<P> {
                 self.export_session(operation["session"].as_str().unwrap_or_default())
                     .await
             }
-            "importSession" => self.import_session(identity, body).await,
+            "importSession" => {
+                self.import_session(identity, operation["adopt"] == true, body)
+                    .await
+            }
             _ => Ok(HomeResponse::empty(404)),
         }
     }

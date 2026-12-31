@@ -201,7 +201,16 @@ fn owner_operations_never_accept_users_or_browser_metadata() {
                 session: "9._-a".into(),
             },
         ),
-        ("POST", "/admin/import", Admin::ImportSession),
+        (
+            "POST",
+            "/admin/import",
+            Admin::ImportSession { adopt: false },
+        ),
+        (
+            "POST",
+            "/admin/import/adopt",
+            Admin::ImportSession { adopt: true },
+        ),
         (
             "POST",
             "/admin/runners/mac/pair",
@@ -261,11 +270,21 @@ fn undeployed_paths_are_not_operations_even_in_preview() {
     denied(decide(&req, &cfg, USER), 405);
     for (verb, path) in [
         ("POST", "/admin/sessions/import"),
+        ("POST", "/admin/import/adopt/"),
+        ("POST", "/admin/import/other"),
         ("DELETE", "/admin/runners/mac"),
         ("PUT", "/admin/test/runners/mac/pin"),
     ] {
         denied(decide(&request(verb, path), &cfg, OWNER), 403);
     }
+    assert_eq!(
+        serde_json::to_value(Admin::ImportSession { adopt: false }).unwrap(),
+        serde_json::json!({"kind": "importSession"})
+    );
+    assert_eq!(
+        serde_json::to_value(Admin::ImportSession { adopt: true }).unwrap(),
+        serde_json::json!({"kind": "importSession", "adopt": true})
+    );
 }
 
 #[test]
@@ -298,6 +317,11 @@ fn method_and_precondition_ordering() {
         denied(decide(&req, &config(), OWNER), 405)["allow"],
         "POST, DELETE"
     );
+    for path in ["/admin/import", "/admin/import/adopt"] {
+        let req = request("GET", path);
+        denied(decide(&req, &config(), USER), 403);
+        assert_eq!(denied(decide(&req, &config(), OWNER), 405)["allow"], "POST");
+    }
     let mut req = request("PUT", "/api/settings");
     req.origin = Some(WEB.into());
     assert!(matches!(

@@ -1260,3 +1260,119 @@ machine_id = "m-dyn"
     home.run(&["drain", "--cut"]);
     daemon.wait();
 }
+
+#[test]
+fn settings_push_preserve_principals_updates_config_and_enforces_cas() {
+    let home = Home::new();
+    home.run(&["init", "--home-id", HOME_ID]);
+    let daemon = home.start();
+
+    let incoming_file = home.root.join("incoming.json");
+    let source_doc = home.run(&[
+        "settings",
+        "init",
+        "--principal",
+        "alice@source.test",
+        "--account",
+        "openai=lead",
+        "--account",
+        "anthropic=reviewer",
+    ]);
+    let mut source_val: Value = serde_json::from_str(&source_doc).unwrap();
+    source_val["max_model_rounds"] = json!(42);
+    fs::write(
+        &incoming_file,
+        serde_json::to_string_pretty(&source_val).unwrap(),
+    )
+    .unwrap();
+
+    // Fresh host (rev 0, null settings) refuses --preserve-principals cleanly.
+    let fresh_err = home.fails(&[
+        "settings",
+        "push",
+        incoming_file.to_str().unwrap(),
+        "--preserve-principals",
+    ]);
+    let fresh_msg = String::from_utf8(fresh_err.stderr).unwrap();
+    assert!(
+        fresh_msg.contains("no settings yet"),
+        "expected fresh-host refusal, got: {fresh_msg}"
+    );
+
+    // Initialize target host with its own principals and single account.
+    home.run(&[
+        "settings",
+        "init",
+        "--principal",
+        "bob@target.test",
+        "--principal",
+        "carol@target.test",
+        "--account",
+        "openai=lead",
+        "--push",
+    ]);
+    let before = home.json(&["settings", "get", "--json"]);
+    assert_eq!(before["revision"], 1);
+    assert!(before["document"]["templates"].get("reviewer").is_none());
+
+    // Push incoming source settings with --preserve-principals: keeps target principals,
+    // updates templates and settings fields.
+    let pushed = home.json(&[
+        "settings",
+        "push",
+        incoming_file.to_str().unwrap(),
+        "--preserve-principals",
+        "--json",
+    ]);
+    assert_eq!(pushed["revision"], 2);
+    assert_eq!(pushed["etag"], "\"2\"");
+
+    let after = home.json(&["settings", "get", "--json"]);
+    assert_eq!(after["revision"], 2);
+    assert_eq!(
+        after["document"]["principals"],
+        json!(["bob@target.test", "carol@target.test"])
+    );
+    assert_eq!(
+        after["document"]["templates"]["reviewer"]["account"],
+        "anthropic"
+    );
+    assert_eq!(after["document"]["max_model_rounds"], 42);
+
+    // Explicit stale --if-match with --preserve-principals fails with 412 conflict.
+    let stale = home.fails(&[
+        "settings",
+        "push",
+        incoming_file.to_str().unwrap(),
+        "--preserve-principals",
+        "--if-match",
+        "1",
+    ]);
+    let stale_msg = String::from_utf8(stale.stderr).unwrap();
+    assert!(
+        stale_msg.contains("412"),
+        "expected 412 conflict: {stale_msg}"
+    );
+
+    // Wrapper envelope is refused cleanly.
+    let bad_env = home.root.join("envelope.json");
+    fs::write(
+        &bad_env,
+        json!({"revision": "2", "document": source_val}).to_string(),
+    )
+    .unwrap();
+    let env_err = home.fails(&[
+        "settings",
+        "push",
+        bad_env.to_str().unwrap(),
+        "--preserve-principals",
+    ]);
+    let env_msg = String::from_utf8(env_err.stderr).unwrap();
+    assert!(
+        env_msg.contains("envelope"),
+        "expected envelope refusal, got: {env_msg}"
+    );
+
+    home.run(&["drain", "--cut"]);
+    daemon.wait();
+}

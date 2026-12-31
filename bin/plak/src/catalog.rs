@@ -2,7 +2,7 @@
 //! protocol schema and the agent skill this build carries.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use jiff::{Timestamp, tz::TimeZone};
@@ -39,8 +39,16 @@ pub enum SettingsCommand {
     #[command(after_help = "Example: plak settings get > settings.json")]
     Get,
     /// Push a file in the same shape; refused if the revision moved.
-    #[command(after_help = "Example: plak settings put settings.json")]
-    Put { file: PathBuf },
+    #[command(
+        alias = "push",
+        after_help = "Example: plak settings put settings.json"
+    )]
+    Put {
+        file: PathBuf,
+        /// Keep the target host's current `principals` and push against its current revision.
+        #[arg(long)]
+        preserve_principals: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -393,23 +401,38 @@ pub async fn settings(
                 out.answer(&serde_json::to_string_pretty(&settings).unwrap_or_default());
             }
         }
-        SettingsCommand::Put { file } => {
+        SettingsCommand::Put {
+            file,
+            preserve_principals,
+        } => {
             let read = std::fs::read_to_string(&file)
                 .map_err(|error| Failure::usage(format!("read {}: {error}", file.display())))?;
             let settings: Value = serde_json::from_str(&read)
                 .map_err(|error| Failure::usage(format!("{}: {error}", file.display())))?;
-            let revision = match &settings["revision"] {
-                Value::String(revision) => revision.clone(),
-                Value::Number(revision) => revision.to_string(),
-                _ => {
-                    return Err(Failure::usage(format!(
-                        "{} has no revision; it holds what plak settings get prints",
-                        file.display()
-                    ))
-                    .hint("plak settings get > FILE"));
-                }
+            let (revision, document) = if preserve_principals {
+                let incoming = incoming_settings_document(settings, &file)?;
+                let (target_revision, current) = routes::settings_with_revision(&host)
+                    .await
+                    .map_err(|error| Failure::from_error("read the settings", &error))?;
+                let merged =
+                    plak_client::fleet::preserve_principals(incoming, &current["document"])
+                        .map_err(|error| Failure::from_error("preserve principals", &error))?;
+                (target_revision, merged)
+            } else {
+                let revision = match &settings["revision"] {
+                    Value::String(revision) => revision.clone(),
+                    Value::Number(revision) => revision.to_string(),
+                    _ => {
+                        return Err(Failure::usage(format!(
+                            "{} has no revision; it holds what plak settings get prints",
+                            file.display()
+                        ))
+                        .hint("plak settings get > FILE"));
+                    }
+                };
+                (revision, settings["document"].clone())
             };
-            let revision = routes::put_settings(&host, &revision, &settings["document"])
+            let revision = routes::put_settings(&host, &revision, &document)
                 .await
                 .map_err(|error| {
                     Failure::after_send("push the settings", &error).hint("plak settings get")
@@ -422,6 +445,34 @@ pub async fn settings(
         }
     }
     Ok(Exit::Completed)
+}
+
+/// Accepts either a `plak settings get` envelope (`{"revision", "document"}`) or a raw
+/// `HostedSettings` JSON object for `--preserve-principals`, refusing non-objects and
+/// unexpected wrapper envelopes.
+fn incoming_settings_document(value: Value, file: &Path) -> Result<Value, Failure> {
+    let Value::Object(mut obj) = value else {
+        return Err(Failure::usage(format!(
+            "{} must be a JSON object",
+            file.display()
+        )));
+    };
+    if obj.contains_key("document") {
+        let valid_envelope = obj.len() == 2
+            && matches!(
+                obj.get("revision"),
+                Some(Value::String(_) | Value::Number(_))
+            )
+            && obj.get("document").is_some_and(Value::is_object);
+        if !valid_envelope {
+            return Err(Failure::usage(format!(
+                "{} has an unexpected settings envelope; expected {{\"revision\", \"document\"}} or a settings JSON object",
+                file.display()
+            )));
+        }
+        return Ok(obj.remove("document").unwrap_or(Value::Null));
+    }
+    Ok(Value::Object(obj))
 }
 
 pub fn schema(out: &Out) -> Result<Exit, Failure> {
