@@ -507,11 +507,11 @@ impl Arguments<'_> {
             .ok_or_else(|| Failure::usage(format!("{key} must be {}", choices.join(" or "))))
     }
 
-    /// Strict integer seconds in `0..=50`, defaulting to `50`.
+    /// Strict integer seconds in `0..=50`, defaulting to `50` when omitted.
     fn seconds(&self, key: &str) -> Result<Duration, Failure> {
         let cap = WAIT_CAP.as_secs();
         match self.0.get(key) {
-            None | Some(Value::Null) => Ok(WAIT_CAP),
+            None => Ok(WAIT_CAP),
             Some(value) => value
                 .as_u64()
                 .filter(|&seconds| seconds <= cap)

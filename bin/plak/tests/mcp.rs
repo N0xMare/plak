@@ -409,6 +409,11 @@ async fn tools_list_and_strict_argument_refusals() {
             "integer from 0 to 50",
         ),
         (
+            "plak_run",
+            json!({"prompt": "hi", "wait_seconds": null}),
+            "integer from 0 to 50",
+        ),
+        (
             "plak_send",
             json!({"session": S1, "prompt": "hi", "agent": "  "}),
             "agent cannot be empty",
@@ -447,6 +452,11 @@ async fn tools_list_and_strict_argument_refusals() {
         (
             "plak_wait",
             json!({"session": S1, "timeout_seconds": 1.5}),
+            "integer from 0 to 50",
+        ),
+        (
+            "plak_wait",
+            json!({"session": S1, "timeout_seconds": null}),
             "integer from 0 to 50",
         ),
         ("plak_wait", json!({"sessions": []}), "1 to 10"),
@@ -1361,15 +1371,17 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
                             .await;
                         }
                         p if p == format!("/api/sessions/{S1}/files/read") => {
-                            let (size, bytes, next): (usize, Vec<u8>, Value) = match body["path"]
-                                .as_str()
-                                .unwrap()
-                            {
-                                "new.txt" => (12, b"hello\nworld\n".to_vec(), Value::Null),
-                                "bad.bin" => (3, vec![0xff, 0xfe, 0x01], Value::Null),
-                                "paged.txt" => (100_000, b"first page\n".to_vec(), json!(65536)),
-                                other => panic!("unexpected files/read path {other}"),
-                            };
+                            let (size, bytes, next): (usize, Vec<u8>, Value) =
+                                match body["path"].as_str().unwrap() {
+                                    "new.txt" => (12, b"hello\nworld\n".to_vec(), Value::Null),
+                                    "bad.bin" => (3, vec![0xff, 0xfe, 0x01], Value::Null),
+                                    "paged.txt" => {
+                                        // Trailing split `é` (first byte 0xc3) on a non-final page
+                                        // must decode the valid UTF-8 prefix rather than binary.
+                                        (100_000, b"first page\ncaf\xc3".to_vec(), json!(65536))
+                                    }
+                                    other => panic!("unexpected files/read path {other}"),
+                                };
                             write_http(
                                 &mut stream,
                                 200,
@@ -1518,7 +1530,8 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
     assert_eq!(res["diff_binary"], true);
     assert!(res.get("diff").is_none());
 
-    // 3c. Untracked file truncated by host page cap reports diff_synthetic and diff_cut.
+    // 3c. Untracked file truncated mid-UTF-8-char by host page cap stays text (not binary)
+    // and reports diff_synthetic + diff_cut.
     let (err, _, val) = client
         .tool(
             "plak_inspect",
@@ -1528,6 +1541,8 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
     assert!(!err);
     let res = val.unwrap();
     assert_eq!(res["diff_synthetic"], true);
+    assert!(res.get("diff_binary").is_none(), "{res}");
+    assert!(res["diff"].as_str().unwrap().contains("+caf"), "{res}");
     assert!(
         res["diff_cut"]
             .as_str()

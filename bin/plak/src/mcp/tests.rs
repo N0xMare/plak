@@ -12,8 +12,8 @@ use plakd_wire_types::workspace_view::{
 use serde_json::{Map, Value, json};
 
 use super::inspect::{
-    DiffData, Include, added_diff, agent_value, assemble, parse_diff_path, parse_include,
-    process_value, workspace_error,
+    DiffData, Include, added_diff, agent_value, assemble, decode_untracked_utf8, parse_diff_path,
+    parse_include, process_value, workspace_error,
 };
 use super::{
     Arguments, INSTRUCTIONS, MAX_BYTES, MAX_JSONRPC_ID_BYTES, MAX_SESSIONS, ParsedEnvelope,
@@ -335,10 +335,10 @@ fn seconds_argument_enforces_strict_integer_bounds() {
         Arguments(&map).seconds("timeout_seconds")
     };
     assert_eq!(parse(None).unwrap().as_secs(), 50);
-    assert_eq!(parse(Some(json!(null))).unwrap().as_secs(), 50);
     assert_eq!(parse(Some(json!(0))).unwrap().as_secs(), 0);
     assert_eq!(parse(Some(json!(50))).unwrap().as_secs(), 50);
     for bad in [
+        json!(null),
         json!(51),
         json!(9999),
         json!(-1),
@@ -759,6 +759,14 @@ fn inspect_helpers_format_agents_processes_untracked_diffs_and_errors() {
 
     let escaped = added_diff("evil\npath.txt", "ok\n");
     assert!(escaped.starts_with("--- /dev/null\n+++ \"evil\\npath.txt\"\n"));
+
+    // Non-final UTF-8 page boundary allows trailing split multi-byte char; invalid bytes or
+    // trailing incomplete bytes on the final page remain binary.
+    assert_eq!(decode_untracked_utf8(b"caf\xc3", true), Some("caf"));
+    assert_eq!(decode_untracked_utf8(b"caf\xc3", false), None);
+    assert_eq!(decode_untracked_utf8(b"caf\xc3\xa9", false), Some("café"));
+    assert_eq!(decode_untracked_utf8(b"caf\xff\xc3", true), None);
+    assert_eq!(decode_untracked_utf8(b"a\0b\xc3", true), None);
 
     let http_err = Error::Http {
         status: 422,

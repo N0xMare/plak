@@ -253,13 +253,11 @@ async fn fetch_diff(
         let bytes = STANDARD
             .decode(&response.bytes_b64)
             .map_err(|error| format!("decode file bytes: {error}"))?;
-        if bytes.contains(&0) {
-            return Ok(DiffData::Binary(String::new()));
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
+        let has_more = response.next.is_some();
+        let Some(text) = decode_untracked_utf8(&bytes, has_more) else {
             return Ok(DiffData::Binary(String::new()));
         };
-        let truncated = response.next.is_some() || response.size > PAGE_BYTES || size > PAGE_BYTES;
+        let truncated = has_more || response.size > PAGE_BYTES || size > PAGE_BYTES;
         return Ok(DiffData::Text {
             patch: added_diff(&entry.path, text),
             server_truncated: truncated,
@@ -306,6 +304,21 @@ pub(super) fn workspace_error(error: &Error) -> String {
         return code;
     }
     error.to_string().replace('\n', " ")
+}
+
+/// Decodes bytes from `/files/read` as UTF-8, allowing a trailing incomplete
+/// multi-byte character when `has_more` indicates a non-final page split.
+pub(super) fn decode_untracked_utf8(bytes: &[u8], has_more: bool) -> Option<&str> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) if has_more && error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// Builds a synthetic unified diff for a validated UTF-8 untracked file.
