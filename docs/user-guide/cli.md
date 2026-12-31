@@ -283,13 +283,13 @@ codex mcp add plak -- plak mcp
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `plak_run` | `prompt`, `machine`, `workspace` or `project`, `title` (1–128 chars), `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
-| `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `agent` (subagent ID), `wait_seconds` | The same for root prompts; with `agent`, `{session, agent, state: "mailed"}` (`mode: "steer"` marks urgent). A refusal is an error and nothing was sent |
-| `plak_wait` | `session` or `sessions` (1–10 IDs/prefixes) + `wait_for` (`any`, `all`), `timeout_seconds` | Single: `running` (with `waiting` when blocked) or `idle` with `outcome` and `text`. Multi: `{settled, running, timed_out}` bounded to 20 KB |
+| `plak_run` | `prompt`, `machine`, `workspace` or `project`, `title` (1–128 chars), `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` (integer 0–50) | `session` and `state`; when `idle`, `outcome` and `text`. A project's default profile wins over the host default when `profile` and `template` are omitted |
+| `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`, root only), `agent` (subagent ID, not root; omit `mode`), `wait_seconds` (integer 0–50) | The same for root prompts; with `agent`, `{session, agent, state: "mailed"}` (steers a running subagent or starts a new turn once finished). A refusal is an error and nothing was sent |
+| `plak_wait` | `session` or `sessions` (1–10 IDs/prefixes) + `wait_for` (`any`, `all`), `timeout_seconds` (integer 0–50) | Single: `running` (with `waiting` when blocked) or `idle` with `outcome` and `text`. Multi: `{settled, running, timed_out, errors?, waiting?}` bounded to 20 KB |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
-| `plak_inspect` | `session`, `include` (`["agents", "processes", "changes"]`), `diff_path` | Read-only snapshot of live agents, background processes, changed files and optional bounded unified diff, at most 20 KB |
-| `plak_list` | `include_archived`, `machine`, `active_only` | Up to 50 sessions with activity, machine, workspace, title and non-zero live `children`/`processes` counts |
-| `plak_stop` | `session`, `mode` (`interrupt`, `stop`, `archive`) | `{session, state}` (`idle` after interrupt/stop waiting up to 30 s, or `archived` with `archived: true` for an idle session) |
+| `plak_inspect` | `session`, `include` (`["agents", "processes", "changes"]`), `diff_path` | Read-only snapshot of live agents, background processes, changed files and optional bounded unified diff (synthetic for untracked UTF-8 files), at most 20 KB |
+| `plak_list` | `include_archived`, `machine`, `active_only` | Up to 50 sessions with activity, machine, workspace, title and directory `live_work` counts (`active_only` checks directory activity and live children; use `plak_inspect` for live background processes) |
+| `plak_stop` | `session`, `mode` (`interrupt`, `stop`, `archive`) | `{session, state}` (`idle` after interrupt/stop waiting up to 30 s, or `archived` with `archived: true` after best-effort prechecks for active turns, children, waiting prompts and background processes) |
 | `plak_catalog` | none | The host's defaults, machines with presence and roots, profiles, templates, account readiness and stored `projects` (when present) |
 
 A tool call never waits longer than 50 seconds, because MCP clients

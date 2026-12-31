@@ -59,10 +59,7 @@ impl McpClient {
         }
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    async fn raw(&mut self, line: &Value) -> Value {
         self.stdin
             .write_all(format!("{line}\n").as_bytes())
             .await
@@ -70,7 +67,14 @@ impl McpClient {
         self.stdin.flush().await.unwrap();
         let mut reply = String::new();
         self.stdout.read_line(&mut reply).await.unwrap();
-        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let parsed = self.raw(&line).await;
         assert_eq!(parsed["id"], id, "{parsed}");
         parsed
     }
@@ -348,6 +352,31 @@ async fn tools_list_and_strict_argument_refusals() {
         ]
     );
 
+    // Strict JSON-RPC 2.0 envelope validation.
+    let bad_id_str = "a".repeat(257);
+    for bad in [
+        json!({"id": 1, "method": "ping"}),
+        json!({"jsonrpc": "1.0", "id": 1, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": null, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": true, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 1.5, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": bad_id_str, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": 42}),
+    ] {
+        let reply = client.raw(&bad).await;
+        assert_eq!(reply["error"]["code"], -32600, "bad={bad} reply={reply}");
+    }
+    for bad in [
+        json!({"jsonrpc": "2.0", "id": 10, "method": "ping", "params": null}),
+        json!({"jsonrpc": "2.0", "id": 11, "method": "ping", "params": "scalar"}),
+        json!({"jsonrpc": "2.0", "id": 12, "method": "initialize", "params": {"protocolVersion": 123}}),
+        json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "plak_list", "arguments": null}}),
+    ] {
+        let reply = client.raw(&bad).await;
+        assert_eq!(reply["error"]["code"], -32602, "bad={bad} reply={reply}");
+    }
+
+    let over_path = "a".repeat(4097);
     let cases = [
         (
             "plak_run",
@@ -375,9 +404,29 @@ async fn tools_list_and_strict_argument_refusals() {
             "control characters",
         ),
         (
+            "plak_run",
+            json!({"prompt": "hi", "wait_seconds": 51}),
+            "integer from 0 to 50",
+        ),
+        (
             "plak_send",
             json!({"session": S1, "prompt": "hi", "agent": "  "}),
             "agent cannot be empty",
+        ),
+        (
+            "plak_send",
+            json!({"session": S1, "prompt": "hi", "agent": "root"}),
+            "not root",
+        ),
+        (
+            "plak_send",
+            json!({"session": S1, "prompt": "hi", "agent": "c1", "mode": "steer"}),
+            "mode cannot be combined with agent",
+        ),
+        (
+            "plak_send",
+            json!({"session": S1, "prompt": "hi", "agent": "c1", "mode": "queue"}),
+            "mode cannot be combined with agent",
         ),
         ("plak_wait", json!({}), "give session or sessions"),
         (
@@ -389,6 +438,16 @@ async fn tools_list_and_strict_argument_refusals() {
             "plak_wait",
             json!({"session": S1, "wait_for": "all"}),
             "only used with sessions",
+        ),
+        (
+            "plak_wait",
+            json!({"session": S1, "timeout_seconds": 51}),
+            "integer from 0 to 50",
+        ),
+        (
+            "plak_wait",
+            json!({"session": S1, "timeout_seconds": 1.5}),
+            "integer from 0 to 50",
         ),
         ("plak_wait", json!({"sessions": []}), "1 to 10"),
         (
@@ -417,6 +476,16 @@ async fn tools_list_and_strict_argument_refusals() {
             ".git or .jj",
         ),
         (
+            "plak_inspect",
+            json!({"session": S1, "diff_path": "a\nb"}),
+            "control characters",
+        ),
+        (
+            "plak_inspect",
+            json!({"session": S1, "diff_path": over_path}),
+            "at most 4096 bytes",
+        ),
+        (
             "plak_list",
             json!({"machine": ""}),
             "machine cannot be empty",
@@ -443,10 +512,10 @@ async fn run_supports_title_and_project_and_catalog_lists_projects() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let ops = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let projects_enabled = Arc::new(Mutex::new(true));
+    let projects_status = Arc::new(Mutex::new(200u16));
 
     let ops_server = Arc::clone(&ops);
-    let projects_flag = Arc::clone(&projects_enabled);
+    let projects_flag = Arc::clone(&projects_status);
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let ops = Arc::clone(&ops_server);
@@ -466,24 +535,37 @@ async fn run_supports_title_and_project_and_catalog_lists_projects() {
                             .await;
                         }
                         ("GET", "/api/projects") => {
-                            if *projects_flag.lock().unwrap() {
-                                write_http(
-                                    &mut stream,
-                                    200,
-                                    &json!({"projects": [
-                                        {"id": PROJ_PLAK, "revision": 1, "name": "Plak",
-                                         "repository": "https://github.com/org/plak.git",
-                                         "folders": [], "profile": "coder", "needs": [],
-                                         "created_at": 1, "updated_at": 1},
-                                        {"id": PROJ_OTHER, "revision": 1, "name": "Other",
-                                         "repository": "https://github.com/org/other.git",
-                                         "folders": [], "profile": null, "needs": [],
-                                         "created_at": 1, "updated_at": 1}
-                                    ]}),
-                                )
-                                .await;
-                            } else {
-                                write_http(&mut stream, 404, &json!({"error": "not_found"})).await;
+                            let status = *projects_flag.lock().unwrap();
+                            match status {
+                                200 => {
+                                    write_http(
+                                        &mut stream,
+                                        200,
+                                        &json!({"projects": [
+                                            {"id": PROJ_PLAK, "revision": 1, "name": "Plak",
+                                             "repository": "https://github.com/org/plak.git",
+                                             "folders": [], "profile": "coder", "needs": [],
+                                             "created_at": 1, "updated_at": 1},
+                                            {"id": PROJ_OTHER, "revision": 1, "name": "Other",
+                                             "repository": "https://github.com/org/other.git",
+                                             "folders": [], "profile": null, "needs": [],
+                                             "created_at": 1, "updated_at": 1}
+                                        ]}),
+                                    )
+                                    .await;
+                                }
+                                404 => {
+                                    write_http(&mut stream, 404, &json!({"error": "not_found"}))
+                                        .await;
+                                }
+                                status => {
+                                    write_http(
+                                        &mut stream,
+                                        status,
+                                        &json!({"error": "projects_down"}),
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         _ => write_http(&mut stream, 404, &json!({"error": "unknown"})).await,
@@ -625,10 +707,21 @@ async fn run_supports_title_and_project_and_catalog_lists_projects() {
     assert!(proj_create.get("profile").is_none(), "{proj_create}");
 
     // 4. Older host returning 404 on /api/projects still answers plak_catalog cleanly.
-    *projects_enabled.lock().unwrap() = false;
+    *projects_status.lock().unwrap() = 404;
     let (err, _, val) = client.tool("plak_catalog", json!({})).await;
     assert!(!err);
-    assert!(val.unwrap().get("projects").is_none());
+    let cat = val.unwrap();
+    assert!(cat.get("projects").is_none());
+    assert!(cat.get("projects_error").is_none());
+
+    // 5. Transient 503 on /api/projects degrades gracefully to projects_error without failing catalog.
+    *projects_status.lock().unwrap() = 503;
+    let (err, _, val) = client.tool("plak_catalog", json!({})).await;
+    assert!(!err);
+    let cat = val.unwrap();
+    assert!(cat.get("projects").is_none());
+    assert!(cat["projects_error"].is_string(), "{cat}");
+    assert_eq!(cat["machines"].as_array().unwrap().len(), 1);
 
     client.close().await;
     server.abort();
@@ -636,6 +729,7 @@ async fn run_supports_title_and_project_and_catalog_lists_projects() {
 
 #[tokio::test]
 async fn send_mails_subagents_and_surfaces_refusals() {
+    const ROOT_TREE: &str = "99999999-9999-4999-8999-999999999999";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let mails = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -653,12 +747,9 @@ async fn send_mails_subagents_and_surfaces_refusals() {
                     let op = &req["op"];
                     match op["op"].as_str().unwrap_or_default() {
                         "session_lookup" => {
-                            ws_ok(
-                                &mut ws,
-                                id,
-                                json!({"answer": "sessions", "rows": [session_row(S1, "box-a", "busy", 1, 0)]}),
-                            )
-                            .await;
+                            let mut row = session_row(S1, "box-a", "busy", 1, 0);
+                            row["node"] = json!({"tree_id": ROOT_TREE, "agent_id": ROOT_TREE});
+                            ws_ok(&mut ws, id, json!({"answer": "sessions", "rows": [row]})).await;
                         }
                         "attach" => {
                             ws_ok(
@@ -688,6 +779,10 @@ async fn send_mails_subagents_and_surfaces_refusals() {
                                     ws_refuse(&mut ws, id, json!({"refusal": "unknown_node"}))
                                         .await;
                                 }
+                                "out_of_reach" => {
+                                    ws_refuse(&mut ws, id, json!({"refusal": "out_of_reach"}))
+                                        .await;
+                                }
                                 "closed" => {
                                     ws_refuse(
                                         &mut ws,
@@ -695,6 +790,11 @@ async fn send_mails_subagents_and_surfaces_refusals() {
                                         json!({"refusal": "mail_refused", "detail": "recipient closed"}),
                                     )
                                     .await;
+                                }
+                                "drop_conn" => {
+                                    // Drop connection mid-flight without replying -> Exit::Unknown.
+                                    let _ = ws.close(None).await;
+                                    break;
                                 }
                                 other => panic!("unexpected agent {other}"),
                             }
@@ -707,10 +807,25 @@ async fn send_mails_subagents_and_surfaces_refusals() {
     });
 
     let mut client = McpClient::spawn(&url, "");
+
+    // Root tree_id and session ID are rejected before sending any MailTopologyNode intent.
+    for root_target in [ROOT_TREE, S1] {
+        let (err, text, _) = client
+            .tool(
+                "plak_send",
+                json!({"session": S1, "prompt": "hi", "agent": root_target}),
+            )
+            .await;
+        assert!(err, "root target {root_target} must be refused");
+        assert!(text.contains("not the root"), "{text}");
+    }
+    assert!(mails.lock().unwrap().is_empty());
+
+    // Valid subagent mail omits mode and sends urgent: true.
     let (err, _, val) = client
         .tool(
             "plak_send",
-            json!({"session": S1, "prompt": "redirect now", "agent": "c1", "mode": "steer"}),
+            json!({"session": S1, "prompt": "redirect now", "agent": "c1"}),
         )
         .await;
     assert!(!err);
@@ -719,24 +834,17 @@ async fn send_mails_subagents_and_surfaces_refusals() {
         json!({"session": S1, "agent": "c1", "state": "mailed"})
     );
 
-    let (err, _, val) = client
-        .tool(
-            "plak_send",
-            json!({"session": S1, "prompt": "normal note", "agent": "c1"}),
-        )
-        .await;
-    assert!(!err);
-    assert_eq!(val.unwrap()["state"], "mailed");
-
-    let (err, text, _) = client
-        .tool(
-            "plak_send",
-            json!({"session": S1, "prompt": "hello", "agent": "missing"}),
-        )
-        .await;
-    assert!(err);
-    assert!(text.contains("unknown_node"), "{text}");
-    assert!(text.contains("plak_inspect"), "{text}");
+    // Both unknown_node and out_of_reach hint plak_inspect.
+    for target in ["missing", "out_of_reach"] {
+        let (err, text, _) = client
+            .tool(
+                "plak_send",
+                json!({"session": S1, "prompt": "hello", "agent": target}),
+            )
+            .await;
+        assert!(err);
+        assert!(text.contains("plak_inspect"), "{target}: {text}");
+    }
 
     let (err, text, _) = client
         .tool(
@@ -747,32 +855,47 @@ async fn send_mails_subagents_and_surfaces_refusals() {
     assert!(err);
     assert!(text.contains("mail_refused"), "{text}");
 
+    // Mid-flight connection drop preserves explicit do-not-resend guidance and plak_inspect hint.
+    let (err, text, _) = client
+        .tool(
+            "plak_send",
+            json!({"session": S1, "prompt": "hello", "agent": "drop_conn"}),
+        )
+        .await;
+    assert!(err);
+    assert!(text.contains("do not resend"), "{text}");
+    assert!(text.contains("plak_inspect"), "{text}");
+
     let recorded = mails.lock().unwrap().clone();
     assert_eq!(recorded[0]["urgent"], true);
-    assert_eq!(recorded[1]["urgent"], false);
 
     client.close().await;
     server.abort();
 }
 
 #[tokio::test]
-async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
+async fn multi_wait_handles_any_all_timeout_waiting_errors_and_prefix_duplicates() {
     #[derive(Clone, Copy)]
     enum Behavior {
         AlreadyIdle(&'static str),
+        LargeIdle(usize),
         FinishAfterMs(u64, &'static str),
         StayBusy,
         WaitingLogin,
+        RefuseAttach,
     }
 
     let behaviors = Arc::new(Mutex::new(HashMap::<String, Behavior>::new()));
+    let list_calls = Arc::new(Mutex::new(0usize));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
 
     let map = Arc::clone(&behaviors);
+    let list_counter = Arc::clone(&list_calls);
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let map = Arc::clone(&map);
+            let list_counter = Arc::clone(&list_counter);
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 ws_welcome(&mut ws).await;
@@ -781,16 +904,8 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
                     let id = &req["id"];
                     let op = &req["op"];
                     match op["op"].as_str().unwrap_or_default() {
-                        "session_lookup" => {
-                            let s = op["session"].as_str().unwrap();
-                            ws_ok(
-                                &mut ws,
-                                id,
-                                json!({"answer": "sessions", "rows": [session_row(s, "box-a", "busy", 0, 0)]}),
-                            )
-                            .await;
-                        }
                         "list_sessions" => {
+                            *list_counter.lock().unwrap() += 1;
                             ws_ok(
                                 &mut ws,
                                 id,
@@ -805,6 +920,10 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
                         "attach" => {
                             let s = op["node"]["tree_id"].as_str().unwrap().to_owned();
                             let mode = *map.lock().unwrap().get(&s).unwrap();
+                            if matches!(mode, Behavior::RefuseAttach) {
+                                ws_refuse(&mut ws, id, json!({"refusal": "unknown_node"})).await;
+                                continue;
+                            }
                             ws_ok(
                                 &mut ws,
                                 id,
@@ -821,6 +940,20 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
                                                 "row": {"kind": "user", "text": "q"}}),
                                             json!({"key": {"anchor": 2, "lane": "runtime", "ordinal": 0},
                                                 "row": {"kind": "assistant", "text": answer}}),
+                                        ],
+                                    )
+                                    .await;
+                                    ws_event(&mut ws, 1, "set_busy", json!(false)).await;
+                                }
+                                Behavior::LargeIdle(bytes) => {
+                                    ws_snapshot(
+                                        &mut ws,
+                                        1,
+                                        vec![
+                                            json!({"key": {"anchor": 1, "lane": "runtime", "ordinal": 0},
+                                                "row": {"kind": "user", "text": "q"}}),
+                                            json!({"key": {"anchor": 2, "lane": "runtime", "ordinal": 0},
+                                                "row": {"kind": "assistant", "text": "z".repeat(bytes)}}),
                                         ],
                                     )
                                     .await;
@@ -877,6 +1010,7 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
                                     .await;
                                     ws_event(&mut ws, 1, "set_busy", json!(false)).await;
                                 }
+                                Behavior::RefuseAttach => unreachable!(),
                             }
                         }
                         other => panic!("unexpected op {other}"),
@@ -888,12 +1022,13 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
 
     let mut client = McpClient::spawn(&url, "");
 
-    // 1. wait_for: "any" returns immediately once one session settles.
+    // 1. wait_for: "any" returns immediately once one session settles, using a single directory snapshot.
     {
         let mut map = behaviors.lock().unwrap();
         map.insert(S1.into(), Behavior::StayBusy);
         map.insert(S2.into(), Behavior::FinishAfterMs(60, "s2 done"));
     }
+    let before = *list_calls.lock().unwrap();
     let (err, _, val) = client
         .tool(
             "plak_wait",
@@ -901,6 +1036,7 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
         )
         .await;
     assert!(!err);
+    assert_eq!(*list_calls.lock().unwrap() - before, 1);
     let res = val.unwrap();
     assert_eq!(res["timed_out"], false);
     assert_eq!(res["running"], json!([S1]));
@@ -908,7 +1044,54 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
     assert_eq!(res["settled"][0]["session"], S2);
     assert_eq!(res["settled"][0]["text"], "s2 done");
 
-    // 2. wait_for: "all" waits for both and preserves input order.
+    // 2. wait_for: "any" does NOT treat a per-session attach error as settled; keeps watching S2.
+    {
+        let mut map = behaviors.lock().unwrap();
+        map.insert(S1.into(), Behavior::RefuseAttach);
+        map.insert(S2.into(), Behavior::FinishAfterMs(80, "s2 after err"));
+    }
+    let (err, _, val) = client
+        .tool(
+            "plak_wait",
+            json!({"sessions": [S1, S2], "wait_for": "any", "timeout_seconds": 10}),
+        )
+        .await;
+    assert!(!err);
+    let res = val.unwrap();
+    assert_eq!(res["timed_out"], false);
+    assert_eq!(res["running"], json!([]));
+    assert_eq!(res["settled"].as_array().unwrap().len(), 1);
+    assert_eq!(res["settled"][0]["session"], S2);
+    assert_eq!(res["settled"][0]["text"], "s2 after err");
+    assert_eq!(res["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(res["errors"][0]["session"], S1);
+    assert!(
+        res["errors"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown_node")
+    );
+
+    // 3. wait_for: "any" with one error and one busy session reports timed_out: true.
+    {
+        let mut map = behaviors.lock().unwrap();
+        map.insert(S1.into(), Behavior::RefuseAttach);
+        map.insert(S2.into(), Behavior::StayBusy);
+    }
+    let (err, _, val) = client
+        .tool(
+            "plak_wait",
+            json!({"sessions": [S1, S2], "wait_for": "any", "timeout_seconds": 1}),
+        )
+        .await;
+    assert!(!err);
+    let res = val.unwrap();
+    assert_eq!(res["timed_out"], true);
+    assert_eq!(res["settled"], json!([]));
+    assert_eq!(res["running"], json!([S2]));
+    assert_eq!(res["errors"][0]["session"], S1);
+
+    // 4. wait_for: "all" waits for both and preserves input order.
     {
         let mut map = behaviors.lock().unwrap();
         map.insert(S1.into(), Behavior::AlreadyIdle("s1 idle"));
@@ -929,16 +1112,16 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
     assert_eq!(res["settled"][1]["session"], S2);
     assert_eq!(res["settled"][1]["text"], "s2 finished");
 
-    // 3. wait_for: "all" with timeout separates settled and running.
+    // 5. timeout_seconds: 0 polls promptly and separates already-idle from busy.
     {
         let mut map = behaviors.lock().unwrap();
-        map.insert(S1.into(), Behavior::AlreadyIdle("s1 ready"));
+        map.insert(S1.into(), Behavior::AlreadyIdle("s1 instant"));
         map.insert(S2.into(), Behavior::StayBusy);
     }
     let (err, _, val) = client
         .tool(
             "plak_wait",
-            json!({"sessions": [S1, S2], "wait_for": "all", "timeout_seconds": 1}),
+            json!({"sessions": [S1, S2], "wait_for": "all", "timeout_seconds": 0}),
         )
         .await;
     assert!(!err);
@@ -946,8 +1129,9 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
     assert_eq!(res["timed_out"], true);
     assert_eq!(res["running"], json!([S2]));
     assert_eq!(res["settled"][0]["session"], S1);
+    assert_eq!(res["settled"][0]["text"], "s1 instant");
 
-    // 4. wait_for: "any" where none settles surfaces waiting notice.
+    // 6. wait_for: "any" where none settles surfaces waiting notice.
     {
         let mut map = behaviors.lock().unwrap();
         map.insert(S1.into(), Behavior::StayBusy);
@@ -971,7 +1155,34 @@ async fn multi_wait_handles_any_all_timeout_waiting_and_prefix_duplicates() {
             .contains("claude needs a sign-in")
     );
 
-    // 5. Prefix aliasing the same session is refused as duplicate.
+    // 7. Large settled answers stay <= 20 KB and preserve true pre-truncation totals.
+    {
+        let mut map = behaviors.lock().unwrap();
+        map.insert(S1.into(), Behavior::LargeIdle(30_000));
+        map.insert(S2.into(), Behavior::LargeIdle(30_000));
+    }
+    let (err, raw_text, val) = client
+        .tool(
+            "plak_wait",
+            json!({"sessions": [S1, S2], "wait_for": "all", "timeout_seconds": 5}),
+        )
+        .await;
+    assert!(!err);
+    assert!(
+        raw_text.len() <= 20_000,
+        "multi-wait len {}",
+        raw_text.len()
+    );
+    let res = val.unwrap();
+    for entry in res["settled"].as_array().unwrap() {
+        let note = entry["text_cut"].as_str().unwrap();
+        assert!(
+            note.contains("of 30000 bytes"),
+            "expected true 30000-byte total in {note}"
+        );
+    }
+
+    // 8. Prefix aliasing the same session is refused as duplicate.
     let (err, text, _) = client
         .tool("plak_wait", json!({"sessions": [&S1[..8], S1]}))
         .await;
@@ -1073,6 +1284,20 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
                 "head_object": null,
                 "index_object": null,
                 "content": {"state": "file", "size": 12, "digest": sha}
+            },
+            {
+                "path": "bad.bin",
+                "state": "??",
+                "head_object": null,
+                "index_object": null,
+                "content": {"state": "file", "size": 3, "digest": sha}
+            },
+            {
+                "path": "paged.txt",
+                "state": "??",
+                "head_object": null,
+                "index_object": null,
+                "content": {"state": "file", "size": 100_000, "digest": sha}
             }
         ],
         "truncated": false
@@ -1136,16 +1361,24 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
                             .await;
                         }
                         p if p == format!("/api/sessions/{S1}/files/read") => {
-                            assert_eq!(body["path"], "new.txt");
+                            let (size, bytes, next): (usize, Vec<u8>, Value) = match body["path"]
+                                .as_str()
+                                .unwrap()
+                            {
+                                "new.txt" => (12, b"hello\nworld\n".to_vec(), Value::Null),
+                                "bad.bin" => (3, vec![0xff, 0xfe, 0x01], Value::Null),
+                                "paged.txt" => (100_000, b"first page\n".to_vec(), json!(65536)),
+                                other => panic!("unexpected files/read path {other}"),
+                            };
                             write_http(
                                 &mut stream,
                                 200,
                                 &json!({
-                                    "revision": {"byte_len": 12, "digest": "sha256:v1:abc"},
-                                    "size": 12,
+                                    "revision": {"byte_len": size, "digest": "sha256:v1:abc"},
+                                    "size": size,
                                     "offset": 0,
-                                    "bytes_b64": STANDARD.encode("hello\nworld\n"),
-                                    "next": null
+                                    "bytes_b64": STANDARD.encode(&bytes),
+                                    "next": next
                                 }),
                             )
                             .await;
@@ -1237,7 +1470,12 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
     assert_eq!(res["processes"][1]["owner"], "c1");
     assert_eq!(
         res["changes"],
-        json!([{"status": ".M", "path": "src/lib.rs"}, {"status": "??", "path": "new.txt"}])
+        json!([
+            {"status": ".M", "path": "src/lib.rs"},
+            {"status": "??", "path": "new.txt"},
+            {"status": "??", "path": "bad.bin"},
+            {"status": "??", "path": "paged.txt"}
+        ])
     );
 
     // 2. Tracked file diff via changes/diff.
@@ -1253,8 +1491,9 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
     assert!(res.get("processes").is_none());
     assert_eq!(res["diff_path"], "src/lib.rs");
     assert_eq!(res["diff"], diff_text);
+    assert!(res.get("diff_synthetic").is_none());
 
-    // 3. Untracked file diff via files/read with include: [].
+    // 3. Untracked UTF-8 file diff via files/read with include: [] sets diff_synthetic: true.
     let (err, _, val) = client
         .tool(
             "plak_inspect",
@@ -1264,7 +1503,38 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
     assert!(!err);
     let res = val.unwrap();
     assert!(res.get("changes").is_none());
+    assert_eq!(res["diff_synthetic"], true);
     assert!(res["diff"].as_str().unwrap().contains("+hello\n+world\n"));
+
+    // 3b. Untracked non-UTF-8 bytes (without NUL) are treated as binary.
+    let (err, _, val) = client
+        .tool(
+            "plak_inspect",
+            json!({"session": S1, "include": [], "diff_path": "bad.bin"}),
+        )
+        .await;
+    assert!(!err);
+    let res = val.unwrap();
+    assert_eq!(res["diff_binary"], true);
+    assert!(res.get("diff").is_none());
+
+    // 3c. Untracked file truncated by host page cap reports diff_synthetic and diff_cut.
+    let (err, _, val) = client
+        .tool(
+            "plak_inspect",
+            json!({"session": S1, "include": [], "diff_path": "paged.txt"}),
+        )
+        .await;
+    assert!(!err);
+    let res = val.unwrap();
+    assert_eq!(res["diff_synthetic"], true);
+    assert!(
+        res["diff_cut"]
+            .as_str()
+            .unwrap()
+            .contains("truncated by host"),
+        "{res}"
+    );
 
     // 4. Outages degrade gracefully to non-fatal *_error fields.
     *fail_all.lock().unwrap() = true;
@@ -1286,15 +1556,67 @@ async fn inspect_reads_agents_processes_changes_diffs_and_handles_outages() {
 
 #[tokio::test]
 async fn list_filters_and_stop_archive_respects_running_state() {
+    #[derive(Clone, Copy)]
+    enum ProcessReply {
+        Empty,
+        Live,
+        Unavailable,
+    }
+    #[derive(Clone, Copy)]
+    enum ViewReply {
+        Idle,
+        Waiting,
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let archived_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let attached_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let process_reply = Arc::new(Mutex::new(ProcessReply::Empty));
+    let view_reply = Arc::new(Mutex::new(ViewReply::Idle));
+
     let archived_server = Arc::clone(&archived_calls);
+    let attached_server = Arc::clone(&attached_calls);
+    let proc_server = Arc::clone(&process_reply);
+    let view_server = Arc::clone(&view_reply);
 
     let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
+        while let Ok((mut stream, _)) = listener.accept().await {
             let archived_calls = Arc::clone(&archived_server);
+            let attached_calls = Arc::clone(&attached_server);
+            let proc_server = Arc::clone(&proc_server);
+            let view_server = Arc::clone(&view_server);
             tokio::spawn(async move {
+                if !is_websocket(&stream).await {
+                    let Some((method, path, _)) = read_http(&mut stream).await else {
+                        return;
+                    };
+                    assert_eq!(method, "POST", "processes check must be POST: {path}");
+                    let reply = *proc_server.lock().unwrap();
+                    match reply {
+                        ProcessReply::Empty => {
+                            write_http(&mut stream, 200, &json!({"processes": []})).await;
+                        }
+                        ProcessReply::Live => {
+                            write_http(
+                                &mut stream,
+                                200,
+                                &json!({"processes": [
+                                    {"id": "p1", "command": "sleep 60", "owner": "root",
+                                     "started_at": 1, "elapsed_ms": 100,
+                                     "status": "running", "output": ""}
+                                ]}),
+                            )
+                            .await;
+                        }
+                        ProcessReply::Unavailable => {
+                            write_http(&mut stream, 503, &json!({"error": "runner_unavailable"}))
+                                .await;
+                        }
+                    }
+                    return;
+                }
+
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 ws_welcome(&mut ws).await;
                 while let Some(Ok(Message::Text(raw))) = ws.next().await {
@@ -1318,9 +1640,45 @@ async fn list_filters_and_stop_archive_respects_running_state() {
                             let s = op["session"].as_str().unwrap();
                             let row = match s {
                                 S1 => session_row(S1, "box-a", "busy", 2, 1),
+                                S3 => {
+                                    let mut dormant = session_row(S3, "box-b", "idle", 0, 0);
+                                    dormant["residency"] = "dormant".into();
+                                    dormant
+                                }
                                 _ => session_row(S2, "box-a", "idle", 0, 0),
                             };
                             ws_ok(&mut ws, id, json!({"answer": "sessions", "rows": [row]})).await;
+                        }
+                        "attach" => {
+                            let s = op["node"]["tree_id"].as_str().unwrap().to_owned();
+                            attached_calls.lock().unwrap().push(s);
+                            ws_ok(
+                                &mut ws,
+                                id,
+                                json!({"answer": "attached", "attachment": 1, "transcript": {"mode": "first_page"}}),
+                            )
+                            .await;
+                            let view_mode = *view_server.lock().unwrap();
+                            match view_mode {
+                                ViewReply::Idle => {
+                                    ws_snapshot(&mut ws, 1, Vec::new()).await;
+                                    ws_event(&mut ws, 1, "set_busy", json!(false)).await;
+                                }
+                                ViewReply::Waiting => {
+                                    let row = TranscriptRow::prompt_waiting(
+                                        "waiting on sign-in",
+                                        Some(AccountTarget::Claude),
+                                    );
+                                    ws_snapshot(
+                                        &mut ws,
+                                        1,
+                                        vec![json!({"key": {"anchor": 1, "lane": "runtime", "ordinal": 0},
+                                            "row": serde_json::to_value(row).unwrap()})],
+                                    )
+                                    .await;
+                                    ws_event(&mut ws, 1, "set_busy", json!(false)).await;
+                                }
+                            }
                         }
                         "archive_session" => {
                             let s = op["session"].as_str().unwrap().to_owned();
@@ -1357,7 +1715,7 @@ async fn list_filters_and_stop_archive_respects_running_state() {
     assert_eq!(sessions[0]["children"], 2);
     assert_eq!(sessions[0]["processes"], 1);
 
-    // Archiving a running session is refused before sending ArchiveSession.
+    // 1. Archiving a directory-busy session is refused before sending ArchiveSession.
     let (err, text, _) = client
         .tool("plak_stop", json!({"session": S1, "mode": "archive"}))
         .await;
@@ -1366,7 +1724,42 @@ async fn list_filters_and_stop_archive_respects_running_state() {
     assert!(text.contains("plak_stop with mode stop"), "{text}");
     assert!(archived_calls.lock().unwrap().is_empty());
 
-    // Archiving an idle session sends ArchiveSession and returns archived state.
+    // 2. Directory-idle session with a live background process is refused.
+    *process_reply.lock().unwrap() = ProcessReply::Live;
+    let (err, text, _) = client
+        .tool("plak_stop", json!({"session": S2, "mode": "archive"}))
+        .await;
+    assert!(err);
+    assert!(text.contains("running background processes"), "{text}");
+    assert!(text.contains("refusal busy"), "{text}");
+    assert!(archived_calls.lock().unwrap().is_empty());
+
+    // 3. Unreachable /processes endpoint fails closed and refuses archive.
+    *process_reply.lock().unwrap() = ProcessReply::Unavailable;
+    let (err, text, _) = client
+        .tool("plak_stop", json!({"session": S2, "mode": "archive"}))
+        .await;
+    assert!(err);
+    assert!(
+        text.contains("could not verify background processes"),
+        "{text}"
+    );
+    assert!(text.contains("runner_unavailable"), "{text}");
+    assert!(archived_calls.lock().unwrap().is_empty());
+
+    // 4. Directory-idle resident session with a waiting prompt (!view.idle()) is refused.
+    *process_reply.lock().unwrap() = ProcessReply::Empty;
+    *view_reply.lock().unwrap() = ViewReply::Waiting;
+    let (err, text, _) = client
+        .tool("plak_stop", json!({"session": S2, "mode": "archive"}))
+        .await;
+    assert!(err);
+    assert!(text.contains("active or waiting work"), "{text}");
+    assert!(text.contains("refusal busy"), "{text}");
+    assert!(archived_calls.lock().unwrap().is_empty());
+
+    // 5. Resident idle session with no live processes and view.idle() archives cleanly.
+    *view_reply.lock().unwrap() = ViewReply::Idle;
     let (err, _, val) = client
         .tool("plak_stop", json!({"session": S2, "mode": "archive"}))
         .await;
@@ -1376,6 +1769,22 @@ async fn list_filters_and_stop_archive_respects_running_state() {
         json!({"session": S2, "state": "archived", "archived": true})
     );
     assert_eq!(*archived_calls.lock().unwrap(), vec![S2.to_owned()]);
+
+    // 6. Dormant idle session with no live processes archives without attaching.
+    attached_calls.lock().unwrap().clear();
+    let (err, _, val) = client
+        .tool("plak_stop", json!({"session": S3, "mode": "archive"}))
+        .await;
+    assert!(!err);
+    assert_eq!(
+        val.unwrap(),
+        json!({"session": S3, "state": "archived", "archived": true})
+    );
+    assert!(attached_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *archived_calls.lock().unwrap(),
+        vec![S2.to_owned(), S3.to_owned()]
+    );
 
     client.close().await;
     server.abort();

@@ -16,9 +16,10 @@ use super::inspect::{
     process_value, workspace_error,
 };
 use super::{
-    Arguments, INSTRUCTIONS, MAX_BYTES, MAX_SESSIONS, TOOLS, bound_multi_wait, build_list,
-    check_title, cut, cut_json_string, first_row, is_active_row, is_running_row, match_project,
-    tool_hint, tools,
+    Arguments, INSTRUCTIONS, MAX_BYTES, MAX_JSONRPC_ID_BYTES, MAX_SESSIONS, ParsedEnvelope,
+    Reported, TOOLS, bound_multi_wait, build_list, check_title, cut, cut_json_string, first_row,
+    is_active_row, is_running_row, match_project, parse_envelope, resolve_from_rows, tool_hint,
+    tools,
 };
 
 fn args(value: &Value) -> Map<String, Value> {
@@ -191,6 +192,32 @@ fn cut_json_string_bounds_escaped_bytes_on_char_boundaries() {
     assert!(serde_json::to_string(head).unwrap().len() <= 6);
     assert_eq!(head, "a\nb");
 
+    // Multibyte prefix boundary regressions (binary search must never skip a valid prefix).
+    assert_eq!(cut_json_string("éx", 4), ("é", true));
+    assert_eq!(cut_json_string("🦀x", 6), ("🦀", true));
+    assert_eq!(cut_json_string("é", 4), ("é", false));
+    assert_eq!(cut_json_string("é", 3), ("", true));
+
+    // Exhaustive oracle check across ASCII, 2/3/4-byte UTF-8 and JSON-escaped characters.
+    let samples = ["éx", "🦀x", "aéb\"c\\d\ne", "中🦀\"\\\n\u{0001}z"];
+    for sample in samples {
+        for limit in 0..=28 {
+            let expected = if limit < 2 {
+                ""
+            } else {
+                sample
+                    .char_indices()
+                    .map(|(i, ch)| &sample[..i + ch.len_utf8()])
+                    .take_while(|prefix| serde_json::to_string(prefix).unwrap().len() <= limit)
+                    .last()
+                    .unwrap_or("")
+            };
+            let (got, was_cut) = cut_json_string(sample, limit);
+            assert_eq!(got, expected, "sample={sample:?} limit={limit}");
+            assert_eq!(was_cut, got.len() < sample.len());
+        }
+    }
+
     let tricky = "é\"\n\\".repeat(500);
     for limit in [0, 1, 2, 3, 7, 13, 64, 512] {
         let (head, was_cut) = cut_json_string(&tricky, limit);
@@ -206,6 +233,174 @@ fn cut_json_string_bounds_escaped_bytes_on_char_boundaries() {
             assert_eq!(head, "");
         }
     }
+}
+
+#[test]
+fn parse_envelope_validates_jsonrpc_id_method_and_params() {
+    assert!(matches!(
+        parse_envelope(b"{not json"),
+        ParsedEnvelope::Error {
+            id: Value::Null,
+            code: -32700,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_envelope(b"[]"),
+        ParsedEnvelope::Error {
+            id: Value::Null,
+            code: -32600,
+            ..
+        }
+    ));
+    // Missing/wrong jsonrpc.
+    assert!(matches!(
+        parse_envelope(br#"{"id":1,"method":"ping"}"#),
+        ParsedEnvelope::Error { code: -32600, .. }
+    ));
+    assert!(matches!(
+        parse_envelope(br#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#),
+        ParsedEnvelope::Error { code: -32600, .. }
+    ));
+    // Invalid ids: null, bool, float, oversized string.
+    let too_long = format!(
+        r#"{{"jsonrpc":"2.0","id":"{}","method":"ping"}}"#,
+        "a".repeat(MAX_JSONRPC_ID_BYTES + 1)
+    );
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+        &too_long,
+    ] {
+        assert!(
+            matches!(
+                parse_envelope(bad.as_bytes()),
+                ParsedEnvelope::Error {
+                    id: Value::Null,
+                    code: -32600,
+                    ..
+                }
+            ),
+            "expected -32600 for {bad}"
+        );
+    }
+    // Non-string method.
+    assert!(matches!(
+        parse_envelope(br#"{"jsonrpc":"2.0","id":1,"method":42}"#),
+        ParsedEnvelope::Error { code: -32600, .. }
+    ));
+    // Non-object params.
+    for bad_params in ["null", "[]", "\"x\"", "1"] {
+        let line = format!(r#"{{"jsonrpc":"2.0","id":7,"method":"ping","params":{bad_params}}}"#);
+        assert!(
+            matches!(
+                parse_envelope(line.as_bytes()),
+                ParsedEnvelope::Error {
+                    id: Value::Number(_),
+                    code: -32602,
+                    ..
+                }
+            ),
+            "expected -32602 for {line}"
+        );
+    }
+    // Valid notification produces no reply.
+    assert_eq!(
+        parse_envelope(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        ParsedEnvelope::Notification
+    );
+    // Valid max-length string id and negative integer id.
+    let max_id = format!(
+        r#"{{"jsonrpc":"2.0","id":"{}","method":"ping"}}"#,
+        "a".repeat(MAX_JSONRPC_ID_BYTES)
+    );
+    assert!(matches!(
+        parse_envelope(max_id.as_bytes()),
+        ParsedEnvelope::Request { .. }
+    ));
+    assert!(matches!(
+        parse_envelope(br#"{"jsonrpc":"2.0","id":-1,"method":"ping"}"#),
+        ParsedEnvelope::Request { .. }
+    ));
+}
+
+#[test]
+fn seconds_argument_enforces_strict_integer_bounds() {
+    let parse = |val: Option<Value>| {
+        let mut map = Map::new();
+        if let Some(v) = val {
+            map.insert("timeout_seconds".into(), v);
+        }
+        Arguments(&map).seconds("timeout_seconds")
+    };
+    assert_eq!(parse(None).unwrap().as_secs(), 50);
+    assert_eq!(parse(Some(json!(null))).unwrap().as_secs(), 50);
+    assert_eq!(parse(Some(json!(0))).unwrap().as_secs(), 0);
+    assert_eq!(parse(Some(json!(50))).unwrap().as_secs(), 50);
+    for bad in [
+        json!(51),
+        json!(9999),
+        json!(-1),
+        json!(1.5),
+        json!("5"),
+        json!(true),
+    ] {
+        let err = parse(Some(bad.clone())).unwrap_err();
+        assert!(
+            err.message.contains("integer from 0 to 50"),
+            "{bad}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn resolve_from_rows_handles_exact_prefix_last_ambiguous_and_missing() {
+    let mut archived = session_row(
+        "cccc3333-0000-4000-8000-000000000003",
+        "box",
+        "idle",
+        0,
+        0,
+        0,
+    );
+    archived.archived = true;
+    archived.updated_at = 999;
+    let mut older = session_row(
+        "aaaa1111-0000-4000-8000-000000000001",
+        "box",
+        "idle",
+        0,
+        0,
+        0,
+    );
+    older.updated_at = 10;
+    let mut newer = session_row(
+        "aaaa2222-0000-4000-8000-000000000002",
+        "box",
+        "busy",
+        0,
+        0,
+        0,
+    );
+    newer.updated_at = 20;
+    let rows = vec![older.clone(), newer.clone(), archived];
+
+    assert_eq!(
+        resolve_from_rows(&rows, &older.session).unwrap().session,
+        older.session
+    );
+    assert_eq!(
+        resolve_from_rows(&rows, "aaaa22").unwrap().session,
+        newer.session
+    );
+    assert_eq!(
+        resolve_from_rows(&rows, "@last").unwrap().session,
+        newer.session
+    );
+    assert!(resolve_from_rows(&rows, "aaaa").is_err());
+    assert!(resolve_from_rows(&rows, "zzzz").is_err());
 }
 
 #[test]
@@ -368,26 +563,47 @@ fn list_filters_by_machine_and_active_and_surfaces_live_work() {
 }
 
 #[test]
-fn multi_wait_bounding_preserves_short_answers_and_caps_total_bytes() {
+fn multi_wait_bounding_preserves_true_totals_and_caps_extreme_notes() {
     let mut settled = Vec::new();
-    settled.push(json!({
-        "session": "00000000-0000-4000-8000-000000000001",
-        "state": "idle",
-        "outcome": "completed",
-        "text": "short answer"
-    }));
-    for i in 2..=10 {
-        settled.push(json!({
-            "session": format!("00000000-0000-4000-8000-0000000000{i:02}"),
+    settled.push(Reported {
+        value: json!({
+            "session": "00000000-0000-4000-8000-000000000001",
             "state": "idle",
             "outcome": "completed",
-            "text": "line \"quoted\" é\n".repeat(400)
-        }));
+            "text": "short answer"
+        }),
+        full_text_bytes: Some("short answer".len()),
+    });
+    // Pre-truncated 30,000-byte answer (already capped to 20,000 in `report`).
+    let pre_capped = "x".repeat(MAX_BYTES);
+    settled.push(Reported {
+        value: json!({
+            "session": "00000000-0000-4000-8000-000000000002",
+            "state": "idle",
+            "outcome": "completed",
+            "text": pre_capped,
+            "text_cut": "the first 20000 of 30000 bytes; plak log 00000000-0000-4000-8000-000000000002 prints it whole"
+        }),
+        full_text_bytes: Some(30_000),
+    });
+    for i in 3..=10 {
+        let body = "line \"quoted\" é\n".repeat(400);
+        let total = body.len();
+        settled.push(Reported {
+            value: json!({
+                "session": format!("00000000-0000-4000-8000-0000000000{i:02}"),
+                "state": "idle",
+                "outcome": "completed",
+                "text": body
+            }),
+            full_text_bytes: Some(total),
+        });
     }
     let bounded = bound_multi_wait(
         settled,
         &["00000000-0000-4000-8000-000000000099".into()],
-        &Map::new(),
+        Vec::new(),
+        Map::new(),
         true,
     );
     let encoded = bounded.to_string();
@@ -398,9 +614,60 @@ fn multi_wait_bounding_preserves_short_answers_and_caps_total_bytes() {
     );
     assert_eq!(bounded["settled"][0]["text"], "short answer");
     assert!(bounded["settled"][0].get("text_cut").is_none());
-    assert!(bounded["settled"][1]["text_cut"].is_string());
+    let cut_note = bounded["settled"][1]["text_cut"].as_str().unwrap();
+    assert!(
+        cut_note.contains("of 30000 bytes"),
+        "expected true pre-truncation total in {cut_note}"
+    );
     assert_eq!(bounded["timed_out"], true);
     assert!(bounded.get("waiting").is_none());
+    assert!(bounded.get("errors").is_none());
+
+    // Extreme stress: huge `errors`, `waiting`, `answer_error`, and `text` still fit in MAX_BYTES
+    // while keeping every session ID and state intact.
+    let huge_settled: Vec<Reported> = (1..=4)
+        .map(|i| {
+            let text = "a".repeat(6_000);
+            Reported {
+                value: json!({
+                    "session": format!("00000000-0000-4000-8000-00000000000{i}"),
+                    "state": "idle",
+                    "outcome": "completed",
+                    "text": text,
+                    "answer_error": "e".repeat(4_000),
+                }),
+                full_text_bytes: Some(6_000),
+            }
+        })
+        .collect();
+    let huge_errors: Vec<Value> = (5..=7)
+        .map(|i| {
+            json!({
+                "session": format!("00000000-0000-4000-8000-00000000000{i}"),
+                "error": "x".repeat(5_000),
+            })
+        })
+        .collect();
+    let mut huge_waiting = Map::new();
+    for i in 8..=10 {
+        huge_waiting.insert(
+            format!("00000000-0000-4000-8000-0000000000{i:02}"),
+            "w".repeat(5_000).into(),
+        );
+    }
+    let running: Vec<String> = (8..=10)
+        .map(|i| format!("00000000-0000-4000-8000-0000000000{i:02}"))
+        .collect();
+    let extreme = bound_multi_wait(huge_settled, &running, huge_errors, huge_waiting, true);
+    assert!(
+        extreme.to_string().len() <= MAX_BYTES,
+        "extreme multi-wait exceeded MAX_BYTES: {}",
+        extreme.to_string().len()
+    );
+    assert_eq!(extreme["settled"].as_array().unwrap().len(), 4);
+    assert_eq!(extreme["errors"].as_array().unwrap().len(), 3);
+    assert_eq!(extreme["running"].as_array().unwrap().len(), 3);
+    assert_eq!(extreme["waiting"].as_object().unwrap().len(), 3);
 }
 
 #[test]
@@ -426,6 +693,8 @@ fn inspect_argument_parsing_validates_include_and_diff_path() {
         parse_diff_path(Some("./src//lib.rs".into())).unwrap(),
         Some("src/lib.rs".into())
     );
+    assert!(parse_diff_path(Some("a".repeat(4096))).is_ok());
+    let too_long = "a".repeat(4097);
     for bad in [
         "",
         "  ",
@@ -436,6 +705,10 @@ fn inspect_argument_parsing_validates_include_and_diff_path() {
         "sub/.jj/store",
         ".",
         "a\0b",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        too_long.as_str(),
     ] {
         assert!(parse_diff_path(Some(bad.into())).is_err(), "{bad}");
     }
@@ -480,9 +753,12 @@ fn inspect_helpers_format_agents_processes_untracked_diffs_and_errors() {
     assert_eq!(pv["owner"], "c1");
     assert_eq!(pv["command"], "cargo test…");
 
-    let patch = added_diff("new.txt", b"hello\nworld");
+    let patch = added_diff("new.txt", "hello\nworld");
     assert!(patch.contains("--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+hello\n+world"));
     assert!(patch.contains("No newline at end of file"));
+
+    let escaped = added_diff("evil\npath.txt", "ok\n");
+    assert!(escaped.starts_with("--- /dev/null\n+++ \"evil\\npath.txt\"\n"));
 
     let http_err = Error::Http {
         status: 422,
@@ -545,13 +821,14 @@ fn inspect_assembly_stays_within_max_bytes_and_handles_partial_errors() {
         "00000000-0000-4000-8000-000000000001",
         Include::ALL,
         Some("src/lib.rs"),
-        Some(Ok(tree)),
+        Some(Ok(tree.clone())),
         Some(Err("runner_unavailable".into())),
         Some(Ok(super::inspect::ChangesResult {
-            status,
+            status: status.clone(),
             diff: Some(Ok(DiffData::Text {
-                patch: huge_patch,
-                server_truncated: false,
+                patch: huge_patch.clone(),
+                server_truncated: true,
+                synthetic: true,
             })),
         })),
     );
@@ -564,11 +841,52 @@ fn inspect_assembly_stays_within_max_bytes_and_handles_partial_errors() {
     assert_eq!(assembled["processes_error"], "runner_unavailable");
     assert_eq!(assembled["changes_truncated"], true);
     assert!(assembled["changes_more"].as_u64().unwrap() > 0);
+    assert_eq!(assembled["diff_synthetic"], true);
     assert!(
         assembled["diff"]
             .as_str()
             .unwrap()
             .starts_with("--- a/src/lib.rs")
     );
-    assert!(assembled["diff_cut"].is_string());
+    assert!(
+        assembled["diff_cut"]
+            .as_str()
+            .unwrap()
+            .contains("of at least")
+    );
+
+    // Worst-case budget stress: 4096-byte quote-heavy diff_path (8192 JSON bytes) + huge
+    // agents, processes, changes and diff still satisfy `<= MAX_BYTES`.
+    let quote_path = "\"".repeat(4096);
+    let processes: Vec<ProcessView> = (0..100)
+        .map(|i| ProcessView {
+            id: format!("p{i}"),
+            command: "cargo test --workspace ".repeat(8),
+            owner: format!("c{i}"),
+            started_at: i,
+            elapsed_ms: 100,
+            status: ProcessStatus::Running,
+            output: String::new(),
+        })
+        .collect();
+    let worst = assemble(
+        "00000000-0000-4000-8000-000000000001",
+        Include::ALL,
+        Some(&quote_path),
+        Some(Ok(tree)),
+        Some(Ok(processes)),
+        Some(Ok(super::inspect::ChangesResult {
+            status,
+            diff: Some(Ok(DiffData::Text {
+                patch: huge_patch,
+                server_truncated: true,
+                synthetic: false,
+            })),
+        })),
+    );
+    assert!(
+        worst.to_string().len() <= MAX_BYTES,
+        "worst-case inspect exceeded MAX_BYTES: {}",
+        worst.to_string().len()
+    );
 }

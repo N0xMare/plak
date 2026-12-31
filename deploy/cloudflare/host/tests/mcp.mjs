@@ -177,8 +177,10 @@ check(unknown.error && unknown.text.includes("no session matches") && unknown.te
     "an unknown session names plak_list", unknown);
 const badKey = await tool("plak_read", { session: first, since: "bogus" });
 check(badKey.error && badKey.text.includes("is not a row key"), "a bad row key", badKey);
-const cappedWait = await tool("plak_wait", { session: first, timeout_seconds: 9999 });
-check(!cappedWait.error && cappedWait.value.state === "idle", "a wait above the cap is taken as the cap", cappedWait);
+const overCap = await tool("plak_wait", { session: first, timeout_seconds: 9999 });
+check(overCap.error && overCap.text.includes("integer from 0 to 50"), "a wait above the cap is refused", overCap);
+const floatWait = await tool("plak_wait", { session: first, timeout_seconds: 1.5 });
+check(floatWait.error && floatWait.text.includes("integer from 0 to 50"), "a fractional wait is refused", floatWait);
 
 // The server answers its calls in flight, then exits when stdin ends.
 const pending = request("tools/call", { name: "plak_list", arguments: {} });

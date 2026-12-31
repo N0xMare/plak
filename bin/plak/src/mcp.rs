@@ -20,11 +20,10 @@ use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::projects::{Project, ProjectList};
 use plakd_wire_types::v14::SessionRow;
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::wire::{self, InvalidTitleKind, SessionActivity};
+use plakd_wire_types::wire::{self, InvalidTitleKind, SessionActivity, SessionResidency};
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncBufReadExt as _;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::turn::{self, NewArgs, Range};
@@ -40,6 +39,8 @@ const WAIT_CAP: Duration = Duration::from_secs(50);
 /// Margin inside [`WAIT_CAP`] so multi-session waits format their timeout
 /// response before the outer call deadline fires.
 const MULTI_WAIT_MARGIN: Duration = Duration::from_millis(500);
+/// Cap for setup/poll when `plak_wait(sessions=..., timeout_seconds=0)` runs.
+const ZERO_POLL_CAP: Duration = Duration::from_secs(10);
 /// The most text or JSON payload one bounded result carries.
 const MAX_BYTES: usize = 20_000;
 /// The most sessions `plak_list` returns.
@@ -48,17 +49,19 @@ const MAX_SESSIONS: usize = 50;
 const MAX_WAIT_SESSIONS: usize = 10;
 /// Wire limit for `SessionIntent::MailTopologyNode` message bodies.
 const MAX_MAIL_BYTES: usize = 256 * 1024;
+/// Longest JSON-RPC string `id` accepted on stdio.
+const MAX_JSONRPC_ID_BYTES: usize = 256;
 /// MCP revisions this server speaks, newest first. Every one of them has
 /// the same initialize, tools/list and tools/call.
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Plak runs agent turns in sessions on paired machines. \
 plak_run starts a session (optionally with title or project) and sends a prompt; plak_send \
-prompts an existing session or mails a subagent (agent). Calls wait at most 50 s: a turn still \
-going returns state \"running\", so poll plak_wait (one session or 1-10 sessions with wait_for \
-any/all) until \"idle\" carries the outcome and text. Check outcome: incomplete turns can have \
-cut text. Never resend after a timeout or error; check plak_wait or plak_list first. plak_read \
-pages transcripts, plak_inspect reads agents, processes, changes and diffs, plak_stop \
+prompts an existing root session or mails a subagent (agent). Calls wait at most 50 s: a turn \
+still going returns state \"running\", so poll plak_wait (one session or 1-10 sessions with \
+wait_for any/all) until \"idle\" carries the outcome and text. Check outcome: incomplete turns \
+can have cut text. Never resend after a timeout or error; check plak_wait or plak_list first. \
+plak_read pages transcripts, plak_inspect reads agents, processes, changes and diffs, plak_stop \
 interrupts, stops or archives, and plak_catalog lists defaults, machines, profiles, templates, \
 accounts and projects. Errors are one line with refusal and next step. Delete, unarchive, \
 rename and settings stay in the plak command line.";
@@ -85,10 +88,10 @@ fn tools() -> Value {
     };
     json!({"tools": [
         tool("plak_run",
-            "Start a session and send it a prompt. Returns {session, state}; state \"idle\" adds \
-    outcome and text, \"running\" means poll plak_wait. Give workspace or project (not both), \
-    and optional title (1-128 chars). Omitted machine, workspace and profile use host defaults \
-    (plak_catalog).",
+            "Start a session and send a prompt. Returns {session, state}; \"idle\" adds outcome \
+    and text, \"running\" means poll plak_wait. Give workspace or project (not both) and \
+    optional title (1-128 chars). A project's default profile wins over host default when \
+    profile and template are omitted (plak_catalog).",
             json!({"prompt": {"type": "string"},
                 "machine": {"type": "string", "description": "Paired machine"},
                 "workspace": {"type": "string", "description": "Absolute path on the machine"},
@@ -103,29 +106,30 @@ fn tools() -> Value {
                         {"type": "object", "additionalProperties": {"type": "string"}}]},
                 "images": {"type": "array", "items": {"type": "string"},
                     "description": "Absolute paths of PNG, JPEG, GIF or WebP files"},
-                "wait_seconds": wait("Default 50; 0 returns once the turn starts")}),
+                "wait_seconds": wait("Integer 0-50 (default 50); 0 returns once the turn starts")}),
             &["prompt"]),
         tool("plak_send",
-            "Prompt a session or mail a subagent. Without agent: mode \"prompt\" (default) needs \
-    idle, \"queue\" runs after the current turn, \"steer\" redirects it; returns like plak_run. \
-    With agent: mails that subagent (mode \"steer\" marks urgent) and returns {session, agent, \
-    state: \"mailed\"}.",
+            "Prompt a root session or mail a subagent. Without agent: mode \"prompt\" (default) \
+    needs idle, \"queue\" runs after, \"steer\" redirects; returns like plak_run. With agent \
+    (subagent ID only; omit mode): steers a running subagent or starts a new turn when finished, \
+    returning {session, agent, state: \"mailed\"}.",
             json!({"session": session, "prompt": {"type": "string"},
-                "mode": {"type": "string", "enum": ["prompt", "queue", "steer"]},
-                "agent": {"type": "string", "description": "Subagent ID (from plak_inspect)"},
-                "wait_seconds": wait("Default 50; 0 returns once the prompt is admitted")}),
+                "mode": {"type": "string", "enum": ["prompt", "queue", "steer"],
+                    "description": "Root prompts only (omit when agent is set)"},
+                "agent": {"type": "string", "description": "Subagent ID from plak_inspect (not root)"},
+                "wait_seconds": wait("Integer 0-50 (default 50); 0 returns once admitted")}),
             &["session", "prompt"]),
         tool("plak_wait",
             "Wait for one session (session) or 1-10 sessions (sessions, wait_for \"any\" default \
     or \"all\") to go idle. Single returns {session, state, outcome?, text?, waiting?}; multi \
-    returns {settled, running, timed_out} within 20 KB.",
+    returns {settled, running, timed_out, errors?, waiting?} within 20 KB.",
             json!({"session": session,
                 "sessions": {"type": "array", "items": {"type": "string"},
                     "minItems": 1, "maxItems": MAX_WAIT_SESSIONS,
                     "description": "1-10 session IDs or unique prefixes"},
                 "wait_for": {"type": "string", "enum": ["any", "all"],
                     "description": "With sessions: \"any\" (default) or \"all\""},
-                "timeout_seconds": wait("Default 50")}),
+                "timeout_seconds": wait("Integer 0-50 (default 50)")}),
             &[]),
         tool("plak_read",
             "Read a transcript, one line per row; a tool call is one line unless detail is \
@@ -147,15 +151,17 @@ fn tools() -> Value {
                     "description": "Relative path from changes to fetch a unified diff for"}}),
             &["session"]),
         tool("plak_list",
-            "List sessions, most recent first, with activity, machine, workspace, title and live \
-    children/processes counts. Optional filters: include_archived, machine, active_only.",
+            "List sessions, most recent first, with activity, machine, workspace, title and \
+    directory live_work counts. active_only checks directory activity and live children (use \
+    plak_inspect for live background processes).",
             json!({"include_archived": {"type": "boolean"},
                 "machine": {"type": "string", "description": "Filter by machine name"},
-                "active_only": {"type": "boolean", "description": "Only non-idle or live work"}}),
+                "active_only": {"type": "boolean", "description": "Only non-idle directory activity or live children"}}),
             &[]),
         tool("plak_stop",
             "Interrupt a turn (\"interrupt\", default), stop the session with its processes and \
-    subagents (\"stop\"), or archive an idle session (\"archive\"). Returns {session, state}.",
+    subagents (\"stop\"), or archive an idle session (\"archive\", after best-effort prechecks \
+    for turns, children, waiting prompts and processes). Returns {session, state}.",
             json!({"session": session,
                 "mode": {"type": "string", "enum": ["interrupt", "stop", "archive"]}}),
             &["session"]),
@@ -196,31 +202,120 @@ pub async fn serve(host: Option<String>) -> Result<Exit, Failure> {
         .await
 }
 
-/// Answers one message, or starts the tool call it asks for.
-fn handle(host: Option<&String>, line: &[u8]) -> Option<JoinHandle<()>> {
+/// Parsed JSON-RPC 2.0 request envelope validated before dispatch.
+#[derive(Debug, PartialEq)]
+enum ParsedEnvelope {
+    /// Valid notification (no `id`): produces no reply.
+    Notification,
+    /// Valid request ready for method dispatch.
+    Request {
+        id: Value,
+        method: String,
+        params: Map<String, Value>,
+    },
+    /// Invalid frame or parameter envelope to answer immediately.
+    Error {
+        id: Value,
+        code: i32,
+        message: String,
+    },
+}
+
+fn valid_id(id: &Value) -> bool {
+    match id {
+        Value::String(text) => text.len() <= MAX_JSONRPC_ID_BYTES,
+        Value::Number(number) => number.is_i64() || number.is_u64(),
+        _ => false,
+    }
+}
+
+/// Validates a raw JSON-RPC 2.0 line strictly before dispatching it.
+fn parse_envelope(line: &[u8]) -> ParsedEnvelope {
     let message = match serde_json::from_slice::<Value>(line) {
         Ok(Value::Object(message)) => message,
         Ok(_) => {
-            reply_error(&Value::Null, -32600, "expected one JSON-RPC object");
-            return None;
+            return ParsedEnvelope::Error {
+                id: Value::Null,
+                code: -32600,
+                message: "expected one JSON-RPC object".into(),
+            };
         }
         Err(error) => {
-            reply_error(&Value::Null, -32700, &format!("parse error: {error}"));
-            return None;
+            return ParsedEnvelope::Error {
+                id: Value::Null,
+                code: -32700,
+                message: format!("parse error: {error}"),
+            };
         }
     };
-    // A notification needs no answer, and this server sends no requests a
-    // response could answer.
-    let (Some(id), Some(method)) = (
-        message.get("id").cloned(),
-        message.get("method").and_then(Value::as_str),
-    ) else {
-        return None;
+    let id = match message.get("id") {
+        None => None,
+        Some(raw) if valid_id(raw) => Some(raw.clone()),
+        Some(_) => {
+            return ParsedEnvelope::Error {
+                id: Value::Null,
+                code: -32600,
+                message: format!(
+                    "id must be an integer or a string of at most {MAX_JSONRPC_ID_BYTES} bytes"
+                ),
+            };
+        }
     };
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    match method {
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return ParsedEnvelope::Error {
+            id: id.unwrap_or(Value::Null),
+            code: -32600,
+            message: "expected jsonrpc \"2.0\"".into(),
+        };
+    }
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return ParsedEnvelope::Error {
+            id: id.unwrap_or(Value::Null),
+            code: -32600,
+            message: "method must be a string".into(),
+        };
+    };
+    let Some(id) = id else {
+        return ParsedEnvelope::Notification;
+    };
+    let params = match message.get("params") {
+        None => Map::new(),
+        Some(Value::Object(params)) => params.clone(),
+        Some(_) => {
+            return ParsedEnvelope::Error {
+                id,
+                code: -32602,
+                message: "params must be an object".into(),
+            };
+        }
+    };
+    ParsedEnvelope::Request {
+        id,
+        method: method.to_owned(),
+        params,
+    }
+}
+
+/// Answers one message, or starts the tool call it asks for.
+fn handle(host: Option<&String>, line: &[u8]) -> Option<JoinHandle<()>> {
+    let (id, method, params) = match parse_envelope(line) {
+        ParsedEnvelope::Notification => return None,
+        ParsedEnvelope::Error { id, code, message } => {
+            reply_error(&id, code, &message);
+            return None;
+        }
+        ParsedEnvelope::Request { id, method, params } => (id, method, params),
+    };
+    match method.as_str() {
         "initialize" => {
-            let asked = params["protocolVersion"].as_str();
+            let asked = match params.get("protocolVersion") {
+                None => None,
+                Some(Value::String(version)) => Some(version.as_str()),
+                Some(_) => {
+                    reply_error(&id, -32602, "protocolVersion must be a string");
+                    return None;
+                }
+            };
             let version = PROTOCOLS
                 .into_iter()
                 .find(|version| Some(*version) == asked)
@@ -235,19 +330,23 @@ fn handle(host: Option<&String>, line: &[u8]) -> Option<JoinHandle<()>> {
         "ping" => reply(&id, &json!({})),
         "tools/list" => reply(&id, &tools()),
         "tools/call" => {
-            let name = params["name"].as_str().unwrap_or_default().to_owned();
-            if !TOOLS.contains(&name.as_str()) {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                reply_error(&id, -32602, "tool name must be a string");
+                return None;
+            };
+            if !TOOLS.contains(&name) {
                 reply_error(&id, -32602, &format!("unknown tool {name}"));
                 return None;
             }
             let arguments = match params.get("arguments") {
-                None | Some(Value::Null) => Map::new(),
+                None => Map::new(),
                 Some(Value::Object(arguments)) => arguments.clone(),
                 Some(_) => {
                     reply_error(&id, -32602, "arguments must be an object");
                     return None;
                 }
             };
+            let name = name.to_owned();
             let host = host.cloned();
             return Some(tokio::task::spawn_local(async move {
                 reply(&id, &call(host.as_deref(), &name, &arguments).await);
@@ -408,15 +507,17 @@ impl Arguments<'_> {
             .ok_or_else(|| Failure::usage(format!("{key} must be {}", choices.join(" or "))))
     }
 
-    /// Seconds, at most [`WAIT_CAP`] and by default that.
+    /// Strict integer seconds in `0..=50`, defaulting to `50`.
     fn seconds(&self, key: &str) -> Result<Duration, Failure> {
-        let seconds = match self.0.get(key) {
-            None | Some(Value::Null) => return Ok(WAIT_CAP),
-            Some(value) => value.as_f64().filter(|seconds| *seconds >= 0.0),
-        };
-        let seconds = seconds
-            .ok_or_else(|| Failure::usage(format!("{key} must be a number of seconds from 0")))?;
-        Ok(Duration::from_secs_f64(seconds.min(WAIT_CAP.as_secs_f64())))
+        let cap = WAIT_CAP.as_secs();
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(WAIT_CAP),
+            Some(value) => value
+                .as_u64()
+                .filter(|&seconds| seconds <= cap)
+                .map(Duration::from_secs)
+                .ok_or_else(|| Failure::usage(format!("{key} must be an integer from 0 to {cap}"))),
+        }
     }
 
     fn flag(&self, key: &str) -> Result<bool, Failure> {
@@ -572,6 +673,34 @@ fn match_project<'a>(projects: &'a [Project], query: &str) -> Result<&'a Project
     }
 }
 
+/// Resolves one session ID, unique prefix, or `@last` from a single directory snapshot.
+fn resolve_from_rows(rows: &[SessionRow], query: &str) -> Result<SessionRow, Failure> {
+    if query == "@last" {
+        return rows
+            .iter()
+            .filter(|row| !row.archived)
+            .max_by_key(|row| (row.updated_at, row.created_at))
+            .cloned()
+            .ok_or_else(|| Failure::usage("there is no session").hint("plak_run"));
+    }
+    if let Some(exact) = rows.iter().find(|row| row.session == query) {
+        return Ok(exact.clone());
+    }
+    let matches: Vec<&SessionRow> = rows
+        .iter()
+        .filter(|row| row.session.starts_with(query))
+        .collect();
+    match matches.as_slice() {
+        [row] => Ok((*row).clone()),
+        [] => Err(Failure::usage(format!("no session matches {query}")).hint("plak_list")),
+        many => Err(Failure::usage(format!(
+            "{} sessions match {query}; give more of the ID",
+            many.len()
+        ))
+        .hint("plak_list")),
+    }
+}
+
 /// Reads stored projects from `GET /api/projects`. Hosts without projects
 /// return `404`/`405`/`501`, which `optional` treats as an empty list.
 async fn fetch_projects(host: &Host, optional: bool) -> Result<Vec<Project>, Failure> {
@@ -710,6 +839,7 @@ async fn send_prompt(
 ) -> Result<Value, Failure> {
     args.check(&["session", "prompt", "mode", "agent", "wait_seconds"])?;
     let prompt = args.required("prompt")?;
+    let mode_given = args.text("mode")?;
     let mode = match args.choice("mode", &["prompt", "queue", "steer"])? {
         "queue" => Mode::FollowUp,
         "steer" => Mode::Steer,
@@ -718,26 +848,52 @@ async fn send_prompt(
     let agent = args.non_blank("agent")?;
     let wait = args.seconds("wait_seconds")?;
     if let Some(agent) = agent {
+        if mode_given.is_some() {
+            return Err(Failure::usage(
+                "mode cannot be combined with agent; subagent mail always steers a running \
+                 subagent or starts a new turn when finished",
+            ));
+        }
+        if agent == "root" {
+            return Err(Failure::usage(
+                "agent must name a subagent, not root; omit agent for root prompt, queue or steer",
+            ));
+        }
         if prompt.len() > MAX_MAIL_BYTES {
             return Err(Failure::usage(format!(
                 "prompt is over {MAX_MAIL_BYTES} bytes for agent mail"
             )));
         }
         let (mut connection, row) = session(host, args).await?;
+        if agent == row.node.tree_id || agent == row.node.agent_id || agent == row.session {
+            return Err(Failure::usage(
+                "agent must name a subagent, not the root; omit agent for root prompt, queue or steer",
+            ));
+        }
         *phase = format!("session {}: mail to agent {agent} not sent", row.session);
         let view = crate::attach(&mut connection, &row.node).await?;
         *phase = format!(
             "session {}: mail to agent {agent} outcome unknown; do not resend; use plak_inspect",
             row.session
         );
+        // The host delivers all child mail identically (steer if running, else
+        // start a new turn); `urgent: true` matches `plak-ui-core`.
         let intent = SessionIntent::MailTopologyNode {
             agent_id: agent.clone(),
             message: prompt,
-            urgent: mode == Mode::Steer,
+            urgent: true,
         };
         connection.control(&view, intent).await.map_err(|error| {
             let mut failure = Failure::after_send(&format!("mail agent {agent}"), &error);
-            if failure.refusal.as_deref() == Some("unknown_node") {
+            if matches!(
+                failure.refusal.as_deref(),
+                Some("unknown_node" | "out_of_reach")
+            ) {
+                failure.hint = Some("plak_inspect".to_owned());
+            } else if failure.exit == Exit::Unknown {
+                if !failure.message.contains("do not resend") {
+                    failure.message.push_str("; do not resend");
+                }
                 failure.hint = Some("plak_inspect".to_owned());
             }
             located(failure, &row.session, Some(&view))
@@ -802,7 +958,7 @@ async fn follow(
     )
     .await
     .map_err(|failure| located(failure, session, None))?;
-    report(connection, view, session, finished).await
+    Ok(report(connection, view, session, finished).await?.value)
 }
 
 async fn wait(
@@ -834,7 +990,9 @@ async fn wait(
             };
             let (mut connection, row) = crate::session(host, &target).await?;
             *phase = format!("waiting for session {}", row.session);
-            wait_one(&mut connection, &row, started + timeout).await
+            Ok(wait_one(&mut connection, &row, started + timeout)
+                .await?
+                .value)
         }
         (None, Some(requested)) => {
             multi_wait(host, requested, wait_all, timeout, started, phase).await
@@ -842,11 +1000,19 @@ async fn wait(
     }
 }
 
+/// One reported session turn together with the true pre-truncation byte length
+/// of `text`, so multi-session budgeting never reports the capped length as the
+/// original total.
+struct Reported {
+    value: Value,
+    full_text_bytes: Option<usize>,
+}
+
 async fn wait_one(
     connection: &mut Connection,
     row: &SessionRow,
     deadline: Instant,
-) -> Result<Value, Failure> {
+) -> Result<Reported, Failure> {
     let mut view = crate::attach(connection, &row.node).await?;
     if view.idle() {
         let finished = connection
@@ -854,7 +1020,10 @@ async fn wait_one(
             .await
             .map_err(|error| Failure::from_error("read older history", &error))?;
         if finished.start.is_none() {
-            return Ok(json!({"session": row.session, "state": "idle"}));
+            return Ok(Reported {
+                value: json!({"session": row.session, "state": "idle"}),
+                full_text_bytes: None,
+            });
         }
         return report(connection, &mut view, &row.session, finished).await;
     }
@@ -871,7 +1040,7 @@ async fn wait_one(
 }
 
 enum WatchOutcome {
-    Settled(Value),
+    Settled(Reported),
     Running { waiting: Option<String> },
     Error(Failure),
 }
@@ -880,7 +1049,6 @@ async fn watch_session(
     host: Host,
     existing: Option<Connection>,
     row: SessionRow,
-    timeout: Duration,
     deadline: Instant,
     outer_deadline: Instant,
 ) -> WatchOutcome {
@@ -891,18 +1059,19 @@ async fn watch_session(
         };
         wait_one(&mut connection, &row, deadline).await
     };
-    let result = if timeout.is_zero() {
-        run.await
-    } else {
-        tokio::time::timeout_at(outer_deadline, run)
-            .await
-            .unwrap_or_else(|_| Ok(json!({"session": row.session, "state": "running"})))
-    };
+    let result = tokio::time::timeout_at(outer_deadline, run)
+        .await
+        .unwrap_or_else(|_| {
+            Ok(Reported {
+                value: json!({"session": row.session, "state": "running"}),
+                full_text_bytes: None,
+            })
+        });
     match result {
-        Ok(value) if value["state"] == "running" => WatchOutcome::Running {
-            waiting: value["waiting"].as_str().map(str::to_owned),
+        Ok(reported) if reported.value["state"] == "running" => WatchOutcome::Running {
+            waiting: reported.value["waiting"].as_str().map(str::to_owned),
         },
-        Ok(value) => WatchOutcome::Settled(value),
+        Ok(reported) => WatchOutcome::Settled(reported),
         Err(failure) => WatchOutcome::Error(failure),
     }
 }
@@ -915,16 +1084,36 @@ async fn multi_wait(
     started: Instant,
     phase: &mut String,
 ) -> Result<Value, Failure> {
+    let effective_timeout = timeout.min(WAIT_CAP.saturating_sub(MULTI_WAIT_MARGIN));
+    let deadline = started + effective_timeout;
+    let outer_deadline = if timeout.is_zero() {
+        (started + ZERO_POLL_CAP).min(started + WAIT_CAP.saturating_sub(MULTI_WAIT_MARGIN))
+    } else {
+        (deadline + Duration::from_millis(250))
+            .min(started + WAIT_CAP.saturating_sub(Duration::from_millis(100)))
+    };
+
     let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
+    let (connection, directory) = tokio::time::timeout_at(outer_deadline, async {
+        let mut connection = crate::connect(&host).await?;
+        let directory = connection
+            .sessions(true)
+            .await
+            .map_err(|error| Failure::from_error("list sessions", &error))?;
+        Ok::<_, Failure>((connection, directory))
+    })
+    .await
+    .map_err(|_| {
+        Failure::new(
+            Exit::Timeout,
+            "plak_wait timed out listing sessions before watching".to_owned(),
+        )
+    })??;
+
     let mut rows = Vec::with_capacity(requested.len());
     let mut canonical = HashSet::with_capacity(requested.len());
     for id in requested {
-        let target = Target {
-            session: Some(id),
-            last: false,
-        };
-        let row = turn::resolve(&mut connection, &target).await?;
+        let row = resolve_from_rows(&directory, &id)?;
         if !canonical.insert(row.session.clone()) {
             return Err(Failure::usage(format!("duplicate session {}", row.session)));
         }
@@ -932,56 +1121,48 @@ async fn multi_wait(
     }
     *phase = format!("waiting for {} sessions", rows.len());
 
-    let effective_timeout = timeout.min(WAIT_CAP.saturating_sub(MULTI_WAIT_MARGIN));
-    let deadline = started + effective_timeout;
-    let outer_deadline = (deadline + Duration::from_millis(250))
-        .min(started + WAIT_CAP.saturating_sub(Duration::from_millis(100)));
     let count = rows.len();
-    let (tx, mut rx) = mpsc::unbounded_channel();
     let mut reused = Some(connection);
-    let mut handles = Vec::with_capacity(count);
+    // JoinSet aborts every remaining watcher automatically on drop/cancel.
+    let mut tasks = JoinSet::new();
     for (index, row) in rows.iter().cloned().enumerate() {
         let host = host.clone();
         let existing = reused.take();
-        let tx = tx.clone();
-        handles.push(tokio::task::spawn_local(async move {
-            let outcome =
-                watch_session(host, existing, row, timeout, deadline, outer_deadline).await;
-            let _ = tx.send((index, outcome));
-        }));
+        tasks.spawn_local(async move {
+            (
+                index,
+                watch_session(host, existing, row, deadline, outer_deadline).await,
+            )
+        });
     }
-    drop(tx);
 
     let mut outcomes: Vec<Option<WatchOutcome>> = (0..count).map(|_| None).collect();
-    let mut received = 0;
     let mut settled_any = false;
-    while received < count {
-        let Some((index, outcome)) = rx.recv().await else {
-            break;
-        };
-        settled_any |= !matches!(outcome, WatchOutcome::Running { .. });
-        outcomes[index] = Some(outcome);
-        received += 1;
-        if !wait_all && settled_any {
-            while let Ok((index, outcome)) = rx.try_recv() {
-                outcomes[index] = Some(outcome);
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((index, outcome)) = joined {
+            settled_any |= matches!(outcome, WatchOutcome::Settled(_));
+            outcomes[index] = Some(outcome);
+            if !wait_all && settled_any {
+                while let Some(ready) = tasks.try_join_next() {
+                    if let Ok((index, outcome)) = ready {
+                        outcomes[index] = Some(outcome);
+                    }
+                }
+                tasks.abort_all();
+                break;
             }
-            break;
         }
-    }
-    for handle in handles {
-        handle.abort();
     }
 
     let mut settled = Vec::new();
     let mut running = Vec::new();
+    let mut errors = Vec::new();
     let mut waiting = Map::new();
     for (row, outcome) in rows.into_iter().zip(outcomes) {
         match outcome {
-            Some(WatchOutcome::Settled(value)) => settled.push(value),
-            Some(WatchOutcome::Error(failure)) => settled.push(json!({
+            Some(WatchOutcome::Settled(reported)) => settled.push(reported),
+            Some(WatchOutcome::Error(failure)) => errors.push(json!({
                 "session": row.session,
-                "state": "error",
                 "error": error_line(&failure),
             })),
             Some(WatchOutcome::Running { waiting: reason }) => {
@@ -996,53 +1177,69 @@ async fn multi_wait(
     let timed_out = if wait_all {
         !running.is_empty()
     } else {
-        settled.is_empty()
+        settled.is_empty() && !running.is_empty()
     };
-    Ok(bound_multi_wait(settled, &running, &waiting, timed_out))
+    Ok(bound_multi_wait(
+        settled, &running, errors, waiting, timed_out,
+    ))
 }
 
-/// Keeps a multi-session `plak_wait` response within [`MAX_BYTES`] by
-/// water-filling settled `text` budgets fairly across sessions.
+fn text_cut_note(shown: usize, total: usize, session: &str) -> String {
+    format!("the first {shown} of {total} bytes; plak log {session} prints it whole")
+}
+
+/// Keeps a multi-session `plak_wait` response strictly within [`MAX_BYTES`],
+/// water-filling settled `text` budgets fairly and preserving session IDs and
+/// status fields even when errors or waiting notices are large.
 fn bound_multi_wait(
-    mut settled: Vec<Value>,
+    mut settled: Vec<Reported>,
     running: &[String],
-    waiting: &Map<String, Value>,
+    mut errors: Vec<Value>,
+    mut waiting: Map<String, Value>,
     timed_out: bool,
 ) -> Value {
-    let build = |settled: &[Value]| {
+    let build = |settled: &[Reported], errors: &[Value], waiting: &Map<String, Value>| {
+        let items: Vec<Value> = settled.iter().map(|item| item.value.clone()).collect();
         let mut object = json!({
-            "settled": settled,
+            "settled": items,
             "running": running,
             "timed_out": timed_out,
         });
+        if !errors.is_empty() {
+            object["errors"] = Value::Array(errors.to_vec());
+        }
         if !waiting.is_empty() {
             object["waiting"] = Value::Object(waiting.clone());
         }
         object
     };
-    let initial = build(&settled);
+
+    let initial = build(&settled, &errors, &waiting);
     if initial.to_string().len() <= MAX_BYTES {
         return initial;
     }
 
-    // Measure the envelope with every settled `text` and `text_cut` stripped,
-    // plus worst-case key/note overhead for entries that carry text.
-    let mut stripped = settled.clone();
+    // Phase 1: water-fill `settled[*]["text"]`, using true pre-truncation byte totals.
+    let mut stripped: Vec<Reported> = settled
+        .iter()
+        .map(|item| Reported {
+            value: item.value.clone(),
+            full_text_bytes: item.full_text_bytes,
+        })
+        .collect();
     let mut text_entries: Vec<(usize, usize)> = Vec::new();
     let mut cut_overhead = 0usize;
     for (index, item) in stripped.iter_mut().enumerate() {
-        if let Some(obj) = item.as_object_mut()
+        if let Some(obj) = item.value.as_object_mut()
             && let Some(text) = obj.get("text").and_then(Value::as_str)
         {
-            let full_len = text.len();
+            let full_bytes = item.full_text_bytes.unwrap_or(text.len());
             let json_len = serde_json::to_string(text).map_or(usize::MAX, |s| s.len());
             let session = obj
                 .get("session")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let sample_note = format!(
-                "the first {full_len} of {full_len} bytes; plak log {session} prints it whole"
-            );
+            let sample_note = text_cut_note(full_bytes, full_bytes, session);
             // `,"text":` (8) + `,"text_cut":"..."` (14 + note len)
             cut_overhead += 8 + 14 + sample_note.len();
             obj.remove("text");
@@ -1050,7 +1247,7 @@ fn bound_multi_wait(
             text_entries.push((index, json_len));
         }
     }
-    let baseline = build(&stripped).to_string().len() + cut_overhead;
+    let baseline = build(&stripped, &errors, &waiting).to_string().len() + cut_overhead;
     let mut remaining = MAX_BYTES.saturating_sub(baseline);
 
     text_entries.sort_by_key(|&(_, json_len)| json_len);
@@ -1059,76 +1256,161 @@ fn bound_multi_wait(
         let share = remaining / left;
         if json_len <= share {
             remaining = remaining.saturating_sub(json_len);
-        } else if let Some(obj) = settled[index].as_object_mut() {
-            let session = obj
-                .get("session")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let original = obj
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let (head, _) = cut_json_string(&original, share.max(2));
-            let used = serde_json::to_string(head).map_or(2, |s| s.len());
-            let head_len = head.len();
-            obj.insert("text".into(), head.into());
-            obj.insert(
-                "text_cut".into(),
-                format!(
-                    "the first {head_len} of {} bytes; plak log {session} prints it whole",
-                    original.len()
-                )
-                .into(),
-            );
-            remaining = remaining.saturating_sub(used);
+        } else {
+            let full_bytes = settled[index].full_text_bytes;
+            if let Some(obj) = settled[index].value.as_object_mut() {
+                let session = obj
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let original = obj
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let total = full_bytes.unwrap_or(original.len());
+                let (head, _) = cut_json_string(&original, share.max(2));
+                let used = serde_json::to_string(head).map_or(2, |s| s.len());
+                let head_len = head.len();
+                obj.insert("text".into(), head.into());
+                obj.insert(
+                    "text_cut".into(),
+                    text_cut_note(head_len, total, &session).into(),
+                );
+                remaining = remaining.saturating_sub(used);
+            }
         }
         left -= 1;
     }
 
-    let mut result = build(&settled);
-    // Final guard against any rounding/escaping excess.
+    // Phase 2: strict postcondition loop across `text`, then `error`/`answer_error`/`waiting`.
+    let mut result = build(&settled, &errors, &waiting);
     while result.to_string().len() > MAX_BYTES {
         let excess = result.to_string().len() - MAX_BYTES;
-        let longest = settled
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                let text = item["text"].as_str()?;
-                (!text.is_empty()).then_some((i, serde_json::to_string(text).ok()?.len()))
-            })
-            .max_by_key(|&(_, len)| len);
-        let Some((index, len)) = longest else {
-            break;
-        };
-        let target = len.saturating_sub(excess + 16).max(2);
-        if let Some(obj) = settled[index].as_object_mut() {
-            let session = obj
-                .get("session")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let original = obj
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let (head, _) = cut_json_string(&original, target);
-            let head_len = head.len();
-            obj.insert("text".into(), head.into());
-            obj.insert(
-                "text_cut".into(),
-                format!(
-                    "the first {head_len} of {} bytes; plak log {session} prints it whole",
-                    original.len()
-                )
-                .into(),
-            );
+        if trim_longest_text(&mut settled, excess) {
+            result = build(&settled, &errors, &waiting);
+            continue;
         }
-        result = build(&settled);
+        if trim_longest_note(&mut settled, &mut errors, &mut waiting, excess) {
+            result = build(&settled, &errors, &waiting);
+            continue;
+        }
+        break;
     }
     result
+}
+
+fn trim_longest_text(settled: &mut [Reported], excess: usize) -> bool {
+    let longest = settled
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let text = item.value["text"].as_str()?;
+            (!text.is_empty()).then_some((i, serde_json::to_string(text).ok()?.len()))
+        })
+        .max_by_key(|&(_, len)| len);
+    let Some((index, len)) = longest else {
+        return false;
+    };
+    let target = len.saturating_sub(excess + 16).max(2);
+    let full_bytes = settled[index].full_text_bytes;
+    let Some(obj) = settled[index].value.as_object_mut() else {
+        return false;
+    };
+    let session = obj
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let original = obj
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let total = full_bytes.unwrap_or(original.len());
+    let (head, _) = cut_json_string(&original, target);
+    if head.len() == original.len() {
+        obj.insert("text".into(), "".into());
+        obj.insert("text_cut".into(), text_cut_note(0, total, &session).into());
+    } else {
+        let head_len = head.len();
+        obj.insert("text".into(), head.into());
+        obj.insert(
+            "text_cut".into(),
+            text_cut_note(head_len, total, &session).into(),
+        );
+    }
+    true
+}
+
+enum NoteSlot {
+    AnswerError(usize),
+    Error(usize),
+    Waiting(String),
+}
+
+fn trim_longest_note(
+    settled: &mut [Reported],
+    errors: &mut [Value],
+    waiting: &mut Map<String, Value>,
+    excess: usize,
+) -> bool {
+    let mut best: Option<(NoteSlot, usize)> = None;
+    let mut consider = |slot: NoteSlot, text: &str| {
+        if text.is_empty() {
+            return;
+        }
+        let len = serde_json::to_string(text).map_or(0, |s| s.len());
+        if len > 2 && best.as_ref().is_none_or(|&(_, cur)| len > cur) {
+            best = Some((slot, len));
+        }
+    };
+    for (i, item) in settled.iter().enumerate() {
+        if let Some(text) = item.value["answer_error"].as_str() {
+            consider(NoteSlot::AnswerError(i), text);
+        }
+    }
+    for (i, item) in errors.iter().enumerate() {
+        if let Some(text) = item["error"].as_str() {
+            consider(NoteSlot::Error(i), text);
+        }
+    }
+    for (key, value) in waiting.iter() {
+        if let Some(text) = value.as_str() {
+            consider(NoteSlot::Waiting(key.clone()), text);
+        }
+    }
+    let Some((slot, len)) = best else {
+        return false;
+    };
+    let target = len.saturating_sub(excess + 8).max(2);
+    let shrink = |text: &str| {
+        let (head, _) = cut_json_string(text, target);
+        if head.len() == text.len() {
+            String::new()
+        } else {
+            head.to_owned()
+        }
+    };
+    match slot {
+        NoteSlot::AnswerError(i) => {
+            if let Some(text) = settled[i].value["answer_error"].as_str().map(shrink) {
+                settled[i].value["answer_error"] = text.into();
+            }
+        }
+        NoteSlot::Error(i) => {
+            if let Some(text) = errors[i]["error"].as_str().map(shrink) {
+                errors[i]["error"] = text.into();
+            }
+        }
+        NoteSlot::Waiting(key) => {
+            if let Some(text) = waiting.get(&key).and_then(Value::as_str).map(shrink) {
+                waiting.insert(key, text.into());
+            }
+        }
+    }
+    true
 }
 
 /// A turn's result: `running`, or ended with its outcome and answer. `running`
@@ -1141,14 +1423,17 @@ async fn report(
     view: &mut View,
     session: &str,
     finished: Finished,
-) -> Result<Value, Failure> {
+) -> Result<Reported, Failure> {
     match &finished.outcome {
         Outcome::Admitted | Outcome::Deadline => {
             let mut object = json!({"session": session, "state": "running"});
             if let Some(notice) = view.waiting() {
                 object["waiting"] = turn::waits(notice, session).into();
             }
-            return Ok(object);
+            return Ok(Reported {
+                value: object,
+                full_text_bytes: None,
+            });
         }
         Outcome::Rejected(_) | Outcome::Withdrawn | Outcome::Unknown(_) => {
             let failure = turn::failure(&finished.outcome, session, None);
@@ -1162,22 +1447,23 @@ async fn report(
     // prompt it starts next keeps it running.
     let state = if view.draining() { "running" } else { "idle" };
     let mut object = json!({"session": session, "state": state, "outcome": outcome});
+    let mut full_text_bytes = None;
     if let Some(text) = &settled.text {
-        let (head, cut) = cut(text.trim_end(), MAX_BYTES);
+        let trimmed = text.trim_end();
+        full_text_bytes = Some(trimmed.len());
+        let (head, was_cut) = cut(trimmed, MAX_BYTES);
         object["text"] = head.into();
-        if cut {
-            object["text_cut"] = format!(
-                "the first {} of {} bytes; plak log {session} prints it whole",
-                head.len(),
-                text.trim_end().len()
-            )
-            .into();
+        if was_cut {
+            object["text_cut"] = text_cut_note(head.len(), trimmed.len(), session).into();
         }
     }
     if let Some(unread) = settled.unread {
         object["answer_error"] = format!("{unread}; try: plak_read").into();
     }
-    Ok(object)
+    Ok(Reported {
+        value: object,
+        full_text_bytes,
+    })
 }
 
 /// The head of `text` in at most `max` bytes, and whether it was cut.
@@ -1205,22 +1491,21 @@ fn cut_json_string(text: &str, max_json_bytes: usize) -> (&str, bool) {
         return (text, false);
     }
     let mut low = 0usize;
-    let mut high = text.len().min(max_json_bytes.saturating_sub(2));
+    let mut high = text.len().min(max_json_bytes - 2);
     while high > 0 && !text.is_char_boundary(high) {
         high -= 1;
     }
     while low < high {
         let mut mid = low + (high - low).div_ceil(2);
-        while mid > low && !text.is_char_boundary(mid) {
-            mid -= 1;
-        }
-        if mid == low {
-            break;
+        // Step up to the nearest char boundary (`<= high`, which is one) so a
+        // valid multibyte prefix at `high` is never skipped.
+        while !text.is_char_boundary(mid) {
+            mid += 1;
         }
         if fits(&text[..mid]) {
             low = mid;
         } else {
-            high = mid.saturating_sub(1);
+            high = mid - 1;
             while high > low && !text.is_char_boundary(high) {
                 high -= 1;
             }
@@ -1316,7 +1601,7 @@ async fn read(
     Ok(object)
 }
 
-/// Whether a session is non-idle or holds live children/processes/held work.
+/// Whether a session is non-idle or holds directory-reported live work.
 fn is_active_row(row: &SessionRow) -> bool {
     !matches!(
         row.activity,
@@ -1326,7 +1611,7 @@ fn is_active_row(row: &SessionRow) -> bool {
         || row.live_work.held_children > 0
 }
 
-/// Whether a session still has active running work that archive refuses.
+/// Whether a directory row already shows active running work that archive refuses.
 fn is_running_row(row: &SessionRow) -> bool {
     matches!(
         row.activity,
@@ -1409,28 +1694,7 @@ async fn stop(
     let mode = args.choice("mode", &["interrupt", "stop", "archive"])?;
     let (mut connection, row) = session(host, args).await?;
     if mode == "archive" {
-        if is_running_row(&row) {
-            return Err(Failure {
-                refusal: Some("busy".to_owned()),
-                ..Failure::new(
-                    Exit::Refused,
-                    format!(
-                        "session {} still has active work; nothing was archived",
-                        row.session
-                    ),
-                )
-                .hint("plak_stop with mode stop, or plak_wait")
-            });
-        }
-        *phase = format!("session {}: archive outcome unknown", row.session);
-        connection
-            .call(wire::Op::ArchiveSession {
-                session: row.session.clone(),
-                archived: true,
-            })
-            .await
-            .map_err(|error| Failure::after_send("archive the session", &error))?;
-        return Ok(json!({"session": row.session, "state": "archived", "archived": true}));
+        return archive(&mut connection, &row, phase).await;
     }
     *phase = format!("session {}: stop outcome unknown", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
@@ -1449,6 +1713,84 @@ async fn stop(
     }
     crate::control::until_idle(&mut connection, &mut view, &row.session, mode).await?;
     Ok(json!({"session": row.session, "state": state(&view)}))
+}
+
+/// Best-effort client precheck before `ArchiveSession { archived: true }`:
+/// checks directory activity/children, runner background processes (failing
+/// closed when unreadable), and attached idle/waiting state when resident.
+/// This guards against hiding live work, though concurrent writes from another
+/// client can still race with the host's unconditional archive flag.
+async fn archive(
+    connection: &mut Connection,
+    row: &SessionRow,
+    phase: &mut String,
+) -> Result<Value, Failure> {
+    let busy = |message: String, hint: &str| Failure {
+        refusal: Some("busy".to_owned()),
+        ..Failure::new(Exit::Refused, message).hint(hint)
+    };
+    if is_running_row(row) {
+        return Err(busy(
+            format!(
+                "session {} still has active work; nothing was archived",
+                row.session
+            ),
+            "plak_stop with mode stop, or plak_wait",
+        ));
+    }
+    let host = connection.host().clone();
+    let session_id = row.session.clone();
+    let resident = row.residency != SessionResidency::Dormant;
+    let (processes, view) = tokio::join!(inspect::fetch_processes(&host, &session_id), async {
+        if resident {
+            Some(crate::attach(connection, &row.node).await)
+        } else {
+            None
+        }
+    });
+    match processes {
+        Ok(list) if list.iter().any(|process| process.status.is_live()) => {
+            return Err(busy(
+                format!(
+                    "session {} still has running background processes; nothing was archived",
+                    row.session
+                ),
+                "plak_stop with mode stop, or plak_inspect",
+            ));
+        }
+        Ok(_) => {}
+        Err(reason) => {
+            return Err(Failure::new(
+                Exit::Refused,
+                format!(
+                    "could not verify background processes for session {} ({reason}); nothing was archived",
+                    row.session
+                ),
+            )
+            .hint("plak_stop with mode stop, or plak_inspect"));
+        }
+    }
+    if let Some(attached) = view {
+        let view = attached?;
+        if !view.idle() {
+            return Err(busy(
+                format!(
+                    "session {} still has active or waiting work; nothing was archived",
+                    row.session
+                ),
+                "plak_stop with mode stop, or plak_wait",
+            ));
+        }
+    }
+    *phase = format!("session {}: archive outcome unknown", row.session);
+    connection
+        .call(wire::Op::ArchiveSession {
+            session: row.session.clone(),
+            archived: true,
+        })
+        .await
+        .map_err(|error| Failure::after_send("archive the session", &error))?;
+    Ok(json!({"session": row.session, "state": "archived", "archived": true}))
 }
 
 async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure> {
@@ -1471,7 +1813,6 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
     );
     let options = options?;
     let status = status?;
-    let projects = projects?;
     let machines: Vec<Value> = status["runners"]
         .as_array()
         .into_iter()
@@ -1523,11 +1864,17 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
     }
     let mut object = json!({"defaults": defaults, "machines": machines, "profiles": profiles,
         "templates": templates, "accounts": accounts});
-    if !projects.is_empty() {
-        object["projects"] = projects
-            .iter()
-            .map(|project| json!({"id": project.id, "name": project.name}))
-            .collect();
+    match projects {
+        Ok(list) if !list.is_empty() => {
+            object["projects"] = list
+                .iter()
+                .map(|project| json!({"id": project.id, "name": project.name}))
+                .collect();
+        }
+        Ok(_) => {}
+        Err(failure) => {
+            object["projects_error"] = error_line(&failure).into();
+        }
     }
     Ok(object)
 }
