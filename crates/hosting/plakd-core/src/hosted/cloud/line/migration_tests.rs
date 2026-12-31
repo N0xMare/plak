@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::call_detail::{CallDetailAnswer, CallTarget, CanonicalRead};
 use crate::hosted::cloud::home::wire::LineDelta;
 use crate::hosted::cloud::home::{
@@ -14,13 +15,16 @@ use crate::hosted::cloud::home::{
 use crate::hosted::cloud::runner::directories::DirectoryQuery;
 use crate::hosted::cloud::sql::{self, Bind::U64, Database as _, NativeDatabase, Sql};
 use crate::hosted::cloud::tree::{
-    CreatedLine, FactsGap, HeldInput, HistorySeed, HoldOutcome, LineControl, MovedSession,
-    RootAccountRefused,
+    CreateTree, CreatedLine, FactsGap, HeldInput, HistorySeed, HoldOutcome, LineControl,
+    MovedSession, RootAccountRefused, TreeProfile,
 };
 use crate::hosted::product::{CommandEffect, RootCommandSubmission};
+use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::SubmissionKind;
 use crate::orchestration::protocol::NodeStatus;
-use crate::orchestration::tree::{AgentCommand, AgentCommandKind, NodePlacement, NodeRecord};
+use crate::orchestration::tree::{
+    AgentCommand, AgentCommandKind, NodePlacement, NodeRecord, ProductAgentTree,
+};
 
 const TREE: &str = "tree:t-v10";
 const OPERATION: &str = "tree:t-v10:root:create";
@@ -575,12 +579,14 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
     let parsed_create: LineControl = serde_json::from_value(create_with_node_extra).unwrap();
     assert!(matches!(parsed_create, LineControl::Create { tools, .. } if tools.len() == 1));
 
+    // Digest-committed DTOs remain strictly deny_unknown_fields so distinct payloads
+    // can never collapse to the same committed genesis or effect-receipt digest.
     let effect = CommandEffect {
         line_id: fixture_line_id(),
         expected_locator: None,
         expected_attempt: None,
         command: AgentCommand::intent(
-            "cmd-additive",
+            "cmd-strict",
             "root",
             None,
             AgentCommandKind::RootBatch,
@@ -594,28 +600,73 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
             queue: None,
         }),
     };
-    let mut effect_json = with_extra(serde_json::to_value(&effect).unwrap());
-    effect_json["command"]["future_cmd_field"] = json!(1);
-    effect_json["root"]["future_root_field"] = json!(2);
-    let parsed_effect: CommandEffect = serde_json::from_value(effect_json).unwrap();
-    assert_eq!(parsed_effect, effect);
+    let effect_base = serde_json::to_value(&effect).unwrap();
+    assert!(serde_json::from_value::<CommandEffect>(with_extra(effect_base.clone())).is_err());
+    let mut bad_cmd = effect_base.clone();
+    bad_cmd["command"]["future_cmd_field"] = json!(1);
+    assert!(serde_json::from_value::<CommandEffect>(bad_cmd).is_err());
+    let mut bad_root = effect_base;
+    bad_root["root"]["future_root_field"] = json!(2);
+    assert!(serde_json::from_value::<CommandEffect>(bad_root).is_err());
 
+    let seed = HistorySeed {
+        source_line: fixture_line_id(),
+        source_head: genesis_locator().to_string(),
+        history_digest: "a".repeat(64),
+        moved: Some(MovedSession {
+            feed_base: 5,
+            notice: "moved".to_owned(),
+        }),
+    };
+    let seed_base = serde_json::to_value(&seed).unwrap();
+    assert!(serde_json::from_value::<HistorySeed>(with_extra(seed_base.clone())).is_err());
+    let mut bad_moved = seed_base;
+    bad_moved["moved"]["future_moved"] = json!(true);
+    assert!(serde_json::from_value::<HistorySeed>(bad_moved).is_err());
+
+    let boot = ProductAgentTree::bootstrap_root_at(
+        "00000000-0000-4000-8000-000000000070".to_owned(),
+        "00000000-0000-4000-8000-000000000070".to_owned(),
+        "openai:gpt-5".to_owned(),
+        PathBuf::from("/work/repo"),
+        "initial".to_owned(),
+        NodePlacement::default(),
+    )
+    .unwrap();
+    let create_tree = CreateTree {
+        home_id: "00000000-0000-4000-8000-000000000060".to_owned(),
+        tree_id: "00000000-0000-4000-8000-000000000070".to_owned(),
+        session_id: "00000000-0000-4000-8000-000000000070".to_owned(),
+        settings_revision: 1,
+        profile: TreeProfile {
+            name: None,
+            epoch: boot.header_snapshot().clone(),
+            composition: plakd_wire_types::CompositionSelection::default(),
+        },
+        runner: RunnerDisplay {
+            name: "devbox".to_owned(),
+            runner_id: "machine".to_owned(),
+            workspace_root: PathBuf::from("/work"),
+            workspace_cwd: PathBuf::from("/work/repo"),
+        },
+        seed: None,
+        imported_rows: Vec::new(),
+        clone: None,
+    };
+    assert!(
+        serde_json::from_value::<CreateTree>(with_extra(
+            serde_json::to_value(&create_tree).unwrap()
+        ))
+        .is_err()
+    );
+
+    // Non-digest-committed CreatedLine wrapper still tolerates its own additive fields.
     let created_line = CreatedLine {
         line: fixture_line_id(),
         head: genesis_locator().to_string(),
-        seed: Some(HistorySeed {
-            source_line: fixture_line_id(),
-            source_head: genesis_locator().to_string(),
-            history_digest: "a".repeat(64),
-            moved: Some(MovedSession {
-                feed_base: 5,
-                notice: "moved".to_owned(),
-            }),
-        }),
+        seed: Some(seed),
     };
-    let mut created_json = with_extra(serde_json::to_value(&created_line).unwrap());
-    created_json["seed"]["future_seed"] = json!(true);
-    created_json["seed"]["moved"]["future_moved"] = json!(true);
+    let created_json = with_extra(serde_json::to_value(&created_line).unwrap());
     assert_eq!(
         serde_json::from_value::<CreatedLine>(created_json).unwrap(),
         created_line
@@ -707,4 +758,75 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
         .is_err()
     );
     assert!(DirectoryQuery::parse(r#"{"query":"abc","future_additive_field":true}"#).is_none());
+}
+
+#[test]
+fn hybrid_control_command_payload_is_rejected_without_closing_open_line() {
+    let db = build_line_v10_fixture(10);
+    let line = fixture_line_id();
+    let object = db
+        .transaction(|tx| admit(tx, line_object(&line), 1_000))
+        .unwrap();
+
+    let send = |seq: i64, msg_id: &str, body: Value| -> Settlement {
+        let envelope = Envelope {
+            proto: LINE_REVISION,
+            stream: Stream {
+                src: TREE.to_owned(),
+                dst: line_object(&line),
+            },
+            seq,
+            msg_id: msg_id.to_owned(),
+            expect: Expectations::default(),
+            body,
+        };
+        let delivery = db
+            .transaction(|tx| receive(&object.bind(tx)?, &envelope, 0, 1_010))
+            .unwrap();
+        match delivery {
+            Delivery::Receipt(receipt) => receipt.settlement,
+            other => panic!("expected receipt, got {other:?}"),
+        }
+    };
+
+    // Hybrid `op: "close"` carrying `command_id` must be rejected without closing the line.
+    assert_eq!(
+        send(
+            1,
+            "hybrid-1",
+            json!({"op": "close", "command_id": "cmd-bad"})
+        ),
+        Settlement::Applied(json!("rejected"))
+    );
+
+    // Hybrid `op: "close"` carrying full CommandEffect fields must also be rejected.
+    let mut mixed = serde_json::to_value(CommandEffect {
+        line_id: line.clone(),
+        expected_locator: None,
+        expected_attempt: None,
+        command: AgentCommand::intent(
+            "cmd-hybrid",
+            "root",
+            None,
+            AgentCommandKind::RootBatch,
+            "hi",
+            vec![],
+        ),
+        root: None,
+    })
+    .unwrap();
+    mixed["op"] = json!("close");
+    assert_eq!(
+        send(2, "hybrid-2", mixed),
+        Settlement::Applied(json!("rejected"))
+    );
+
+    // Open line and its active turn remain completely untouched.
+    db.transaction(|tx| {
+        let current = state(&object.bind(tx)?)?.unwrap();
+        assert_eq!(current.phase, Phase::Open);
+        assert_eq!(current.turn.unwrap().command, "cmd-v10");
+        Ok::<_, Error>(())
+    })
+    .unwrap();
 }

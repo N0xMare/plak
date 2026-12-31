@@ -283,8 +283,10 @@ The actor stores of section 2.2 are versioned three ways:
   refuses stores outside the supported range (section 4.8).
   A store revision that a previous build cannot read is a
   rollback barrier: once an object activates on it, rolling code back
-  requires a fresh hosted home. Before deploying such a revision the owner
-  keeps a copy of the settings document (`GET /admin/settings`).
+  requires restoring a pre-migration snapshot (`plak-host restore`) on
+  native or starting a fresh hosted home on Cloudflare (section 4.6).
+  Before deploying such a revision the owner keeps a copy of the settings
+  document (`GET /admin/settings`).
 - **The settings document.** Home accepts only the settings document
   revision its reader names and refuses any other. Each accepted push
   gets the next settings revision. Home keeps the current revision and
@@ -1459,9 +1461,10 @@ section 4.8.
 advance in one deploy on both shells; only non-additive cross-object
 protocol changes require two-phase staging on Cloudflare (section 4.8).
 Rolling code back below a written revision is refused by admission; a
-rollback barrier is crossed only by starting a fresh hosted home or
-restoring a pre-migration native snapshot. Keep a copy of the settings
-document before deploying a revision that is a rollback barrier.
+rollback barrier is crossed only by restoring a pre-migration snapshot
+(`plak-host restore`) on native or starting a fresh hosted home on
+Cloudflare (section 2.5). Keep a copy of the settings document before
+deploying a revision that is a rollback barrier.
 
 **Generations.** Every object activation admits under a newer durable
 generation and rebuilds from storage. Clients reconnect to a new host

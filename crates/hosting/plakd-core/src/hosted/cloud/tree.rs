@@ -140,6 +140,7 @@ pub struct FactsGap {
 /// unchanged; the line admits only a history whose facade commitment equals
 /// `history_digest`, never a value recomputed from the sender's document.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistorySeed {
     /// Line that exported the history.
     pub source_line: NodeLineId,
@@ -158,6 +159,7 @@ pub struct HistorySeed {
 
 /// What a line that takes over a session continues.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MovedSession {
     /// The last feed sequence the source published: the session's records go
     /// on from it, so its transcript keeps one order.
@@ -663,6 +665,7 @@ pub struct TreeDelivery {
 /// Home's root create. The profile includes the exact frozen roster; a
 /// mutable profile name alone cannot reproduce an admitted tree on reset.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateTree {
     /// Stable host identity used by runner consent.
     pub home_id: String,

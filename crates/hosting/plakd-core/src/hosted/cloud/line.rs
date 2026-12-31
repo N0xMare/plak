@@ -813,6 +813,22 @@ enum LineReply {
 const ACCEPTED: LineReply = LineReply::Outcome(EffectOutcome::Accepted);
 const REJECTED: LineReply = LineReply::Outcome(EffectOutcome::Rejected);
 
+/// Command-effect discriminator keys that never belong on a [`LineControl`] body.
+const COMMAND_ONLY_KEYS: &[&str] = &[
+    "line_id",
+    "expected_locator",
+    "expected_attempt",
+    "command",
+    "command_id",
+    "root",
+];
+
+fn is_hybrid_control_command(body: &Value) -> bool {
+    body.as_object().is_some_and(|map| {
+        map.contains_key("op") && COMMAND_ONLY_KEYS.iter().any(|key| map.contains_key(*key))
+    })
+}
+
 /// Applies one tree command exactly once and stores its receipt. A failed
 /// line-head or attempt expectation stores a fenced receipt.
 ///
@@ -846,8 +862,11 @@ pub fn receive<S: Sql>(
             let current = checked.take();
             let tree = &envelope.stream.src;
             // Revision one sends commands bare and tags only controls with `op`.
-            // Route explicitly on `op` so an unknown control never falls through to a command.
-            let reply = if current.as_ref().is_some_and(|s| s.tree != *tree) {
+            // Route explicitly on `op` and refuse hybrid control+command bodies so
+            // neither an unknown control nor a mixed payload can cross paths.
+            let reply = if current.as_ref().is_some_and(|s| s.tree != *tree)
+                || is_hybrid_control_command(&envelope.body)
+            {
                 REJECTED
             } else if envelope.body.get("op").is_some() {
                 match LineControl::deserialize(&envelope.body) {

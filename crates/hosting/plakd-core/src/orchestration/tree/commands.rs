@@ -53,6 +53,7 @@ pub enum CommandFact {
 
 /// One `agent_commands` row.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentCommand {
     /// The runtime command id.
     pub command_id: String,

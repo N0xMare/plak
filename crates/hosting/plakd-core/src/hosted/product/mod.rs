@@ -61,6 +61,7 @@ pub(crate) fn listed_title(message: &str) -> Option<String> {
 
 /// The exact command body for a coordinator-to-line effect.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandEffect {
     /// The bound line; never re-resolve it to the node's current head on replay.
     pub line_id: NodeLineId,
@@ -76,6 +77,7 @@ pub struct CommandEffect {
 
 /// The product-side identity of a root command effect.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootCommandSubmission {
     /// The product session that admitted the submission.
     pub session_id: String,
