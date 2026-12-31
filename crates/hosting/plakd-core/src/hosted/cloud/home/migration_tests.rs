@@ -593,6 +593,15 @@ fn home_rev8_migration_paginates_across_batches_and_fails_closed_on_corrupt_json
         (6_u64, "{not-valid-json"),
         (7_u64, "[]"),
         (7_u64, r#"{"line_tools": 42}"#),
+        (7_u64, r#"{"line_tools": {"templates": null}}"#),
+        (
+            7_u64,
+            r#"{"line_tools": {"templates": {"coder": {"exposure": null}}}}"#,
+        ),
+        (
+            7_u64,
+            r#"{"line_tools": {"templates": {"coder": {"exposure": {"amp": "eager"}, "exposure": {"web": "eager"}}}}}"#,
+        ),
     ] {
         let corrupt = build_home_v6_fixture(start_revision);
         corrupt
@@ -680,6 +689,17 @@ fn decode_internal_settings_tolerates_only_retired_amp_keys_for_mixed_version_do
     let mut with_bogus_template: Value = serde_json::from_str(&legacy).unwrap();
     with_bogus_template["line_tools"]["templates"]["coder"]["code_mode"] = json!(true);
     assert!(decode_internal_settings(&with_bogus_template.to_string()).is_err());
+
+    // Duplicate `exposure` keys must fail closed rather than dropping a sibling
+    // exposure entry when removing `amp` empties one of them.
+    let duplicate_exposure = exposure_only.to_string().replace(
+        r#""exposure":{"amp":"eager","web":"eager"}"#,
+        r#""exposure":{"amp":"eager"},"exposure":{"web":"eager"}"#,
+    );
+    assert!(
+        duplicate_exposure.contains(r#""exposure":{"amp":"eager"},"exposure":{"web":"eager"}"#)
+    );
+    assert!(decode_internal_settings(&duplicate_exposure).is_err());
 
     // Raw JSON containing the serde_json `$serde_json::private::RawValue` key
     // inside a string map survives scrubbing verbatim without raw_value mangling.

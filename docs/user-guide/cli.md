@@ -214,7 +214,8 @@ revision. If an older fleet archive's `settings.json` carries retired built-in
 Amp `line_tools` fields, do not edit `settings.json` inside the archive (that
 breaks `manifest.json`'s `settings_sha256` checksum); publish sanitized
 settings separately (`PUT /admin/settings` or your settings sync) and run
-`plak import-all --skip-settings` to restore sessions onto target settings.
+`plak import-all --skip-settings --adopt` to rebind and restore sessions onto
+target settings.
 
 When the host does not list one of the sessions yet, `import-all` goes on with
 the others, reports every result and exits 7. It warns with that session's tree

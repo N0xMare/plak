@@ -259,7 +259,7 @@ archives strictly reject them: remove those keys from deployment config
 (`LINE_TOOLS` / `host.toml`) before deploying, and when restoring a
 pre-revision-8 fleet archive, publish sanitized settings separately rather than
 editing `settings.json` inside the archive (which breaks `manifest.json`'s
-`settings_sha256` checksum) and run `plak import-all --skip-settings`. Live
+`settings_sha256` checksum) and run `plak import-all --skip-settings --adopt`. Live
 lines whose frozen tool registry previously bound built-in `external_agent_*`
 tools fail closed on reopen by design; start a new session, fork, or import
 settled history to continue. On the gateway, revoke and remove any leftover

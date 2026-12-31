@@ -225,6 +225,23 @@ fn retain_without(entries: &mut Vec<(String, JsonNode)>, key: &str) -> bool {
     entries.len() != before
 }
 
+fn ensure_unique_keys(
+    entries: &[(String, JsonNode)],
+    context: &str,
+) -> std::result::Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+
+    let mut seen = std::collections::BTreeSet::new();
+    for (key, _) in entries {
+        if !seen.insert(key.as_str()) {
+            return Err(serde_json::Error::custom(format!(
+                "duplicate key `{key}` in {context}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Strips only the retired built-in Amp keys from a persisted `home_settings`
 /// JSON object using [`JsonNode`] so unrelated fields (including arbitrary
 /// header maps) are preserved verbatim without `serde_json::Value` raw-value
@@ -240,56 +257,45 @@ fn strip_legacy_external_agents_json(
             "home_settings document must be a JSON object",
         ));
     };
+    ensure_unique_keys(root, "home_settings")?;
     let mut changed = false;
-    for (key, value) in root.iter_mut() {
-        if key != "line_tools" {
-            continue;
-        }
-        let line_tools = match value {
-            JsonNode::Null => continue,
-            JsonNode::Object(entries) => entries,
-            _ => {
-                return Err(serde_json::Error::custom(
-                    "line_tools must be a JSON object",
-                ));
-            }
+    if let Some((_, line_tools_val)) = root.iter_mut().find(|(key, _)| key == "line_tools")
+        && !matches!(line_tools_val, JsonNode::Null)
+    {
+        let JsonNode::Object(line_tools) = line_tools_val else {
+            return Err(serde_json::Error::custom(
+                "line_tools must be a JSON object",
+            ));
         };
+        ensure_unique_keys(line_tools, "line_tools")?;
         changed |= retain_without(line_tools, "root_external_agents");
         changed |= retain_without(line_tools, "external_agent_default_mode");
-        for (lt_key, lt_value) in line_tools.iter_mut() {
-            if lt_key != "templates" {
-                continue;
-            }
-            let templates = match lt_value {
-                JsonNode::Null => continue,
-                JsonNode::Object(entries) => entries,
-                _ => {
-                    return Err(serde_json::Error::custom(
-                        "line_tools.templates must be a JSON object",
-                    ));
-                }
+        if let Some((_, templates_val)) = line_tools.iter_mut().find(|(key, _)| key == "templates")
+        {
+            let JsonNode::Object(templates) = templates_val else {
+                return Err(serde_json::Error::custom(
+                    "line_tools.templates must be a JSON object",
+                ));
             };
+            ensure_unique_keys(templates, "line_tools.templates")?;
             for (_, template_val) in templates.iter_mut() {
                 let JsonNode::Object(template) = template_val else {
                     return Err(serde_json::Error::custom(
                         "line_tools template entry must be a JSON object",
                     ));
                 };
+                ensure_unique_keys(template, "line_tools template entry")?;
                 changed |= retain_without(template, "external_agents");
                 let mut remove_empty_exposure = false;
-                for (t_key, t_value) in template.iter_mut() {
-                    if t_key != "exposure" {
-                        continue;
-                    }
-                    let exposure = match t_value {
-                        JsonNode::Null => continue,
-                        JsonNode::Object(entries) => entries,
-                        _ => {
-                            return Err(serde_json::Error::custom(
-                                "line_tools template exposure must be a JSON object",
-                            ));
-                        }
+                if let Some((_, exposure_val)) =
+                    template.iter_mut().find(|(key, _)| key == "exposure")
+                {
+                    let JsonNode::Object(exposure) = exposure_val else {
+                        return Err(serde_json::Error::custom(
+                            "line_tools template exposure must be a JSON object",
+                        ));
                     };
+                    ensure_unique_keys(exposure, "line_tools template exposure")?;
                     if retain_without(exposure, "amp") {
                         changed = true;
                         if exposure.is_empty() {
