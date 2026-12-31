@@ -208,7 +208,7 @@ restart**, even when `host.toml` itself is read-only (such as in `/nix/store`).
      --host-key <host-public-key> \
      --url-template 'wss://<box>.<tailnet>.ts.net/v1/private/{fingerprint}/<home-id>' \
      --token-file "$HOME/.plak/edge/relay.token" \
-     --name build \
+     --runner-name build \
      --root /home/me/src
    ```
 

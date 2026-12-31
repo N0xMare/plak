@@ -582,7 +582,7 @@ pub fn build_runner_invite(
     };
     let relay_url_template = format!("{relay_base}/v1/{deployment}/{{fingerprint}}/{home_id}");
     let command = format!(
-        "plak-runner init-edge --home-id {home_id} --host-key {host_public_key} --url-template '{relay_url_template}' --token-file <path/to/runner-relay.token> --name {name}"
+        "plak-runner init-edge --home-id {home_id} --host-key {host_public_key} --url-template '{relay_url_template}' --token-file <path/to/runner-relay.token> --runner-name {name}"
     );
     Ok(RunnerInvite {
         name: name.to_owned(),
@@ -719,7 +719,7 @@ web_origin = "https://plak.example.test"
                 .command
                 .contains("--url-template 'wss://plak.example.test/v1/local/{fingerprint}/")
         );
-        assert!(invite.command.contains("--name workbox"));
+        assert!(invite.command.contains("--runner-name workbox"));
 
         // Refuses non-loopback plain ws:// relay base.
         assert!(

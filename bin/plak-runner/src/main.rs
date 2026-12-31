@@ -113,7 +113,7 @@ struct EdgeArgs {
     /// Existing private relay credential file (0600, parent 0700).
     #[arg(long)]
     token_file: PathBuf,
-    /// Defaults to `$PLAK_HOME/edge/runner.key`.
+    /// Defaults to `$PLAK_HOME/edge/runner.key` (or `$PLAK_HOME/edge/<name>.key` with `--name`).
     #[arg(long)]
     key_file: Option<PathBuf>,
     /// Rotate the key instead of reusing it.

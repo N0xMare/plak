@@ -17,8 +17,10 @@ fn cli(root: &Path, args: &[&str], success: bool) -> String {
         .unwrap();
     for stream in [&output.stdout, &output.stderr] {
         assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
-        if let Ok(key) = fs::read(root.join("edge/runner.key")) {
-            assert!(!stream.windows(key.len()).any(|w| w == key));
+        for key_name in ["edge/runner.key", "edge/prod.key", "edge/staging.key"] {
+            if let Ok(key) = fs::read(root.join(key_name)) {
+                assert!(!stream.windows(key.len()).any(|w| w == key));
+            }
         }
     }
     assert_eq!(
@@ -86,7 +88,7 @@ fn bootstrap_and_identify() {
             HOME,
             "--host-key",
             peer.trim(),
-            "--name",
+            "--runner-name",
             "worker-1",
             "--token-file",
             "token",
@@ -257,7 +259,8 @@ fn multi_edge_init_status_identity_and_singular_conflict() {
         .contains("--name")
     );
 
-    // Second valid named edge succeeds without --force and keeps runner.toml 0600.
+    // Second valid named edge succeeds without --force, creates its own default key,
+    // and keeps runner.toml 0600.
     let out_b = run(&[
         "init-edge",
         "--name",
@@ -277,6 +280,39 @@ fn multi_edge_init_status_identity_and_singular_conflict() {
         root.join("runner/runner.toml").metadata().unwrap().mode() & 0o777,
         0o600
     );
+    let prod_key = root.join("edge/prod.key");
+    let staging_key = root.join("edge/staging.key");
+    assert!(prod_key.exists() && staging_key.exists());
+    assert!(!root.join("edge/runner.key").exists());
+    assert_eq!(prod_key.metadata().unwrap().mode() & 0o777, 0o600);
+    assert_eq!(staging_key.metadata().unwrap().mode() & 0o777, 0o600);
+    let pub_prod = run(&["edge-key", "public", "edge/prod.key"]);
+    let pub_staging = run(&["edge-key", "public", "edge/staging.key"]);
+    assert_ne!(pub_prod.trim(), pub_staging.trim());
+
+    // Refuses --replace-key when pointing explicitly at another edge's key file.
+    let prod_bytes = fs::read(&prod_key).unwrap();
+    assert!(
+        fail(&[
+            "init-edge",
+            "--name",
+            "staging",
+            "--home-id",
+            host_b,
+            "--host-key",
+            peer_b.trim(),
+            "--url-template",
+            &tpl_b,
+            "--token-file",
+            "tok-b",
+            "--key-file",
+            "edge/prod.key",
+            "--force",
+            "--replace-key",
+        ])
+        .contains("shared with another configured edge")
+    );
+    assert_eq!(fs::read(&prod_key).unwrap(), prod_bytes);
 
     // `status` and `identity` clearly list both named edges without leaking tokens.
     let status = run(&["status"]);

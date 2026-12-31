@@ -650,21 +650,40 @@ pub(crate) async fn uplink_supervised(
             .await;
         });
     }
+    supervise_tasks(tasks, shutdown, monitor.run(runner)).await
+}
+
+async fn supervise_tasks(
+    mut tasks: tokio::task::JoinSet<()>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    monitor: impl Future<Output = ()>,
+) -> Result<()> {
+    let (cancel_monitor, mut monitor_cancelled) = tokio::sync::oneshot::channel::<()>();
     let mut monitor_shutdown = shutdown.clone();
     let monitor_task = async {
         tokio::select! {
-            () = monitor.run(runner) => {}
+            () = monitor => {}
             () = wait_shutdown(&mut monitor_shutdown) => {}
+            _ = &mut monitor_cancelled => {}
         }
     };
     let links_task = async {
+        let mut unexpected = false;
         while let Some(result) = tasks.join_next().await {
             if let Err(error) = result {
                 eprintln!("runner edge: edge task exited unexpectedly: {error}");
+                unexpected = true;
             }
         }
+        let _ = cancel_monitor.send(());
+        unexpected || !*shutdown.borrow()
     };
-    tokio::join!(links_task, monitor_task);
+    let (aborted_without_shutdown, ()) = tokio::join!(links_task, monitor_task);
+    if aborted_without_shutdown {
+        return Err(Failure::new(
+            "all edge uplink tasks terminated unexpectedly",
+        ));
+    }
     Ok(())
 }
 

@@ -119,7 +119,7 @@ plak-runner init-edge \
   --host-key "$HOST_PUBLIC_KEY" \
   --url-template "wss://relay.example.com/v1/<deployment>/{fingerprint}/$HOME_ID" \
   --token-file "$HOME/.plak/edge/access.token" \
-  --name build \
+  --runner-name build \
   --root /home/me/src
 plak-runner status
 plak-runner connect --edge
@@ -376,6 +376,10 @@ plak-runner init-edge \
 
 Adding `--name <edge>` fails closed if `runner.toml` already uses singular
 `[edge]`; migrate or remove `[edge]` before switching to `[edges.<name>]`.
+Named edges default to isolated per-edge endpoint keys
+(`~/.plak/edge/<edge>.key`, versus `~/.plak/edge/runner.key` for singular
+`[edge]`); `--replace-key` refuses to overwrite any key file shared with
+another configured edge.
 
 Inspect configured edges without printing tokens or private keys, then run all
 configured edges in one supervisor process (or target a single edge):
@@ -389,10 +393,12 @@ plak-runner connect --edge --name prod  # run only one named edge
 
 Each named edge takes its own lock (`edge-<name>.lock`, versus `edge.lock` for
 singular `[edge]`), preventing `--all` and `--name <edge>` from racing the same
-edge, and runs in an isolated reconnect task with its own token file and pinned
-`host_key` so an unreachable, misconfigured or 401 host never interrupts other
-healthy edges. SIGINT or SIGTERM stops all supervised edges cleanly without
-stopping jobs held by the local daemon.
+edge, and runs in an isolated reconnect task with its own token file, key file
+and pinned `host_key`. Per-edge runtime, network, credential or auth failures
+(such as an unreachable relay, bad token permissions or HTTP 401/503) never
+interrupt healthy edges, while invalid `runner.toml` syntax or configuration
+conflicts fail closed. SIGINT or SIGTERM stops all supervised edges cleanly
+without stopping jobs held by the local daemon.
 
 ## Versions and channels
 

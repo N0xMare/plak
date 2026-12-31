@@ -790,7 +790,7 @@ fn named_onboarding_refuses_clobbering_singular_and_rejects_duplicates() {
     );
     assert_eq!(std::fs::read_to_string(home.config_path()).unwrap(), before);
 
-    // Valid second named edge succeeds without --force and reuses runner.key.
+    // Valid second named edge succeeds without --force and gets its own isolated default key.
     let r2 = init(&InitEdge {
         home_id: h2.into(),
         host_key: k2.clone(),
@@ -805,17 +805,23 @@ fn named_onboarding_refuses_clobbering_singular_and_rejects_duplicates() {
     })
     .unwrap();
     assert_eq!(r2["edge"], "staging");
-    assert_eq!(r2["runner_key"], r1["runner_key"]);
+    assert_ne!(r2["runner_key"], r1["runner_key"]);
+    assert!(root.join("edge/prod.key").exists());
+    assert!(root.join("edge/staging.key").exists());
+    assert!(!root.join("edge/runner.key").exists());
 
-    // Identity reports both edges and shared runner_key without printing secrets.
+    // Identity reports both edges with their distinct keys and null top-level runner_key,
+    // without printing secrets.
     let id = onboarding::identity_for(&machine, None, &fp).unwrap();
-    assert_eq!(id["runner_key"], r1["runner_key"]);
+    assert!(id["runner_key"].is_null());
     let edges = id["edges"].as_array().unwrap();
     assert_eq!(edges.len(), 2);
     assert_eq!(edges[0]["name"], "prod");
     assert_eq!(edges[0]["relay_host"], "relay-a.invalid");
+    assert_eq!(edges[0]["runner_key"], r1["runner_key"]);
     assert_eq!(edges[1]["name"], "staging");
     assert_eq!(edges[1]["relay_host"], "relay-b.invalid");
+    assert_eq!(edges[1]["runner_key"], r2["runner_key"]);
     let rendered = id.to_string();
     assert!(!rendered.contains("token-one"));
     assert!(!rendered.contains("token-two"));
@@ -871,6 +877,200 @@ fn named_onboarding_refuses_clobbering_singular_and_rejects_duplicates() {
         std::fs::read_to_string(smachine.runner_home().config_path()).unwrap(),
         sbefore
     );
+}
+
+#[test]
+fn replace_key_refuses_shared_key_file_or_inode_across_edges() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let machine = Machine {
+        home: root.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    let fp = fingerprint("shared-key-guard-machine");
+    let h1 = "00000000-0000-4000-8000-000000000021";
+    let h2 = "00000000-0000-4000-8000-000000000022";
+    let h3 = "00000000-0000-4000-8000-000000000023";
+    let k1 = keys::generate(&root.join("h1.key"), false).unwrap();
+    let k2 = keys::generate(&root.join("h2.key"), false).unwrap();
+    let k3 = keys::generate(&root.join("h3.key"), false).unwrap();
+    let tok = root.join("tok");
+    std::fs::write(&tok, "shared-guard-token\n").unwrap();
+    std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let shared_key = root.join("edge/shared.key");
+    let init = |args: &InitEdge| onboarding::init_edge_for(&machine, args, &fp);
+
+    let r1 = init(&InitEdge {
+        home_id: h1.into(),
+        host_key: k1,
+        url: format!("wss://relay-a.invalid/v1/prod/{{fingerprint}}/{h1}"),
+        token_file: tok.clone(),
+        key_file: Some(shared_key.clone()),
+        roots: vec!["/work".into()],
+        edge_name: Some("prod".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    let shared_bytes = std::fs::read(&shared_key).unwrap();
+
+    // Sharing an explicit --key-file without --replace-key is allowed.
+    let r2 = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok.clone(),
+        key_file: Some(shared_key.clone()),
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    assert_eq!(r2["runner_key"], r1["runner_key"]);
+    let config_before = std::fs::read_to_string(home.config_path()).unwrap();
+
+    // --replace-key with --force on a shared key file is refused without modifying key or config.
+    let err_same_path = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2,
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok.clone(),
+        key_file: Some(shared_key.clone()),
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: true,
+        replace_key: true,
+    })
+    .unwrap_err();
+    assert!(
+        err_same_path
+            .message()
+            .contains("shared with another configured edge"),
+        "{err_same_path}"
+    );
+    assert_eq!(std::fs::read(&shared_key).unwrap(), shared_bytes);
+    assert_eq!(
+        std::fs::read_to_string(home.config_path()).unwrap(),
+        config_before
+    );
+
+    // --replace-key when adding a new edge pointing to the same key file is also refused.
+    let err_new_edge = init(&InitEdge {
+        home_id: h3.into(),
+        host_key: k3.clone(),
+        url: format!("wss://relay-c.invalid/v1/canary/{{fingerprint}}/{h3}"),
+        token_file: tok.clone(),
+        key_file: Some(shared_key.clone()),
+        roots: vec![],
+        edge_name: Some("canary".into()),
+        runner_name: None,
+        force: false,
+        replace_key: true,
+    })
+    .unwrap_err();
+    assert!(
+        err_new_edge
+            .message()
+            .contains("shared with another configured edge"),
+        "{err_new_edge}"
+    );
+    assert_eq!(std::fs::read(&shared_key).unwrap(), shared_bytes);
+
+    // --replace-key through a hardlink inode alias of another edge's key is also refused.
+    let alias_key = root.join("edge/alias.key");
+    std::fs::hard_link(&shared_key, &alias_key).unwrap();
+    let err_alias = init(&InitEdge {
+        home_id: h3.into(),
+        host_key: k3.clone(),
+        url: format!("wss://relay-c.invalid/v1/canary/{{fingerprint}}/{h3}"),
+        token_file: tok.clone(),
+        key_file: Some(alias_key.clone()),
+        roots: vec![],
+        edge_name: Some("canary".into()),
+        runner_name: None,
+        force: false,
+        replace_key: true,
+    })
+    .unwrap_err();
+    assert!(
+        err_alias
+            .message()
+            .contains("shared with another configured edge"),
+        "{err_alias}"
+    );
+    std::fs::remove_file(&alias_key).unwrap();
+    assert_eq!(std::fs::read(&shared_key).unwrap(), shared_bytes);
+
+    // An edge with its own unshared key (edge/canary.key) CAN rotate with --replace-key.
+    let r3 = init(&InitEdge {
+        home_id: h3.into(),
+        host_key: k3.clone(),
+        url: format!("wss://relay-c.invalid/v1/canary/{{fingerprint}}/{h3}"),
+        token_file: tok.clone(),
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("canary".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    let r3_rotated = init(&InitEdge {
+        home_id: h3.into(),
+        host_key: k3,
+        url: format!("wss://relay-c.invalid/v1/canary/{{fingerprint}}/{h3}"),
+        token_file: tok,
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("canary".into()),
+        runner_name: None,
+        force: true,
+        replace_key: true,
+    })
+    .unwrap();
+    assert_ne!(r3_rotated["runner_key"], r3["runner_key"]);
+    assert_eq!(std::fs::read(&shared_key).unwrap(), shared_bytes);
+}
+
+#[tokio::test]
+async fn supervisor_cancels_monitor_and_errors_when_all_edges_terminate_without_shutdown() {
+    // 1. All edge tasks panic/terminate without shutdown -> cancels monitor and returns Err.
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async {
+        panic!("simulated edge task crash");
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        supervise_tasks(tasks, shutdown_rx, std::future::pending()),
+    )
+    .await
+    .expect("supervisor hung on monitor_task after all edge tasks exited");
+    let err = result.unwrap_err();
+    assert!(err.message().contains("terminated unexpectedly"), "{err}");
+
+    // 2. Clean shutdown returns Ok(()).
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut task_shutdown = shutdown_rx.clone();
+    tasks.spawn(async move {
+        wait_shutdown(&mut task_shutdown).await;
+    });
+    let _ = shutdown_tx.send(true);
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        supervise_tasks(tasks, shutdown_rx, std::future::pending()),
+    )
+    .await
+    .expect("supervisor did not exit on clean shutdown");
+    assert!(result.is_ok(), "{result:?}");
 }
 
 /// Local mock loopback WebSocket relay for deterministic multi-edge tests.

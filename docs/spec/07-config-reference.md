@@ -154,19 +154,23 @@ where static `host.toml` entries always take precedence (chapter 02 §§3, 4.8).
 
 Read `<home>/runner/runner.toml` at startup and recheck host admission on
 bind. `hosts` accepts only lowercase hyphenated UUIDs; ordinary
-`plak-runner allow` changes only that key. An edge uplink requires an `edge`
-table with `url`, `key_file` and `token_file`, and admits only a host id
-with an explicitly pinned host public key in `edge.host_keys`. The `url` is
-WSS, or WS only on literal `127.0.0.1` or `[::1]`, without userinfo,
-query or fragment. Key and token files are absolute private paths, never
-inline. One line in `token_file` is the raw bearer for native relay
-admission; two lines supply the Access client ID and secret. Neither
-replaces the pinned carrier (chapter 04 §2.9). `plak-runner allow --edge-key` records that
-consent; changing or removing it invalidates the old channel. Unknown keys
-refuse; absence supplies no roots, so serve refuses. Roots and optional
-carried-copy storage must be absolute and cannot overlap the product home or
-each other (copies versus roots). VCS uses those same roots; absent
-`copies` refuses incoming carried copies.
+`plak-runner allow` changes only that key. Edge uplinks are configured either
+under singular `[edge]` or under named `[edges.<name>]` tables, never both
+simultaneously. Each named edge key MUST be 1 to 64 ASCII bytes matching
+`[a-z0-9][a-z0-9_-]*`, and relay `url` and pinned `host_keys` values MUST be
+unique across `[edges]`. Every edge table supplies `url`, `key_file` and
+`token_file`, and admits only a host id present in both `hosts` and that
+edge's own `host_keys` map. The `url` is WSS, or WS only on literal
+`127.0.0.1` or `[::1]`, without userinfo, query or fragment. Key and token
+files are absolute private paths, never inline. One line in `token_file` is
+the raw bearer for native relay admission; two lines supply the Access client
+ID and secret. Neither replaces the pinned carrier (chapter 04 §2.9).
+`plak-runner allow --edge-key [--name <edge>]` records that consent; changing
+or removing it invalidates only that edge's channel. Unknown keys refuse;
+absence supplies no roots, so serve refuses. Roots and optional carried-copy
+storage must be absolute and cannot overlap the product home or each other
+(copies versus roots). VCS uses those same roots; absent `copies` refuses
+incoming carried copies.
 
 Use configured HOME/PATH or runner defaults, not host values. With no
 `path`, the `connect` that starts the daemon probes a login shell once,

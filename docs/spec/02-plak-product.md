@@ -829,25 +829,33 @@ and dropped, so `<command> runner connect --stdio` is the same as
 - `serve` serves this machine's runner daemon in the foreground until it is
   idle.
 - `connect --stdio [--no-start]` bridges standard streams to the daemon,
-  starting it when absent unless `--no-start` is set. `connect --edge` runs
-  the outbound edge uplink to the relay; to a relay that asks, it reports
-  the machine's load and readings once a minute, and to a host that watches,
-  every two seconds (chapter 01 section 8.4). They grant nothing. Exactly
-  one of the two is required.
-- `allow HOST_ID [--edge-key KEY]` adds the host identity to the
+  starting it when absent unless `--no-start` is set. `connect --edge [--name EDGE | --all]`
+  runs the outbound edge uplink(s) to the relay(s) and exits cleanly on SIGINT
+  or SIGTERM: under singular `[edge]` it rejects `--name`, while under
+  `[edges.<name>]` omitting `--name` or passing `--all` supervises every
+  configured edge concurrently and `--name EDGE` runs only that edge. To a
+  relay that asks, it reports the machine's load and readings once a minute,
+  and to a host that watches, every two seconds (chapter 01 section 8.4).
+  They grant nothing. Exactly one of `--stdio` or `--edge` is required.
+- `allow HOST_ID [--edge-key KEY [--name EDGE]]` adds the host identity to the
   `runner.toml` allowlist, keeping the rest of the file as written. With
-  `--edge-key` it also pins that host's edge public key; this requires an
-  existing `[edge]` table. Consent is written under a lock and only when it
+  `--edge-key` it also pins that host's edge public key on `[edge]` or
+  `[edges.<edge>]` (inferring the unique matching `[edges.<edge>]` when
+  `--name` is omitted). Consent is written under a lock and only when it
   changed, and the updated file must still parse.
 - `identity [--key-file FILE] [--json]` prints public machine identity
-  (`fingerprint`, existing `runner_id`, `protocol` and `runner_key`) without
-  creating a runner ID or endpoint key.
-- `init-edge --home-id UUID --host-key KEY (--url URL | --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name NAME] [--force] [--json]`
+  (`fingerprint`, existing `runner_id`, `protocol`, `runner_key` and
+  configured edge summaries) without creating a runner ID or endpoint key.
+- `init-edge --home-id UUID --host-key KEY (--url URL | --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name EDGE] [--runner-name ALIAS] [--force] [--json]`
   validates a path-only private relay credential file (`0600` in an owned
-  `0700` directory), creates or reuses the endpoint key, atomically updates
-  `runner.toml` with `[edge]`, `hosts`, `edge.host_keys` and any `--root`
-  entries under the consent lock, and prints the matching `plak-host runner pair`
-  command.
+  `0700` directory), creates or reuses the endpoint key (defaulting to
+  `$PLAK_HOME/edge/runner.key` for singular `[edge]` and
+  `$PLAK_HOME/edge/<edge>.key` for `[edges.<edge>]`, and refusing
+  `--replace-key` when another configured edge shares the same key file or
+  inode), atomically updates `runner.toml` with `[edge]` (when `--name` is
+  omitted) or `[edges.<edge>]` (when `--name` is set, refusing `[edge]` ↔
+  `[edges]` conflicts), `hosts`, `host_keys` and any `--root` entries under
+  the consent lock, and prints the matching `plak-host runner pair` command.
 - `edge-key generate FILE [--replace]` exclusively creates a private mode
   0600 endpoint key file and prints only its public key; only `--replace`
   atomically replaces an existing safe file. `edge-key public FILE` prints
@@ -855,8 +863,8 @@ and dropped, so `<command> runner connect --stdio` is the same as
   private key bytes.
 - `ps` lists the lines and jobs this machine's daemon holds, without job
   bodies. `status` prints the runner home, the build identity, the
-  configuration path with its root and host counts, the edge uplink, and
-  then `ps`.
+  configuration path with its root and host counts, every configured edge
+  uplink without secrets, and then `ps`.
 - `stop` stops the daemons of all protocols in this runner home. A running
   edge uplink can start a daemon again.
 
