@@ -726,4 +726,88 @@ async fn legitimate_git_worktree_submodule_and_hook_symlink_still_work() {
         panic!("worktree submodule diff");
     };
     assert!(text.contains("+wt-sub-edit"));
+
+    // Worktree of a bare repository (`core.bare=true` in common config).
+    let bare_root = tempfile::tempdir().unwrap();
+    let bare = bare_root.path().join("origin.git");
+    git(
+        bare_root.path(),
+        &["init", "--bare", "--quiet", "origin.git"],
+    );
+    git(
+        main.path(),
+        &[
+            "push",
+            "--quiet",
+            bare.to_str().unwrap(),
+            "HEAD:refs/heads/main",
+        ],
+    );
+    let bare_wt = bare_root.path().join("wt-from-bare");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            bare_wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(bare_wt.join("file"), "bare-wt-edit\n").unwrap();
+    let bare_wt_env = environment(&bare_wt);
+    let bare_wt_status = status(&bare_wt_env).await;
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&bare_wt_env, diff_request(&bare_wt_status, 0)).await
+    else {
+        panic!("bare worktree diff");
+    };
+    assert!(text.contains("+bare-wt-edit"));
+
+    // Worktree of a submodule (`core.worktree` in shared submodule config).
+    let sub_wt_parent = tempfile::tempdir().unwrap();
+    let sub_wt = sub_wt_parent.path().join("sub-wt");
+    git(
+        &sub_checkout,
+        &["worktree", "add", "--detach", sub_wt.to_str().unwrap()],
+    );
+    std::fs::write(sub_wt.join("file"), "sub-wt-edit\n").unwrap();
+    let sub_wt_env = environment(&sub_wt);
+    let sub_wt_status = status(&sub_wt_env).await;
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&sub_wt_env, diff_request(&sub_wt_status, 0)).await
+    else {
+        panic!("submodule worktree diff");
+    };
+    assert!(text.contains("+sub-wt-edit"));
+
+    // Submodule with sparse checkout enabled (`core.worktree` moved to `config.worktree`),
+    // plus its linked worktree still working.
+    git(&sub_checkout, &["sparse-checkout", "init", "--cone"]);
+    let sparse_sub_status = status(&sub_env).await;
+    let ChangesAnswer::Diff(ChangesDiff::Patch { text }) =
+        ask(&sub_env, diff_request(&sparse_sub_status, 0)).await
+    else {
+        panic!("sparse submodule diff");
+    };
+    assert!(text.contains("+sub-edit"));
+    let sparse_sub_wt_status = status(&sub_wt_env).await;
+    assert_eq!(sparse_sub_wt_status.entries[0].path, "file");
+
+    // A worktree whose shared config points `core.worktree` at an arbitrary
+    // non-submodule directory must still be refused.
+    let rogue_dir = tempfile::tempdir().unwrap();
+    git(
+        &bare,
+        &[
+            "config",
+            "core.worktree",
+            rogue_dir.path().to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        ask(&bare_wt_env, ChangesRequest::status()).await,
+        ChangesAnswer::Refused(ChangesRefusal::UnsafeRepository),
+        "unvalidated common core.worktree in worktree must be refused"
+    );
 }

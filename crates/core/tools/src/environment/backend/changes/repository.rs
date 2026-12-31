@@ -519,13 +519,14 @@ async fn audit_configs(
     identity: &ChangesRepository,
     layout: Layout,
 ) -> Result<(), ChangesRefusal> {
-    let mut configs = vec![(identity.common_dir.join("config"), true)];
-    configs.push((identity.common_dir.join("config.worktree"), false));
-    if identity.git_dir != identity.common_dir {
-        configs.push((identity.git_dir.join("config.worktree"), false));
-    }
+    // Git reads only `common_dir/config` and this checkout's own `git_dir/config.worktree`
+    // (for `Layout::Main` / `Layout::Submodule`, `git_dir == common_dir`).
+    let configs = [
+        (identity.common_dir.join("config"), true),
+        (identity.git_dir.join("config.worktree"), false),
+    ];
     let mut saw_submodule_worktree = false;
-    for (config, is_main_config) in configs {
+    for (config, is_common_config) in configs {
         if config.symlink_metadata().is_err() {
             continue;
         }
@@ -559,17 +560,50 @@ async fn audit_configs(
                 .position(|byte| *byte == b'\n')
                 .map_or((entry, &b""[..]), |end| (&entry[..end], &entry[end + 1..]));
             match name {
-                b"core.bare" if value == b"false" => {}
+                b"core.bare"
+                    if value.eq_ignore_ascii_case(b"false")
+                        || (layout == Layout::Worktree && is_common_config) => {}
                 b"extensions.refstorage" if !value.contains(&b':') => {}
-                b"core.worktree"
-                    if layout == Layout::Submodule && is_main_config && !saw_submodule_worktree =>
-                {
+                b"core.worktree" => {
                     let worktree =
                         std::str::from_utf8(value).map_err(|_| ChangesRefusal::UnsafeRepository)?;
-                    if no_symlink_path(&identity.git_dir.join(worktree))? != identity.toplevel {
-                        return Err(ChangesRefusal::UnsafeRepository);
+                    match layout {
+                        Layout::Submodule => {
+                            if no_symlink_path(&identity.git_dir.join(worktree))?
+                                != identity.toplevel
+                            {
+                                return Err(ChangesRefusal::UnsafeRepository);
+                            }
+                            saw_submodule_worktree = true;
+                        }
+                        Layout::Worktree if is_common_config => {
+                            // A worktree of a submodule inherits the submodule's shared
+                            // `core.worktree` in `common_dir/config`; explicit `GIT_DIR`
+                            // and `GIT_WORK_TREE` override it. Verify it points to a real
+                            // submodule checkout bound back to `common_dir`.
+                            let main_root = no_symlink_path(&identity.common_dir.join(worktree))?;
+                            if !submodule_under_ancestor(&main_root, &identity.common_dir) {
+                                return Err(ChangesRefusal::UnsafeRepository);
+                            }
+                            let main_redirect = read_small(&main_root.join(".git"))?;
+                            let main_target = main_redirect
+                                .trim_end_matches(GIT_ENDS)
+                                .strip_prefix("gitdir: ")
+                                .ok_or(ChangesRefusal::UnsafeRepository)?;
+                            if no_symlink_path(&main_root.join(main_target))? != identity.common_dir
+                            {
+                                return Err(ChangesRefusal::UnsafeRepository);
+                            }
+                        }
+                        Layout::Worktree => {
+                            if no_symlink_path(&identity.git_dir.join(worktree))?
+                                != identity.toplevel
+                            {
+                                return Err(ChangesRefusal::UnsafeRepository);
+                            }
+                        }
+                        Layout::Main => return Err(ChangesRefusal::UnsafeRepository),
                     }
-                    saw_submodule_worktree = true;
                 }
                 _ if name.starts_with(b"filter.") && value.trim_ascii().is_empty() => {}
                 _ => return Err(ChangesRefusal::UnsafeRepository),
