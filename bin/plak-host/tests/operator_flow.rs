@@ -1569,6 +1569,27 @@ fn cross_home_adopt_and_preserve_principals_round_trip() {
     );
     assert_eq!(status, 422);
 
+    // Before Host B receives Host A's matching template/model settings, --adopt refuses cleanly.
+    let mismatched_settings_adopt = run_client_raw(
+        &bins.client,
+        &root,
+        &client_cfg,
+        &[
+            "--host",
+            "dst",
+            "import",
+            single_export.to_str().unwrap(),
+            "--adopt",
+        ],
+    );
+    assert!(!mismatched_settings_adopt.status.success());
+    let mismatch_stderr = String::from_utf8_lossy(&mismatched_settings_adopt.stderr);
+    assert!(
+        mismatch_stderr.contains("root template `lead`")
+            && mismatch_stderr.contains("push matching settings first"),
+        "{mismatch_stderr}"
+    );
+
     // `plak import-all --preserve-principals --adopt` migrates settings (keeping bob@example.test)
     // and adopts the session from Host A onto Host B.
     let import_all_out = run_client(

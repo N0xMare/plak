@@ -3059,3 +3059,259 @@ fn adopt_session_rebinds_home_runner_and_settings_while_preserving_guards() {
         Ok(())
     });
 }
+
+#[test]
+fn adopt_session_refuses_incompatible_target_settings_templates() {
+    use super::super::line::{ExportReply, LineExport, LineHistory, seed_fixture};
+    use super::super::tree::{ForkSource, TreeRequest};
+    use crate::orchestration::tree::hosted::line_for_node;
+
+    const ADOPT_REQ: &str = "00000000-0000-4000-8000-000000000051";
+    const ADOPT_TREE: &str = "00000000-0000-4000-8000-000000000052";
+    const ADOPT_SESSION: &str = "00000000-0000-4000-8000-000000000053";
+
+    let mut source_settings = settings(&["alice"]);
+    let base_template = source_settings.templates["coder"].clone();
+    let card = |account: &str, model: &str| {
+        let mut card = base_template.clone();
+        card.account = account.into();
+        card.model = model.into();
+        card.description = "Card".into();
+        card
+    };
+    source_settings
+        .templates
+        .insert("coder".into(), card("openai", "gpt-5.4"));
+    source_settings
+        .templates
+        .insert("reviewer".into(), card("claude", "claude-sonnet-5"));
+    source_settings.default_profile.working_set = vec!["reviewer".into()];
+
+    let db_a = database();
+    let home_a = Home::open(&db_a, "home-a", 0).unwrap();
+    let browser_a = identity("alice");
+    let owner = identity("owner");
+    let line = line_for_node(TREE, TREE).unwrap();
+    let (history, _, _) = seed_fixture().unwrap();
+    let export = LineExport {
+        line: line.clone(),
+        head: "fixture-head".into(),
+        history: LineHistory::from_portable(&history).unwrap(),
+        history_digest: "cd".repeat(32),
+    };
+    let export_reply = serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap();
+    let document = operation(&db_a, &home_a, |tx| {
+        tx.put_settings(0, &source_settings)?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        let created = NewSession {
+            request_id: REQUEST.into(),
+            runner: RunnerLabel {
+                name: "remote".into(),
+                runner_id: pin().machine,
+            },
+            workspace: "/work".into(),
+            profile: None,
+            template: None,
+            model: None,
+            accounts: Vec::new(),
+            project: None,
+        };
+        tx.new_session(
+            &browser_a,
+            &created,
+            &SessionPlace::folder(&created.workspace, WorkspaceVerdict::Unchecked, None),
+            TREE,
+            SESSION,
+            0,
+        )?;
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body)? else {
+            panic!("expected a create");
+        };
+        let source = ForkSource {
+            source_line: line.clone(),
+            source_head: "fixture-head".into(),
+            settings_revision: 1,
+            profile: source_create.profile,
+            runner: source_create.runner,
+            imported_rows: Vec::new(),
+        };
+        let text = SessionExport::assemble("home-a", SESSION, None, source, &export_reply)?
+            .expect("export assembly");
+        Ok(SessionExport::read(&text).unwrap())
+    });
+
+    let db_b = database();
+    let home_b = Home::open(&db_b, "home-b", 0).unwrap();
+    let target_pin = RunnerPin {
+        machine: "machine-b".into(),
+        runner_key: "runner-b-public".into(),
+        host_key: "host-b-public".into(),
+    };
+    let refusal = |outcome: SessionCreation| match outcome {
+        SessionCreation::Refused {
+            code: None,
+            message: Some(message),
+        } => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    operation(&db_b, &home_b, |tx| {
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(target_pin.clone()),
+        )?;
+
+        // 1. Target settings lacks root template `coder`.
+        let mut missing_root = settings(&["bob"]);
+        missing_root.templates.remove("coder");
+        missing_root
+            .templates
+            .insert("other".into(), card("openai", "gpt-5.4"));
+        missing_root.default_profile.root = Some("other".into());
+        tx.put_settings(0, &missing_root)?;
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(
+            err.contains("does not define root template `coder`"),
+            "{err}"
+        );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // 2. Target settings defines `coder` with a different model.
+        let mut wrong_root_model = source_settings.clone();
+        wrong_root_model.principals = vec!["bob".into()];
+        wrong_root_model
+            .templates
+            .insert("coder".into(), card("openai", "gpt-5.3"));
+        tx.put_settings(1, &wrong_root_model)?;
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            2,
+        )?);
+        assert!(
+            err.contains("root template `coder`")
+                && err.contains("`gpt-5.3`")
+                && err.contains("`gpt-5.4`"),
+            "{err}"
+        );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // 3. Target settings defines `coder` with same model but wrong provider kind.
+        let mut wrong_root_kind = source_settings.clone();
+        wrong_root_kind.principals = vec!["bob".into()];
+        wrong_root_kind
+            .templates
+            .insert("coder".into(), card("claude", "gpt-5.4"));
+        tx.put_settings(2, &wrong_root_kind)?;
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            3,
+        )?);
+        assert!(
+            err.contains("root template `coder`")
+                && err.contains("`claude`")
+                && err.contains("`openai`"),
+            "{err}"
+        );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // 4. Target settings matches `coder` but lacks frozen roster template `reviewer`.
+        let mut missing_subagent = source_settings.clone();
+        missing_subagent.principals = vec!["bob".into()];
+        missing_subagent.default_profile.working_set.clear();
+        missing_subagent.templates.remove("reviewer");
+        tx.put_settings(3, &missing_subagent)?;
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            4,
+        )?);
+        assert!(err.contains("does not define template `reviewer`"), "{err}");
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // 5. Target settings defines `reviewer` with a different model.
+        let mut wrong_subagent_model = source_settings.clone();
+        wrong_subagent_model.principals = vec!["bob".into()];
+        wrong_subagent_model
+            .templates
+            .insert("reviewer".into(), card("claude", "claude-sonnet-4"));
+        tx.put_settings(4, &wrong_subagent_model)?;
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &document,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            5,
+        )?);
+        assert!(
+            err.contains("template `reviewer`")
+                && err.contains("`claude-sonnet-4`")
+                && err.contains("`claude-sonnet-5`"),
+            "{err}"
+        );
+        assert_eq!(tx.read_import_stage(&document.stage_key())?, None);
+
+        // 6. Once target settings defines matching `coder` and `reviewer`, adopt succeeds.
+        let mut matching = source_settings.clone();
+        matching.principals = vec!["bob".into()];
+        tx.put_settings(5, &matching)?;
+        assert_eq!(
+            tx.adopt_session(
+                &owner,
+                ADOPT_REQ,
+                &document,
+                Some("machine-b"),
+                &WorkspaceVerdict::Valid,
+                ADOPT_TREE,
+                ADOPT_SESSION,
+                6,
+            )?,
+            SessionCreation::Pending {
+                tree_id: ADOPT_TREE.into()
+            }
+        );
+        let frame = tx
+            .protocol()
+            .pending(&format!("tree:{ADOPT_TREE}"), 6)?
+            .remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
+            panic!("expected CreateTree");
+        };
+        assert_eq!(create.settings_revision, 6);
+        Ok(())
+    });
+}

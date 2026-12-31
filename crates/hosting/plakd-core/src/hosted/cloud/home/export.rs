@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 
+use plakd_wire_types::HostedSettings;
 use plakd_wire_types::session_export::{FORMAT, PORTABLE_SESSION, PREVIOUS_VERSION, VERSION};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,9 @@ use super::super::tree::ForkSource;
 use super::super::{Error, Result};
 use super::sessions::{SessionCreation, request_uuid, workspace_refusal};
 use super::{HomeTransaction, IngressIdentity};
+use crate::hosted::account::{AccountRef, Vertical};
 use crate::hosted::sessions::digest_parts;
+use crate::orchestration::epoch::OrchestrationSnapshot;
 
 /// Maximum bytes stored in one `home_import_chunk` BLOB row (well under DO SQLite cell limits).
 pub const IMPORT_CHUNK_BYTES: usize = 128 * 1024;
@@ -56,8 +59,10 @@ pub struct SessionExport {
     pub version: u32,
     /// [`PORTABLE_SESSION`].
     pub kind: String,
-    /// The home that wrote it; only that home restores it, since the
-    /// binding names that home's settings revision.
+    /// The home that wrote it. Default import restores it only on that home,
+    /// since the binding names that home's settings revision; owner-authorized
+    /// adoption rebinds the session to the target home, runner and latest
+    /// compatible settings revision.
     pub home_id: String,
     /// The exported session.
     pub session: String,
@@ -511,10 +516,16 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 ));
             }
             let latest = self.settings()?;
-            if latest.revision == 0 || latest.document.is_none() {
+            let Some(target_settings) = latest.document.as_ref().filter(|_| latest.revision > 0)
+            else {
                 return refused(
                     "this home has no settings revision; push settings first".to_owned(),
                 );
+            };
+            if let Some(reason) =
+                adopted_settings_refusal(target_settings, latest.revision, &source.profile.epoch)
+            {
+                return refused(reason);
             }
             let mut adopted = source.clone();
             adopted.runner.runner_id = pin.machine;
@@ -562,4 +573,88 @@ impl<S: Sql> HomeTransaction<'_, S> {
             now,
         )
     }
+}
+
+fn adopted_settings_refusal(
+    settings: &HostedSettings,
+    revision: u64,
+    epoch: &OrchestrationSnapshot,
+) -> Option<String> {
+    let Some(root_name) = epoch.root_template.as_deref() else {
+        return Some("adopted session has no root template".to_owned());
+    };
+    if let Some(reason) = template_compatibility_refusal(
+        settings,
+        revision,
+        "root template",
+        root_name,
+        &epoch.root_tuple,
+        &epoch.root_account,
+    ) {
+        return Some(reason);
+    }
+    for (name, binding) in &epoch.roster {
+        if let Some(reason) = template_compatibility_refusal(
+            settings,
+            revision,
+            "template",
+            name.as_str(),
+            &binding.tuple_id,
+            &binding.account,
+        ) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn template_compatibility_refusal(
+    settings: &HostedSettings,
+    revision: u64,
+    role: &str,
+    name: &str,
+    expected_model: &str,
+    expected_account: &str,
+) -> Option<String> {
+    let Some(template) = settings.templates.get(name) else {
+        return Some(format!(
+            "settings revision {revision} does not define {role} `{name}`; push matching settings first"
+        ));
+    };
+    if template.model != expected_model {
+        return Some(format!(
+            "settings revision {revision} binds {role} `{name}` to model `{}` instead of `{expected_model}`; push matching settings first",
+            template.model
+        ));
+    }
+    let account_matches = match (
+        template.account.parse::<AccountRef>(),
+        expected_account.parse::<AccountRef>(),
+    ) {
+        (Ok(template_account), Ok(bound_account)) => {
+            if template_account.vertical() != bound_account.vertical() {
+                false
+            } else if template_account.vertical() == Vertical::OpenAiCompat
+                && settings.openai_compat.is_none()
+            {
+                return Some(format!(
+                    "settings revision {revision} has no `openai_compat` endpoint for {role} `{name}`; push matching settings first"
+                ));
+            } else {
+                true
+            }
+        }
+        (Err(_), Err(_)) => template.account == expected_account,
+        _ => false,
+    };
+    if !account_matches {
+        let expected_kind = expected_account
+            .parse::<AccountRef>()
+            .map_or(expected_account, |account| account.vertical().as_str());
+        return Some(format!(
+            "settings revision {revision} binds {role} `{name}` to account `{}` instead of `{expected_kind}`; push matching settings first",
+            template.account
+        ));
+    }
+    None
 }

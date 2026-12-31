@@ -358,8 +358,10 @@ still verifies the envelope, version, `history_digest`, seed commitment,
 rebinds `runner.runner_id` to this home's currently paired machine for
 `runner.name` (refusing if that runner name is not paired) and rebinds
 `settings_revision` to this home's latest settings revision (refusing if this
-home has no settings revision yet) while keeping the document's frozen binding
-and projected rows. A runner that does not answer leaves the check to open, as
+home has no settings revision yet, or if that revision does not define the
+document's frozen root template and every frozen roster template with the
+bound model, provider kind and required endpoint) while keeping the document's
+frozen binding and projected rows. A runner that does not answer leaves the check to open, as
 for creation (section 4.4). Home stages the document's root export in its own
 storage under the seed `(line, head, digest)`. A seeded line reads the history
 from Home's stage before asking the source line, so a restore works after the
@@ -740,6 +742,13 @@ change that read a request body. The routes are owned by
   this home cannot read. An import has no request id, so sending it again
   makes a second session. After `202` a client finds the session by the tree
   of its directory row, which `plak ls --json` prints as `tree_id`.
+- `POST /admin/import/adopt` restores an export document from another home
+  under owner authority (section 2.5.1). It uses the same response shapes and
+  status codes as `POST /admin/import`, refusing `409` when the document's
+  runner name is not paired on this home, when this home has no settings
+  revision, when the latest settings revision lacks or disagrees with the
+  document's frozen root or roster template bindings, or when the target
+  runner refuses the workspace.
 - `PUT /admin/test/runner-pins/<name>` stages a runner pin without pairing
   proof. It exists only when the deployment enables `HOME_TEST_HOOKS`;
   `check-config.py` refuses that variable outside the `preview` environment.

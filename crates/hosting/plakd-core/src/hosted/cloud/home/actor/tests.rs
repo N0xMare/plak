@@ -1330,12 +1330,53 @@ async fn adopt_import_rebinds_across_homes_and_refuses_unauthorized_or_invalid_i
     .unwrap();
     assert!(err.contains("no settings revision"), "{err}");
 
-    // Push two settings revisions on target so latest revision is 2.
+    // Push target settings lacking the root template `coder`: adopt refuses 409 before staging.
+    let mut missing_template = settings(&["target-user"]);
+    let coder_template = missing_template.templates.remove("coder").unwrap();
+    missing_template
+        .templates
+        .insert("other".into(), coder_template);
+    missing_template.default_profile.root = Some("other".into());
     target
-        .run(|tx| {
-            tx.put_settings(0, &settings(&["target-user"]))?;
-            tx.put_settings(1, &settings(&["target-user"]))
-        })
+        .run(|tx| tx.put_settings(0, &missing_template))
+        .unwrap();
+    let err = response(
+        target
+            .admin(&owner, &adopt_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        409,
+    )
+    .unwrap();
+    assert!(
+        err.contains("import_refused") && err.contains("does not define root template `coder`"),
+        "{err}"
+    );
+    assert!(target.host().deliveries.borrow().is_empty());
+
+    // Push target settings defining `coder` with a different model: adopt refuses 409 before staging.
+    let mut wrong_model = settings(&["target-user"]);
+    wrong_model.templates.get_mut("coder").unwrap().model = "different-model".into();
+    target.run(|tx| tx.put_settings(1, &wrong_model)).unwrap();
+    let err = response(
+        target
+            .admin(&owner, &adopt_op, Some(cross_home_doc.clone()))
+            .await
+            .unwrap(),
+        409,
+    )
+    .unwrap();
+    assert!(
+        err.contains("import_refused")
+            && err.contains("root template `coder`")
+            && err.contains("`different-model`"),
+        "{err}"
+    );
+    assert!(target.host().deliveries.borrow().is_empty());
+
+    // Push matching settings on target so latest revision is 3.
+    target
+        .run(|tx| tx.put_settings(2, &settings(&["target-user"])))
         .unwrap();
 
     // Strict import without adopt still refuses cross-home document.
@@ -1367,5 +1408,5 @@ async fn adopt_import_rebinds_across_homes_and_refuses_unauthorized_or_invalid_i
     assert_eq!(create.home_id, target.admitted().id());
     assert_eq!(create.runner.name, "remote");
     assert_eq!(create.runner.runner_id, "target-machine-new");
-    assert_eq!(create.settings_revision, 2);
+    assert_eq!(create.settings_revision, 3);
 }
