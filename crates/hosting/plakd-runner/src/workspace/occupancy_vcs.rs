@@ -228,6 +228,52 @@ pub fn reserve_copy_namespace(common: &Path, digest: &str) -> Result<std::fs::Fi
     namespace::reserve_prefix(common, digest)
 }
 
+pub(super) fn verify_existing_copy_namespace_within(
+    common: &Path,
+    digest: &str,
+    deadline: std::time::Instant,
+) -> Result<std::fs::File, VcsError> {
+    namespace::verify_existing_owner_within(common, digest, deadline)
+}
+
+/// Acquires an exclusive `flock` before `deadline` without blocking past it.
+/// Returns `Ok(true)` when acquired or `Ok(false)` if `deadline` elapsed.
+pub(super) fn lock_exclusive_until(
+    file: &std::fs::File,
+    deadline: std::time::Instant,
+) -> std::io::Result<bool> {
+    use rustix::fs::{FlockOperation, flock};
+    use rustix::io::Errno;
+
+    let mut poll = std::time::Duration::from_millis(1);
+    loop {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(true),
+            Err(Errno::WOULDBLOCK | Errno::INTR) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Ok(false);
+                }
+                std::thread::sleep(poll.min(remaining));
+                poll = (poll * 2).min(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Whether `dir` has the layout of a bare Git repository (`HEAD` file plus
+/// `objects/` and `refs/` or `reftable/` subdirectories, without following symlinks).
+pub(super) fn is_bare_git_dir(dir: &Path) -> bool {
+    let is_file = |name: &str| {
+        std::fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.file_type().is_file())
+    };
+    let is_dir = |name: &str| {
+        std::fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.file_type().is_dir())
+    };
+    is_file("HEAD") && is_dir("objects") && (is_dir("refs") || is_dir("reftable"))
+}
+
 pub fn copy_namespace_owner(common: &Path, dir: &str) -> Result<(String, String), VcsError> {
     let (tree8, agent) = names::copy_parts(dir).ok_or_else(|| {
         VcsError::mint_unavailable("unrecognized copy identity; artifacts retained")
@@ -464,10 +510,12 @@ pub(super) fn remove_dir_within(dir: &Path, deadline: std::time::Instant) -> Res
     })
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
 enum CopyGitMarker {
     Absent,
-    OwnedWorktree,
+    OwnedWorktree {
+        admin_dir: PathBuf,
+        admin_exists: bool,
+    },
     Foreign,
 }
 
@@ -496,7 +544,7 @@ fn read_small_regular_file(path: &Path) -> Option<String> {
 /// a worktree pointer targeting `{common_real}/worktrees/<name>` for `expected`
 /// itself. When the admin directory still exists, its `gitdir` back-pointer
 /// must resolve to `{expected}/.git`; when Git already dropped the admin
-/// directory after an earlier failed removal, the admin directory name must
+/// directory after an earlier removal step, the admin directory name must
 /// match `expected`'s own basename (`id` or `<id><ascii_digits>`).
 fn inspect_copy_git_marker(expected: &Path, common_real: &Path) -> CopyGitMarker {
     let marker = expected.join(".git");
@@ -541,7 +589,10 @@ fn inspect_copy_git_marker(expected: &Path, common_real: &Path) -> CopyGitMarker
             if normalize_without_symlinks(&resolved.join(back_target)).as_deref()
                 == Some(marker.as_path())
             {
-                CopyGitMarker::OwnedWorktree
+                CopyGitMarker::OwnedWorktree {
+                    admin_dir: resolved,
+                    admin_exists: true,
+                }
             } else {
                 CopyGitMarker::Foreign
             }
@@ -554,12 +605,41 @@ fn inspect_copy_git_marker(expected: &Path, common_real: &Path) -> CopyGitMarker
                 .strip_prefix(expected_id)
                 .is_some_and(|suffix| suffix.bytes().all(|byte| byte.is_ascii_digit()));
             if matches_name {
-                CopyGitMarker::OwnedWorktree
+                CopyGitMarker::OwnedWorktree {
+                    admin_dir: resolved,
+                    admin_exists: false,
+                }
             } else {
                 CopyGitMarker::Foreign
             }
         }
         _ => CopyGitMarker::Foreign,
+    }
+}
+
+fn git_ref_exists_within(
+    launch: &Path,
+    reference: &str,
+    timeout: std::time::Duration,
+) -> Result<bool, VcsError> {
+    let output = git::git_query_within(
+        launch,
+        &["show-ref", "--verify", "--quiet", reference],
+        timeout,
+    )
+    .map_err(|_| {
+        VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "copy ownership pin could not be inspected; retained",
+        )
+    })?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(VcsError::new(
+            VcsErrorKind::RecoveryRequired,
+            "copy ownership pin state is uncertain; retained",
+        )),
     }
 }
 
@@ -638,12 +718,8 @@ fn unmint_copy_within(
         }
         SessionVcs::Git => {
             let common = pins::common_within(launch, remaining()?)?;
-            if copy_namespace_owner(&common, agent_id)?.0 != namespace {
-                return Err(VcsError::mint_unavailable(
-                    "copy namespace owner differs; retained",
-                ));
-            }
-            let _namespace_guard = reserve_copy_namespace(&common, namespace)?;
+            let _namespace_guard =
+                verify_existing_copy_namespace_within(&common, namespace, deadline)?;
             let common_real = common.canonicalize().map_err(|_| {
                 VcsError::new(
                     VcsErrorKind::RecoveryRequired,
@@ -654,45 +730,73 @@ fn unmint_copy_within(
             let expected = match &presence {
                 CopyPresence::Absent(path) | CopyPresence::Dir(path) => path.as_path(),
             };
+            let base_ref = pins::reference(namespace, "bases", logical_agent);
+            pins::check_name(&base_ref)?;
+            let has_base_pin = git_ref_exists_within(launch, &base_ref, remaining()?)?;
             let registered = git_worktree_registered_within(launch, expected, remaining()?)?;
             match presence {
                 CopyPresence::Dir(ref dir) => {
-                    let marker = inspect_copy_git_marker(dir, &common_real);
-                    match (registered, marker) {
-                        (_, CopyGitMarker::Foreign) => {
+                    if !has_base_pin {
+                        return Err(VcsError::new(
+                            VcsErrorKind::RecoveryRequired,
+                            "copy directory has no Plak ownership pin; retained",
+                        ));
+                    }
+                    match inspect_copy_git_marker(dir, &common_real) {
+                        CopyGitMarker::Foreign => {
                             return Err(VcsError::new(
                                 VcsErrorKind::RecoveryRequired,
                                 "copy directory holds foreign git metadata; retained",
                             ));
                         }
-                        (false, CopyGitMarker::Absent) => {
+                        CopyGitMarker::Absent => {
                             return Err(VcsError::new(
                                 VcsErrorKind::RecoveryRequired,
-                                "unregistered copy directory has no ownership proof; retained",
+                                "copy directory has no .git worktree marker; retained",
                             ));
                         }
-                        (true, CopyGitMarker::OwnedWorktree) => {
-                            // Remove worktree contents (including any embedded `.git`
-                            // repositories) while keeping `{dir}/.git` until Git drops
-                            // the registration, so a partial failure never loses proof.
-                            remove_dir_contents_except(
-                                dir,
-                                Some(std::ffi::OsStr::new(".git")),
-                                deadline,
-                            )?;
-                            remove_registered_worktree(launch, dir, remaining()?)?;
-                        }
-                        (true, CopyGitMarker::Absent) => {
-                            // Registration in `launch` proves ownership even if `.git`
-                            // was deleted; empty and remove the folder before dropping
-                            // the registration so `git worktree remove` does not stall
-                            // on missing-`.git` validation.
-                            remove_dir_within(dir, deadline)?;
-                            remove_registered_worktree(launch, dir, remaining()?)?;
-                        }
-                        (false, CopyGitMarker::OwnedWorktree) => {
-                            // Git already dropped the registration on an earlier failed
-                            // removal, while `{dir}/.git` still proves ownership.
+                        CopyGitMarker::OwnedWorktree {
+                            admin_dir,
+                            admin_exists,
+                        } => {
+                            if registered && !admin_exists {
+                                return Err(VcsError::new(
+                                    VcsErrorKind::RecoveryRequired,
+                                    "Git worktree registration disagrees with copy .git pointer; retained",
+                                ));
+                            }
+                            // Unregister first (keeping `admin_dir/gitdir` until last inside
+                            // `admin_dir`) so a partial directory deletion never leaves a
+                            // gutted copy registered as live.
+                            if admin_exists {
+                                remove_dir_contents_except(
+                                    &admin_dir,
+                                    Some(std::ffi::OsStr::new("gitdir")),
+                                    deadline,
+                                )?;
+                                remaining()?;
+                                std::fs::remove_file(admin_dir.join("gitdir")).map_err(|_| {
+                                    VcsError::new(
+                                        VcsErrorKind::RecoveryRequired,
+                                        "worktree admin gitdir could not be removed",
+                                    )
+                                })?;
+                                std::fs::remove_dir(&admin_dir).map_err(|_| {
+                                    VcsError::new(
+                                        VcsErrorKind::RecoveryRequired,
+                                        "worktree admin directory could not be removed",
+                                    )
+                                })?;
+                                let _ = std::fs::remove_dir(common_real.join("worktrees"));
+                            }
+                            if git_worktree_registered_within(launch, dir, remaining()?)? {
+                                return Err(VcsError::new(
+                                    VcsErrorKind::RecoveryRequired,
+                                    "Git worktree registration remains before directory removal",
+                                ));
+                            }
+                            // Delete directory contents keeping `{dir}/.git` last so a
+                            // partial failure preserves `{dir}/.git` + `base_ref` for retry.
                             remove_dir_contents_except(
                                 dir,
                                 Some(std::ffi::OsStr::new(".git")),
@@ -758,12 +862,7 @@ fn unmint_copy_within(
                     "worktree removed but branch presence is uncertain",
                 ));
             }
-            pins::update_reserved_within(
-                launch,
-                &[(pins::reference(namespace, "bases", logical_agent), None)],
-                false,
-                remaining()?,
-            )?;
+            pins::update_reserved_within(launch, &[(base_ref, None)], false, remaining()?)?;
         }
     }
     Ok(())

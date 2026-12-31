@@ -447,6 +447,26 @@ impl Repo {
         locked.map_err(|error| refused(format!("JJ repository lock: {error}")))
     }
 
+    /// [`Self::lock`] bounded by `deadline` so lock contention never bypasses
+    /// an operation's time budget.
+    fn lock_within(&self, deadline: std::time::Instant) -> Result<std::fs::File, VcsError> {
+        use rustix::fs::{Mode, OFlags};
+        let file = rustix::fs::open(
+            self.directory.join("plak.lock"),
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map(std::fs::File::from)
+        .map_err(|error| recovery(format!("JJ repository lock: {error}")))?;
+        match super::lock_exclusive_until(&file, deadline) {
+            Ok(true) => Ok(file),
+            Ok(false) => Err(recovery(
+                "JJ repository lock exceeded its time budget; retained",
+            )),
+            Err(error) => Err(recovery(format!("JJ repository lock: {error}"))),
+        }
+    }
+
     fn jj<S: AsRef<OsStr>>(
         &self,
         write: bool,
@@ -1164,6 +1184,13 @@ pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Re
             }
             if kind.is_dir() {
                 if relative != Path::new(".jj") {
+                    if relative.starts_with("target")
+                        && super::is_bare_git_dir(&path.join(&relative))
+                    {
+                        return Err(uncovered(
+                            "nested repository content is not covered by sealing; workspace retained",
+                        ));
+                    }
                     directories.push(relative);
                 }
                 continue;
@@ -1229,6 +1256,103 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
     )
 }
 
+/// Reads a small regular file under `{dir}/.jj` without following symlinks.
+fn read_small_nofollow(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Read as _;
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn read_protobuf_varint(bytes: &[u8], offset: &mut usize) -> Option<u64> {
+    let mut value = 0_u64;
+    let mut shift = 0_u32;
+    loop {
+        let byte = *bytes.get(*offset)?;
+        *offset += 1;
+        value |= u64::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift = shift.checked_add(7)?;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+/// Reads the JJ workspace name recorded in `{dir}/.jj/working_copy/checkout`
+/// (JJ `local_working_copy.proto::Checkout`, field 3 `workspace_name`),
+/// without following symlinks. Works both before and after `jj workspace forget`.
+fn checkout_workspace_name(dir: &Path) -> Option<String> {
+    let jj_dir = dir.join(".jj");
+    if !jj_dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        || !jj_dir
+            .join("repo")
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
+    {
+        return None;
+    }
+    let wc_dir = jj_dir.join("working_copy");
+    if !wc_dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    if read_small_nofollow(&wc_dir.join("type"), 64).as_deref() != Some(b"local".as_slice()) {
+        return None;
+    }
+    let bytes = read_small_nofollow(&wc_dir.join("checkout"), 4096)?;
+    let mut offset = 0;
+    let mut workspace_name = None;
+    while offset < bytes.len() {
+        let tag = read_protobuf_varint(&bytes, &mut offset)?;
+        let field = tag >> 3;
+        let wire_type = tag & 0x7;
+        match wire_type {
+            0 => {
+                read_protobuf_varint(&bytes, &mut offset)?;
+            }
+            1 => {
+                offset = offset.checked_add(8)?;
+                if offset > bytes.len() {
+                    return None;
+                }
+            }
+            2 => {
+                let len = usize::try_from(read_protobuf_varint(&bytes, &mut offset)?).ok()?;
+                let end = offset.checked_add(len)?;
+                let slice = bytes.get(offset..end)?;
+                offset = end;
+                if field == 3 {
+                    workspace_name = Some(std::str::from_utf8(slice).ok()?.to_owned());
+                }
+            }
+            5 => {
+                offset = offset.checked_add(4)?;
+                if offset > bytes.len() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    workspace_name
+}
+
 pub(super) fn forget_within(
     launch: &Path,
     path: &Path,
@@ -1259,29 +1383,9 @@ pub(super) fn forget_within(
     remaining()?;
     let launch = Repo::open(launch)?;
     let presence = super::verified_copy_path(&launch.root, "workspaces", id, path)?;
-    if let super::CopyPresence::Dir(ref dir) = presence {
-        if !dir
-            .join(".jj")
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.is_dir())
-        {
-            return Err(recovery(
-                "copy directory has no local .jj identity; retained",
-            ));
-        }
-        let copy = Repo::open(dir)?;
-        if !launch.same_repo(&copy) {
-            return Err(recovery("copy no longer belongs to the launch repository"));
-        }
-    }
-    let _lock = launch.lock()?;
-    let _namespace = super::reserve_copy_namespace(&launch.git_dir, namespace)
-        .map_err(|error| recovery(error.detail))?;
-    // Remove worktree contents before forgetting the workspace while keeping
-    // `{dir}/.jj`, so a partial failure never strands an unprovable directory.
-    if let super::CopyPresence::Dir(ref dir) = presence {
-        super::remove_dir_contents_except(dir, Some(OsStr::new(".jj")), deadline)?;
-    }
+    let _lock = launch.lock_within(deadline)?;
+    let _namespace =
+        super::verify_existing_copy_namespace_within(&launch.git_dir, namespace, deadline)?;
     let name = super::copy_names(tree8, agent).jj_workspace;
     let base_ref = super::copy_base_ref(namespace, agent);
     let base = launch.read_pin_within(&base_ref, remaining()?)?;
@@ -1297,6 +1401,41 @@ pub(super) fn forget_within(
         remaining()?,
     )?)?
     .contains(&name);
+    if let super::CopyPresence::Dir(ref dir) = presence {
+        if base.is_none() {
+            return Err(recovery(
+                "copy directory has no Plak ownership pin; retained",
+            ));
+        }
+        if checkout_workspace_name(dir).as_deref() != Some(name.as_str()) {
+            return Err(recovery(
+                "copy directory does not match this JJ workspace identity; retained",
+            ));
+        }
+        let copy = Repo::open(dir)?;
+        if !launch.same_repo(&copy) {
+            return Err(recovery("copy no longer belongs to the launch repository"));
+        }
+        if registered {
+            let current = parse_paths(&copy.jj_within(
+                false,
+                [
+                    "--ignore-working-copy",
+                    "workspace",
+                    "list",
+                    "-T",
+                    "if(target.current_working_copy(), json(name) ++ \"\\n\", \"\")",
+                ],
+                remaining()?,
+            )?)?;
+            if current.as_slice() != [name.as_str()] {
+                return Err(recovery(
+                    "copy directory belongs to a different JJ workspace; retained",
+                ));
+            }
+        }
+    }
+    // Forget registration before deleting the directory (spec 03 §6.2).
     if registered {
         launch.jj_within(
             true,
@@ -1308,6 +1447,12 @@ pub(super) fn forget_within(
             ],
             remaining()?,
         )?;
+    }
+    // Delete directory contents keeping `{dir}/.jj` until last so a partial
+    // failure keeps workspace identity + `base_ref` for clean retry.
+    if let super::CopyPresence::Dir(ref dir) = presence {
+        super::remove_dir_contents_except(dir, Some(OsStr::new(".jj")), deadline)?;
+        super::remove_dir_within(dir, deadline)?;
     }
     if let Some(base) = base {
         // Only a visible frozen base nothing builds on any more is abandoned.
@@ -1339,9 +1484,6 @@ pub(super) fn forget_within(
                 remaining()?,
             )?;
         }
-    }
-    if let super::CopyPresence::Dir(ref dir) = presence {
-        super::remove_dir_within(dir, deadline)?;
     }
     launch
         .update_pins_within(&[(base_ref, None)], false, remaining()?)

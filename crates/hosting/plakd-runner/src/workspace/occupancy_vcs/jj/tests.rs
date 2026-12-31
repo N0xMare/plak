@@ -753,7 +753,7 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
         return;
     }
     let root = ignoring_repo();
-    // 1. Embedded `.git` or `.jj` inside `target/` is refused by `check_reclaimable`.
+    // 1. Embedded `.git`, `.jj`, or bare Git repo inside `target/` is refused by `check_reclaimable`.
     let nested_copy = mint(root.path(), "emb", None).unwrap();
     let target_sub = nested_copy.path.join("target/nested");
     std::fs::create_dir_all(&target_sub).unwrap();
@@ -777,11 +777,28 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
         err.reclamation_refusal,
         Some(ReclamationRefusal::StaticCoverage)
     );
+    std::fs::remove_dir_all(nested_copy.path.join("target/nested_jj")).unwrap();
+    let bare_sub = nested_copy.path.join("target/bare.git");
+    std::fs::create_dir_all(&bare_sub).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .current_dir(&bare_sub)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let err = super::check_reclaimable(&nested_copy.path, None).unwrap_err();
+    assert_eq!(
+        err.reclamation_refusal,
+        Some(ReclamationRefusal::StaticCoverage)
+    );
     forget(root.path(), "emb").unwrap();
     assert!(!nested_copy.path.exists());
 
-    // 2. Exhausted budget refuses immediately without deleting files; partial
-    //    deletion failure keeps `.jj` intact so retry succeeds.
+    // 2. Exhausted budget and lock contention refuse without mutating files;
+    //    partial deletion failure forgets registration first and keeps `.jj`
+    //    + base pin intact so retry completes cleanly.
     let child = mint(root.path(), "retry", None).unwrap();
     let expired = super::forget_within(
         root.path(),
@@ -792,17 +809,76 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
     .unwrap_err();
     assert_eq!(expired.kind, VcsErrorKind::RecoveryRequired);
     assert!(child.path.join("SEED.txt").is_file());
+
+    let repo_lock_path = super::Repo::open(root.path())
+        .unwrap()
+        .directory
+        .join("plak.lock");
+    let lock_fd = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&repo_lock_path)
+        .unwrap();
+    rustix::fs::flock(&lock_fd, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let started = std::time::Instant::now();
+    let contended = super::forget_within(
+        root.path(),
+        &child.path,
+        &namespace(),
+        std::time::Instant::now() + std::time::Duration::from_millis(80),
+    )
+    .unwrap_err();
+    assert_eq!(contended.kind, VcsErrorKind::RecoveryRequired);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "JJ lock contention bypassed budget: {:?}",
+        started.elapsed()
+    );
+    assert!(child.path.join("SEED.txt").is_file());
+    drop(lock_fd);
+
     let ro = child.path.join("ro");
     std::fs::create_dir(&ro).unwrap();
     std::fs::write(ro.join("locked.txt"), "keep\n").unwrap();
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let retry_ws_name = copy_names(&namespace()[..8], "retry").jj_workspace;
     assert!(forget(root.path(), "retry").is_err());
+    assert!(
+        !jj_out(root.path(), &["workspace", "list"]).contains(&retry_ws_name),
+        "JJ workspace must be forgotten before deleting directory contents"
+    );
     assert!(child.path.join(".jj").is_dir(), "ownership marker retained");
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
     forget(root.path(), "retry").unwrap();
     assert!(!child.path.exists());
 
-    // 3. Foreign directory (even with a symlinked `.jj` pointing to launch) is refused.
+    // 3. A different JJ workspace of the SAME repository placed at a copy path
+    //    must be refused and left untouched (even when a base pin exists).
+    let swapped = mint(root.path(), "swapped", None).unwrap();
+    std::fs::remove_dir_all(&swapped.path).unwrap();
+    jj_in(
+        root.path(),
+        &[
+            "workspace",
+            "add",
+            "--no-colocate",
+            "--name",
+            "other-user-ws",
+            swapped.path.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(swapped.path.join("user-work.txt"), "keep\n").unwrap();
+    let err = forget(root.path(), "swapped").unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(swapped.path.join("user-work.txt").is_file());
+    assert!(jj_out(root.path(), &["workspace", "list"]).contains("other-user-ws"));
+    jj_in(root.path(), &["workspace", "forget", "other-user-ws"]);
+    std::fs::remove_dir_all(&swapped.path).unwrap();
+    forget(root.path(), "swapped").unwrap();
+
+    // 4. Foreign directory (even with a symlinked `.jj` pointing to launch) is refused.
     let foreign = root
         .path()
         .join(".plak/workspaces")
@@ -814,7 +890,7 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
     assert!(foreign.join("precious.txt").is_file());
     std::fs::remove_dir_all(&foreign).unwrap();
 
-    // 4. Redirected `.plak/workspaces` symlink is refused.
+    // 5. Redirected `.plak/workspaces` symlink is refused.
     let outside = tempfile::tempdir().unwrap();
     let victim = outside
         .path()
@@ -825,4 +901,14 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
     std::os::unix::fs::symlink(outside.path(), root.path().join(".plak/workspaces")).unwrap();
     assert!(forget(root.path(), "redir").is_err());
     assert!(victim.join("victim.txt").is_file());
+
+    // 6. Forgetting in a JJ repo with no existing namespace claim must fail
+    //    without creating `plak-namespaces`.
+    let fresh = ignoring_repo();
+    let fresh_git = super::Repo::open(fresh.path()).unwrap().git_dir;
+    assert!(forget(fresh.path(), "never").is_err());
+    assert!(
+        !fresh_git.join("plak-namespaces").exists(),
+        "jj forget must never create namespace claims"
+    );
 }

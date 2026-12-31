@@ -205,6 +205,9 @@ fn has_exact_target_entry(path: &Path) -> Result<bool, VcsError> {
 }
 
 fn contains_repository(path: &Path) -> std::io::Result<bool> {
+    if super::is_bare_git_dir(path) {
+        return Ok(true);
+    }
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         if matches!(entry.file_name().as_bytes(), b".git" | b".jj")

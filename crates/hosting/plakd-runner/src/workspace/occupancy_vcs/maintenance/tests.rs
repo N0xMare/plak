@@ -140,6 +140,27 @@ fn check_reclaimable_refuses_embedded_repo_and_symlink_in_target() {
     assert!(!super::trim_disposable_target(nested_jj.path()).unwrap());
     assert!(jj_dir.join("repo").is_file());
 
+    // Bare Git repository inside `target/` must also be refused by both checks.
+    let bare = target_fixture();
+    git_commit(bare.path(), ".gitignore");
+    let bare_dir = bare.path().join("target/bare.git");
+    std::fs::create_dir(&bare_dir).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .current_dir(&bare_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let error = super::check_reclaimable(bare.path(), None).unwrap_err();
+    assert_eq!(
+        error.reclamation_refusal,
+        Some(super::ReclamationRefusal::StaticCoverage)
+    );
+    assert!(!super::trim_disposable_target(bare.path()).unwrap());
+    assert!(bare_dir.join("HEAD").is_file());
+
     // A tracked `Target` symlink (uppercase T) must not trigger a false positive
     // on case-insensitive filesystems such as macOS APFS.
     let case_repo = tempfile::tempdir().unwrap();

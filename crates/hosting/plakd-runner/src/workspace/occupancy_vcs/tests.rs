@@ -1922,8 +1922,9 @@ fn unmint_recovers_from_partial_failure_dropped_registration_and_embedded_repo()
     let launch = repo.path();
     let ns = digest_text("fixture");
 
-    // 1. Partial deletion failure (read-only subdir) keeps `.git` and registration
-    //    so retry after restoring permissions completes cleanly.
+    // 1. Partial deletion failure (read-only subdir) unregisters first so the
+    //    gutted copy is no longer registered, while keeping `.git` and the base
+    //    pin so retry after restoring permissions completes cleanly.
     let c1 = mint_worktree_from(launch, "c1", launch, WorkspaceMode::Fork, None).unwrap();
     let ro = c1.path.join("ro");
     std::fs::create_dir(&ro).unwrap();
@@ -1932,7 +1933,10 @@ fn unmint_recovers_from_partial_failure_dropped_registration_and_embedded_repo()
     let err = unmint_copy(launch, &c1.path, &ns).unwrap_err();
     assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
     assert!(c1.path.join(".git").is_file(), "ownership marker retained");
-    assert!(git_worktree_registered(launch, &c1.path).unwrap());
+    assert!(
+        !git_worktree_registered(launch, &c1.path).unwrap(),
+        "worktree must be unregistered before deleting contents"
+    );
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
     unmint_copy(launch, &c1.path, &ns).unwrap();
     assert!(!c1.path.exists());
@@ -1981,20 +1985,33 @@ fn unmint_recovers_from_partial_failure_dropped_registration_and_embedded_repo()
     assert!(!c3.path.exists());
     assert!(!git_worktree_registered(launch, &c3.path).unwrap());
 
-    // 4. Registered copy whose `.git` file was deleted still unmints cleanly.
+    // 4. Exhausted time budget stops without deleting the copy.
     let c4 = mint_worktree_from(launch, "c4", launch, WorkspaceMode::Fork, None).unwrap();
-    std::fs::remove_file(c4.path.join(".git")).unwrap();
+    let timed_out =
+        unmint_copy_within(launch, &c4.path, &ns, std::time::Duration::ZERO).unwrap_err();
+    assert_eq!(timed_out.kind, VcsErrorKind::RecoveryRequired);
+    assert!(c4.path.join("SEED.txt").is_file());
+    assert!(git_worktree_registered(launch, &c4.path).unwrap());
+
+    // 5. Lock contention on `plak-namespaces` honors the deadline without
+    //    blocking indefinitely or mutating the copy.
+    let common = pins::common(launch).unwrap();
+    let lock_fd = std::fs::File::open(common.join("plak-namespaces")).unwrap();
+    rustix::fs::flock(&lock_fd, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let started = std::time::Instant::now();
+    let contended = unmint_copy_within(launch, &c4.path, &ns, std::time::Duration::from_millis(80))
+        .unwrap_err();
+    assert_eq!(contended.kind, VcsErrorKind::RecoveryRequired);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "flock contention bypassed budget: {:?}",
+        started.elapsed()
+    );
+    assert!(c4.path.join("SEED.txt").is_file());
+    assert!(git_worktree_registered(launch, &c4.path).unwrap());
+    drop(lock_fd);
     unmint_copy(launch, &c4.path, &ns).unwrap();
     assert!(!c4.path.exists());
-    assert!(!git_worktree_registered(launch, &c4.path).unwrap());
-
-    // 5. Exhausted time budget stops without deleting the copy.
-    let c5 = mint_worktree_from(launch, "c5", launch, WorkspaceMode::Fork, None).unwrap();
-    let timed_out =
-        unmint_copy_within(launch, &c5.path, &ns, std::time::Duration::ZERO).unwrap_err();
-    assert_eq!(timed_out.kind, VcsErrorKind::RecoveryRequired);
-    assert!(c5.path.join("SEED.txt").is_file());
-    unmint_copy(launch, &c5.path, &ns).unwrap();
 }
 
 #[test]
@@ -2115,6 +2132,50 @@ fn unmint_refuses_foreign_folders_foreign_repos_and_redirected_parents() {
     let err = unmint_copy(launch, &forged_missing, &ns).unwrap_err();
     assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
     assert!(forged_missing.join("keep.txt").is_file());
+
+    // 8. Forged `.git` file matching its own basename to a missing admin dir
+    //    WITHOUT a copy-specific Plak base pin must be refused and untouched.
+    let forged_same_name = worktrees.join(format!("{tree8}-forged3"));
+    std::fs::create_dir(&forged_same_name).unwrap();
+    std::fs::write(
+        forged_same_name.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            common_real
+                .join("worktrees")
+                .join(format!("{tree8}-forged3"))
+                .display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(forged_same_name.join("precious.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &forged_same_name, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(forged_same_name.join("precious.txt").is_file());
+
+    // 9. Stale Git worktree registration + unrelated replacement directory
+    //    without `.git` must be refused and untouched.
+    let stale = mint_worktree_from(launch, "stale", launch, WorkspaceMode::Fork, None).unwrap();
+    std::fs::remove_dir_all(&stale.path).unwrap();
+    std::fs::create_dir(&stale.path).unwrap();
+    std::fs::write(stale.path.join("replacement.txt"), "keep\n").unwrap();
+    let err = unmint_copy(launch, &stale.path, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(stale.path.join("replacement.txt").is_file());
+    assert!(git_worktree_registered(launch, &stale.path).unwrap());
+
+    // 10. Unminting in a repo with no existing namespace claim must fail
+    //     without creating `.git/plak-namespaces`.
+    let fresh = git_repo();
+    let fresh_path = fresh
+        .path()
+        .join(".plak/worktrees")
+        .join(format!("{tree8}-never"));
+    assert!(unmint_copy(fresh.path(), &fresh_path, &ns).is_err());
+    assert!(
+        !fresh.path().join(".git/plak-namespaces").exists(),
+        "unmint must never create namespace claims"
+    );
 }
 
 #[test]

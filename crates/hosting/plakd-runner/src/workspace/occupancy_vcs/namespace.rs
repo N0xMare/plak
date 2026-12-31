@@ -175,6 +175,73 @@ pub(super) fn owner(common: &Path, tree8: &str) -> Result<String, VcsError> {
     })
 }
 
+/// Verifies existing 8-hex and 16-hex namespace claims for `digest` while
+/// holding the namespace directory lock, bounded by `deadline`. Never creates
+/// the namespace directory or missing claim files.
+pub(super) fn verify_existing_owner_within(
+    common: &Path,
+    digest: &str,
+    deadline: std::time::Instant,
+) -> Result<fs::File, VcsError> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(VcsError::mint_unavailable("invalid tree namespace digest"));
+    }
+    let dir = common.join("plak-namespaces");
+    let guard = match rustix::fs::open(
+        &dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT) => {
+            return Err(VcsError::mint_unavailable(
+                "copy prefix ownership is missing; artifacts retained",
+            ));
+        }
+        Err(error) => {
+            return Err(VcsError::new(
+                super::VcsErrorKind::RecoveryRequired,
+                format!("namespace directory could not be opened: {error}"),
+            ));
+        }
+    };
+    let metadata = guard
+        .metadata()
+        .map_err(|error| VcsError::seal_failed(error.to_string()))?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(VcsError::seal_failed("unsafe namespace directory"));
+    }
+    match super::lock_exclusive_until(&guard, deadline) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(VcsError::new(
+                super::VcsErrorKind::RecoveryRequired,
+                "namespace lock exceeded its time budget; retained",
+            ));
+        }
+        Err(error) => {
+            return Err(VcsError::new(
+                super::VcsErrorKind::RecoveryRequired,
+                format!("namespace lock failed: {error}"),
+            ));
+        }
+    }
+    for length in [8, 16] {
+        let owner = read_owner(&dir, &digest[..length])?.ok_or_else(|| {
+            VcsError::mint_unavailable("copy prefix ownership is missing; artifacts retained")
+        })?;
+        if owner != digest {
+            return Err(VcsError::mint_unavailable(
+                "copy namespace owner differs; retained",
+            ));
+        }
+    }
+    Ok(guard)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
