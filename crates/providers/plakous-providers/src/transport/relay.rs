@@ -263,6 +263,7 @@ mod test_support {
 }
 
 impl RelayClient {
+    #[cfg(feature = "auth-gateway")]
     pub(crate) const fn is_bound_http(&self) -> bool {
         matches!(self.hop, Carrier::Http { .. })
     }
