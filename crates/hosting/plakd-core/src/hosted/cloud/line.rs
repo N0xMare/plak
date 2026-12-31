@@ -64,9 +64,13 @@ use plakous::model::TextBlock;
 
 /// Revision of the line's message bodies.
 pub const LINE_REVISION: u32 = 1;
-/// Revision of the line's storage, written directly at the format cut: a
-/// line stored at an earlier revision is refused.
+/// Oldest line storage revision this build reads in place (the SQLite-only
+/// format cut floor); a line stored at an earlier revision is refused.
+pub const OLDEST_LINE_STORE_REVISION: u64 = 10;
+/// Revision of the line's storage written on create and in-place migration.
 pub const LINE_STORE_REVISION: u64 = 10;
+/// Highest line storage revision this build reads in place.
+pub const READABLE_LINE_STORE_REVISION: u64 = LINE_STORE_REVISION;
 /// Reserve space for the serialization envelope below the 32 MiB RPC cap.
 pub const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 /// The single drive timer's key.
@@ -503,19 +507,36 @@ const SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// The line tables expected at `revision`.
+fn tables(revision: u64) -> Result<&'static [(&'static str, &'static str)]> {
+    if !(OLDEST_LINE_STORE_REVISION..=READABLE_LINE_STORE_REVISION).contains(&revision) {
+        return Err(Error::Protocol("unsupported line store revision"));
+    }
+    Ok(SCHEMA)
+}
+
+fn validate_schema<S: Sql>(tx: &S, revision: u64) -> Result<()> {
+    let expected = tables(revision)?;
+    if !super::sql::has_schema(tx, expected)? {
+        return Err(Error::Protocol("unexpected line schema"));
+    }
+    Ok(())
+}
+
+fn migrate<S: Sql>(_tx: &S, _target: u64) -> Result<()> {
+    Err(Error::Protocol("unsupported line store revision"))
+}
+
 fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
     match step {
         SchemaStep::Create(LINE_STORE_REVISION) => {
-            for (_, ddl) in SCHEMA {
+            for (_, ddl) in tables(LINE_STORE_REVISION)? {
                 tx.run(ddl, &[])?;
             }
         }
-        SchemaStep::Validate(LINE_STORE_REVISION) => {
-            if !super::sql::has_schema(tx, SCHEMA)? {
-                return Err(Error::Protocol("unexpected line schema"));
-            }
-        }
-        _ => return Err(Error::Protocol("unsupported line store revision")),
+        SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
+        SchemaStep::MigrateTo(target) => migrate(tx, target)?,
+        SchemaStep::Create(_) => return Err(Error::Protocol("unsupported line store revision")),
     }
     Ok(())
 }
@@ -533,12 +554,17 @@ pub const LINE_APP: &str = "line";
 /// Returns an error for a foreign or newer store, or a failed SQL operation.
 pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
     refuse_legacy_runtime(tx)?;
-    let revision = LINE_STORE_REVISION;
-    let admission = super::sql::admit_in(tx, LINE_APP, revision, revision, |tx, step| {
-        super::sql::refuse_older(step, LINE_STORE_REVISION)?;
-        Object::schema(tx, step)?;
-        schema(tx, step)
-    })?;
+    let admission = super::sql::admit_in(
+        tx,
+        LINE_APP,
+        LINE_STORE_REVISION,
+        READABLE_LINE_STORE_REVISION,
+        |tx, step| {
+            super::sql::refuse_older(step, OLDEST_LINE_STORE_REVISION)?;
+            Object::schema(tx, step)?;
+            schema(tx, step)
+        },
+    )?;
     let object = Object::attach(tx, id, admission, codec(), now)?;
     let protocol = object.bind(tx)?;
     if state(&protocol)?.is_some_and(|state| state.unsettled()) {
@@ -566,8 +592,8 @@ pub const LEGACY_RUNTIME_REFUSAL: &str = "this line's session store is from an e
 
 /// The sentence of a line whose storage [`admit`] refused for good: a
 /// session store from an earlier runtime epoch, or line storage below
-/// [`LINE_STORE_REVISION`]. Such a line serves nothing, but its tree may
-/// still erase it. `None` for any other failure.
+/// [`OLDEST_LINE_STORE_REVISION`]. Such a line serves nothing, but its tree
+/// may still erase it. `None` for any other failure.
 #[must_use]
 pub fn refusal(error: &Error) -> Option<String> {
     match error {
@@ -777,14 +803,6 @@ fn active_turn(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Option<Activ
     )
 }
 
-// Revision one sends commands bare and tags only controls with `op`.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum LineMessage {
-    Control(LineControl),
-    Command(CommandEffect),
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum LineReply {
@@ -827,16 +845,18 @@ pub fn receive<S: Sql>(
         |protocol, envelope, _| {
             let current = checked.take();
             let tree = &envelope.stream.src;
+            // Revision one sends commands bare and tags only controls with `op`.
+            // Route explicitly on `op` so an unknown control never falls through to a command.
             let reply = if current.as_ref().is_some_and(|s| s.tree != *tree) {
                 REJECTED
+            } else if envelope.body.get("op").is_some() {
+                match LineControl::deserialize(&envelope.body) {
+                    Ok(control) => control_line(protocol, tree, current, control, now)?,
+                    Err(_) => REJECTED,
+                }
             } else {
-                match LineMessage::deserialize(&envelope.body) {
-                    Ok(LineMessage::Control(control)) => {
-                        control_line(protocol, tree, current, control, now)?
-                    }
-                    Ok(LineMessage::Command(effect)) => {
-                        apply_command(protocol, current, &effect, now)?
-                    }
+                match CommandEffect::deserialize(&envelope.body) {
+                    Ok(effect) => apply_command(protocol, current, &effect, now)?,
                     Err(_) => REJECTED,
                 }
             };
@@ -2875,7 +2895,7 @@ pub fn closable_for_delete<S: Sql>(
 /// revision the operator saw. Home writes it from a client's queue op and
 /// the Line applies it.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub enum QueueEdit {
     /// Replace its text.
     Edit {
@@ -3384,5 +3404,7 @@ fn drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, timer: &Timer, now: i64) -
     Ok(unsettled)
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migration_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

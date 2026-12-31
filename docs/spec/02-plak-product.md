@@ -1436,26 +1436,32 @@ per Line (line and protocol state, and the separate runtime session;
 section 2.2). The host signals readiness and stopping
 through `sd_notify` on Linux. Graceful drain stops admission,
 closes `/wire` with `1012`, quiesces actors and runs `wal_checkpoint(TRUNCATE)`
-before releasing storage. Only one build runs at a time: additive store
-migrations can proceed in one step. Startup takes a pre-migration snapshot
-under `<state>/backups/` before advancing the Home schema. A snapshot does
-not authorize migration across a format cut.
+before releasing storage. Only one build runs at a time: each actor store
+migrates atomically in place from its format-cut floor to the write revision
+in one step on open. Startup takes a pre-migration snapshot under
+`<state>/backups/` before advancing the Home schema. A snapshot does not
+authorize migration across a format cut.
 
 **Cloudflare deploys.** `deploy.py` renders the Wrangler configuration from an
 owner-private file outside the checkout, provisions the Worker secrets from
 files, checks the rendered configuration with `check-config.py` and deploys
 the built bundle. Deploys keep the platform's default
 deferred Durable Object code updates; the tool has no immediate option, and
-an immediate update is an incident action. During a deferred update existing
-objects keep running the old code while new instances start with the new
-code, so old and new objects talk to each other under the two-phase
-revision rule of section 4.8.
+an immediate update is an incident action. Each Durable Object owns its
+SQLite store exclusively, so additive SQLite store migrations advance in a
+single deploy when an object activates on the new build. During a deferred
+update existing objects keep running the old code while new instances start
+with the new code, so cross-object messages tolerate additive optional fields
+and non-additive protocol changes follow the two-phase revision rule of
+section 4.8.
 
-**Revisions and rollback.** Cloudflare stages store and protocol revisions
-across two deploys (section 4.8). Rolling code back below a written revision is
-refused by admission; a rollback barrier is crossed only by starting a fresh
-hosted home. Keep a copy of the settings document before deploying a
-revision that is a rollback barrier.
+**Revisions and rollback.** Floor-pinned additive SQLite store revisions
+advance in one deploy on both shells; only non-additive cross-object
+protocol changes require two-phase staging on Cloudflare (section 4.8).
+Rolling code back below a written revision is refused by admission; a
+rollback barrier is crossed only by starting a fresh hosted home or
+restoring a pre-migration native snapshot. Keep a copy of the settings
+document before deploying a revision that is a rollback barrier.
 
 **Generations.** Every object activation admits under a newer durable
 generation and rebuilds from storage. Clients reconnect to a new host
@@ -1704,33 +1710,42 @@ format cut. The credential gateway and runners stay on owner machines.
   so a baseline that already holds the saved reply leaves the live one out.
   A commit brings an attachment a new baseline only when it moved the
   attached agent's own transcript, turn, notices or binding.
-- **Revisions.** On Cloudflare the object protocol and each store change
-  revision in two phases. Code that introduces revision N+1 reads N and N+1 but
-  writes N; a later deploy raises the write revision to N+1. The build that
-  reads N+1 also reads every message and stored value that builds writing N+1
-  send or store, such as a new optional field of a create or a new stage
-  kind: a receiver answers a message it cannot decode, and that uses the
-  message up. A receiver
-  refuses a revision newer than it reads without writing, and the sender
-  retries later. Per stream, new messages clamp the revision the receiver
-  admitted in its last receipt to the local range from the previous revision
-  to the write revision, defaulting to the previous revision until the first
+- **Revisions.** Home, Tree and Line each pin an oldest supported storage
+  revision (the format-cut floor) in their store code. Because each object
+  owns its SQLite store exclusively on both native and Cloudflare shells,
+  additive SQLite schema revisions advance in a single deploy across a
+  release series: admission validates the catalog at its stored revision,
+  runs each incremental migration step in order through the write revision,
+  validates the resulting catalog and advances the admission row atomically
+  in one transaction. Any failure rolls back the transaction without
+  altering the stored revision or generation. Storage admission MUST refuse
+  revisions newer than the build reads without writing, MUST NOT lower a
+  written revision, and MUST refuse revisions below the pinned floor
+  unchanged, naming the stored revision and the oldest it reads. Internal
+  actor-to-actor RPC payloads ignore unknown additive optional fields so
+  older and newer objects interoperate during Cloudflare deferred updates.
+  Non-additive cross-object protocol changes (new required fields, new
+  control variants or a new wire revision) change revision in two phases on
+  Cloudflare: code that introduces revision N+1 reads N and N+1 (including
+  every message and reply a build writing N+1 produces) while writing N, and
+  a later deploy raises the write revision to N+1; a receiver answers a
+  message it cannot decode, and that uses the message up. A receiver refuses
+  a revision newer than it reads without writing, and the sender retries
+  later. Per stream, new messages clamp the revision the receiver admitted
+  in its last receipt to the local range from the previous revision to the
+  write revision, defaulting to the previous revision until the first
   receipt. A receipt advertises the highest revision the receiver reads.
   Already committed messages do not change revision; settle in-flight
-  messages and receipts before retiring their wire revision. Storage
-  admission refuses revisions newer than the build reads and never lowers a
-  written revision. A declared format cut with no live Home, Tree or Line
-  below the new oldest revision may stop reading the earlier revisions of
-  those stores and raise their write revisions in one
-  deploy. Admission then refuses an object stored at an earlier revision
-  before it writes, naming the stored revision and the oldest it reads. A
-  refused Tree or Line answers every delivery fenced, lets its session be
-  deleted and erases its storage on `forget`; its alarm does nothing and
-  does not re-arm, except that a refused Tree whose session was deleted
-  before the deploy erases itself in its alarm. A refused Tree does not read its lines: its delete does
-  not wait for an active turn, and `forget` erases only the Tree, so its
-  lines' storage and any runner copies and pins stay. A refused Home serves
-  nothing and logs its refusal.
+  messages and receipts before retiring their wire revision. A declared
+  format cut with no live Home, Tree or Line below the new floor may raise
+  the oldest supported revision and write revision in one deploy. A refused
+  Tree or Line answers every delivery fenced, lets its session be deleted
+  and erases its storage on `forget`; its alarm does nothing and does not
+  re-arm, except that a refused Tree whose session was deleted before the
+  deploy erases itself in its alarm. A refused Tree does not read its lines:
+  its delete does not wait for an active turn, and `forget` erases only the
+  Tree, so its lines' storage and any runner copies and pins stay. A refused
+  Home serves nothing and logs its refusal.
 - **Generations and timers.** Each class uses the owning store's admission
   identity and storage revision, including for the protocol kernel's
   tables; the protocol codec revision is separate. The runner host instance

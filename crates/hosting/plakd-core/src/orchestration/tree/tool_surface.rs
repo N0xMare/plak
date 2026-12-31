@@ -138,7 +138,6 @@ pub const MACHINES_TOOL: &str = "list_machines";
 
 /// One granted topology tool as presented to the model.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ToolContract {
     /// Canonical tool name.
     pub name: String,

@@ -508,4 +508,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod migration_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

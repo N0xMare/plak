@@ -36,7 +36,7 @@ const MAX_FAILURE_BYTES: usize = 1024;
 
 /// What a line reports about one server's listing.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpListingReport {
     /// The server's `tools/list` tools, a JSON array.
     Listed {

@@ -186,7 +186,7 @@ and binding encodings changed (chapter 02 §2.5.1).
 | --- | --- | --- |
 | Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **30**, format epoch **44**, context codec **5** |
 | Session export document | hosted Home and `plak` | writes **16**; admits **16** and **15** by envelope; Home restores **16** only |
-| Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; shell-specific rollout (chapter 02 §4.6) |
+| Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; floor-pinned additive migrations (chapter 02 §§4.6, 4.8) |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Epoch 43 is the last declared runtime
@@ -222,10 +222,13 @@ the previous version's speaker is kept for one bump only.
 The third exception is in-place store revisions. Hosted Line objects store
 runtime sessions under the runtime rules above. The hosted Home, Tree and
 Line object stores and the object protocol (chapter 02 §4.8) carry no
-compatibility claim across hosted homes. A non-additive revision starts a
-fresh hosted home, which refuses imports from the retired home.
-Cloudflare stages revisions across deferred deployments; exclusive native
-ownership permits one-step additive upgrades (chapter 02 §4.6).
+compatibility claim across hosted homes. Within a release series, each
+object store pins its format-cut floor and migrates any store from that
+floor to the current write revision atomically in place on open, one
+revision at a time, on both native and Cloudflare shells; stores below the
+floor are refused unchanged (chapter 02 §§4.6, 4.8). A non-additive revision
+either declares a format cut or starts a fresh hosted home, which refuses
+imports from the retired home.
 
 ## How to read the rest of these docs
 

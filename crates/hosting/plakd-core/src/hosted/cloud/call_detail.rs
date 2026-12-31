@@ -33,7 +33,7 @@ const MAX_REASON_BYTES: usize = 512;
 
 /// What one Line's committed canonical history holds for a call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CanonicalRead {
     /// The call and its result, redacted and bounded by the facade.
     Found {
@@ -110,7 +110,7 @@ fn failed(error: &impl std::fmt::Display) -> CanonicalRead {
 
 /// Where the Tree says a call's history is.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallTarget {
     /// The Line object holding the session, and for the root its retained
     /// transcript row for the call, if any.
@@ -143,7 +143,6 @@ impl CallTarget {
 
 /// One request's facts, from the Tree and the Line, for the observation.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CallDetailAnswer {
     session_id: String,
     call_id: String,

@@ -130,7 +130,6 @@ fn is_zero(value: &usize) -> bool {
 /// refused them, or a page before them, and its node can run again since. Also
 /// its answer to a root line that recovered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FactsGap {
     /// The last record the tree has. The line sends every later one again.
     pub resend_after: u64,
@@ -141,7 +140,6 @@ pub struct FactsGap {
 /// unchanged; the line admits only a history whose facade commitment equals
 /// `history_digest`, never a value recomputed from the sender's document.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HistorySeed {
     /// Line that exported the history.
     pub source_line: NodeLineId,
@@ -160,7 +158,6 @@ pub struct HistorySeed {
 
 /// What a line that takes over a session continues.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MovedSession {
     /// The last feed sequence the source published: the session's records go
     /// on from it, so its transcript keeps one order.
@@ -173,7 +170,7 @@ pub struct MovedSession {
 /// over its session. A message carries one, since a queue can be larger than
 /// a message.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HeldInput {
     /// A queued follow-up, as the operator last left it.
     Turn {
@@ -197,7 +194,7 @@ pub enum HeldInput {
 
 /// What a line answers a [`LineControl::Hold`] with, once it stands still.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HoldOutcome {
     /// It runs nothing until released, and exports exactly this head.
     Held {
@@ -215,7 +212,7 @@ pub enum HoldOutcome {
 
 /// Line effects other than the product's untagged [`CommandEffect`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub enum LineControl {
     /// Create a new line or return the exact existing genesis receipt.
     Create {
@@ -301,7 +298,6 @@ pub enum LineControl {
 
 /// A Line's response to a create, evidencing the installed seed and head.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CreatedLine {
     /// The installed line identity.
     pub line: NodeLineId,
@@ -634,7 +630,6 @@ pub enum RootAccountRequest {
 
 /// Why the tree did not do what a [`RootAccountRequest`] asked.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RootAccountRefused {
     /// The reason the client is given.
     pub account_refused: plakd_wire_types::AccountChoiceRefusal,
@@ -668,7 +663,6 @@ pub struct TreeDelivery {
 /// Home's root create. The profile includes the exact frozen roster; a
 /// mutable profile name alone cannot reproduce an admitted tree on reset.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CreateTree {
     /// Stable host identity used by runner consent.
     pub home_id: String,
@@ -717,7 +711,6 @@ pub enum CreateTreeReceipt {
 
 /// Latest-wins observational stream; never evidence of a committed effect.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TreeProjection<T> {
     /// Object protocol revision.
     pub proto: u32,

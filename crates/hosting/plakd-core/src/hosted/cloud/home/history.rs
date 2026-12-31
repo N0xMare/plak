@@ -105,7 +105,6 @@ impl HistoryRole {
 
 /// One committed history item's prose.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct HistoryEntry {
     /// The turn that owns it.
     pub turn_id: String,
@@ -121,7 +120,6 @@ pub struct HistoryEntry {
 
 /// One line's newly committed history, sent best-effort after each commit.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct HistoryBatch {
     /// The owning tree object, `tree:<id>`.
     pub tree: String,
@@ -131,7 +129,6 @@ pub struct HistoryBatch {
 
 /// One history tool call, as a line forwards it to Home.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct HistoryToolCall {
     /// The tool's name.
     pub tool: String,

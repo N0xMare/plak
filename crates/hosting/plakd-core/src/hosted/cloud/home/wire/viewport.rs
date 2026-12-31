@@ -98,7 +98,7 @@ struct Delivered {
 
 /// The Line's unkeyed live projection.
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LineDelta {
     /// One UTF-8 assistant text segment, fenced to a turn.
     Text(LiveText),

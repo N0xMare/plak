@@ -446,3 +446,7 @@ impl From<Error> for TreeStoreError {
 fn bad_schema() -> TreeStoreError {
     TreeStoreError::corrupt("coordinator tree SQL schema or row is invalid")
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "migration_tests.rs"]
+mod migration_tests;

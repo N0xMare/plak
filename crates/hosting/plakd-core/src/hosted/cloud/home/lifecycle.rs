@@ -321,7 +321,6 @@ pub enum LifecycleResult {
 
 /// One settled turn's usage recorded by a Line.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct UsageEvent {
     /// Idempotent event identity (`<line_id>:<turn_id>`).
     pub id: String,

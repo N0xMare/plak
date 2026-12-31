@@ -38,7 +38,6 @@ pub enum MailDurableState {
 /// One node of the tree: who it is, what it was asked for, and where its work
 /// happens. Status and cost live on its [`AttemptRecord`], not here.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct NodeRecord {
     /// Durable id, assigned by the tree (`c1`, `c1-c2`); never a session id.
     pub agent_id: String,
@@ -105,7 +104,6 @@ pub struct NodeRecord {
 /// It is cleared once said, because it describes one reopen rather than a
 /// standing condition.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AbandonedChildTurn {
     /// The operations the abandonment closed.
     pub operations: Vec<u64>,

@@ -68,7 +68,6 @@ impl std::fmt::Display for NodeLineId {
 
 /// Where a node's tools run.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct NodePlacement {
     /// The runner that hosts the node's workspace; `None` is the local one.
     pub runner_id: Option<String>,
@@ -79,7 +78,6 @@ pub struct NodePlacement {
 /// A node's workspace on its runner: the registered root and the working
 /// directory inside it, both as the runner names them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct NodeWorkspace {
     /// The workspace root the runner registered.
     pub root: PathBuf,
