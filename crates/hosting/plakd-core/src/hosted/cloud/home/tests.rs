@@ -36,7 +36,7 @@ pub(super) fn settings(principals: &[&str]) -> HostedSettings {
     serde_json::from_value(json!({
         "revision": 1, "default_profile": { "root": "coder", "working_set": [] },
         "profiles": {}, "templates": { "coder": {
-            "account": "openai-api", "model": "example-model",
+            "account": "openai", "model": "example-model",
             "composition": "direct", "protocol": "auto", "description": "Root",
             "max_tier": "mutate", "tools": [], "spawns": [], "may_adopt": false,
             "delegation": "explicit", "requires_native_mint": false, "show_model": false,
@@ -1829,7 +1829,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
         assert_eq!(
             tx.fork(
                 &browser,
-                &fork(TREE, Some("openai-api"), "h1"),
+                &fork(TREE, Some("openai"), "h1"),
                 FORK_TREE,
                 FORK_TREE,
                 2
@@ -1868,7 +1868,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
         assert_eq!(
             tx.fork(
                 &browser,
-                &fork(TREE, Some("openai-api"), "h2"),
+                &fork(TREE, Some("openai"), "h2"),
                 OTHER_TREE,
                 OTHER_TREE,
                 3
@@ -3312,6 +3312,155 @@ fn adopt_session_refuses_incompatible_target_settings_templates() {
             panic!("expected CreateTree");
         };
         assert_eq!(create.settings_revision, 6);
+        Ok(())
+    });
+}
+
+#[test]
+fn adopt_session_refuses_matching_unrecognized_account_identities() {
+    use super::super::line::{ExportReply, LineExport, LineHistory, seed_fixture};
+    use super::super::tree::{ForkSource, TreeRequest};
+    use crate::orchestration::tree::hosted::line_for_node;
+
+    const ADOPT_REQ: &str = "00000000-0000-4000-8000-000000000061";
+    const ADOPT_TREE: &str = "00000000-0000-4000-8000-000000000062";
+    const ADOPT_SESSION: &str = "00000000-0000-4000-8000-000000000063";
+
+    let mut legacy_settings = settings(&["alice"]);
+    legacy_settings.templates.get_mut("coder").unwrap().account = "openai-api".into();
+
+    let db_a = database();
+    let home_a = Home::open(&db_a, "home-a", 0).unwrap();
+    let browser_a = identity("alice");
+    let owner = identity("owner");
+    let line = line_for_node(TREE, TREE).unwrap();
+    let (history, _, _) = seed_fixture().unwrap();
+    let export = LineExport {
+        line: line.clone(),
+        head: "fixture-head".into(),
+        history: LineHistory::from_portable(&history).unwrap(),
+        history_digest: "ef".repeat(32),
+    };
+    let export_reply = serde_json::to_string(&ExportReply::Export(Box::new(export))).unwrap();
+    let export_doc = |doc_settings: &HostedSettings| {
+        operation(&db_a, &home_a, |tx| {
+            let current = tx.settings()?.revision;
+            tx.put_settings(current, doc_settings)?;
+            if tx.runner_pin("remote")?.is_none() {
+                tx.apply_pairing_proof(
+                    PairingChange::Pair("remote"),
+                    None,
+                    &PairingProof::Bound(pin()),
+                )?;
+            }
+            let req_id = if current == 0 {
+                REQUEST
+            } else {
+                "00000000-0000-4000-8000-000000000069"
+            };
+            let tree_id = if current == 0 { TREE } else { OTHER_TREE };
+            let created = NewSession {
+                request_id: req_id.into(),
+                runner: RunnerLabel {
+                    name: "remote".into(),
+                    runner_id: pin().machine,
+                },
+                workspace: "/work".into(),
+                profile: None,
+                template: None,
+                model: None,
+                accounts: Vec::new(),
+                project: None,
+            };
+            tx.new_session(
+                &browser_a,
+                &created,
+                &SessionPlace::folder(&created.workspace, WorkspaceVerdict::Unchecked, None),
+                tree_id,
+                SESSION,
+                0,
+            )?;
+            let frame = tx
+                .protocol()
+                .pending(&format!("tree:{tree_id}"), 1)?
+                .remove(0);
+            let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body)? else {
+                panic!("expected a create");
+            };
+            let source = ForkSource {
+                source_line: line.clone(),
+                source_head: "fixture-head".into(),
+                settings_revision: current + 1,
+                profile: source_create.profile,
+                runner: source_create.runner,
+                imported_rows: Vec::new(),
+            };
+            let text = SessionExport::assemble("home-a", SESSION, None, source, &export_reply)?
+                .expect("export assembly");
+            Ok(SessionExport::read(&text).unwrap())
+        })
+    };
+
+    let unrecognized_doc = export_doc(&legacy_settings);
+    let valid_doc = export_doc(&settings(&["alice"]));
+
+    let db_b = database();
+    let home_b = Home::open(&db_b, "home-b", 0).unwrap();
+    let target_pin = RunnerPin {
+        machine: "machine-b".into(),
+        runner_key: "runner-b-public".into(),
+        host_key: "host-b-public".into(),
+    };
+    let refusal = |outcome: SessionCreation| match outcome {
+        SessionCreation::Refused {
+            code: None,
+            message: Some(message),
+        } => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    operation(&db_b, &home_b, |tx| {
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(target_pin),
+        )?;
+        // Target settings also carries the matching unrecognized account `openai-api`.
+        let mut target_legacy = legacy_settings.clone();
+        target_legacy.principals = vec!["bob".into()];
+        tx.put_settings(0, &target_legacy)?;
+
+        // Matching unrecognized account identities fail closed before staging.
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &unrecognized_doc,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            1,
+        )?);
+        assert!(err.contains("unrecognized account `openai-api`"), "{err}");
+        assert_eq!(tx.read_import_stage(&unrecognized_doc.stage_key())?, None);
+
+        // Valid source account against unrecognized target account also fails closed.
+        let err = refusal(tx.adopt_session(
+            &owner,
+            ADOPT_REQ,
+            &valid_doc,
+            Some("machine-b"),
+            &WorkspaceVerdict::Valid,
+            ADOPT_TREE,
+            ADOPT_SESSION,
+            2,
+        )?);
+        assert!(
+            err.contains("unrecognized account `openai-api`")
+                && err.contains("push matching settings first"),
+            "{err}"
+        );
+        assert_eq!(tx.read_import_stage(&valid_doc.stage_key())?, None);
         Ok(())
     });
 }

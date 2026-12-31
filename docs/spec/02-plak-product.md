@@ -330,7 +330,9 @@ the same account and model; otherwise it is stripped. The facade validates
 neutral content and creates a genesis in the destination (chapter 01
 section 5.10). The carrier is `crates/plakous/src/sessions/portable.rs`.
 
-On the hosted host the carrier moves history only within one home. A seeded
+On the hosted host, live seeding and strict import move history only within
+one home; moving a settled export into another home requires explicit
+owner-authorized adoption below. A seeded
 tree create records a `HistorySeed` naming the source line, its exact head
 and the seed commitment `history_digest`. The commitment covers the source
 line and head, the replay account and model, every segment identity in order,

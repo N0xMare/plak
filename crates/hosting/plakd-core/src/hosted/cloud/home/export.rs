@@ -627,33 +627,27 @@ fn template_compatibility_refusal(
             template.model
         ));
     }
-    let account_matches = match (
-        template.account.parse::<AccountRef>(),
-        expected_account.parse::<AccountRef>(),
-    ) {
-        (Ok(template_account), Ok(bound_account)) => {
-            if template_account.vertical() != bound_account.vertical() {
-                false
-            } else if template_account.vertical() == Vertical::OpenAiCompat
-                && settings.openai_compat.is_none()
-            {
-                return Some(format!(
-                    "settings revision {revision} has no `openai_compat` endpoint for {role} `{name}`; push matching settings first"
-                ));
-            } else {
-                true
-            }
-        }
-        (Err(_), Err(_)) => template.account == expected_account,
-        _ => false,
-    };
-    if !account_matches {
-        let expected_kind = expected_account
-            .parse::<AccountRef>()
-            .map_or(expected_account, |account| account.vertical().as_str());
+    let Ok(bound_account) = expected_account.parse::<AccountRef>() else {
         return Some(format!(
-            "settings revision {revision} binds {role} `{name}` to account `{}` instead of `{expected_kind}`; push matching settings first",
+            "adopted session binds {role} `{name}` to unrecognized account `{expected_account}`"
+        ));
+    };
+    let Ok(template_account) = template.account.parse::<AccountRef>() else {
+        return Some(format!(
+            "settings revision {revision} binds {role} `{name}` to unrecognized account `{}`; push matching settings first",
             template.account
+        ));
+    };
+    if template_account.vertical() != bound_account.vertical() {
+        return Some(format!(
+            "settings revision {revision} binds {role} `{name}` to account `{}` instead of `{}`; push matching settings first",
+            template.account,
+            bound_account.vertical().as_str()
+        ));
+    }
+    if template_account.vertical() == Vertical::OpenAiCompat && settings.openai_compat.is_none() {
+        return Some(format!(
+            "settings revision {revision} has no `openai_compat` endpoint for {role} `{name}`; push matching settings first"
         ));
     }
     None

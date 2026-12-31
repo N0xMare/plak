@@ -558,9 +558,11 @@ session and tree state live in the host's object stores, not canonical
 runtime authority (chapter 02, Section 2.2). Open advances epoch 43 to 44
 in the transaction that takes the writer generation. An epoch-42 or older store is
 refused as `UnsupportedSchema`. Settled sessions can cross a cut by export
-and import only within the same hosted home and only if the history and
-binding encodings remain compatible. Home refuses version 15 documents and
-documents from other homes (chapter 02, Section 2.5.1).
+and import only if the history and binding encodings remain compatible. Home
+refuses version 15 documents; strict import restores only within the same
+hosted home and refuses documents from other homes, while explicit
+owner-authorized adoption admits a compatible document from another home
+(chapter 02, Section 2.5.1).
 
 The operation ledger is stored as typed phases: each phase an operation
 reaches is one row whose body is that phase's typed value, and the ledger is

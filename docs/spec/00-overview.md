@@ -196,7 +196,8 @@ cuts, read the current and immediately previous epochs in place. Batch
 incompatible stored-format changes into declared cuts. Running host
 upgrades stay within a cut. Only a cut that preserves the history and
 binding encodings lets settled sessions cross by offline export and import
-into the same hosted home (chapter 02 §2.5.1). An older-epoch store never
+into the same hosted home, or into another hosted home under explicit
+owner-authorized adoption (chapter 02 §2.5.1). An older-epoch store never
 serves as session authority across a cut.
 
 The first exception is the session export document. A reader MUST admit
