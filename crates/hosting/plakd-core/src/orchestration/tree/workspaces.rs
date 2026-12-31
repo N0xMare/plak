@@ -513,13 +513,14 @@ impl ProductAgentTree {
     }
 
     /// Records a reclamation's removal: `clean_removed`, or retained.
-    /// A refusal carrying a typed `reclamation_refusal` came from the read-only
-    /// coverage probe and keeps the copy usable; any other failure may have
-    /// occurred during removal and blocks follow-up turns until discarded.
+    /// Any error before removal is dispatched came from the read-only probe
+    /// phase and keeps the intact copy usable; any error after removal was
+    /// dispatched blocks follow-up turns until explicitly discarded.
     pub(crate) fn hosted_finish_reclaim(
         &mut self,
         workspace_id: &str,
         removed: Result<(), VcsError>,
+        removal_dispatched: bool,
     ) {
         match removed {
             Ok(()) => {
@@ -528,7 +529,7 @@ impl ProductAgentTree {
                     self.bump();
                 }
             }
-            Err(error) if error.reclamation_refusal.is_some() => {
+            Err(error) if !removal_dispatched => {
                 self.retain_copy(workspace_id, &error.detail);
             }
             Err(error) => self.retain_copy_recovery(workspace_id, &error.detail),
@@ -730,8 +731,8 @@ mod tests {
 
     #[test]
     fn failed_reclaim_removal_blocks_followups_while_probe_refusal_keeps_copy_usable() {
-        // 1. Read-only coverage probe refusal (`StaticCoverage`) stops future
-        //    automatic reclamation but leaves the intact copy re-taskable.
+        // 1a. Typed read-only probe refusal (`removal_dispatched = false`)
+        //     stops future automatic reclamation but leaves the copy usable.
         let mut tree = tree_with_idle_fork("c1");
         let ws = ProductAgentTree::copy_workspace_id("c1");
         tree.hosted_finish_reclaim(
@@ -740,23 +741,56 @@ mod tests {
                 ReclamationRefusal::StaticCoverage,
                 "ignored content is not covered by normal sealing",
             )),
+            false,
         );
         assert_eq!(tree.reclaim_due(&ws), None);
         assert!(!tree.workspace_reclaim_recovery_required(&ws));
         tree.admit_hosted_followup(&tree.nodes["c1"], false)
-            .expect("probe refusal must keep intact copy re-taskable");
+            .expect("typed probe refusal must keep intact copy re-taskable");
 
-        // 2. Removal failure (`RecoveryRequired`) stops automatic reclamation
-        //    AND blocks follow-up admission so a gutted copy is never re-tasked,
-        //    while still allowing explicit `discard` to retry cleanup.
+        // 1b. Untyped read-only probe failure (`removal_dispatched = false`,
+        //     no `reclamation_refusal`) also leaves the intact copy usable.
+        let mut tree = tree_with_idle_fork("c1b");
+        let ws = ProductAgentTree::copy_workspace_id("c1b");
+        tree.hosted_finish_reclaim(
+            &ws,
+            Err(VcsError::mint_unavailable(
+                "unreadable target/ during probe",
+            )),
+            false,
+        );
+        assert_eq!(tree.reclaim_due(&ws), None);
+        assert!(!tree.workspace_reclaim_recovery_required(&ws));
+        tree.admit_hosted_followup(&tree.nodes["c1b"], false)
+            .expect("untyped probe failure must keep intact copy re-taskable");
+
+        // 2. Removal failure (`removal_dispatched = true`) stops automatic
+        //    reclamation AND blocks follow-up admission for both the forked
+        //    child and any inherited descendant sharing that fork, while still
+        //    allowing explicit `discard` to retry cleanup.
         let mut tree = tree_with_idle_fork("c2");
         let ws = ProductAgentTree::copy_workspace_id("c2");
+        let mut inherited = NodeRecord {
+            agent_id: "c2-child".to_owned(),
+            parent_agent_id: Some("c2".to_owned()),
+            depth: 2,
+            session_locator: Some("grandchild-session".to_owned()),
+            ..tree.nodes["c2"].clone()
+        };
+        let mut attempt = AttemptRecord::open(&mut inherited, 1, 150);
+        attempt.status = AttemptStatus::Completed;
+        attempt.ended_at = Some(250);
+        inherited.status = NodeStatus::Completed;
+        inherited.active_turn = false;
+        tree.nodes.insert("c2-child".to_owned(), inherited);
+        tree.attempts.insert(attempt.attempt_id.clone(), attempt);
         tree.hosted_finish_reclaim(
             &ws,
             Err(VcsError::new(
                 VcsErrorKind::RecoveryRequired,
                 "remove copy subdirectory: Permission denied",
             )),
+            true,
         );
         assert_eq!(tree.reclaim_due(&ws), None);
         assert!(tree.workspace_reclaim_recovery_required(&ws));
@@ -764,17 +798,22 @@ mod tests {
             .admit_hosted_followup(&tree.nodes["c2"], false)
             .unwrap_err();
         assert_eq!(err.code, Code::FollowupWorkspaceGone);
+        let err = tree
+            .admit_hosted_followup(&tree.nodes["c2-child"], false)
+            .unwrap_err();
+        assert_eq!(err.code, Code::FollowupWorkspaceGone);
         let (discard, stage) = tree.hosted_begin_discard("root", "c2", "runner").unwrap();
         assert_eq!(discard.status, WorkspaceStatus::Discarding);
         assert!(stage.is_some());
 
-        // 3. Untyped runner failure during reclaim removal (no `reclamation_refusal`)
-        //    also fails closed against follow-up turns.
+        // 3. Untyped runner failure after removal was dispatched also fails
+        //    closed against follow-up turns.
         let mut tree = tree_with_idle_fork("c3");
         let ws = ProductAgentTree::copy_workspace_id("c3");
         tree.hosted_finish_reclaim(
             &ws,
             Err(VcsError::mint_unavailable("runner disconnected mid-unmint")),
+            true,
         );
         assert!(tree.workspace_reclaim_recovery_required(&ws));
         let err = tree

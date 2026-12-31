@@ -457,7 +457,7 @@ attempt's result. A child whose line stopped refuses
 `recipient_recovery_required` with the line's reason; one that never produced
 a session refuses `followup_closed`; one with an unstarted command, a running
 interrupted turn or a workspace effect in flight refuses `followup_not_idle`;
-a reclaimed or discarded copy refuses `followup_workspace_gone`; and a spent
+a reclaimed, discarded or recovery-required failed-reclaim copy refuses `followup_workspace_gone`; and a spent
 node, child or attempt bound refuses `spawn_budget`. Keep the frozen account
 reference; do not move jobs or fail over.
 
@@ -1135,7 +1135,9 @@ unrefreshed.
 A copy idle for the epoch's `workspace_idle_seconds`
 since its last attempt ended or seal was taken is sealed if needed,
 proved covered by `CheckReclaimable` and removed (`clean_removed`); a copy
-whose coverage cannot be proved is retained and never reclaimed again.
+whose coverage cannot be proved is retained and never reclaimed again, while
+one whose removal fails is retained requiring recovery and refuses
+`followup_workspace_gone` until explicitly discarded.
 
 ## 15. Operator topology requests
 

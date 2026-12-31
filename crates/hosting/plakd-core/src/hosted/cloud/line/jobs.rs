@@ -12,9 +12,11 @@
 //! protocol, wakes the line for every watched job at once: only the
 //! reopened session can learn they are of unknown outcome. No terminal backs
 //! the watch off, from 5 seconds doubling to a minute; the user's stop brings
-//! the next read forward to now, also when the line watches nothing. A watch
-//! whose runner cannot be read for 20 alarms in a row, or that outlives the
-//! longest a job may run, stops, as does the watch of a line that closes.
+//! the next read forward to now, also when the line watches nothing. Ordinary
+//! wake watching stops after 20 consecutive failed reads or once watched jobs
+//! outlive the longest a job may run, while pending user-stop reports and
+//! deferred acknowledgements keep retrying at capped backoff until the runner
+//! answers and accepts them, or the line closes.
 //!
 //! The watch tells the tree of each process the user stopped, ahead of the wake
 //! it admits, from the terminals the runner reports, never from a process

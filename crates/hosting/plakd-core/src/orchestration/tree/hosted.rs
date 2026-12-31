@@ -932,11 +932,10 @@ impl ProductAgentTree {
                 "followup would exceed the tree's node, child or attempt budget",
             ));
         }
-        // A forked child runs its next attempt in its own copy, which must
-        // still be there and idle.
-        let copy = Self::copy_workspace_id(&target.agent_id);
-        if target.workspace_id == copy
-            && let Some(row) = self.workspaces.get(&copy)
+        // A child running in a minted copy (its own fork or an inherited
+        // ancestor's fork) requires that copy to still be intact and idle.
+        if let Some(row) = self.workspaces.get(&target.workspace_id)
+            && row.mode == WorkspaceMode::Fork
         {
             if !matches!(
                 row.status,
@@ -947,13 +946,13 @@ impl ProductAgentTree {
                     "the child's copy was reclaimed or discarded; spawn a new agent",
                 ));
             }
-            if self.workspace_reclaim_recovery_required(&copy) {
+            if self.workspace_reclaim_recovery_required(&row.workspace_id) {
                 return Err(TopologyError::new(
                     Code::FollowupWorkspaceGone,
                     "the child's copy failed reclamation and requires recovery; discard it or spawn a new agent",
                 ));
             }
-            if self.workspace_stage_open(&copy) {
+            if self.workspace_stage_open(&row.workspace_id) {
                 return Err(TopologyError::new(
                     Code::FollowupNotIdle,
                     "the child's copy has a workspace effect in flight; retry once it settles",

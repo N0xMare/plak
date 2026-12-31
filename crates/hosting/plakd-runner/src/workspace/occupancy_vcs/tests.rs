@@ -2164,7 +2164,68 @@ fn unmint_refuses_foreign_folders_foreign_repos_and_redirected_parents() {
     assert!(stale.path.join("replacement.txt").is_file());
     assert!(git_worktree_registered(launch, &stale.path).unwrap());
 
-    // 10. Unminting in a repo with no existing namespace claim must fail
+    // 10. Absent copy directory with a registered worktree or matching branch
+    //     but NO copy-specific Plak base pin must be refused without pruning
+    //     the worktree registration or deleting the branch.
+    let unpinned_wt = copy_names(tree8, "unpinned-wt");
+    let unpinned_wt_dir = worktrees.join(&unpinned_wt.dir);
+    let unpinned_wt_branch = &unpinned_wt.branch;
+    git_in(
+        launch,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            unpinned_wt_branch,
+            unpinned_wt_dir.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_dir_all(&unpinned_wt_dir).unwrap();
+    let err = unmint_copy(launch, &unpinned_wt_dir, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(
+        git_worktree_registered(launch, &unpinned_wt_dir).unwrap(),
+        "unpinned absent worktree registration must remain untouched"
+    );
+    assert!(
+        git_run(
+            launch,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{unpinned_wt_branch}"),
+            ],
+        )
+        .unwrap()
+        .status
+        .success(),
+        "unpinned absent worktree branch must remain untouched"
+    );
+
+    let unpinned_br = copy_names(tree8, "unpinned-br");
+    let unpinned_branch_dir = worktrees.join(&unpinned_br.dir);
+    let unpinned_branch = &unpinned_br.branch;
+    git_in(launch, &["branch", unpinned_branch]);
+    let err = unmint_copy(launch, &unpinned_branch_dir, &ns).unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(
+        git_run(
+            launch,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{unpinned_branch}"),
+            ],
+        )
+        .unwrap()
+        .status
+        .success(),
+        "unpinned branch with absent copy directory must remain untouched"
+    );
+
+    // 11. Unminting in a repo with no existing namespace claim must fail
     //     without creating `.git/plak-namespaces`.
     let fresh = git_repo();
     let fresh_path = fresh

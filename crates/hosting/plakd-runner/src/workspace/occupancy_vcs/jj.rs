@@ -1401,12 +1401,13 @@ pub(super) fn forget_within(
         remaining()?,
     )?)?
     .contains(&name);
-    if let super::CopyPresence::Dir(ref dir) = presence {
-        if base.is_none() {
-            return Err(recovery(
-                "copy directory has no Plak ownership pin; retained",
-            ));
+    if base.is_none() {
+        if matches!(presence, super::CopyPresence::Dir(_)) || registered {
+            return Err(recovery("copy has no Plak ownership pin; retained"));
         }
+        return Ok(());
+    }
+    if let super::CopyPresence::Dir(ref dir) = presence {
         if checkout_workspace_name(dir).as_deref() != Some(name.as_str()) {
             return Err(recovery(
                 "copy directory does not match this JJ workspace identity; retained",

@@ -890,6 +890,37 @@ fn jj_forget_recovers_from_partial_failure_and_refuses_foreign_or_redirected_dir
     assert!(foreign.join("precious.txt").is_file());
     std::fs::remove_dir_all(&foreign).unwrap();
 
+    // 4b. Absent copy directory with a registered JJ workspace matching the
+    //     Plak workspace name but NO copy-specific base pin must be refused
+    //     without forgetting the JJ workspace.
+    let unpinned_names = copy_names(&namespace()[..8], "unpinned");
+    let unpinned_dir = root
+        .path()
+        .join(".plak/workspaces")
+        .join(&unpinned_names.dir);
+    jj_in(
+        root.path(),
+        &[
+            "workspace",
+            "add",
+            "--no-colocate",
+            "--name",
+            &unpinned_names.jj_workspace,
+            unpinned_dir.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_dir_all(&unpinned_dir).unwrap();
+    let err = forget(root.path(), "unpinned").unwrap_err();
+    assert_eq!(err.kind, VcsErrorKind::RecoveryRequired);
+    assert!(
+        jj_out(root.path(), &["workspace", "list"]).contains(&unpinned_names.jj_workspace),
+        "unpinned absent JJ workspace must not be forgotten"
+    );
+    jj_in(
+        root.path(),
+        &["workspace", "forget", &unpinned_names.jj_workspace],
+    );
+
     // 5. Redirected `.plak/workspaces` symlink is refused.
     let outside = tempfile::tempdir().unwrap();
     let victim = outside

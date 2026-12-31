@@ -805,7 +805,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             VcsStageKind::Unpin => tree.hosted_finish_unpin(intent),
             VcsStageKind::Reclaim => {
-                tree.hosted_finish_reclaim(&workspace, decode::<()>(ran));
+                let removal_dispatched = intent.dispatched.is_some() || intent.step > 0;
+                tree.hosted_finish_reclaim(&workspace, decode::<()>(ran), removal_dispatched);
             }
         }
         self.settle_vcs(tx, tree, now)

@@ -76,7 +76,7 @@ impl RunnerExtension for Counted {
     }
 
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
-        if matches!(verb, RunnerVerb::VcsEffect) {
+        if matches!(verb, RunnerVerb::VcsEffect | RunnerVerb::VcsRead) {
             let op = payload["op"].as_str().unwrap_or_default().to_owned();
             let answer = match self.script.lock().unwrap().remove(&op) {
                 Some(Scripted::Refuse) => Err(ServeFailure::Unsupported),
@@ -86,7 +86,9 @@ impl RunnerExtension for Counted {
                 }),
                 Some(Scripted::Garbage) => Ok(json!({"unexpected": true})),
                 None => {
-                    self.effects.lock().unwrap().push(op);
+                    if matches!(verb, RunnerVerb::VcsEffect) {
+                        self.effects.lock().unwrap().push(op);
+                    }
                     return self.inner.serve(verb, payload);
                 }
             };
@@ -2220,4 +2222,52 @@ fn an_unproven_refresh_failure_refuses_the_followup_and_keeps_the_copy() {
         );
         assert_eq!(read(&path.join("SEED.txt")), "parent\n");
     });
+}
+
+/// An untyped error from the read-only `check_reclaimable` probe never
+/// dispatches removal and leaves the intact copy re-taskable; a failure after
+/// `unmint` is dispatched requires recovery and refuses follow-ups.
+#[test]
+fn an_untyped_reclaim_probe_failure_keeps_copy_usable_while_removal_failure_blocks_followups() {
+    for (op, scripted, should_admit) in [
+        ("check_reclaimable", Scripted::Refuse, true),
+        ("check_reclaimable", Scripted::Garbage, true),
+        ("unmint", Scripted::Fail, false),
+    ] {
+        local(async move {
+            let (fixture, tree) = Fixture::new();
+            let host = fixture.host(&tree, 100);
+            let child = fixture.fork(&tree, "one");
+            settle_stages(&tree, &host).await;
+            run_child(&fixture, &tree, &child, 1, "one\n", 100);
+            settle_stages(&tree, &host).await;
+            let (path, _) = copy(&tree, &child);
+            let ws = format!("ws-{child}");
+            let due = rows(&tree, |rows| rows.reclaim_due(&ws)).unwrap();
+            host.now.set(i64::try_from(due).unwrap());
+            fixture.runner.script(op, scripted);
+            settle_stages(&tree, &host).await;
+
+            assert_eq!(rows(&tree, |rows| rows.reclaim_due(&ws)), None);
+            assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Active);
+            assert!(path.is_dir());
+            if should_admit {
+                assert_eq!(fixture.runner.effects(), ["mint", "seal"]);
+            }
+
+            let reply = fixture.call(&tree, "followup", followup(&child, Some(false)));
+            if should_admit {
+                assert!(
+                    reply["result"].get("message_id").is_some(),
+                    "{op}/{scripted:?} must keep copy re-taskable: {reply}"
+                );
+            } else {
+                assert_eq!(reply["kind"], "refused", "{reply}");
+                assert_eq!(
+                    reply["code"], "followup_workspace_gone",
+                    "{op}/{scripted:?} must block follow-ups: {reply}"
+                );
+            }
+        });
+    }
 }

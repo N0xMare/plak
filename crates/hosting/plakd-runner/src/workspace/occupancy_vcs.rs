@@ -620,6 +620,7 @@ fn inspect_copy_git_marker(expected: &Path, common_real: &Path) -> CopyGitMarker
 fn git_ref_exists_within(
     launch: &Path,
     reference: &str,
+    label: &str,
     timeout: std::time::Duration,
 ) -> Result<bool, VcsError> {
     let output = git::git_query_within(
@@ -630,7 +631,7 @@ fn git_ref_exists_within(
     .map_err(|_| {
         VcsError::new(
             VcsErrorKind::RecoveryRequired,
-            "copy ownership pin could not be inspected; retained",
+            format!("{label} could not be inspected; retained"),
         )
     })?;
     match output.status.code() {
@@ -638,7 +639,7 @@ fn git_ref_exists_within(
         Some(1) => Ok(false),
         _ => Err(VcsError::new(
             VcsErrorKind::RecoveryRequired,
-            "copy ownership pin state is uncertain; retained",
+            format!("{label} state is uncertain; retained"),
         )),
     }
 }
@@ -732,16 +733,23 @@ fn unmint_copy_within(
             };
             let base_ref = pins::reference(namespace, "bases", logical_agent);
             pins::check_name(&base_ref)?;
-            let has_base_pin = git_ref_exists_within(launch, &base_ref, remaining()?)?;
+            let has_base_pin =
+                git_ref_exists_within(launch, &base_ref, "copy ownership pin", remaining()?)?;
             let registered = git_worktree_registered_within(launch, expected, remaining()?)?;
+            let reference = format!("refs/heads/{branch}");
+            let branch_present =
+                git_ref_exists_within(launch, &reference, "copy branch", remaining()?)?;
+            if !has_base_pin {
+                if matches!(presence, CopyPresence::Dir(_)) || registered || branch_present {
+                    return Err(VcsError::new(
+                        VcsErrorKind::RecoveryRequired,
+                        "copy has no Plak ownership pin; retained",
+                    ));
+                }
+                return Ok(());
+            }
             match presence {
                 CopyPresence::Dir(ref dir) => {
-                    if !has_base_pin {
-                        return Err(VcsError::new(
-                            VcsErrorKind::RecoveryRequired,
-                            "copy directory has no Plak ownership pin; retained",
-                        ));
-                    }
                     match inspect_copy_git_marker(dir, &common_real) {
                         CopyGitMarker::Foreign => {
                             return Err(VcsError::new(
@@ -829,19 +837,7 @@ fn unmint_copy_within(
                     "Git worktree registration remains after removal",
                 ));
             }
-            let reference = format!("refs/heads/{branch}");
-            let present = git_run_within(
-                launch,
-                &["show-ref", "--verify", "--quiet", reference.as_str()],
-                remaining()?,
-            )
-            .map_err(|_| {
-                VcsError::new(
-                    VcsErrorKind::RecoveryRequired,
-                    "worktree removed but branch state could not be checked",
-                )
-            })?;
-            if present.status.success() {
+            if branch_present {
                 let removed =
                     git_run_within(launch, &["branch", "-D", branch.as_str()], remaining()?)
                         .map_err(|_| {
@@ -856,11 +852,6 @@ fn unmint_copy_within(
                         "worktree removed but branch cleanup failed",
                     ));
                 }
-            } else if present.status.code() != Some(1) {
-                return Err(VcsError::new(
-                    VcsErrorKind::RecoveryRequired,
-                    "worktree removed but branch presence is uncertain",
-                ));
             }
             pins::update_reserved_within(launch, &[(base_ref, None)], false, remaining()?)?;
         }
