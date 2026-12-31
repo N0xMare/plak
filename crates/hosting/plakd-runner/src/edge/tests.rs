@@ -257,7 +257,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
         monitor: &monitor,
     };
     let endpoint = endpoint(&home).unwrap();
-    let guard = consent_guard(&home, &endpoint, runner_pin);
+    let guard = consent_guard(&home, &EdgeTarget::Singular, &endpoint, runner_pin);
 
     let (a, b) = duplex(8192);
     let qualifying_host = async {
@@ -275,6 +275,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
             b,
             endpoint.clone(),
             served,
+            "runner edge",
             runner_key.clone(),
             pin(&host_key),
             guard.clone(),
@@ -317,7 +318,16 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
     let runner = async {
         tokio::select! {
             () = relay::revoked(tokio::time::interval(Duration::from_secs(1)), guard.clone()) => {}
-            result = serve_link(b, endpoint, served, runner_key.clone(), pin(&host_key), guard, start) => {
+            result = serve_link(
+                b,
+                endpoint,
+                served,
+                "runner edge",
+                runner_key.clone(),
+                pin(&host_key),
+                guard,
+                start,
+            ) => {
                 panic!("link ended before revocation: {result:?}");
             }
         }
@@ -590,7 +600,8 @@ fn onboarding_keeps_roots_settings_and_other_consents() {
         token_file: token,
         key_file: Some(home.root().join("private.key")),
         roots: vec!["/one".into(), "/two".into()],
-        name: "worker".into(),
+        edge_name: None,
+        runner_name: Some("worker".into()),
         force: false,
         replace_key: false,
     };
@@ -642,11 +653,980 @@ fn bootstrap_never_creates_directories_through_a_link() {
         token_file: token,
         key_file: Some(root.join("link/missing/private.key")),
         roots: vec![],
-        name: "worker".into(),
+        edge_name: None,
+        runner_name: Some("worker".into()),
         force: false,
         replace_key: true,
     };
     assert!(onboarding::init_edge_for(&machine, &args, &fingerprint("fixture")).is_err());
     assert_eq!(outside.read_dir().unwrap().count(), 0);
     assert!(!machine.runner_home().root().exists());
+}
+
+fn short_private_dir() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = if temp.path().canonicalize().unwrap().as_os_str().len() > 45 {
+        drop(temp);
+        tempfile::Builder::new()
+            .prefix("p")
+            .tempdir_in("/tmp")
+            .unwrap()
+    } else {
+        temp
+    };
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+#[test]
+fn per_edge_locks_isolate_named_edges_and_block_races_with_all() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+
+    // Singular edge uses edge.lock; named edges use edge-<name>.lock.
+    let alpha = EdgeTarget::Named("alpha".into());
+    let beta = EdgeTarget::Named("beta".into());
+    let lock_a = lock_uplink_target(&root, &alpha).unwrap();
+    assert!(root.join("edge-alpha.lock").exists());
+    assert!(is_uplink_locked(&root, &alpha));
+    assert!(!is_uplink_locked(&root, &beta));
+
+    // Distinct named edges do not block each other.
+    let lock_b = lock_uplink_target(&root, &beta).unwrap();
+    assert!(root.join("edge-beta.lock").exists());
+    assert!(is_uplink_locked(&root, &beta));
+
+    // Re-locking an already-locked named edge fails cleanly.
+    let err = lock_uplink_target(&root, &alpha).unwrap_err();
+    assert!(err.message().contains("alpha"), "{err}");
+    assert!(err.message().contains("already running"), "{err}");
+
+    drop(lock_a);
+    assert!(!is_uplink_locked(&root, &alpha));
+    assert!(is_uplink_locked(&root, &beta));
+    drop(lock_b);
+    assert!(!is_uplink_locked(&root, &beta));
+}
+
+#[test]
+fn named_onboarding_refuses_clobbering_singular_and_rejects_duplicates() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let machine = Machine {
+        home: root.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    let fp = fingerprint("multi-edge-machine");
+    let h1 = "00000000-0000-4000-8000-000000000011";
+    let h2 = "00000000-0000-4000-8000-000000000012";
+    let k1 = keys::generate(&root.join("h1.key"), false).unwrap();
+    let k2 = keys::generate(&root.join("h2.key"), false).unwrap();
+    let tok1 = root.join("tok1");
+    let tok2 = root.join("tok2");
+    for (p, v) in [(&tok1, "token-one\n"), (&tok2, "token-two\n")] {
+        std::fs::write(p, v).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let init = |args: &InitEdge| onboarding::init_edge_for(&machine, args, &fp);
+    let r1 = init(&InitEdge {
+        home_id: h1.into(),
+        host_key: k1.clone(),
+        url: format!("wss://relay-a.invalid/v1/prod/{{fingerprint}}/{h1}"),
+        token_file: tok1.clone(),
+        key_file: None,
+        roots: vec!["/work".into()],
+        edge_name: Some("prod".into()),
+        runner_name: Some("build-box".into()),
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    assert_eq!(r1["edge"], "prod");
+    assert!(
+        r1["pair_command"]
+            .as_str()
+            .unwrap()
+            .starts_with("plak-host runner pair build-box ")
+    );
+
+    // Omitting --name when [edges] exists fails closed without touching runner.toml.
+    let before = std::fs::read_to_string(home.config_path()).unwrap();
+    let err = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok2.clone(),
+        key_file: None,
+        roots: vec![],
+        edge_name: None,
+        runner_name: None,
+        force: true,
+        replace_key: false,
+    })
+    .unwrap_err();
+    assert!(err.message().contains("--name"), "{err}");
+    assert_eq!(std::fs::read_to_string(home.config_path()).unwrap(), before);
+
+    // Duplicate host_key or relay_url across named edges fails closed atomically.
+    let dup_key_err = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k1.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok2.clone(),
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap_err();
+    assert!(
+        dup_key_err.message().contains("duplicate edge host_key"),
+        "{dup_key_err}"
+    );
+    assert_eq!(std::fs::read_to_string(home.config_path()).unwrap(), before);
+
+    // Valid second named edge succeeds without --force and reuses runner.key.
+    let r2 = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok2.clone(),
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    assert_eq!(r2["edge"], "staging");
+    assert_eq!(r2["runner_key"], r1["runner_key"]);
+
+    // Identity reports both edges and shared runner_key without printing secrets.
+    let id = onboarding::identity_for(&machine, None, &fp).unwrap();
+    assert_eq!(id["runner_key"], r1["runner_key"]);
+    let edges = id["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2);
+    assert_eq!(edges[0]["name"], "prod");
+    assert_eq!(edges[0]["relay_host"], "relay-a.invalid");
+    assert_eq!(edges[1]["name"], "staging");
+    assert_eq!(edges[1]["relay_host"], "relay-b.invalid");
+    let rendered = id.to_string();
+    assert!(!rendered.contains("token-one"));
+    assert!(!rendered.contains("token-two"));
+
+    // Singular [edge] refuses adding --name cleanly.
+    let singular_dir = private_dir();
+    let sroot = singular_dir.path().canonicalize().unwrap();
+    let smachine = Machine {
+        home: sroot.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let stok = sroot.join("tok");
+    std::fs::write(&stok, "singular-token\n").unwrap();
+    std::fs::set_permissions(&stok, std::fs::Permissions::from_mode(0o600)).unwrap();
+    onboarding::init_edge_for(
+        &smachine,
+        &InitEdge {
+            home_id: h1.into(),
+            host_key: k1.clone(),
+            url: format!("wss://relay-a.invalid/v1/prod/{{fingerprint}}/{h1}"),
+            token_file: stok.clone(),
+            key_file: None,
+            roots: vec!["/work".into()],
+            edge_name: None,
+            runner_name: None,
+            force: false,
+            replace_key: false,
+        },
+        &fp,
+    )
+    .unwrap();
+    let sbefore = std::fs::read_to_string(smachine.runner_home().config_path()).unwrap();
+    let conflict = onboarding::init_edge_for(
+        &smachine,
+        &InitEdge {
+            home_id: h2.into(),
+            host_key: k2,
+            url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+            token_file: stok,
+            key_file: None,
+            roots: vec![],
+            edge_name: Some("staging".into()),
+            runner_name: None,
+            force: true,
+            replace_key: false,
+        },
+        &fp,
+    )
+    .unwrap_err();
+    assert!(conflict.message().contains("singular [edge]"), "{conflict}");
+    assert_eq!(
+        std::fs::read_to_string(smachine.runner_home().config_path()).unwrap(),
+        sbefore
+    );
+}
+
+/// Local mock loopback WebSocket relay for deterministic multi-edge tests.
+struct MockRelay {
+    url: String,
+    relay: Relay,
+    incoming: tokio::sync::mpsc::Receiver<DuplexStream>,
+    status_override: Arc<std::sync::atomic::AtomicU16>,
+    disconnect: tokio::sync::watch::Sender<u64>,
+    seen_auth: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockRelay {
+    async fn start(deployment: &str, fp: &str, home_id: &str, expected_token: &str) -> Self {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        use tokio_tungstenite::tungstenite::http::StatusCode;
+        use tokio_tungstenite::tungstenite::protocol::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("ws://127.0.0.1:{port}/v1/{deployment}/{fp}/{home_id}");
+        let relay = Relay::parse(&url).unwrap();
+        let (tx, incoming) = tokio::sync::mpsc::channel(16);
+        let status_override = Arc::new(AtomicU16::new(0));
+        let (disconnect, disconnect_rx) = tokio::sync::watch::channel(0u64);
+        let seen_auth = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let expected_auth = format!("Bearer {expected_token}");
+
+        let status_clone = Arc::clone(&status_override);
+        let seen_clone = Arc::clone(&seen_auth);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let status = status_clone.load(Ordering::SeqCst);
+                let expected = expected_auth.clone();
+                let seen = Arc::clone(&seen_clone);
+                let tx = tx.clone();
+                let mut drop_rx = disconnect_rx.clone();
+                tokio::spawn(async move {
+                    #[allow(
+                        clippy::result_large_err,
+                        reason = "tungstenite accept_hdr_async fixes Err = ErrorResponse"
+                    )]
+                    let callback =
+                        |req: &Request,
+                         response: Response|
+                         -> std::result::Result<Response, ErrorResponse> {
+                            let auth = req
+                                .headers()
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            seen.lock().unwrap().push(auth.clone());
+                            if status != 0 {
+                                let code = StatusCode::from_u16(status)
+                                    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+                                return Err(Response::builder().status(code).body(None).unwrap());
+                            }
+                            if auth.as_deref() != Some(expected.as_str()) {
+                                return Err(Response::builder()
+                                    .status(StatusCode::UNAUTHORIZED)
+                                    .body(None)
+                                    .unwrap());
+                            }
+                            Ok(response)
+                        };
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, callback).await
+                    else {
+                        return;
+                    };
+                    if ws.send(Message::Text(policy::READY.into())).await.is_err() {
+                        return;
+                    }
+                    let (host_local, host_wire) = duplex(64 * 1024);
+                    if tx.send(host_local).await.is_err() {
+                        return;
+                    }
+                    let (mut sink, mut source) = ws.split();
+                    let (mut from_host, mut to_host) = tokio::io::split(host_wire);
+                    let mut buf = vec![0u8; 8192];
+                    let initial_gen = *drop_rx.borrow();
+                    loop {
+                        let dropped = async {
+                            let _ = drop_rx.wait_for(|g| *g != initial_gen).await;
+                        };
+                        tokio::select! {
+                            () = dropped => {
+                                let _ = sink.send(Message::Close(None)).await;
+                                break;
+                            }
+                            msg = source.next() => match msg {
+                                Some(Ok(Message::Binary(bytes))) => {
+                                    if to_host.write_all(&bytes).await.is_err() {
+                                        break;
+                                    }
+                                    if sink.send(Message::Text(policy::CREDIT.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Text(text))) if text == "edge-probe-v1" => {
+                                    let _ = sink.send(Message::Text(policy::IDLE.into())).await;
+                                }
+                                Some(Ok(Message::Text(text))) if text.starts_with(policy::READ) => {}
+                                Some(Ok(Message::Close(_))) | None => break,
+                                _ => {}
+                            },
+                            read = from_host.read(&mut buf) => match read {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let receipt = uuid::Uuid::new_v4();
+                                    let mut payload = format!("{receipt}").into_bytes();
+                                    payload.extend_from_slice(&buf[..n]);
+                                    if sink.send(Message::Binary(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        Self {
+            url,
+            relay,
+            incoming,
+            status_override,
+            disconnect,
+            seen_auth,
+            task,
+        }
+    }
+
+    async fn accept_wire(&mut self) -> DuplexStream {
+        tokio::time::timeout(Duration::from_secs(5), self.incoming.recv())
+            .await
+            .expect("timed out waiting for runner edge leg")
+            .expect("mock relay channel closed")
+    }
+
+    fn set_status(&self, code: u16) {
+        self.status_override
+            .store(code, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn drop_active(&self) {
+        self.disconnect.send_modify(|generation| *generation += 1);
+    }
+
+    fn seen_auth_headers(&self) -> Vec<Option<String>> {
+        self.seen_auth.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MockRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn start_shared_test_daemon(
+    machine: &Machine,
+    workspace: &Path,
+) -> (tokio::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let home = machine.runner_home();
+    let socket = checked_socket(&home).unwrap();
+    let build = home.prepare_build().unwrap();
+    let run = crate::daemon::private_directory_at(&build, Path::new("run")).unwrap();
+    let floors = crate::floors::FileOwnerFloors::open_at(build, home.floors_path()).unwrap();
+    let scope = plakous::tools::ExecutionEnvironmentScope::Run(
+        "00000000-0000-4000-8000-0000000000aa".parse().unwrap(),
+    );
+    let environment = crate::machine::initial_environment(scope, workspace).unwrap();
+    let runner_id = home.runner_id().unwrap();
+    let service = crate::service::RunnerService::start(
+        environment,
+        crate::service::RunnerIdentity {
+            runner_id: plakous::tools::RunnerId::new(runner_id).unwrap(),
+            version: machine.version.clone(),
+            boot_id: "test-boot".into(),
+            binary_id: None,
+        },
+        crate::service::Policy::Machine {
+            home: home.clone(),
+            scope,
+            roots: vec![workspace.to_path_buf()],
+            protected: vec![machine.home.clone()],
+            local_host: crate::home::host_id(&machine.home).unwrap(),
+        },
+        None,
+        None,
+        None,
+        crate::state::Tables::with_floors(Arc::new(floors)),
+    )
+    .unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(2);
+    let handle = tokio::spawn(async move {
+        let _ = crate::daemon::serve_socket_at(
+            service,
+            run,
+            &socket,
+            Duration::from_secs(300),
+            stop_rx,
+        )
+        .await;
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !checked_socket(&machine.runner_home()).unwrap().exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "shared test daemon did not bind socket"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (stop_tx, handle)
+}
+
+async fn run_echo_over_client(
+    client: &crate::fixture::Loopback,
+    workspace: &Path,
+    marker: &str,
+    owner_seed: u8,
+) -> String {
+    use plakous::tools::runner::RunnerSessions;
+    use plakous::tools::{
+        ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
+        JoinedProcessCommand, JoinedProcessStartRequest, JoinedProcessTerminalMode, LineOwner,
+        OperationClass, OperationContext,
+    };
+    use plakous_tools::JoinedProcessOutputCursor;
+    let scope = ExecutionEnvironmentScope::Run(
+        format!("00000000-0000-4000-8000-0000000000{owner_seed:02x}")
+            .parse()
+            .unwrap(),
+    );
+    let environment =
+        ExecutionEnvironment::host(scope, workspace, ".", ExecutionEnvironmentConfig::default())
+            .unwrap();
+    let owner = LineOwner::new(
+        format!("00000000-0000-4000-8000-0000000001{owner_seed:02x}")
+            .parse()
+            .unwrap(),
+        1,
+        format!("00000000-0000-4000-8000-0000000002{owner_seed:02x}")
+            .parse()
+            .unwrap(),
+        1,
+    );
+    let sessions = RunnerSessions::from_link(client.backend().link(), &environment, owner);
+    let sh = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("sh"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
+    let request = JoinedProcessStartRequest::new(
+        JoinedProcessCommand::literal(sh, ["-c".to_owned(), format!("printf %s '{marker}'")])
+            .unwrap(),
+        ".",
+        Vec::new(),
+        false,
+        JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap();
+    let operation = OperationContext::new(plakous::model::CancellationToken::new()).with_class(
+        OperationClass::EffectCall {
+            call_id: uuid::Uuid::new_v4().to_string().parse().unwrap(),
+            attempt_id: uuid::Uuid::new_v4().to_string().parse().unwrap(),
+        },
+    );
+    let id = sessions.start(request, operation).await.unwrap();
+    let mut output = Vec::new();
+    let mut cursor = JoinedProcessOutputCursor::new(0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let polled = sessions
+            .poll_from(
+                id,
+                cursor,
+                1 << 16,
+                64,
+                Duration::from_secs(1),
+                OperationContext::new(plakous::model::CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        for record in polled.records() {
+            output.extend_from_slice(record.bytes());
+        }
+        cursor = polled.next_cursor();
+        if polled.status().is_terminal() && polled.records().is_empty() {
+            return String::from_utf8(output).unwrap();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "command over edge client did not finish"
+        );
+    }
+}
+
+/// Two simultaneous local relays served by ONE multi-edge supervisor share ONE
+/// `runner-id` and ONE local daemon, execute concurrent commands independently,
+/// enforce per-edge auth/pin/home isolation, and shut down cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_edge_supervisor_shares_one_runner_id_and_daemon_with_strict_isolation() {
+    use crate::fixture::{ClientWindows, Loopback};
+
+    let temp = short_private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let workspace = root.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    let secrets = root.join("edge");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let machine = Machine {
+        home: root.join("plak"),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::set_permissions(home.root(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let expected_runner_id = home.runner_id().unwrap();
+
+    let machine_id = "22222222333344445555666677778888";
+    let fp = fingerprint(machine_id);
+    let home_a = "00000000-0000-4000-8000-0000000000a1";
+    let home_b = "00000000-0000-4000-8000-0000000000b2";
+
+    let alpha_key_path = secrets.join("host-a.key");
+    let beta_key_path = secrets.join("host-b.key");
+    let runner_key_path = secrets.join("runner.key");
+    let alpha_pub = keys::generate(&alpha_key_path, false).unwrap();
+    let beta_pub = keys::generate(&beta_key_path, false).unwrap();
+    let _runner_pub = keys::generate(&runner_key_path, false).unwrap();
+    let alpha_key = keys::load(&alpha_key_path).unwrap();
+    let beta_key = keys::load(&beta_key_path).unwrap();
+    let runner_key = keys::load(&runner_key_path).unwrap();
+
+    let tok_a = secrets.join("a.token");
+    let tok_b = secrets.join("b.token");
+    std::fs::write(&tok_a, "secret-token-alpha\n").unwrap();
+    std::fs::write(&tok_b, "secret-token-beta\n").unwrap();
+    std::fs::set_permissions(&tok_a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&tok_b, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut relay_a = MockRelay::start("prod", &fp, home_a, "secret-token-alpha").await;
+    let mut relay_b = MockRelay::start("staging", &fp, home_b, "secret-token-beta").await;
+
+    std::fs::write(
+        home.config_path(),
+        format!(
+            "roots = [{:?}]\nhosts = [{home_a:?}, {home_b:?}]\n\
+             [edges.alpha]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edges.alpha.host_keys]\n{home_a:?} = {alpha_pub:?}\n\
+             [edges.beta]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edges.beta.host_keys]\n{home_b:?} = {beta_pub:?}\n",
+            workspace, relay_a.url, runner_key_path, tok_a, relay_b.url, runner_key_path, tok_b
+        ),
+    )
+    .unwrap();
+
+    let (daemon_stop, daemon_task) = start_shared_test_daemon(&machine, &workspace).await;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sup_machine = machine.clone();
+    let supervisor = tokio::spawn(async move {
+        uplink_supervised(&sup_machine, EdgeSelection::All, machine_id, shutdown_rx).await
+    });
+
+    // Both edges dial their own relays concurrently.
+    let (wire_a, wire_b) = tokio::join!(relay_a.accept_wire(), relay_b.accept_wire());
+
+    // Zero credential bleed: each relay saw ONLY its own bearer token.
+    assert!(
+        relay_a
+            .seen_auth_headers()
+            .iter()
+            .all(|h| h.as_deref() == Some("Bearer secret-token-alpha"))
+    );
+    assert!(
+        relay_b
+            .seen_auth_headers()
+            .iter()
+            .all(|h| h.as_deref() == Some("Bearer secret-token-beta"))
+    );
+
+    // Status reports both edges running; a conflicting --name alpha is refused.
+    let statuses = edge_statuses(&home).unwrap();
+    assert_eq!(statuses.len(), 2);
+    assert!(statuses.iter().all(|s| s.running && s.consented));
+    let (_, dummy_rx) = tokio::sync::watch::channel(false);
+    let race = uplink_supervised(
+        &machine,
+        EdgeSelection::Named("alpha".into()),
+        machine_id,
+        dummy_rx,
+    )
+    .await
+    .unwrap_err();
+    assert!(race.message().contains("already running"), "{race}");
+
+    // Cross-host TLS pin check: Host B presenting beta_key on Edge A's wire is refused.
+    let wrong_tls = carrier::authenticate(
+        wire_a,
+        &relay_a.relay,
+        Role::Host,
+        beta_key.clone(),
+        pin(&runner_key),
+    )
+    .await;
+    assert!(wrong_tls.is_err(), "wrong host key must fail TLS pin");
+
+    // Edge A reconnects cleanly after the rejected peer; verify cross-home Bind refusal.
+    let wire_a_spoof = relay_a.accept_wire().await;
+    let mut spoof_tls = carrier::authenticate(
+        wire_a_spoof,
+        &relay_a.relay,
+        Role::Host,
+        alpha_key.clone(),
+        pin(&runner_key),
+    )
+    .await
+    .unwrap();
+    spoof_tls.write_u8(Intent::Bind as u8).await.unwrap();
+    spoof_tls.flush().await.unwrap();
+    let _hello = read_first(&mut spoof_tls).await.unwrap();
+    let spoof_bind = plakous::runner::protocol::Bind {
+        host_id: home_b.into(),
+        host_instance: "00000000-0000-4000-8000-0000000000e1".into(),
+        version: machine.version.clone(),
+        inspect: false,
+    };
+    spoof_tls
+        .write_all(&frame::encode(&HostFrame::Bind(spoof_bind)).unwrap())
+        .await
+        .unwrap();
+    spoof_tls.flush().await.unwrap();
+    assert!(
+        read_first(&mut spoof_tls).await.is_err(),
+        "Edge A must refuse a Bind frame claiming Host B's home_id"
+    );
+
+    // Now connect Host A on Edge A and Host B on Edge B simultaneously.
+    let wire_a_ok = relay_a.accept_wire().await;
+    let (mut tls_a, mut tls_b) = tokio::join!(
+        async {
+            let mut s = carrier::authenticate(
+                wire_a_ok,
+                &relay_a.relay,
+                Role::Host,
+                alpha_key.clone(),
+                pin(&runner_key),
+            )
+            .await
+            .unwrap();
+            s.write_u8(Intent::Bind as u8).await.unwrap();
+            s.flush().await.unwrap();
+            s
+        },
+        async {
+            let mut s = carrier::authenticate(
+                wire_b,
+                &relay_b.relay,
+                Role::Host,
+                beta_key.clone(),
+                pin(&runner_key),
+            )
+            .await
+            .unwrap();
+            s.write_u8(Intent::Bind as u8).await.unwrap();
+            s.flush().await.unwrap();
+            s
+        }
+    );
+    let _ = (&mut tls_a, &mut tls_b);
+
+    let bind_a = plakous::runner::protocol::Bind {
+        host_id: home_a.into(),
+        host_instance: "00000000-0000-4000-8000-0000000000a9".into(),
+        version: machine.version.clone(),
+        inspect: false,
+    };
+    let bind_b = plakous::runner::protocol::Bind {
+        host_id: home_b.into(),
+        host_instance: "00000000-0000-4000-8000-0000000000b9".into(),
+        version: machine.version.clone(),
+        inspect: false,
+    };
+    let ((client_a, hello_a), (client_b, hello_b)) = tokio::join!(
+        async {
+            Loopback::connect(tls_a, bind_a, ClientWindows::default())
+                .await
+                .unwrap()
+        },
+        async {
+            Loopback::connect(tls_b, bind_b, ClientWindows::default())
+                .await
+                .unwrap()
+        }
+    );
+
+    // Both hosts observe the EXACT SAME runner_id and shared daemon instance!
+    assert_eq!(hello_a.runner_id, expected_runner_id);
+    assert_eq!(hello_b.runner_id, expected_runner_id);
+    assert_eq!(hello_a.instance, hello_b.instance);
+
+    // Execute concurrent commands from Host A and Host B simultaneously.
+    let (out_a, out_b) = tokio::join!(
+        run_echo_over_client(&client_a, &workspace, "from-host-alpha", 1),
+        run_echo_over_client(&client_b, &workspace, "from-host-beta", 2),
+    );
+    assert_eq!(out_a, "from-host-alpha");
+    assert_eq!(out_b, "from-host-beta");
+
+    drop((client_a, client_b));
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(5), supervisor)
+        .await
+        .expect("supervisor did not shut down cleanly")
+        .unwrap()
+        .unwrap();
+
+    // Locks are cleanly released after graceful shutdown.
+    let after = edge_statuses(&home).unwrap();
+    assert!(after.iter().all(|s| !s.running));
+
+    let _ = daemon_stop.send(()).await;
+    daemon_task.await.unwrap();
+}
+
+/// Fault isolation: Edge A suffers 401 auth rejection, 503 relay failure, and
+/// bad token permissions while Edge B serves requests continuously with zero
+/// interruption or credential bleed, and Edge A reconnects once restored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_edge_fault_isolation_and_recovery() {
+    use crate::fixture::{ClientWindows, Loopback};
+
+    let temp = short_private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let workspace = root.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    let secrets = root.join("edge");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let machine = Machine {
+        home: root.join("plak"),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::set_permissions(home.root(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let machine_id = "33333333444455556666777788889999";
+    let fp = fingerprint(machine_id);
+    let home_a = "00000000-0000-4000-8000-0000000000c1";
+    let home_b = "00000000-0000-4000-8000-0000000000d2";
+
+    let alpha_key_path = secrets.join("host-a.key");
+    let beta_key_path = secrets.join("host-b.key");
+    let runner_key_path = secrets.join("runner.key");
+    let alpha_pub = keys::generate(&alpha_key_path, false).unwrap();
+    let beta_pub = keys::generate(&beta_key_path, false).unwrap();
+    let _runner_pub = keys::generate(&runner_key_path, false).unwrap();
+    let alpha_key = keys::load(&alpha_key_path).unwrap();
+    let beta_key = keys::load(&beta_key_path).unwrap();
+    let runner_key = keys::load(&runner_key_path).unwrap();
+
+    let tok_a = secrets.join("a.token");
+    let tok_b = secrets.join("b.token");
+    std::fs::write(&tok_a, "fault-token-alpha\n").unwrap();
+    std::fs::write(&tok_b, "healthy-token-beta\n").unwrap();
+    // Start Edge A misconfigured with unsafe 0644 token permissions to prove
+    // startup fault isolation does not block healthy Edge B!
+    std::fs::set_permissions(&tok_a, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&tok_b, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut relay_a = MockRelay::start("prod", &fp, home_a, "fault-token-alpha").await;
+    let mut relay_b = MockRelay::start("staging", &fp, home_b, "healthy-token-beta").await;
+
+    std::fs::write(
+        home.config_path(),
+        format!(
+            "roots = [{:?}]\nhosts = [{home_a:?}, {home_b:?}]\n\
+             [edges.alpha]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edges.alpha.host_keys]\n{home_a:?} = {alpha_pub:?}\n\
+             [edges.beta]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edges.beta.host_keys]\n{home_b:?} = {beta_pub:?}\n",
+            workspace, relay_a.url, runner_key_path, tok_a, relay_b.url, runner_key_path, tok_b
+        ),
+    )
+    .unwrap();
+
+    let (daemon_stop, daemon_task) = start_shared_test_daemon(&machine, &workspace).await;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sup_machine = machine.clone();
+    let supervisor = tokio::spawn(async move {
+        uplink_supervised(&sup_machine, EdgeSelection::All, machine_id, shutdown_rx).await
+    });
+
+    // Edge B connects and serves immediately even though Edge A has unsafe 0644 token perms!
+    let wire_b = relay_b.accept_wire().await;
+    let mut tls_b = carrier::authenticate(
+        wire_b,
+        &relay_b.relay,
+        Role::Host,
+        beta_key.clone(),
+        pin(&runner_key),
+    )
+    .await
+    .unwrap();
+    tls_b.write_u8(Intent::Bind as u8).await.unwrap();
+    tls_b.flush().await.unwrap();
+    let bind_b = plakous::runner::protocol::Bind {
+        host_id: home_b.into(),
+        host_instance: "00000000-0000-4000-8000-0000000000d9".into(),
+        version: machine.version.clone(),
+        inspect: false,
+    };
+    let (client_b, _) = Loopback::connect(tls_b, bind_b, ClientWindows::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        run_echo_over_client(&client_b, &workspace, "beta-during-a-0644", 10).await,
+        "beta-during-a-0644"
+    );
+    // Edge A must not even have dialed while its token file was 0644.
+    assert_eq!(relay_a.seen_auth_headers(), Vec::<Option<String>>::new());
+
+    // Now fix Edge A's token permissions to 0600, but make Relay A reject with 401 then 503.
+    relay_a.set_status(401);
+    std::fs::set_permissions(&tok_a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while relay_a.seen_auth_headers().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Edge A never retried after token permissions were fixed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Edge B continues serving commands uninterrupted while Edge A gets 401.
+    assert_eq!(
+        run_echo_over_client(&client_b, &workspace, "beta-during-a-401", 11).await,
+        "beta-during-a-401"
+    );
+
+    // Switch Relay A to 503; Edge B stays completely unaffected.
+    relay_a.set_status(503);
+    let before_503 = relay_a.seen_auth_headers().len();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while relay_a.seen_auth_headers().len() <= before_503 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Edge A did not retry during 503"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        run_echo_over_client(&client_b, &workspace, "beta-during-a-503", 12).await,
+        "beta-during-a-503"
+    );
+
+    // Restore Relay A to healthy: Edge A reconnects cleanly and serves commands!
+    relay_a.set_status(0);
+    let wire_a = relay_a.accept_wire().await;
+    let mut tls_a = carrier::authenticate(
+        wire_a,
+        &relay_a.relay,
+        Role::Host,
+        alpha_key.clone(),
+        pin(&runner_key),
+    )
+    .await
+    .unwrap();
+    tls_a.write_u8(Intent::Bind as u8).await.unwrap();
+    tls_a.flush().await.unwrap();
+    let bind_a = plakous::runner::protocol::Bind {
+        host_id: home_a.into(),
+        host_instance: "00000000-0000-4000-8000-0000000000c9".into(),
+        version: machine.version.clone(),
+        inspect: false,
+    };
+    let (client_a, _) = Loopback::connect(tls_a, bind_a, ClientWindows::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        run_echo_over_client(&client_a, &workspace, "alpha-recovered", 13).await,
+        "alpha-recovered"
+    );
+
+    // Drop Edge A abruptly; verify Edge B is unaffected and Edge A reconnects again!
+    relay_a.drop_active();
+    assert_eq!(
+        run_echo_over_client(&client_b, &workspace, "beta-during-a-drop", 14).await,
+        "beta-during-a-drop"
+    );
+    let wire_a_again = relay_a.accept_wire().await;
+    let mut tls_a_again = carrier::authenticate(
+        wire_a_again,
+        &relay_a.relay,
+        Role::Host,
+        alpha_key.clone(),
+        pin(&runner_key),
+    )
+    .await
+    .unwrap();
+    tls_a_again.write_u8(Intent::Bind as u8).await.unwrap();
+    tls_a_again.flush().await.unwrap();
+    let _hello_again = read_first(&mut tls_a_again).await.unwrap();
+
+    // Revoking Edge A in runner.toml drops ONLY Edge A's authenticated link while Edge B stays healthy!
+    std::fs::write(
+        home.config_path(),
+        format!(
+            "roots = [{:?}]\nhosts = [{home_b:?}]\n\
+             [edges.beta]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edges.beta.host_keys]\n{home_b:?} = {beta_pub:?}\n",
+            workspace, relay_b.url, runner_key_path, tok_b
+        ),
+    )
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(4), tls_a_again.read_u8())
+            .await
+            .expect("revoked Edge A did not close")
+            .is_err(),
+        "revoked Edge A must close"
+    );
+    assert_eq!(
+        run_echo_over_client(&client_b, &workspace, "beta-after-a-revoked", 15).await,
+        "beta-after-a-revoked"
+    );
+
+    // Verify ZERO credential bleed across all attempts on both relays.
+    assert!(
+        relay_a
+            .seen_auth_headers()
+            .iter()
+            .all(|h| h.as_deref() == Some("Bearer fault-token-alpha"))
+    );
+    assert!(
+        relay_b
+            .seen_auth_headers()
+            .iter()
+            .all(|h| h.as_deref() == Some("Bearer healthy-token-beta"))
+    );
+
+    drop((client_a, client_b));
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(5), supervisor)
+        .await
+        .expect("supervisor did not shut down cleanly")
+        .unwrap()
+        .unwrap();
+    let _ = daemon_stop.send(()).await;
+    daemon_task.await.unwrap();
 }

@@ -552,7 +552,21 @@ pub fn allow(
     edge_key: Option<&str>,
     stdout: &mut dyn std::io::Write,
 ) -> Result<()> {
-    let added = machine.runner_home().allow(host_id, edge_key)?;
+    allow_edge(machine, host_id, edge_key, None, stdout)
+}
+
+/// `runner allow <host-id> [--edge-key KEY [--name EDGE]]`: pairs a host and
+/// optionally pins its key on `[edge]` or `[edges.<edge>]`.
+pub fn allow_edge(
+    machine: &Machine,
+    host_id: &str,
+    edge_key: Option<&str>,
+    edge_name: Option<&str>,
+    stdout: &mut dyn std::io::Write,
+) -> Result<()> {
+    let added = machine
+        .runner_home()
+        .allow_edge(host_id, edge_key, edge_name)?;
     let line = if added {
         format!("host {host_id} may use this runner")
     } else {

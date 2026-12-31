@@ -105,8 +105,23 @@ The runner home holds:
 - `runner.toml`, the operator's consent file (chapter 07 section 3.7). Its
   `roots` are the workspace roots a host may name; a workspace outside
   every root is refused. Roots are consent, not containment. `hosts` is the
-  allowlist of host identities, written by `plak-runner allow`.
-- `runner-id`, the runner's stable identity, created on first use.
+  allowlist of host identities, written by `plak-runner allow`. Outbound
+  edge uplinks are configured either under singular `[edge]` or under
+  named `[edges.<name>]` tables, never both simultaneously; `init-edge
+  --name <edge>` inserts or updates `[edges.<name>]` (refusing when
+  singular `[edge]` is present). Named edges MUST use 1 to 64 ASCII
+  characters matching `[a-z0-9][a-z0-9_-]*`, and relay URLs and pinned
+  `host_keys` MUST be unique across edges.
+- `runner-id`, the runner's stable identity, created on first use, shared
+  across all configured edges in the runner home.
+- Per-edge uplink lock files (`edge.lock` for singular `[edge]`,
+  `edge-<name>.lock` for `[edges.<name>]`), preventing concurrent
+  `connect --edge --all` and `connect --edge --name <edge>` processes from
+  racing the same edge. Under `[edges]`, `connect --edge` (or `--all`)
+  runs every configured edge in isolated tasks sharing one runner home,
+  `runner-id`, `roots` list and local protocol daemon, while keeping
+  credentials, `host_key` pins and reconnect backoff strictly isolated per
+  edge and exiting cleanly on SIGINT or SIGTERM.
 - One build directory per runner protocol. Builds of one protocol share it.
   Its `version.json` pins the protocol before any mutable state opens; a
   directory recorded for another protocol, or with incomplete identity,

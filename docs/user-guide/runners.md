@@ -28,16 +28,16 @@ protocol **11** before [pairing](#pair-a-runner-with-a-cloudflare-host).
 | Verb | What it does |
 | --- | --- |
 | `serve` | Runs this machine's runner daemon in the foreground until it is idle, or until SIGTERM or Ctrl-C stops it and its jobs. |
-| `connect --edge` | Runs the outbound edge uplink to the relay, reconnecting with backoff. It starts the daemon when an authenticated host asks to bind. |
+| `connect --edge [--name EDGE \| --all]` | Runs the outbound edge uplink(s), reconnecting with backoff and shutting down cleanly on SIGINT/SIGTERM. Under `[edges.<name>]`, omitting `--name` (or passing `--all`) supervises every configured edge concurrently; `--name` runs one edge. Starts the shared daemon when an authenticated host asks to bind. |
 | `connect --stdio` | Bridges standard input and output to the daemon, starting it detached when none answers. |
-| `allow <host_id> [--edge-key KEY]` | Adds a host's home ID to this runner's allowlist in `runner.toml`, and with `--edge-key` pins that host's edge public key. |
-| `identity [--key-file FILE] [--json]` | Prints this machine's public fingerprint, existing `runner_id`, protocol, and edge public key without creating a runner ID or key. |
-| `init-edge --home-id UUID --host-key KEY (--url URL \| --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name NAME] [--force] [--json]` | Validates a private relay token file, creates or reuses the endpoint key, atomically updates `runner.toml` with `[edge]`, host consent and roots, and prints the matching `plak-host runner pair` command. |
+| `allow <host_id> [--edge-key KEY [--name EDGE]]` | Adds a host's home ID to this runner's allowlist in `runner.toml`, and with `--edge-key` pins that host's edge public key on `[edge]` or `[edges.<edge>]`. |
+| `identity [--key-file FILE] [--json]` | Prints this machine's public fingerprint, existing `runner_id`, protocol, edge public key, and configured edge summaries without creating a runner ID or key. |
+| `init-edge --home-id UUID --host-key KEY (--url URL \| --url-template URL) --token-file FILE [--key-file FILE] [--replace-key] [--root DIR]... [--name EDGE] [--runner-name ALIAS] [--force] [--json]` | Validates a private relay token file, creates or reuses the endpoint key, atomically updates `runner.toml` with `[edge]` (when `--name` is omitted) or `[edges.<edge>]` (when `--name` is set), host consent and roots, and prints the matching `plak-host runner pair` command. |
 | `edge-key generate <file> [--replace]` | Creates a private endpoint key and prints its public key. `--replace` atomically replaces an existing key. |
 | `edge-key public <file>` | Prints the public key of an existing key file. |
 | `ps` | The lines and jobs this machine's daemon holds. |
 | `stop` | Stops daemons of **all protocols** in this runner home. See [shutdown and upgrades](#versions-and-channels) before stopping active jobs. |
-| `status` | The runner home, its build and protocol, `runner.toml` and its root and host counts, the edge relay URL, then `ps`. |
+| `status` | The runner home, its build and protocol, `runner.toml` and its root and host counts, every configured edge (name, relay URL/host and running/consent state without secrets), then `ps`. |
 
 `plak-runner runner <verb>` is accepted as the same verb.
 
@@ -339,6 +339,60 @@ is too old. Upgrade the runner to use projects.
 `204`, `404` for an unknown runner, or `409` while a session placed on that
 runner has a running turn or undelivered work. Idle sessions keep their
 placement; new sessions need a new pin.
+
+## Pair one runner with multiple hosts (`[edges.<name>]`)
+
+One `plak-runner` machine can serve multiple Plak hosts (for example production
+and staging, or Cloudflare alongside a native `plak-host`) while sharing a single
+`PLAK_HOME`, one stable `runner-id`, one `roots` list and one local execution
+daemon.
+
+Use `[edges.<name>]` instead of singular `[edge]` (configuring both `[edge]` and
+non-empty `[edges]` is refused). Edge names must be 1 to 64 lowercase ASCII
+characters matching `[a-z0-9][a-z0-9_-]*`, and every edge must have a distinct
+relay `url` and pinned `host_key`.
+
+Enroll each host with `init-edge --name <edge>` (pass `--runner-name <alias>` if
+both hosts should pair this machine under the same runner alias):
+
+```sh
+plak-runner init-edge \
+  --name prod \
+  --runner-name build \
+  --home-id "$PROD_HOME_ID" \
+  --host-key "$PROD_HOST_KEY" \
+  --url-template "wss://relay-prod.example.com/v1/prod/{fingerprint}/$PROD_HOME_ID" \
+  --token-file "$HOME/.plak/edge/prod.token" \
+  --root /home/me/src
+
+plak-runner init-edge \
+  --name staging \
+  --runner-name build \
+  --home-id "$STAGING_HOME_ID" \
+  --host-key "$STAGING_HOST_KEY" \
+  --url-template "wss://relay-staging.example.com/v1/staging/{fingerprint}/$STAGING_HOME_ID" \
+  --token-file "$HOME/.plak/edge/staging.token"
+```
+
+Adding `--name <edge>` fails closed if `runner.toml` already uses singular
+`[edge]`; migrate or remove `[edge]` before switching to `[edges.<name>]`.
+
+Inspect configured edges without printing tokens or private keys, then run all
+configured edges in one supervisor process (or target a single edge):
+
+```sh
+plak-runner status
+plak-runner identity
+plak-runner connect --edge --all        # same as `plak-runner connect --edge`
+plak-runner connect --edge --name prod  # run only one named edge
+```
+
+Each named edge takes its own lock (`edge-<name>.lock`, versus `edge.lock` for
+singular `[edge]`), preventing `--all` and `--name <edge>` from racing the same
+edge, and runs in an isolated reconnect task with its own token file and pinned
+`host_key` so an unreachable, misconfigured or 401 host never interrupts other
+healthy edges. SIGINT or SIGTERM stops all supervised edges cleanly without
+stopping jobs held by the local daemon.
 
 ## Versions and channels
 

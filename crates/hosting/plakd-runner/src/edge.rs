@@ -9,6 +9,7 @@ mod relay;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use plakous::runner::protocol::{HostFrame, frame};
@@ -17,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
 use url::Url;
 
-use crate::home::{RunnerHome, validate_host_id};
+use crate::home::{RunnerHome, RunnerToml, validate_edge_name, validate_host_id};
 use crate::machine::{Machine, START_WAIT, checked_socket, start_daemon};
 use crate::{Failure, Result};
 
@@ -95,6 +96,19 @@ impl Relay {
     fn matches_machine(&self, machine: &str) -> bool {
         self.machine == fingerprint(machine)
     }
+
+    fn host_authority(&self) -> String {
+        match (self.url.host_str(), self.url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// The home ID encoded in a valid relay URL, when the URL parses cleanly.
+pub(crate) fn relay_home(url: &str) -> Option<String> {
+    Relay::parse(url).ok().map(|relay| relay.home)
 }
 
 fn fingerprint(machine: &str) -> String {
@@ -136,6 +150,18 @@ pub(crate) struct UplinkConfig {
 }
 
 impl UplinkConfig {
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn key_file(&self) -> &Path {
+        &self.key_file
+    }
+
+    pub(crate) fn host_key_values(&self) -> impl Iterator<Item = &str> {
+        self.host_keys.values().map(String::as_str)
+    }
+
     pub(crate) fn validate(&self) -> io::Result<()> {
         Relay::parse(&self.url)?;
         if !private_path(&self.key_file) || !private_path(&self.token_file) {
@@ -146,6 +172,12 @@ impl UplinkConfig {
             public_key(key)?;
         }
         Ok(())
+    }
+
+    fn is_consented(&self, hosts: &[String]) -> bool {
+        Relay::parse(&self.url).is_ok_and(|relay| {
+            hosts.contains(&relay.home) && self.host_keys.contains_key(&relay.home)
+        })
     }
 
     fn endpoint(self, hosts: &[String]) -> io::Result<EdgeEndpoint> {
@@ -212,23 +244,144 @@ pub fn key_command(path: &Path, generate: Option<bool>, stdout: &mut dyn io::Wri
 pub async fn runner_carrier<S: AsyncRead + AsyncWrite + Unpin>(
     wire: S,
     relay_url: &str,
-    key: std::sync::Arc<rustls::sign::CertifiedKey>,
+    key: Arc<rustls::sign::CertifiedKey>,
     host_key: Vec<u8>,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
     carrier::authenticate(wire, &Relay::parse(relay_url)?, Role::Runner, key, host_key).await
 }
 
-/// The relay URL `runner.toml`'s `[edge]` names, when it is configured and
-/// consented; never a key or token.
-pub fn uplink_url(home: &RunnerHome) -> Option<String> {
-    endpoint(home)
-        .ok()
-        .map(|endpoint| endpoint.relay.url.to_string())
+/// Which edge uplink(s) `connect --edge` should run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EdgeSelection {
+    /// Singular `[edge]`, or all `[edges.<name>]` when `[edges]` is configured.
+    Default,
+    /// All configured edges (`[edge]` or all `[edges.<name>]`).
+    All,
+    /// One specific named edge from `[edges.<name>]`.
+    Named(String),
 }
 
+/// Non-secret status summary of one configured edge uplink.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EdgeStatus {
+    /// Edge name for `[edges.<name>]`, or `None` for legacy singular `[edge]`.
+    pub name: Option<String>,
+    /// Canonical relay URL (validated to contain no credentials, query, or fragment).
+    pub relay_url: String,
+    /// Relay `host[:port]` authority for concise status summaries.
+    pub relay_host: String,
+    /// Target host home ID encoded in the relay URL.
+    pub home_id: String,
+    /// Whether `hosts` and this edge's `host_keys` both consent to `home_id`.
+    pub consented: bool,
+    /// Whether a running uplink currently holds this edge's lock file.
+    pub running: bool,
+}
+
+impl EdgeStatus {
+    /// Concise status label for CLI and JSON output.
+    #[must_use]
+    pub const fn state_label(&self) -> &'static str {
+        match (self.consented, self.running) {
+            (true, true) => "running",
+            (true, false) => "stopped",
+            (false, true) => "running, consent missing",
+            (false, false) => "consent missing",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EdgeTarget {
+    Singular,
+    Named(String),
+}
+
+impl EdgeTarget {
+    fn label(&self) -> String {
+        match self {
+            Self::Singular => "runner edge".to_owned(),
+            Self::Named(name) => format!("runner edge [{name}]"),
+        }
+    }
+
+    fn lock_name(&self) -> String {
+        match self {
+            Self::Singular => "edge.lock".to_owned(),
+            Self::Named(name) => format!("edge-{name}.lock"),
+        }
+    }
+}
+
+/// Non-secret status of every edge configured in `runner.toml` (`[edge]` or
+/// sorted `[edges.<name>]`). Never creates files or reads credentials.
+pub fn edge_statuses(home: &RunnerHome) -> Result<Vec<EdgeStatus>> {
+    let config = home.config()?;
+    if let Some(edge) = &config.edge {
+        return Ok(vec![build_edge_status(
+            home.root(),
+            &EdgeTarget::Singular,
+            edge,
+            &config.hosts,
+        )?]);
+    }
+    let mut statuses = Vec::with_capacity(config.edges.len());
+    for (name, edge) in &config.edges {
+        let target = EdgeTarget::Named(name.clone());
+        statuses.push(build_edge_status(
+            home.root(),
+            &target,
+            edge,
+            &config.hosts,
+        )?);
+    }
+    Ok(statuses)
+}
+
+fn build_edge_status(
+    root: &Path,
+    target: &EdgeTarget,
+    edge: &UplinkConfig,
+    hosts: &[String],
+) -> Result<EdgeStatus> {
+    let relay = Relay::parse(&edge.url)
+        .map_err(|_| Failure::new("runner.toml: invalid edge configuration"))?;
+    let name = match target {
+        EdgeTarget::Singular => None,
+        EdgeTarget::Named(name) => Some(name.clone()),
+    };
+    Ok(EdgeStatus {
+        name,
+        relay_host: relay.host_authority(),
+        relay_url: relay.url.to_string(),
+        home_id: relay.home,
+        consented: edge.is_consented(hosts),
+        running: is_uplink_locked(root, target),
+    })
+}
+
+/// The relay URL `runner.toml`'s `[edge]` (or sole `[edges.<name>]`) names,
+/// when it is configured and consented; never a key or token.
+pub fn uplink_url(home: &RunnerHome) -> Option<String> {
+    let statuses = edge_statuses(home).ok()?;
+    match statuses.as_slice() {
+        [only] if only.consented => Some(only.relay_url.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 fn endpoint(home: &RunnerHome) -> io::Result<EdgeEndpoint> {
-    let config = home.config().map_err(|_| failed())?;
-    config.edge.ok_or_else(failed)?.endpoint(&config.hosts)
+    endpoint_for(home, &EdgeTarget::Singular)
+}
+
+fn endpoint_for(home: &RunnerHome, target: &EdgeTarget) -> io::Result<EdgeEndpoint> {
+    let mut config = home.config().map_err(|_| failed())?;
+    let uplink = match target {
+        EdgeTarget::Singular => config.edge.ok_or_else(failed)?,
+        EdgeTarget::Named(name) => config.edges.remove(name).ok_or_else(failed)?,
+    };
+    uplink.endpoint(&config.hosts)
 }
 
 // Hello is daemon-first, so start policy is carried inside TLS
@@ -275,83 +428,289 @@ impl Intent {
     }
 }
 
+#[cfg(test)]
 fn lock_uplink(root: &Path) -> Result<std::fs::File> {
-    let lock = crate::home::private_directory(root, root)
-        .and_then(|dir| crate::home::open_private_append(&dir, Path::new("edge.lock")))
-        .map_err(|error| Failure::new(format!("cannot open edge.lock: {error}")))?;
-    lock.try_lock().map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => {
-            Failure::new("an edge uplink is already running for this runner home")
-        }
-        std::fs::TryLockError::Error(error) => {
-            Failure::new(format!("cannot lock edge.lock: {error}"))
-        }
-    })?;
-    Ok(lock)
+    lock_uplink_target(root, &EdgeTarget::Singular)
 }
 
-/// `runner connect --edge`: the outbound uplink to the edge relay, for as
-/// long as the process runs, reconnecting with backoff.
-pub async fn uplink(runner: &Machine) -> Result<()> {
-    let home = runner.runner_home();
-    let _lock = lock_uplink(home.root())?;
-    let socket = checked_socket(&home)?;
-    let endpoint_config = endpoint(&home)
+fn lock_uplink_target(root: &Path, target: &EdgeTarget) -> Result<std::fs::File> {
+    let lock_name = target.lock_name();
+    let lock = crate::home::private_directory(root, root)
+        .and_then(|dir| crate::home::open_private_append(&dir, Path::new(&lock_name)))
+        .map_err(|error| Failure::new(format!("cannot open {lock_name}: {error}")))?;
+    for attempt in 0..2 {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) if attempt == 0 => {
+                // Tolerate a concurrent read-only status probe holding a brief shared lock.
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(match target {
+                    EdgeTarget::Singular => {
+                        Failure::new("an edge uplink is already running for this runner home")
+                    }
+                    EdgeTarget::Named(name) => Failure::new(format!(
+                        "edge uplink {name:?} is already running for this runner home"
+                    )),
+                });
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(Failure::new(format!("cannot lock {lock_name}: {error}")));
+            }
+        }
+    }
+    Err(Failure::new(format!("cannot lock {lock_name}")))
+}
+
+/// Non-destructively probes whether an uplink currently holds `target`'s lock.
+fn is_uplink_locked(root: &Path, target: &EdgeTarget) -> bool {
+    use rustix::fs::{self, Mode, OFlags};
+    let Ok(dir) = plakous_model::private_fs::open_directory(root) else {
+        return false;
+    };
+    let lock_name = target.lock_name();
+    let Ok(fd) = fs::openat(
+        &dir,
+        lock_name.as_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let file = std::fs::File::from(fd);
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+fn resolve_targets(config: &RunnerToml, selection: &EdgeSelection) -> Result<Vec<EdgeTarget>> {
+    match selection {
+        EdgeSelection::Named(name) => {
+            validate_edge_name(name)?;
+            if config.edge.is_some() {
+                return Err(Failure::new(format!(
+                    "runner edge {name:?} is not configured (runner.toml uses singular [edge])"
+                )));
+            }
+            if !config.edges.contains_key(name) {
+                return Err(Failure::new(format!(
+                    "runner edge {name:?} is not configured in runner.toml"
+                )));
+            }
+            Ok(vec![EdgeTarget::Named(name.clone())])
+        }
+        EdgeSelection::Default | EdgeSelection::All => {
+            if config.edge.is_some() {
+                Ok(vec![EdgeTarget::Singular])
+            } else if !config.edges.is_empty() {
+                Ok(config
+                    .edges
+                    .keys()
+                    .cloned()
+                    .map(EdgeTarget::Named)
+                    .collect())
+            } else {
+                Err(Failure::new(
+                    "runner edge configuration or consent is unavailable",
+                ))
+            }
+        }
+    }
+}
+
+fn preflight_edge(
+    home: &RunnerHome,
+    target: &EdgeTarget,
+    machine: &str,
+    local_host: &str,
+) -> Result<()> {
+    let endpoint_config = endpoint_for(home, target)
         .map_err(|_| Failure::new("runner edge configuration or consent is unavailable"))?;
-    let machine =
-        crate::machine_id().map_err(|_| Failure::new("runner machine identity is unavailable"))?;
-    if !endpoint_config.relay.matches_machine(&machine) {
+    if !endpoint_config.relay.matches_machine(machine) {
         return Err(Failure::new(
             "runner edge URL does not identify this machine",
         ));
     }
-    if endpoint_config.relay.home == crate::home::host_id(&runner.home)? {
+    if endpoint_config.relay.home == local_host {
         return Err(Failure::new(
             "runner edge consent must name a different home",
         ));
     }
     keys::load(&endpoint_config.key_file)
         .map_err(|error| Failure::new(format!("runner edge key: {error}")))?;
-    keys::read(&endpoint_config.token_file)
+    let token = keys::read(&endpoint_config.token_file)
         .map_err(|error| Failure::new(format!("runner edge token file: {error}")))?;
-    eprintln!("runner edge: connecting to relay");
-    // Readings outlive a link, so a reconnect keeps the last hour.
-    let monitor = readings::Monitor::new();
-    let link = keep_linked(runner, &home, &socket, &machine, &monitor);
-    tokio::join!(link, monitor.run(runner)).0
+    relay::auth_headers(&token)
+        .map_err(|_| Failure::new("runner edge token file: invalid token format"))?;
+    Ok(())
+}
+
+fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let handler = |kind| {
+        signal(kind).map_err(|error| Failure::new(format!("the runner signal handler: {error}")))
+    };
+    let mut terminate = handler(SignalKind::terminate())?;
+    let mut interrupt = handler(SignalKind::interrupt())?;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        let _ = tx.send(true);
+    });
+    Ok(rx)
+}
+
+async fn wait_shutdown(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+/// `runner connect --edge`: the outbound uplink to the edge relay (singular
+/// `[edge]` or all `[edges.<name>]`), reconnecting with backoff until stopped.
+pub async fn uplink(runner: &Machine) -> Result<()> {
+    uplink_selected(runner, EdgeSelection::Default).await
+}
+
+/// `runner connect --edge [--name <edge> | --all]`: runs the selected edge
+/// uplink(s) with per-edge lock, credential, pin and reconnect isolation,
+/// stopping cleanly on SIGINT or SIGTERM.
+pub async fn uplink_selected(runner: &Machine, selection: EdgeSelection) -> Result<()> {
+    let shutdown = shutdown_signal()?;
+    let machine =
+        crate::machine_id().map_err(|_| Failure::new("runner machine identity is unavailable"))?;
+    uplink_supervised(runner, selection, &machine, shutdown).await
+}
+
+pub(crate) async fn uplink_supervised(
+    runner: &Machine,
+    selection: EdgeSelection,
+    machine: &str,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    let home = runner.runner_home();
+    let socket = checked_socket(&home)?;
+    let config = home.config()?;
+    let targets = resolve_targets(&config, &selection)?;
+    // Acquire every target lock in deterministic sorted order before starting
+    // any task so `--all` and `--name <x>` cannot race the same edge.
+    let mut locked = Vec::with_capacity(targets.len());
+    for target in targets {
+        let lock = lock_uplink_target(home.root(), &target)?;
+        locked.push((target, lock));
+    }
+    let local_host = crate::home::host_id(&runner.home)?;
+    if locked.len() == 1 {
+        preflight_edge(&home, &locked[0].0, machine, &local_host)?;
+    } else {
+        let mut ready = 0usize;
+        let mut first_error = None;
+        for (target, _) in &locked {
+            match preflight_edge(&home, target, machine, &local_host) {
+                Ok(()) => ready += 1,
+                Err(error) => {
+                    eprintln!("{}: {error}; will retry", target.label());
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if ready == 0
+            && let Some(error) = first_error
+        {
+            return Err(error);
+        }
+    }
+    let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
+    fit_open_files(cap.saturating_mul(locked.len()));
+    // Readings outlive a link and are shared across all configured edges;
+    // each host receives only its own attributed process details.
+    let monitor = Arc::new(readings::Monitor::new());
+    let mut tasks = tokio::task::JoinSet::new();
+    for (target, lock) in locked {
+        let runner = runner.clone();
+        let home = home.clone();
+        let socket = socket.clone();
+        let machine = machine.to_owned();
+        let monitor = Arc::clone(&monitor);
+        let shutdown = shutdown.clone();
+        eprintln!("{}: connecting to relay", target.label());
+        tasks.spawn(async move {
+            let _lock = lock;
+            keep_linked(
+                &runner, &home, &target, &socket, &machine, &monitor, shutdown,
+            )
+            .await;
+        });
+    }
+    let mut monitor_shutdown = shutdown.clone();
+    let monitor_task = async {
+        tokio::select! {
+            () = monitor.run(runner) => {}
+            () = wait_shutdown(&mut monitor_shutdown) => {}
+        }
+    };
+    let links_task = async {
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                eprintln!("runner edge: edge task exited unexpectedly: {error}");
+            }
+        }
+    };
+    tokio::join!(links_task, monitor_task);
+    Ok(())
 }
 
 async fn keep_linked(
     runner: &Machine,
     home: &RunnerHome,
+    target: &EdgeTarget,
     socket: &Path,
     machine: &str,
     monitor: &readings::Monitor,
-) -> Result<()> {
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let label = target.label();
     let mut backoff = Duration::from_millis(250);
     let mut last = None;
     loop {
+        if *shutdown.borrow() {
+            return;
+        }
         let started = tokio::time::Instant::now();
-        let reason = if let Ok(ep) = endpoint(home)
+        let reason = if let Ok(ep) = endpoint_for(home, target)
             && ep.relay.matches_machine(machine)
             && crate::home::existing_host_id(&runner.home).is_ok_and(|local| ep.relay.home != local)
         {
-            match runner_link(runner, home, socket, ep, monitor).await {
-                Ok(()) => "link closed".to_owned(),
-                Err(error) => relay::diagnostic(&error),
+            tokio::select! {
+                () = wait_shutdown(&mut shutdown) => return,
+                result = runner_link(runner, home, target, socket, ep, monitor) => match result {
+                    Ok(()) => "link closed".to_owned(),
+                    Err(error) => relay::diagnostic(&error),
+                },
             }
         } else {
             "local configuration or consent unavailable".to_owned()
         };
         if last.as_ref() != Some(&reason) || started.elapsed() >= Duration::from_secs(10) {
-            eprintln!("runner edge: {reason}; reconnecting");
+            eprintln!("{label}: {reason}; reconnecting");
             last = Some(reason);
         }
         if started.elapsed() >= Duration::from_secs(10) {
             backoff = Duration::from_millis(250);
         }
         let jitter = Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0]));
-        tokio::time::sleep(backoff + jitter).await;
+        tokio::select! {
+            () = wait_shutdown(&mut shutdown) => return,
+            () = tokio::time::sleep(backoff + jitter) => {}
+        }
         backoff = (backoff * 2).min(Duration::from_secs(5));
     }
 }
@@ -392,16 +751,19 @@ fn fit_open_files(cap: usize) {
 async fn runner_link(
     runner: &Machine,
     home: &RunnerHome,
+    target: &EdgeTarget,
     socket: &Path,
     ep: EdgeEndpoint,
     monitor: &readings::Monitor,
 ) -> io::Result<()> {
     use futures_util::StreamExt as _;
+    let label = target.label();
     let key = keys::load(&ep.key_file)?;
     let public = keys::encoded_public(&key)?;
     let peer = public_key(&ep.peer)?;
-    let allowed = consent_guard(home, &ep, public);
+    let allowed = consent_guard(home, target, &ep, public);
     let token = keys::read(&ep.token_file)?;
+    relay::auth_headers(&token)?;
     let fingerprint = Sha256::digest(&*token);
     let guard = allowed.clone();
     let path = ep.token_file.clone();
@@ -432,13 +794,14 @@ async fn runner_link(
         tokio::select! {
             result = bridge => result,
             result = serve_link(
-            wire,
-            ep.clone(),
-            served,
-            key.clone(),
-            peer.clone(),
-            allowed.clone(),
-            start.clone(),
+                wire,
+                ep.clone(),
+                served,
+                &label,
+                key.clone(),
+                peer.clone(),
+                allowed.clone(),
+                start.clone(),
             ) => result,
         }
     };
@@ -453,13 +816,14 @@ async fn runner_link(
             start.clone(),
         );
         let token = &token;
+        let label = &label;
         async move {
             let (wire, bridge) =
                 relay::open_leg(&ep.relay, Role::Runner, token, false, Some(&id), None, None)
                     .await?;
             tokio::select! {
                 result = bridge => result,
-                result = serve_link(wire, ep, served, key, peer, allowed, start) => result,
+                result = serve_link(wire, ep, served, label, key, peer, allowed, start) => result,
             }
         }
     };
@@ -473,7 +837,7 @@ async fn runner_link(
                 },
                 Some(result) = active.next() => {
                     if let Err(error) = result {
-                        eprintln!("runner edge: hosted channel: {}", relay::diagnostic(&error));
+                        eprintln!("{label}: hosted channel: {}", relay::diagnostic(&error));
                     }
                 }
             }
@@ -494,11 +858,16 @@ struct Served<'a> {
     monitor: &'a readings::Monitor,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal link helper keeps per-edge policy and transport explicit"
+)]
 async fn serve_link(
     wire: DuplexStream,
     ep: EdgeEndpoint,
     served: Served<'_>,
-    key: std::sync::Arc<rustls::sign::CertifiedKey>,
+    label: &str,
+    key: Arc<rustls::sign::CertifiedKey>,
     peer: Vec<u8>,
     allowed: impl Fn() -> bool,
     start: impl FnOnce() -> io::Result<()> + Send + 'static,
@@ -516,20 +885,22 @@ async fn serve_link(
     if intent == Intent::Readings {
         return served.monitor.serve(stream, &ep.relay.home).await;
     }
-    eprintln!("runner edge: host authenticated");
+    eprintln!("{label}: host authenticated");
     let mut daemon = intent.connect(served.socket, start).await?;
     forward(&mut stream, &mut daemon, &ep.relay.home, intent, allowed).await
 }
 
 fn consent_guard(
     home: &RunnerHome,
+    target: &EdgeTarget,
     ep: &EdgeEndpoint,
     public: String,
 ) -> impl Fn() -> bool + Clone + Send + 'static {
     let home = home.clone();
+    let target = target.clone();
     let ep = ep.clone();
     move || {
-        endpoint(&home).is_ok_and(|current| current == ep)
+        endpoint_for(&home, &target).is_ok_and(|current| current == ep)
             && keys::public(&ep.key_file).is_ok_and(|current| current == public)
     }
 }

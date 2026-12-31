@@ -21,20 +21,53 @@ pub(super) fn identity_for(
     fingerprint: &str,
 ) -> Result<Value> {
     let home = machine.runner_home();
-    let path = match key_file {
-        Some(path) => Some(path),
-        None => home.config()?.edge.map(|edge| edge.key_file),
+    let config = home.config()?;
+    let statuses = super::edge_statuses(&home)?;
+    let mut edges = Vec::with_capacity(statuses.len());
+    let mut edge_keys = Vec::with_capacity(statuses.len());
+    for status in &statuses {
+        let key_path = match &status.name {
+            None => config.edge.as_ref().map(super::UplinkConfig::key_file),
+            Some(name) => config.edges.get(name).map(super::UplinkConfig::key_file),
+        };
+        let edge_key = if statuses.len() == 1 && key_file.is_none() {
+            key_path
+                .map(keys::public)
+                .transpose()
+                .map_err(|e| Failure::new(format!("runner edge key: {e}")))?
+        } else {
+            key_path.and_then(|path| keys::public(path).ok())
+        };
+        edge_keys.push(edge_key.clone());
+        edges.push(json!({
+            "name": status.name,
+            "relay_host": status.relay_host,
+            "relay": status.relay_url,
+            "home_id": status.home_id,
+            "consented": status.consented,
+            "running": status.running,
+            "status": status.state_label(),
+            "runner_key": edge_key,
+        }));
+    }
+    let key = match key_file {
+        Some(path) => {
+            Some(keys::public(&path).map_err(|e| Failure::new(format!("runner edge key: {e}")))?)
+        }
+        None => match edge_keys.as_slice() {
+            [] => None,
+            [first, rest @ ..] => first
+                .as_ref()
+                .filter(|first| rest.iter().all(|other| other.as_ref() == Some(*first)))
+                .cloned(),
+        },
     };
-    let key = path
-        .as_deref()
-        .map(keys::public)
-        .transpose()
-        .map_err(|e| Failure::new(format!("runner edge key: {e}")))?;
     Ok(json!({
         "fingerprint": fingerprint,
         "runner_id": home.existing_runner_id()?,
         "protocol": machine.version.protocol,
         "runner_key": key,
+        "edges": edges,
     }))
 }
 
@@ -46,7 +79,11 @@ pub struct InitEdge {
     pub token_file: PathBuf,
     pub key_file: Option<PathBuf>,
     pub roots: Vec<PathBuf>,
-    pub name: String,
+    /// Edge table name for `[edges.<name>]`, or `None` for singular `[edge]`.
+    pub edge_name: Option<String>,
+    /// Machine alias printed in `pair_command`; defaults to `edge_name` when
+    /// valid as a machine name, else `"runner"`.
+    pub runner_name: Option<String>,
     pub force: bool,
     pub replace_key: bool,
 }
@@ -67,16 +104,52 @@ impl InitEdge {
         key: &Path,
         token: &Path,
     ) -> Result<bool> {
-        if doc.contains_key("edge") && !self.force {
-            return Err(Failure::new(
-                "runner.toml already contains [edge]; use --force to update it",
-            ));
-        }
-        let edge = doc
-            .entry("edge")
-            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-            .as_table_like_mut()
-            .ok_or_else(|| Failure::new("invalid [edge] table"))?;
+        let edge = if let Some(edge_name) = self.edge_name.as_deref() {
+            if doc.contains_key("edge") {
+                return Err(Failure::new(format!(
+                    "runner.toml already uses singular [edge]; remove or migrate [edge] before configuring [edges.{edge_name}]"
+                )));
+            }
+            let edges = doc
+                .entry("edges")
+                .or_insert_with(|| {
+                    let mut table = toml_edit::Table::new();
+                    table.set_implicit(true);
+                    toml_edit::Item::Table(table)
+                })
+                .as_table_like_mut()
+                .ok_or_else(|| Failure::new("invalid [edges] table"))?;
+            if edges.contains_key(edge_name) && !self.force {
+                return Err(Failure::new(format!(
+                    "runner.toml already contains [edges.{edge_name}]; use --force to update it"
+                )));
+            }
+            if !edges.contains_key(edge_name) {
+                edges.insert(edge_name, toml_edit::Item::Table(toml_edit::Table::new()));
+            }
+            edges
+                .get_mut(edge_name)
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .ok_or_else(|| Failure::new(format!("invalid [edges.{edge_name}] table")))?
+        } else {
+            if doc
+                .get("edges")
+                .is_some_and(|item| item.as_table_like().is_none_or(|table| !table.is_empty()))
+            {
+                return Err(Failure::new(
+                    "runner.toml already uses [edges]; pass --name <edge> to configure a named edge",
+                ));
+            }
+            if doc.contains_key("edge") && !self.force {
+                return Err(Failure::new(
+                    "runner.toml already contains [edge]; use --force to update it",
+                ));
+            }
+            doc.entry("edge")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| Failure::new("invalid [edge] table"))?
+        };
         for (field, value) in [
             ("url", url),
             ("key_file", text(key)?),
@@ -84,6 +157,9 @@ impl InitEdge {
         ] {
             edge.insert(field, toml_edit::value(value));
         }
+        // Reset pinned keys on this target edge before update_consent writes
+        // the exact host_id -> host_key pin so stale pins do not linger.
+        edge.remove("host_keys");
         for root in &self.roots {
             let root = absolute(root)?;
             let root = text(&root)?;
@@ -137,6 +213,24 @@ pub(super) fn init_edge_for(
     args: &InitEdge,
     fingerprint: &str,
 ) -> Result<Value> {
+    if let Some(edge_name) = args.edge_name.as_deref() {
+        crate::home::validate_edge_name(edge_name)?;
+    }
+    let pair_name = match args.runner_name.as_deref() {
+        Some(name) => {
+            if !valid_name(name) {
+                return Err(Failure::new(
+                    "invalid machine name: expected [a-z][a-z0-9-]{0,31}",
+                ));
+            }
+            name
+        }
+        None => args
+            .edge_name
+            .as_deref()
+            .filter(|name| valid_name(name))
+            .unwrap_or("runner"),
+    };
     let url = args.url.replace("{fingerprint}", fingerprint);
     let relay = Relay::parse(&url).map_err(|_| Failure::new("invalid edge relay URL"))?;
     if relay.home != args.home_id || relay.machine != fingerprint {
@@ -155,12 +249,6 @@ pub(super) fn init_edge_for(
             "runner edge consent must name a different home",
         ));
     }
-    let name = &args.name;
-    if !valid_name(name) {
-        return Err(Failure::new(
-            "invalid machine name: expected [a-z][a-z0-9-]{0,31}",
-        ));
-    }
     let token = absolute(&args.token_file)?;
     keys::read(&token)
         .and_then(|bytes| relay::auth_headers(&bytes))
@@ -177,6 +265,7 @@ pub(super) fn init_edge_for(
     let (_, public) = home.update_consent(
         &args.home_id,
         Some(&args.host_key),
+        args.edge_name.as_deref(),
         |doc| args.edit(doc, &url, &key, &token),
         |locked| {
             distinct_files([&key, &token, &config])?;
@@ -201,8 +290,12 @@ pub(super) fn init_edge_for(
     } else {
         format!("'{}'", url.replace('\'', "'\\''"))
     };
-    let pair = format!("plak-host runner pair {name} --relay {quoted} --runner-key {public}");
-    Ok(json!({"relay":url,"fingerprint":fingerprint,"runner_key":public,"pair_command":pair}))
+    let pair = format!("plak-host runner pair {pair_name} --relay {quoted} --runner-key {public}");
+    Ok(if let Some(edge_name) = args.edge_name.as_deref() {
+        json!({"edge":edge_name,"relay":url,"fingerprint":fingerprint,"runner_key":public,"pair_command":pair})
+    } else {
+        json!({"relay":url,"fingerprint":fingerprint,"runner_key":public,"pair_command":pair})
+    })
 }
 
 #[cfg(test)]

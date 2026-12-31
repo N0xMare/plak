@@ -268,7 +268,8 @@ refused.
 | `home` | The `HOME` the runner's processes start with; unset, the user's. |
 | `hosts` | Host home IDs paired with this runner. `plak-runner allow` adds to it. |
 | `idle_exit_seconds` | How long the daemon stays up with nothing to keep. Default 300. |
-| `[edge]` | `url`, `key_file`, `token_file` and the `host_keys` table of pinned host public keys by home ID. See [Runners](runners.md#3-the-runners-key-token-and-consent). |
+| `[edge]` | Single-host outbound uplink: `url`, `key_file`, `token_file` and the `host_keys` table of pinned host public keys by home ID. Mutually exclusive with non-empty `[edges]`. See [Runners](runners.md#3-the-runners-key-token-and-consent). |
+| `[edges.<name>]` | Multi-host outbound uplinks keyed by edge name (`1..=64` ASCII `[a-z0-9][a-z0-9_-]*`). Each entry takes `url`, `key_file`, `token_file` and `host_keys`. Mutually exclusive with `[edge]`; relay `url` and pinned `host_keys` must be unique across edges. See [Pair one runner with multiple hosts](runners.md#pair-one-runner-with-multiple-hosts-edgesname). |
 
 ## Environment variables
 

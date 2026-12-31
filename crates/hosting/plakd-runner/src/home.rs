@@ -2,6 +2,7 @@
 //! with its `runner.toml`, its stable runner id, the owner floors, the
 //! private socket directory and the detached daemon's log.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -16,6 +17,8 @@ use crate::Failure;
 
 /// How long a runner with nothing to keep stays up after its last host.
 const DEFAULT_IDLE_EXIT_SECONDS: u64 = 300;
+/// Maximum byte length of a named edge in `[edges.<name>]`.
+pub const MAX_EDGE_NAME_LEN: usize = 64;
 
 /// `runner.toml`: what this machine's runner may serve and how.
 #[derive(Debug, Default, Deserialize)]
@@ -39,6 +42,8 @@ pub struct RunnerToml {
     /// How long the daemon stays up with nothing to keep, in seconds.
     pub idle_exit_seconds: Option<u64>,
     pub(crate) edge: Option<crate::edge::UplinkConfig>,
+    #[serde(default)]
+    pub(crate) edges: BTreeMap<String, crate::edge::UplinkConfig>,
 }
 
 impl RunnerToml {
@@ -202,11 +207,55 @@ fn parse_config(text: &str) -> crate::Result<RunnerToml> {
     for host in &config.hosts {
         validate_host_id(host)?;
     }
+    if config.edge.is_some() && !config.edges.is_empty() {
+        return Err(Failure::new(
+            "runner.toml cannot configure both [edge] and [edges]",
+        ));
+    }
     if let Some(edge) = &config.edge {
         edge.validate()
             .map_err(|_| Failure::new("runner.toml: invalid edge configuration"))?;
     }
+    let mut seen_urls = BTreeSet::new();
+    let mut seen_host_keys = BTreeSet::new();
+    for (name, edge) in &config.edges {
+        validate_edge_name(name)?;
+        edge.validate().map_err(|_| {
+            Failure::new(format!(
+                "runner.toml: invalid edge configuration for [edges.{name}]"
+            ))
+        })?;
+        if !seen_urls.insert(edge.url()) {
+            return Err(Failure::new(
+                "runner.toml: duplicate edge relay url across [edges]",
+            ));
+        }
+        for key in edge.host_key_values() {
+            if !seen_host_keys.insert(key) {
+                return Err(Failure::new(
+                    "runner.toml: duplicate edge host_key across [edges]",
+                ));
+            }
+        }
+    }
     Ok(config)
+}
+
+/// Validates a named edge key for `[edges.<name>]`: non-empty bounded safe
+/// ASCII `[a-z0-9][a-z0-9_-]*` so lock and state names cannot traverse paths.
+pub fn validate_edge_name(name: &str) -> crate::Result<()> {
+    let bytes = name.as_bytes();
+    if !(1..=MAX_EDGE_NAME_LEN).contains(&bytes.len())
+        || !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err(Failure::new(
+            "invalid edge name: expected 1..=64 ASCII [a-z0-9][a-z0-9_-]*",
+        ));
+    }
+    Ok(())
 }
 
 impl RunnerHome {
@@ -217,8 +266,20 @@ impl RunnerHome {
 
     /// Adds `host_id` to the allowlist in `runner.toml`, keeping the rest of
     /// the file as written. Returns whether it was new.
+    #[cfg(test)]
     pub(crate) fn allow(&self, host_id: &str, edge_key: Option<&str>) -> crate::Result<bool> {
-        self.update_consent(host_id, edge_key, |_| Ok(false), |_| Ok(()))
+        self.allow_edge(host_id, edge_key, None)
+    }
+
+    /// Adds `host_id` to the allowlist and optionally pins `edge_key` on
+    /// `[edge]` or `[edges.<edge_name>]`. Returns whether it was new.
+    pub(crate) fn allow_edge(
+        &self,
+        host_id: &str,
+        edge_key: Option<&str>,
+        edge_name: Option<&str>,
+    ) -> crate::Result<bool> {
+        self.update_consent(host_id, edge_key, edge_name, |_| Ok(false), |_| Ok(()))
             .map(|(added, ())| added)
     }
 
@@ -234,10 +295,14 @@ impl RunnerHome {
         &self,
         host_id: &str,
         edge_key: Option<&str>,
+        edge_name: Option<&str>,
         edit: impl FnOnce(&mut toml_edit::DocumentMut) -> crate::Result<bool>,
         prepare: impl FnOnce(&File) -> crate::Result<T>,
     ) -> crate::Result<(bool, T)> {
         validate_host_id(host_id)?;
+        if let Some(name) = edge_name {
+            validate_edge_name(name)?;
+        }
         if let Some(key) = edge_key {
             crate::edge::public_key(key)
                 .map_err(|_| Failure::new("invalid runner edge public key"))?;
@@ -273,12 +338,7 @@ impl RunnerHome {
             hosts.push(host_id);
         }
         if let Some(key) = edge_key {
-            let edge = document
-                .get_mut("edge")
-                .and_then(toml_edit::Item::as_table_like_mut)
-                .ok_or_else(|| {
-                    Failure::new("configure [edge] in runner.toml before granting edge consent")
-                })?;
+            let edge = target_edge_table_mut(&mut document, host_id, edge_name)?;
             if edge.get("host_keys").is_none() {
                 edge.insert("host_keys", toml_edit::Item::Table(toml_edit::Table::new()));
             }
@@ -303,6 +363,66 @@ impl RunnerHome {
         }
         Ok((changed, result))
     }
+}
+
+fn target_edge_table_mut<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    host_id: &str,
+    edge_name: Option<&str>,
+) -> crate::Result<&'a mut dyn toml_edit::TableLike> {
+    if let Some(name) = edge_name {
+        return document
+            .get_mut("edges")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .and_then(|edges| edges.get_mut(name))
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| {
+                Failure::new(format!(
+                    "configure [edges.{name}] in runner.toml before granting edge consent"
+                ))
+            });
+    }
+    if document.get("edge").is_some() {
+        return document
+            .get_mut("edge")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| {
+                Failure::new("configure [edge] in runner.toml before granting edge consent")
+            });
+    }
+    if let Some(edges) = document
+        .get("edges")
+        .and_then(toml_edit::Item::as_table_like)
+    {
+        let matches: Vec<String> = edges
+            .iter()
+            .filter_map(|(name, item)| {
+                let url = item.as_table_like()?.get("url")?.as_str()?;
+                (crate::edge::relay_home(url).as_deref() == Some(host_id)).then(|| name.to_owned())
+            })
+            .collect();
+        return match matches.as_slice() {
+            [only] => document
+                .get_mut("edges")
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .and_then(|table| table.get_mut(only))
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .ok_or_else(|| {
+                    Failure::new(format!(
+                        "configure [edges.{only}] in runner.toml before granting edge consent"
+                    ))
+                }),
+            [] => Err(Failure::new(
+                "configure [edge] or [edges.<name>] in runner.toml before granting edge consent",
+            )),
+            _ => Err(Failure::new(
+                "multiple [edges] entries match this host id; pass --name <edge>",
+            )),
+        };
+    }
+    Err(Failure::new(
+        "configure [edge] in runner.toml before granting edge consent",
+    ))
 }
 
 /// This home's stable host identity, created on first use: a runner pairs

@@ -104,13 +104,16 @@ no symlink on the way. On macOS, `/tmp` and `/var` are symlinks; set
 
 | Message | Fix |
 | --- | --- |
-| `runner edge configuration or consent is unavailable` | `runner.toml` has no valid `[edge]` table, or `hosts` and `edge.host_keys` do not both name the URL's home ID. Run `plak-runner allow <home ID> --edge-key <host public key>`. |
+| `runner edge configuration or consent is unavailable` | `runner.toml` has no valid `[edge]` or `[edges.<name>]` table, or `hosts` and the edge's `host_keys` do not both name the URL's home ID. Run `plak-runner allow <home ID> --edge-key <host public key> [--name <edge>]`. |
+| `runner.toml cannot configure both [edge] and [edges]` | Remove singular `[edge]` or move it under `[edges.<name>]`; `runner.toml` accepts one form at a time. |
+| `runner.toml: duplicate edge relay url across [edges]` / `duplicate edge host_key across [edges]` | Give every `[edges.<name>]` entry its own relay URL and distinct pinned host public key. |
+| `invalid edge name: expected 1..=64 ASCII [a-z0-9][a-z0-9_-]*` | Use a short lowercase ASCII edge name starting with a letter or digit and containing no path separators or dots. |
 | `runner edge URL does not identify this machine` | The URL's fingerprint is not the SHA-256 of this machine's identity. Recompute it as in [Runners](runners.md#1-choose-the-identities). |
 | `runner edge consent must name a different home` | The URL's home ID is this runner home's own host ID. Use the hosted deployment's `HOME_ID`. |
 | `runner machine identity is unavailable` | `/etc/machine-id` (Linux) or `IOPlatformUUID` (macOS) is missing or not a UUID. |
 | `runner edge key: ...`, `runner edge token file: ...` | The key or token file is missing, invalid or unsafe. |
 | `runner edge storage must be an owned private directory and single-link file` | Put the files in a `0700` directory you own, mode `0600` or `0400`, one link, no symlinks. |
-| `configure [edge] in runner.toml before granting edge consent` | Add `[edge]` first, then run `allow --edge-key`. |
+| `configure [edge] in runner.toml before granting edge consent` | Add `[edge]` (or `[edges.<name>]`) first, then run `allow --edge-key [--name <edge>]`. |
 | `invalid runner edge public key` | Pass the host public key exactly as `edge-key generate` or `edge-key public` printed it. |
 | `host id "<id>" is not a lowercase uuid` | Use the lowercase, hyphenated home ID. |
 | `runner.toml is invalid` | The file does not parse or has an unknown key. |

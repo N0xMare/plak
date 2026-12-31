@@ -145,3 +145,147 @@ fn an_invalid_runner_toml_names_where_without_echoing_the_line() {
         assert!(!message.contains("sk-secret"), "{message}");
     }
 }
+
+#[test]
+fn edge_name_validation_enforces_safe_bounded_ascii() {
+    for valid in ["a", "0", "prod", "us_east-1", "edge-0_a", &"a".repeat(64)] {
+        assert!(validate_edge_name(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "",
+        "-prod",
+        "_prod",
+        "Prod",
+        "prod.1",
+        "../evil",
+        "a/b",
+        "a\\b",
+        "a b",
+        "a\0b",
+        "café",
+        &"a".repeat(65),
+    ] {
+        assert!(validate_edge_name(invalid).is_err(), "{invalid:?}");
+    }
+}
+
+fn sample_pubkey(seed: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.join(seed);
+    let mut out = Vec::new();
+    crate::edge::key_command(&path, Some(false), &mut out).unwrap();
+    String::from_utf8(out).unwrap().trim().to_owned()
+}
+
+#[test]
+fn runner_toml_multi_edge_validation_rules() {
+    let fp = "a".repeat(64);
+    let h1 = "00000000-0000-4000-8000-000000000001";
+    let h2 = "00000000-0000-4000-8000-000000000002";
+    let k1 = sample_pubkey("k1");
+    let k2 = sample_pubkey("k2");
+    let u1 = format!("wss://relay-a.invalid/v1/prod/{fp}/{h1}");
+    let u2 = format!("wss://relay-b.invalid/v1/staging/{fp}/{h2}");
+
+    // Singular [edge] remains backward compatible.
+    let singular = format!(
+        "roots = ['/work']\nhosts = ['{h1}']\n[edge]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edge.host_keys]\n'{h1}' = '{k1}'\n"
+    );
+    let parsed = parse_config(&singular).unwrap();
+    assert!(parsed.edge.is_some());
+    assert!(parsed.edges.is_empty());
+
+    // Named [edges.<name>] with distinct URLs and host_keys parses cleanly.
+    let multi = format!(
+        "roots = ['/work']\nhosts = ['{h1}', '{h2}']\n\
+         [edges.prod]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edges.prod.host_keys]\n'{h1}' = '{k1}'\n\
+         [edges.stage_1]\nurl = '{u2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n[edges.stage_1.host_keys]\n'{h2}' = '{k2}'\n"
+    );
+    let parsed = parse_config(&multi).unwrap();
+    assert!(parsed.edge.is_none());
+    assert_eq!(parsed.edges.len(), 2);
+
+    // Ambiguous [edge] + non-empty [edges] is refused.
+    let both = format!(
+        "hosts = ['{h1}', '{h2}']\n\
+         [edge]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edge.host_keys]\n'{h1}' = '{k1}'\n\
+         [edges.staging]\nurl = '{u2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n[edges.staging.host_keys]\n'{h2}' = '{k2}'\n"
+    );
+    let err = parse_config(&both).unwrap_err();
+    assert!(err.message().contains("both [edge] and [edges]"), "{err}");
+
+    // Invalid edge names (path traversal, uppercase, leading dash) are refused.
+    for bad_name in ["\"../escape\"", "\"BadName\"", "\"-lead\"", "\"a/b\""] {
+        let bad = format!(
+            "hosts = ['{h1}']\n[edges.{bad_name}]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n"
+        );
+        let err = parse_config(&bad).unwrap_err();
+        assert!(
+            err.message().contains("invalid edge name"),
+            "{bad_name}: {err}"
+        );
+    }
+
+    // Duplicate relay_url across edges is refused.
+    let dup_url = format!(
+        "hosts = ['{h1}', '{h2}']\n\
+         [edges.a]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edges.a.host_keys]\n'{h1}' = '{k1}'\n\
+         [edges.b]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n[edges.b.host_keys]\n'{h2}' = '{k2}'\n"
+    );
+    let err = parse_config(&dup_url).unwrap_err();
+    assert!(err.message().contains("duplicate edge relay url"), "{err}");
+
+    // Duplicate host_key across edges is refused.
+    let dup_key = format!(
+        "hosts = ['{h1}', '{h2}']\n\
+         [edges.a]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edges.a.host_keys]\n'{h1}' = '{k1}'\n\
+         [edges.b]\nurl = '{u2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n[edges.b.host_keys]\n'{h2}' = '{k1}'\n"
+    );
+    let err = parse_config(&dup_key).unwrap_err();
+    assert!(err.message().contains("duplicate edge host_key"), "{err}");
+
+    // Non-loopback plaintext ws:// and relative token_file are refused per edge.
+    let bad_ws = format!(
+        "hosts = ['{h1}']\n[edges.a]\nurl = 'ws://example.com/v1/prod/{fp}/{h1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n"
+    );
+    assert!(parse_config(&bad_ws).is_err());
+
+    let rel_token = format!(
+        "hosts = ['{h1}']\n[edges.a]\nurl = '{u1}'\nkey_file = '/k/r.key'\ntoken_file = 'relative.tok'\n"
+    );
+    assert!(parse_config(&rel_token).is_err());
+}
+
+#[test]
+fn allow_edge_pins_named_and_inferred_multi_edge_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(dir.path(), &VersionTriple::current("test", "debug"));
+    std::fs::create_dir(home.root()).unwrap();
+    let fp = "a".repeat(64);
+    let h1 = "00000000-0000-4000-8000-000000000001";
+    let h2 = "00000000-0000-4000-8000-000000000002";
+    let k1 = sample_pubkey("allow-k1");
+    let k2 = sample_pubkey("allow-k2");
+    std::fs::write(
+        home.config_path(),
+        format!(
+            "[edges.prod]\nurl = 'wss://relay-a.invalid/v1/prod/{fp}/{h1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n\
+             [edges.staging]\nurl = 'wss://relay-b.invalid/v1/staging/{fp}/{h2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n"
+        ),
+    )
+    .unwrap();
+    // Explicit edge name pins [edges.prod].
+    assert!(home.allow_edge(h1, Some(&k1), Some("prod")).unwrap());
+    // Omitted edge name infers unique matching edge [edges.staging].
+    assert!(home.allow_edge(h2, Some(&k2), None).unwrap());
+    // Duplicate host_key across edges is rejected before writing.
+    assert!(home.allow_edge(h2, Some(&k1), Some("staging")).is_err());
+    // Unknown edge name is rejected.
+    assert!(home.allow_edge(h1, Some(&k1), Some("missing")).is_err());
+    let statuses = crate::edge::edge_statuses(&home).unwrap();
+    assert_eq!(statuses.len(), 2);
+    assert!(statuses.iter().all(|s| s.consented));
+}

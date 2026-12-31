@@ -55,6 +55,12 @@ enum Command {
         edge: bool,
         #[arg(long, hide = true, conflicts_with = "edge")]
         no_start: bool,
+        /// Run one named edge from `[edges.<name>]`.
+        #[arg(long, requires = "edge", conflicts_with_all = ["stdio", "all"])]
+        name: Option<String>,
+        /// Run all configured edges concurrently in one supervisor process.
+        #[arg(long, action = ArgAction::SetTrue, requires = "edge", conflicts_with_all = ["stdio", "name"])]
+        all: bool,
     },
     /// Pair a host with this machine's runner.
     Allow {
@@ -62,6 +68,9 @@ enum Command {
         /// Pin the host's edge public key for this home id.
         #[arg(long)]
         edge_key: Option<String>,
+        /// Named edge in `[edges.<name>]` when pinning `--edge-key`.
+        #[arg(long, requires = "edge_key")]
+        name: Option<String>,
     },
     /// Show public machine and edge identity without creating either.
     Identity {
@@ -113,10 +122,13 @@ struct EdgeArgs {
     /// Add an allowed workspace root (repeatable).
     #[arg(long)]
     root: Vec<PathBuf>,
-    /// Machine name for the pairing command.
-    #[arg(long, default_value = "runner")]
-    name: String,
-    /// Update an existing [edge] section.
+    /// Named edge table (`[edges.<name>]`). Omit to configure singular `[edge]`.
+    #[arg(long)]
+    name: Option<String>,
+    /// Machine alias for the pairing command (defaults to `--name` when valid, else `runner`).
+    #[arg(long)]
+    runner_name: Option<String>,
+    /// Update an existing `[edge]` or `[edges.<name>]` section.
     #[arg(long)]
     force: bool,
     #[arg(long)]
@@ -142,7 +154,8 @@ impl EdgeArgs {
             key_file: self.key_file,
             replace_key: self.replace_key,
             roots: self.root,
-            name: self.name,
+            edge_name: self.name,
+            runner_name: self.runner_name,
             force: self.force,
         })
     }
@@ -203,8 +216,19 @@ fn run(command: Command) -> plakd_runner::Result<()> {
         };
     }
     let machine = machine()?;
-    if let Command::Allow { host_id, edge_key } = &command {
-        return machine::allow(&machine, host_id, edge_key.as_deref(), &mut stdout);
+    if let Command::Allow {
+        host_id,
+        edge_key,
+        name,
+    } = &command
+    {
+        return machine::allow_edge(
+            &machine,
+            host_id,
+            edge_key.as_deref(),
+            name.as_deref(),
+            &mut stdout,
+        );
     }
     let (json, report) = match command {
         Command::Identity { key_file, json } => {
@@ -221,6 +245,7 @@ fn run(command: Command) -> plakd_runner::Result<()> {
     } else {
         let mut lines = Vec::new();
         for field in [
+            "edge",
             "relay",
             "fingerprint",
             "runner_id",
@@ -232,6 +257,17 @@ fn run(command: Command) -> plakd_runner::Result<()> {
                     .as_str()
                     .map_or_else(|| value.to_string(), str::to_owned);
                 lines.push(format!("{field} {text}"));
+            }
+        }
+        if let Some(edges) = report.get("edges").and_then(|value| value.as_array()) {
+            for edge in edges {
+                let host = edge["relay_host"].as_str().unwrap_or("unknown");
+                let state = edge["status"].as_str().unwrap_or("unknown");
+                if let Some(name) = edge["name"].as_str() {
+                    lines.push(format!("edge {name} {host} ({state})"));
+                } else {
+                    lines.push(format!("edge {host} ({state})"));
+                }
             }
         }
         if let Some(command) = report["pair_command"].as_str() {
@@ -321,8 +357,21 @@ fn run_daemon(
             runtime.shutdown_background();
             served
         }
-        Command::Connect { edge: true, .. } => {
-            runtime.block_on(plakd_runner::edge::uplink(machine))
+        Command::Connect {
+            edge: true,
+            name,
+            all,
+            ..
+        } => {
+            let selection = match (name, *all) {
+                (Some(name), false) => plakd_runner::edge::EdgeSelection::Named(name.clone()),
+                (None, true) => plakd_runner::edge::EdgeSelection::All,
+                (None, false) => plakd_runner::edge::EdgeSelection::Default,
+                (Some(_), true) => unreachable!("clap rejects --name with --all"),
+            };
+            let result = runtime.block_on(plakd_runner::edge::uplink_selected(machine, selection));
+            runtime.shutdown_background();
+            result
         }
         Command::Connect { no_start, .. } => {
             let bridged = runtime.block_on(machine::connect(machine, *no_start));
@@ -358,11 +407,12 @@ fn installed_status(
     machine: &Machine,
     stdout: &mut dyn std::io::Write,
 ) -> plakd_runner::Result<()> {
+    use std::fmt::Write as _;
     let home = machine.runner_home();
     let config = home.config()?;
-    let edge = plakd_runner::edge::uplink_url(&home).unwrap_or_else(|| "not configured".into());
-    let text = format!(
-        "home {}\ninstalled version {} {} protocol {}\nconfig {} ({} roots, {} hosts)\nedge {edge}\n",
+    let edges = plakd_runner::edge::edge_statuses(&home)?;
+    let mut text = format!(
+        "home {}\ninstalled version {} {} protocol {}\nconfig {} ({} roots, {} hosts)\n",
         machine.home.display(),
         machine.version.source_revision,
         machine.version.flavor,
@@ -371,6 +421,31 @@ fn installed_status(
         config.roots.len(),
         config.hosts.len(),
     );
+    match edges.as_slice() {
+        [] => text.push_str("edge not configured\n"),
+        [only] if only.name.is_none() => {
+            let _ = writeln!(
+                text,
+                "edge {} (host {}, {})",
+                only.relay_url,
+                only.relay_host,
+                only.state_label()
+            );
+        }
+        named => {
+            let _ = writeln!(text, "edges ({})", named.len());
+            for edge in named {
+                let name = edge.name.as_deref().unwrap_or("default");
+                let _ = writeln!(
+                    text,
+                    "  {name} {} (host {}, {})",
+                    edge.relay_url,
+                    edge.relay_host,
+                    edge.state_label()
+                );
+            }
+        }
+    }
     stdout
         .write_all(text.as_bytes())
         .map_err(|_| plakd_runner::Failure::new("stdout failed"))
@@ -433,7 +508,9 @@ mod tests {
                 Command::Connect {
                     stdio: true,
                     edge: false,
-                    no_start: true
+                    no_start: true,
+                    name: None,
+                    all: false,
                 }
             ));
             assert!(matches!(
@@ -441,8 +518,30 @@ mod tests {
                 Command::Connect {
                     stdio: false,
                     edge: true,
-                    no_start: false
+                    no_start: false,
+                    name: None,
+                    all: false,
                 }
+            ));
+            assert!(matches!(
+                with(&["connect", "--edge", "--all"]),
+                Command::Connect {
+                    stdio: false,
+                    edge: true,
+                    no_start: false,
+                    name: None,
+                    all: true,
+                }
+            ));
+            assert!(matches!(
+                with(&["connect", "--edge", "--name", "prod"]),
+                Command::Connect {
+                    stdio: false,
+                    edge: true,
+                    no_start: false,
+                    name: Some(ref n),
+                    all: false,
+                } if n == "prod"
             ));
             assert!(matches!(with(&["serve"]), Command::Serve));
             assert!(matches!(
@@ -450,12 +549,15 @@ mod tests {
                     "allow",
                     "00000000-0000-4000-8000-000000000001",
                     "--edge-key",
-                    "k"
+                    "k",
+                    "--name",
+                    "prod",
                 ]),
                 Command::Allow {
                     edge_key: Some(_),
+                    name: Some(ref n),
                     ..
-                }
+                } if n == "prod"
             ));
         }
     }
@@ -468,12 +570,63 @@ mod tests {
             &["connect"],
             &["connect", "--stdio", "--edge"],
             &["connect", "--edge", "--no-start"],
+            &["connect", "--stdio", "--all"],
+            &["connect", "--stdio", "--name", "prod"],
+            &["connect", "--all"],
+            &["connect", "--name", "prod"],
+            &["connect", "--edge", "--all", "--name", "prod"],
+            &[
+                "allow",
+                "00000000-0000-4000-8000-000000000001",
+                "--name",
+                "prod",
+            ],
         ] {
-            let words = std::iter::once("plak-runner")
+            let argv = std::iter::once("plak-runner")
                 .chain(words.iter().copied())
                 .map(OsString::from);
-            assert!(Cli::try_parse_from(words).is_err());
+            assert!(Cli::try_parse_from(argv).is_err(), "{words:?}");
         }
+    }
+
+    #[test]
+    fn status_reports_multiple_named_edges_without_secrets() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = Machine {
+            home: temp.path().to_owned(),
+            version: VersionTriple::current("new", "release"),
+            host_instance: String::new(),
+        };
+        let home = machine.runner_home();
+        std::fs::create_dir_all(home.root()).unwrap();
+        let fp = "a".repeat(64);
+        let h1 = "00000000-0000-4000-8000-000000000001";
+        let h2 = "00000000-0000-4000-8000-000000000002";
+        std::fs::write(
+            home.config_path(),
+            format!(
+                "roots = ['/work']\nhosts = ['{h1}']\n\
+                 [edges.prod]\nurl = 'wss://prod-relay.invalid/v1/prod/{fp}/{h1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/secret-prod.tok'\n\
+                 [edges.staging]\nurl = 'wss://staging-relay.invalid/v1/staging/{fp}/{h2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/secret-stage.tok'\n"
+            ),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        installed_status(&machine, &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("edges (2)"), "{text}");
+        assert!(
+            text.contains("prod wss://prod-relay.invalid/v1/prod/"),
+            "{text}"
+        );
+        assert!(text.contains("host prod-relay.invalid"), "{text}");
+        assert!(
+            text.contains("staging wss://staging-relay.invalid/v1/staging/"),
+            "{text}"
+        );
+        assert!(text.contains("host staging-relay.invalid"), "{text}");
+        assert!(!text.contains("secret-prod"), "{text}");
+        assert!(!text.contains("secret-stage"), "{text}");
     }
 
     /// The daemon a `connect` or uplink starts is this executable's `serve`,
