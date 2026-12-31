@@ -1,7 +1,7 @@
 //! In-process Code Mode on a line (`plakous::codemode`), with cells in the
 //! object's SQLite: a `code-mode-js` or `code-mode-py` line's `exec`/`wait`
 //! tools over a cell session that outlives each call, whose cells call the
-//! line's MCP, topology, runner coding and external agent tools under its
+//! line's MCP, topology and runner coding tools under its
 //! prompt's names. A nested runner call carries the claim of the call driving the
 //! cell, under its own derived call id.
 
@@ -214,28 +214,6 @@ pub fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) -> Nested
 /// again under them with the recorded answer; reads have no effect.
 pub fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool, ToolRuntimeError> {
     Ok(NestedTool::from_registration(registration)?.replay_safe())
-}
-
-/// The external agent tool `registration`, run by its own executor, its
-/// JSON result reaching the cell as a value. Amp's Threads API takes no
-/// idempotency key, so the line's record alone keeps an effect single: the
-/// cell session marks each nested call sent before it goes out and stores
-/// its answer as it arrives, and a cell restored after a reset gets the
-/// stored answer, or, for a call sent and never answered, that its outcome
-/// is unknown. `external_agent_spawn` and `external_agent_send` are
-/// therefore never sent twice. The read-only four are replay-safe: sent
-/// again after a reset, they read again and change nothing.
-pub fn external_agent_tool(
-    registration: &ToolRegistration,
-) -> Result<NestedTool, ToolRuntimeError> {
-    let tool = NestedTool::from_json_registration(registration)?;
-    Ok(
-        if registration.definition().effect() == plakous::model::ToolEffect::ReadOnly {
-            tool.replay_safe()
-        } else {
-            tool
-        },
-    )
 }
 
 /// A Code Mode line's cells: the model sees only their `exec` and `wait`

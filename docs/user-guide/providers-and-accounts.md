@@ -17,7 +17,6 @@ bearers, stay out of Durable Object storage.
 | `xai-api` | xAI API; its key file is `xai.key` | `plak-gateway key set xai-api` |
 | `openrouter` | OpenRouter API | `plak-gateway key set openrouter` |
 | `openai-compat` | One OpenAI-compatible server the operator names, such as `llama.cpp`, vLLM or Ollama | `[openai_compat]` in `gateway.toml`; `plak-gateway key set openai-compat` only when the server wants a key |
-| `amp` | Amp token for external-agent tools, not a model route | `plak-gateway key set amp` |
 
 Subscription and API accounts have separate credentials and billing. The bare
 spelling `xai` is refused: use `grok` for the subscription and `xai-api` for
@@ -96,8 +95,8 @@ gets its own allowance of model calls.
 `key status` shows where each key comes from and its fingerprint, never the
 key.
 
-`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` and
-`AMP_PAT` in the gateway's environment override the default account's stored
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY` and `OPENROUTER_API_KEY`
+in the gateway's environment override the default account's stored
 key, even if the variable's value is invalid. While one is set, `key set` and
 `key clear` for that account refuse:
 

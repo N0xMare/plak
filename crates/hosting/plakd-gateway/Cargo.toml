@@ -21,7 +21,7 @@ neutral = false
 # The custody the service holds: API-key relays, subscription logins and the
 # relay server core. No runner, Code Mode engine, session store or agent tree.
 plakous = { workspace = true, features = [
-    "anthropic", "auth", "claude", "codex", "external-agents", "gateway", "grok", "openai",
+    "anthropic", "auth", "claude", "codex", "gateway", "grok", "openai",
     "openai-compat", "openrouter", "xai",
 ] }
 plakd-accounts = { workspace = true, features = ["api-keys", "usage"] }

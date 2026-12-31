@@ -142,8 +142,7 @@ fn mcp_injection(kind: &str) -> Option<KeyInjection> {
 }
 
 /// Each API-key route's account kind once, in registry order, with the
-/// header its key fills and its pin table; then the Amp token, relayed only
-/// to the pinned Threads API v2 requests at `https://ampcode.com`.
+/// header its key fills and its pin table.
 fn key_kinds() -> Vec<(&'static str, KeyInjection, &'static [UpstreamPin])> {
     let mut kinds: Vec<(&'static str, KeyInjection, &'static [UpstreamPin])> = Vec::new();
     for spec in ROUTES {
@@ -164,16 +163,6 @@ fn key_kinds() -> Vec<(&'static str, KeyInjection, &'static [UpstreamPin])> {
             kinds.push((spec.account_kind, injection, spec.pins));
         }
     }
-    let amp = KeyInjection {
-        provider: CredentialProviderTag::Amp,
-        header: plakous::gateway::pins::amp::AMP_CREDENTIAL_HEADERS[0],
-        form: KeyHeaderForm::Bearer,
-    };
-    kinds.push((
-        plakd_accounts::ServiceKey::Amp.as_str(),
-        amp,
-        plakous::gateway::pins::amp::AMP_UPSTREAM_PINS,
-    ));
     kinds
 }
 

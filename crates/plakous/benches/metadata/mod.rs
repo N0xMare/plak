@@ -286,7 +286,6 @@ pub(super) fn enabled_features() -> Vec<&'static str> {
         ("auth", cfg!(feature = "auth")),
         ("codemode", cfg!(feature = "codemode")),
         ("coding-tools", cfg!(feature = "coding-tools")),
-        ("external-agents", cfg!(feature = "external-agents")),
         ("gateway", cfg!(feature = "gateway")),
         ("gateway-client", cfg!(feature = "gateway-client")),
         ("image-decode", cfg!(feature = "image-decode")),

@@ -216,9 +216,6 @@ cannot free space in it.
 - `session store disk is full`: free physical space on the backing store.
   The logical reserve does not set aside disk blocks.
 
-``Amp API key is not set; run `plak-gateway key set amp` `` comes from the
-external-agent tools when the gateway holds no `amp` key.
-
 ## Wire sockets
 
 The host closes a socket with code `1008` and one of these reasons:

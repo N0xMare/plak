@@ -51,11 +51,6 @@ image-decode = ["dep:plakous-image", "plakous-image/normalize"]
 # The native coding tools: the files and process packs and the standard
 # coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
 coding-tools = ["dep:tokio", "tokio/macros", "tokio/sync"]
-# External cloud agents (`plakous::external_agents`): the provider seam, the
-# Amp Threads API v2 client over the portable `HttpTransport` and the
-# `external_agent_*` tool pack; with `gateway-client`, Amp through a credential
-# gateway. Builds for `wasm32-unknown-unknown`.
-external-agents = ["dep:futures-util", "dep:tokio", "dep:url", "tokio/sync"]
 # Only the portable runner wire protocol (`plakous::runner::protocol`), for
 # hosts without the native link, such as the hosted Worker.
 runner-protocol = ["dep:plakous-runner"]
@@ -64,7 +59,6 @@ full = [
     "auth",
     "codemode",
     "coding-tools",
-    "external-agents",
     "gateway",
     "image-decode",
     "mcp",
@@ -152,7 +146,7 @@ nix = { workspace = true, features = ["time", "process"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plakous-providers = { workspace = true, features = ["hosted-retrieval"] }
-# `external-agents` parses an Amp base URL; providers already link it.
+# `web-fetch` parses URLs on wasm32; providers already link it.
 url = { workspace = true, optional = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 js-sys = { version = "0.3.106", optional = true }

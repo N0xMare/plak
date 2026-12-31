@@ -108,7 +108,7 @@ the composition it first resolved for its life.
 | `code-mode-js`, `code-mode-py` | Only `exec` and `wait` | A JavaScript (`djs`) cell calls `tools.read`, `tools.bash`, `tools.search` and `tools.call`; a Python (`micro-monty`) cell calls eager tools as bare async functions (`await read(...)`, `await bash(...)`) and reaches deferred tools through `tools.search` / `tools.call` |
 | `plakous-default` | `code-mode-js` for a model enrolled for Code Mode, `direct` for every other model | As above |
 
-Optional packs (`sessions`, `web`, `image`, `amp`) and every MCP server are
+Optional packs (`sessions`, `web`, `image`) and every MCP server are
 **deferred by default**: the first prompt carries one inventory line with
 each namespace and its count, and the tools stay out of the catalog until
 the model searches. Set `"exposure": "eager"` on an MCP server, or set a

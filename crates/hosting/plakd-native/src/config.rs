@@ -352,7 +352,7 @@ pub struct HostConfig {
     pub worker_shards: usize,
     /// Code Mode cell heap bounds (converted from MiB to bytes).
     pub code_mode_heap_mib: CellHeap,
-    /// Deployment-level line tools (`MCP` servers and external agents).
+    /// Deployment-level line tools (`MCP` servers and tool exposure).
     pub line_tools: HostedLineTools,
     /// Configured paired runners keyed by alias.
     pub runners: BTreeMap<String, RunnerEntry>,

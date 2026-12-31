@@ -486,9 +486,8 @@ fn runtime_profile(
 
 /// The working-agreement paragraphs the line's tools earn: topology, wait
 /// and assignment for the granted tree tools, and the untrusted-data
-/// paragraph when an MCP server or an external agent platform answers one
-/// of its tools (whether presented directly or deferred behind `tool_call`
-/// / `tools.call`). The tree host
+/// paragraph when an MCP server answers one of its tools (whether presented
+/// directly or deferred behind `tool_call` / `tools.call`). The tree host
 /// wakes an idle root on a child's result or question, so a root gets the
 /// wording for a host that wakes it; a child gets the wording for one that
 /// does not.
@@ -497,23 +496,22 @@ fn agreements(
     deferred: &DeferredCatalog,
     host_wakes: bool,
 ) -> ProductAgreementPack {
-    let untrusted = |name: &ToolName, owner: &ToolOwnerClass| {
-        matches!(owner, ToolOwnerClass::Mcp(_)) || name.as_str().starts_with("external_agent_")
-    };
+    let untrusted = |owner: &ToolOwnerClass| matches!(owner, ToolOwnerClass::Mcp(_));
     let pack = ProductAgreementPack::with_host_wake(host_wakes);
     for definition in registry.definitions() {
         let name = definition.name();
         if registry
             .identity(name)
-            .is_some_and(|id| untrusted(name, id.owner()))
+            .is_some_and(|id| untrusted(id.owner()))
         {
             return pack.with_untrusted_tool_data(name.clone());
         }
     }
-    if deferred.tools().iter().any(|tool| {
-        let registration = tool.registration();
-        untrusted(registration.name(), registration.owner())
-    }) {
+    if deferred
+        .tools()
+        .iter()
+        .any(|tool| untrusted(tool.registration().owner()))
+    {
         pack.with_untrusted_tool_data_always()
     } else {
         pack

@@ -4298,7 +4298,7 @@ an omission marker (`crates/plakous/src/mcp/result.rs`). A Code Mode cell's call
 result: its text with that line, or with images `{text, images}`.
 
 **Deferred capabilities.** Every optional pack (`sessions_*`, the web tools,
-`image_gen`, `external_agent_*`) and every MCP server has a `ToolExposure`,
+`image_gen`) and every MCP server has a `ToolExposure`,
 `deferred` by default and `eager` by opt-in; the coding core and granted
 orchestration tools are always presented. A `DeferredCatalog` keeps deferred
 tools out of the Turn-0 catalog and prompt except one inventory line,

@@ -11,7 +11,6 @@ use plakd_wire_types::hosted_settings::HostedTemplate;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
 use plakous::anthropic::AnthropicApiModel;
 use plakous::codemode::{CellStore, CodeMode, CodeModeTools};
-use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
 use plakous::model::{
@@ -291,7 +290,6 @@ pub async fn configure<H: SetupHost>(
     let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
     let utc = host.utc();
     let template = binding.template.as_deref();
-    let external_agents = !binding.spawned_child && line_tools.external_agents(template);
     // Each construction has its own subscription gate, as each native
     // session resolution did: auth and catalog reads draw on it, and each
     // root turn and compaction claims its own inference allowance from it.
@@ -351,8 +349,6 @@ pub async fn configure<H: SetupHost>(
     let mut tools = ToolRegistryBuilder::default();
     let mut cell_tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
-    // The external agent tools a PTC line's cells call by their own names.
-    let mut agents = Vec::new();
     // The names a cell's call of which the line answers again from its
     // record after a reset: the topology and runner coding tools.
     let mut replay_safe = std::collections::BTreeSet::new();
@@ -386,13 +382,7 @@ pub async fn configure<H: SetupHost>(
         replay_safe.insert(registration.name().as_str().to_owned());
         line_registry.register(registration).map_err(refused)?;
     }
-    let (mut candidates, amp_names) = registry_candidates(
-        binding.spawned_child,
-        history,
-        external_agents,
-        &gateway,
-        line_tools,
-    )?;
+    let mut candidates = registry_candidates(binding.spawned_child, history)?;
     // A line on its runner gets the coding tools, which run there.
     let on_runner = runner.runner.is_some();
     if on_runner {
@@ -466,10 +456,6 @@ pub async fn configure<H: SetupHost>(
         let name = registration.name().as_str().to_owned();
         if let Some(tool) = mcp_nested.remove(&name) {
             nested.push(tool);
-        } else if ptc.is_some() && amp_names.contains(&name) {
-            // A PTC line's cells call the external agent tools by their own
-            // names, `spawn` and `send` included.
-            agents.push(super::codemode::external_agent_tool(&registration).map_err(refused)?);
         }
         line_registry.register(registration).map_err(refused)?;
     }
@@ -499,13 +485,12 @@ pub async fn configure<H: SetupHost>(
     };
     // The cells bind once their tools' surface compiles with the route.
     let cells = if let Some(ptc) = ptc {
-        // A cell calls the topology, MCP and external agent tools by their
-        // own names and gets their results as values; it calls the coding
-        // tools under the route's names.
+        // A cell calls the topology and MCP tools by their own names and gets
+        // their results as values; it calls the coding tools under the route's
+        // names.
         let direct = nested
             .into_iter()
             .filter(|tool| !coding.contains(tool.name()))
-            .chain(agents)
             .collect();
         let cells = super::codemode::CodeModeLine::new(
             ptc,
@@ -706,15 +691,10 @@ fn provider_route<'a>(
 fn registry_candidates(
     spawned_child: bool,
     history: &HistoryPort,
-    external_agents: bool,
-    gateway: &GatewayCustody,
-    line_tools: &LineTools,
-) -> Result<(Vec<DeferredTool>, std::collections::BTreeSet<String>), ConfigureFailure> {
+) -> Result<Vec<DeferredTool>, ConfigureFailure> {
     // The optional packs' and MCP servers' tools, each under its deferred
     // namespace; the line's exposure decides which it presents.
     let mut candidates = Vec::new();
-    // The external agent tools' names.
-    let mut amp_names = std::collections::BTreeSet::new();
     // Root lines may read the home's session history; spawned children stay
     // scoped to their delegated task without cross-session history exposure.
     if !spawned_child {
@@ -722,24 +702,7 @@ fn registry_candidates(
             candidates.push(DeferredTool::new("sessions", registration).returning_json());
         }
     }
-    // A root line whose template opts in may hand work to Amp with the
-    // gateway's `amp` token; the line holds no token. Registration sends
-    // nothing: each call reads the account's facts, so a gateway without a
-    // ready token answers that call alone and the line starts as before.
-    if external_agents {
-        let amp = AmpExternalAgent::through_gateway(gateway).map_err(refused)?;
-        let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
-        if let Some(mode) = line_tools.external_agent_default_mode() {
-            pack = pack.with_default_agent_mode(mode);
-        }
-        for registration in pack.registrations().map_err(refused)? {
-            // The line's menu presents nested-eligible tools.
-            let registration = registration.nested_eligible();
-            amp_names.insert(registration.name().as_str().to_owned());
-            candidates.push(DeferredTool::new("amp", registration).returning_json());
-        }
-    }
-    Ok((candidates, amp_names))
+    Ok(candidates)
 }
 
 impl WorkspaceProbe for RunnerValidated {

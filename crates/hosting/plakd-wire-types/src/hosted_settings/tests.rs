@@ -278,7 +278,7 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
     configured["orchestration"] = serde_json::json!({"max_depth": 3, "workspace_budget_mib": 512});
     // The deployment's `LINE_TOOLS` document, verbatim.
     configured["line_tools"] = serde_json::json!({
-        "templates": {"lead": {"external_agents": true, "mcp": ["lebop"],
+        "templates": {"lead": {"mcp": ["lebop"],
             "exposure": {"web": "eager", "mcp:lebop": "deferred"}}},
         "mcp": {"lebop": {"url": "https://lebop.example/mcp", "binding": "LEBOP",
             "bearer_secret": "LEBOP_TOKEN", "headers": {"X-Lebop-Workspace": "ws-1"},
@@ -299,7 +299,6 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
         tools.mcp["lebop"].bearer_secret.as_deref(),
         Some("LEBOP_TOKEN")
     );
-    assert_eq!(tools.templates["lead"].external_agents, Some(true));
     assert_eq!(tools.mcp["lebop"].exposure, HostedToolExposure::Eager);
     assert!(tools.mcp["wiki"].gateway && !tools.mcp["lebop"].gateway);
     assert_eq!(
@@ -326,6 +325,18 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
         (
             "line_tools",
             serde_json::json!({"templates": {"lead": {"code_mode": true}}}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"root_external_agents": true}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"external_agent_default_mode": "smart"}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"templates": {"lead": {"external_agents": true}}}),
         ),
         (
             "line_tools",

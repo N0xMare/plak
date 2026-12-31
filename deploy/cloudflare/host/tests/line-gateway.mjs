@@ -1,11 +1,10 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
 // Anthropic Messages, OpenAI and xAI Responses with OpenAI API images, the Claude, Codex and SuperGrok
 // subscription routes and an operator-configured OpenAI-compatible Chat
-// server on the LAN, over relay frames with a synthetic upstream, plus the
-// custodied `amp` token's Threads API v2 upstream. It is also the Lines'
-// global outbound, serving `docs.example` as the public web `fetch_url`
-// reaches. Counters live in this service, so they survive Line object
-// resets. No real credential or network is used.
+// server on the LAN, over relay frames with a synthetic upstream. It is also
+// the Lines' global outbound, serving `docs.example` as the public web
+// `fetch_url` reaches. Counters live in this service, so they survive Line
+// object resets. No real credential or network is used.
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
 const instance = "00000000-0000-0000-0000-000000000001";
@@ -16,18 +15,12 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
-    notices: [], routes: [], models: [], dispatchedAt: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
+    notices: [], routes: [], models: [], dispatchedAt: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
     searches: [], catalogReads: [], attaches: 0, attached: [], relayed: [], assistants: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // Gateway calls left before the fixture plays an outage; null while it is up.
 let outageAfter = null;
-// The `amp` token is unset until a test sets it, as on a fresh gateway.
-let ampReady = false;
-const ampThreads = new Map();
-// The next `POST /threads` creates its thread at once and answers only
-// after `ampHoldMs`, so a test can reset the line while the spawn is out.
-let ampHoldMs = 0;
 // Each account's exact inference endpoint.
 const inference = new Map([
     ["openrouter", origin + "/chat/completions"],
@@ -124,15 +117,6 @@ const codexCatalog = { models: [codexRow("gpt-5.6-luna", "direct"), codexRow("gp
 const summarize = "Summarize the conversation above so the work can continue from your summary alone.";
 
 function facts(account) {
-    if (account === "amp" && !ampReady) {
-        return {
-            account, instance, observed_at_unix_ms: Date.now(),
-            credential: { status: "signed_out", generation: null, access_expires_at_unix_ms: null,
-                selection_epoch_digest: null },
-            identity: null, wire_identity: {}, profile: null,
-            key: { source: "missing", fingerprint: null, env_var: "AMP_PAT" },
-        };
-    }
     // A configured compatible endpoint with no key stored: ready, and the
     // gateway drops the custodied `authorization` entry at relay.
     if (account === "openai-compat") {
@@ -399,56 +383,6 @@ function response(status, media, parts, stall, cursor = 0, end = { outcome: "com
     } });
 }
 
-// The Threads API v2 answers for one relayed `amp` request. Only the
-// pinned calls are answered; the credential must be the custodied field.
-function amp(envelope, body, transmission) {
-    const prefix = "https://ampcode.com/api/v2";
-    const authorization = envelope.headers.filter(([name]) => name === "authorization");
-    if (authorization.length !== 1 || authorization[0][1] !== null) return invalid("amp credential header");
-    if (!envelope.url.startsWith(prefix + "/")) return invalid("amp url " + envelope.url);
-    const url = new URL(envelope.url);
-    const path = url.pathname.slice("/api/v2".length);
-    const answer = (status, value) => response(status, "application/json", [JSON.stringify(value)], false);
-    counts.amp.push({ method: envelope.method, url: envelope.url, body: body ? JSON.parse(body) : null,
-        reserved: transmission !== null });
-    const threadUrl = id => "https://ampcode.com/threads/" + id;
-    if (envelope.method === "POST" && path === "/threads") {
-        const request = JSON.parse(body);
-        const id = "T-fixture-" + (ampThreads.size + 1);
-        ampThreads.set(id, { request, messages: [
-            { messageID: "m1", role: "user", content: [{ type: "text", text: request.message }] },
-            { messageID: "m2", role: "assistant", content: [{ type: "thinking", thinking: "private plan" },
-                { type: "text", text: "Fixture agent wants to run a command." }, { type: "tool_use", name: "Bash" }] },
-        ] });
-        return answer(201, { thread: { id, url: threadUrl(id), agentMode: request.agentMode ?? "smart" } });
-    }
-    if (envelope.method === "GET" && path === "/user/threads") {
-        const threads = [...ampThreads].reverse().map(([id, thread]) => ({ id, title: thread.request.title ?? null,
-            archived: false, agentState: { state: "awaiting_approval", updatedAt: "2026-12-08T00:00:00Z" },
-            labels: thread.request.labels ?? [], stats: { messageCount: thread.messages.length }, subThreads: [] }));
-        return answer(200, { threads, nextCursor: null });
-    }
-    const [, id, leaf] = /^\/threads\/([^/]+)\/(metadata|messages)$/u.exec(path) ?? [];
-    const thread = ampThreads.get(id);
-    if (!thread) return answer(404, { error: "thread not found" });
-    if (envelope.method === "GET" && leaf === "metadata") {
-        return answer(200, { id, title: thread.request.title ?? null, archived: false,
-            agentState: { state: "awaiting_approval", updatedAt: "2026-12-08T00:00:00Z" },
-            labels: thread.request.labels ?? [], stats: { messageCount: thread.messages.length }, subThreads: [] });
-    }
-    if (envelope.method === "GET" && leaf === "messages") {
-        const limit = Number(url.searchParams.get("limit") ?? 20);
-        return answer(200, { messages: thread.messages.slice(0, limit), nextCursor: null });
-    }
-    if (envelope.method === "POST" && leaf === "messages") {
-        const request = JSON.parse(body);
-        const messageID = "m" + (thread.messages.length + 1);
-        thread.messages.push({ messageID, role: "user", content: [{ type: "text", text: request.message }] });
-        return answer(202, { thread: { id, url: threadUrl(id) }, messageID });
-    }
-    return invalid("amp request " + envelope.method + " " + path);
-}
-
 // A relay the per-account limit holds: refused busy, as the gateway does.
 function busy() {
     counts.busy = (counts.busy ?? 0) + 1;
@@ -485,14 +419,6 @@ export default {
             codexCatalog.models[0].context_window = Number(url.searchParams.get("tokens"));
             return Response.json({ context_window: codexCatalog.models[0].context_window });
         }
-        if (request.method === "POST" && url.pathname === "/fixture-amp") {
-            ampReady = true;
-            return Response.json({ ready: ampReady });
-        }
-        if (request.method === "POST" && url.pathname === "/fixture-amp-hold") {
-            ampHoldMs = Number(url.searchParams.get("ms"));
-            return Response.json({ hold: ampHoldMs });
-        }
         if (request.method === "POST" && url.pathname === "/fixture-outage") {
             // The gateway goes down after `after` more calls, or comes back.
             const after = url.searchParams.get("after");
@@ -511,7 +437,7 @@ export default {
             const { accounts } = await request.json();
             counts.facts++;
             counts.factsFor.push(...accounts);
-            if (accounts.length !== 1 || !(inference.has(accounts[0]) || accounts[0] === "amp")) {
+            if (accounts.length !== 1 || !inference.has(accounts[0])) {
                 return invalid("facts account");
             }
             await compatPinBinding();
@@ -553,16 +479,6 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const body = decoder.decode(bytes.slice(4 + size));
-        if (envelope.account === "amp") {
-            if (!ampReady || envelope.expected.account_binding !== binding) return invalid("amp custody envelope");
-            const answered = amp(envelope, body, request.headers.get("plak-gateway-transmission"));
-            if (ampHoldMs > 0 && envelope.method === "POST" && envelope.url.endsWith("/api/v2/threads")) {
-                const hold = ampHoldMs;
-                ampHoldMs = 0;
-                await new Promise(resolve => setTimeout(resolve, hold));
-            }
-            return answered;
-        }
         const expected = subscriptions[envelope.account]?.identity.account_binding ?? binding;
         if (!inference.has(envelope.account) || envelope.expected.account_binding !== expected) {
             return invalid("custody envelope");

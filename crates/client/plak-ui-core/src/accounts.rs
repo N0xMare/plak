@@ -311,7 +311,6 @@ pub enum Family {
     Codex,
     Grok,
     OpenRouter,
-    Amp,
     ApiKeys,
     #[default]
     Other,
@@ -321,7 +320,6 @@ impl Family {
     fn of(row: &Row) -> Self {
         match &*row.provider {
             "openrouter" => Self::OpenRouter,
-            "amp" => Self::Amp,
             _ if row.credential.as_deref() == Some("api_key") => Self::ApiKeys,
             "claude" => Self::Claude,
             "codex" => Self::Codex,

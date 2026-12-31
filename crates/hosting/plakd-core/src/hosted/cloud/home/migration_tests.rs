@@ -341,22 +341,54 @@ impl Database for FailOnSqlDb {
     }
 }
 
-#[test]
-fn home_floor_constants_pin_sqlite_only_cut() {
-    assert_eq!(OLDEST_REVISION, 6);
-    assert_eq!(WRITE_REVISION, 7);
-    assert_eq!(READABLE_REVISION, 7);
+fn legacy_settings_with_removed_amp_fields(principals: &[&str]) -> String {
+    let mut value = serde_json::to_value(tests::settings(principals)).unwrap();
+    value["line_tools"] = json!({
+        "root_external_agents": true,
+        "external_agent_default_mode": "smart",
+        "templates": {
+            "coder": {
+                "external_agents": true,
+                "mcp": ["amp"],
+                "exposure": {
+                    "amp": "eager",
+                    "mcp:amp": "eager",
+                    "web": "deferred"
+                }
+            },
+            "amp-only": {
+                "external_agents": false,
+                "exposure": {
+                    "amp": "eager"
+                }
+            }
+        },
+        "mcp": {
+            "amp": {
+                "url": "https://amp-mcp.example/mcp",
+                "gateway": true
+            }
+        }
+    });
+    value.to_string()
 }
 
 #[test]
-fn home_rev6_golden_fixture_migrates_atomically_to_rev7_preserving_state() {
+fn home_floor_constants_pin_sqlite_only_cut() {
+    assert_eq!(OLDEST_REVISION, 6);
+    assert_eq!(WRITE_REVISION, 8);
+    assert_eq!(READABLE_REVISION, 8);
+}
+
+#[test]
+fn home_rev6_golden_fixture_migrates_atomically_to_rev8_preserving_state() {
     let db = build_home_v6_fixture(6);
     assert!(!has_table(&db, "home_project"));
     assert!(!has_table(&db, "home_session_folder"));
 
     let home = Home::open(&db, "ignored-candidate-id", 1_000).unwrap();
     assert_eq!(home.id(), HOME_ID);
-    assert_eq!(home.schema_revision(), 7);
+    assert_eq!(home.schema_revision(), 8);
     assert_eq!(home.generation(), 2);
     assert!(has_table(&db, "home_project"));
     assert!(has_table(&db, "home_session_folder"));
@@ -405,40 +437,142 @@ fn home_rev6_golden_fixture_migrates_atomically_to_rev7_preserving_state() {
     })
     .unwrap();
 
-    // A subsequent open stays at revision 7 and advances generation idempotently.
+    // A subsequent open stays at revision 8 and advances generation idempotently.
     let reopened = Home::open(&db, "ignored-candidate-2", 2_000).unwrap();
     assert_eq!(reopened.id(), HOME_ID);
-    assert_eq!(reopened.schema_revision(), 7);
+    assert_eq!(reopened.schema_revision(), 8);
     assert_eq!(reopened.generation(), 3);
 }
 
 #[test]
+fn home_rev6_and_rev7_with_legacy_external_agent_settings_migrate_cleanly_to_rev8() {
+    use plakd_wire_types::HostedSettings;
+    use plakd_wire_types::hosted_settings::HostedToolExposure;
+
+    let legacy_rev1 = legacy_settings_with_removed_amp_fields(&["owner"]);
+    let legacy_rev2 = legacy_settings_with_removed_amp_fields(&["owner", "member"]);
+
+    // Strict decoding (used by PUT /api/settings and PUT /admin/settings) must
+    // still refuse the legacy payload.
+    assert!(serde_json::from_str::<HostedSettings>(&legacy_rev2).is_err());
+
+    for start_revision in [6_u64, 7_u64] {
+        let db = build_home_v6_fixture(start_revision);
+        db.transaction::<_, sql::Error>(|tx| {
+            if start_revision >= 7 {
+                for (_, ddl) in projects::V7_SCHEMA {
+                    tx.run(ddl, &[])?;
+                }
+            }
+            tx.run(
+                "UPDATE home_settings SET document=?1 WHERE revision=?2",
+                &[Text(&legacy_rev1), U64(1)],
+            )?;
+            tx.run(
+                "INSERT INTO home_settings VALUES(?1,?2)",
+                &[U64(2), Text(&legacy_rev2)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let home = Home::open(&db, "ignored-candidate-id", 1_000).unwrap();
+        assert_eq!(home.id(), HOME_ID);
+        assert_eq!(home.schema_revision(), 8);
+        assert!(has_table(&db, "home_project"));
+        assert!(has_table(&db, "home_session_folder"));
+
+        db.transaction(|tx| {
+            let tx = home.bind(tx)?;
+            let current = tx.settings()?;
+            assert_eq!(current.revision, 2);
+            let doc = current.document.as_ref().unwrap();
+            assert_eq!(doc.principals, ["owner", "member"]);
+            let line_tools = doc.line_tools.as_ref().unwrap();
+            assert_eq!(line_tools.templates["coder"].mcp, ["amp"]);
+            assert_eq!(
+                line_tools.templates["coder"].exposure,
+                [
+                    ("mcp:amp".to_owned(), HostedToolExposure::Eager),
+                    ("web".to_owned(), HostedToolExposure::Deferred),
+                ]
+                .into()
+            );
+            assert_eq!(line_tools.templates["amp-only"].mcp, Vec::<String>::new());
+            assert_eq!(line_tools.templates["amp-only"].exposure, BTreeMap::new());
+            assert!(line_tools.mcp["amp"].gateway);
+
+            // Older historical settings revisions are scrubbed too so
+            // settings_at(1) decodes cleanly.
+            let historic = tx.settings_at(1)?.unwrap();
+            assert_eq!(historic.principals, ["owner"]);
+            assert!(
+                !historic.line_tools.as_ref().unwrap().templates["coder"]
+                    .exposure
+                    .contains_key("amp")
+            );
+
+            // PUT still strictly refuses legacy `exposure.amp` via admission.
+            let mut rejected = doc.clone();
+            rejected
+                .line_tools
+                .as_mut()
+                .unwrap()
+                .templates
+                .get_mut("coder")
+                .unwrap()
+                .exposure
+                .insert("amp".to_owned(), HostedToolExposure::Eager);
+            assert!(matches!(
+                tx.put_settings(2, &rejected),
+                Err(Error::Operation(_))
+            ));
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn home_rev6_migration_rolls_back_atomically_on_mid_migration_failure() {
-    let db = Arc::new(build_home_v6_fixture(6));
-    let before = snapshot(&db);
+    for fail_on in [
+        "CREATE TABLE home_session_folder",
+        "UPDATE home_settings SET document=?1 WHERE revision=?2",
+    ] {
+        let db = Arc::new(build_home_v6_fixture(6));
+        db.transaction::<_, sql::Error>(|tx| {
+            let legacy = legacy_settings_with_removed_amp_fields(&["owner"]);
+            tx.run(
+                "UPDATE home_settings SET document=?1 WHERE revision=?2",
+                &[Text(&legacy), U64(1)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let before = snapshot(&db);
 
-    // Fail on the second table of `MigrateTo(7)` after `home_project` already ran.
-    let faulty = FailOnSqlDb {
-        inner: Arc::clone(&db),
-        fail_on: "CREATE TABLE home_session_folder",
-    };
-    let Err(error) = Home::open(&faulty, "ignored-id", 1_000) else {
-        panic!("mid-migration fault must fail Home::open");
-    };
-    assert!(
-        matches!(error, Error::Sql(sql::Error::StorageFull)),
-        "expected StorageFull, got {error:?}"
-    );
-    assert!(!has_table(&db, "home_project"));
-    assert!(!has_table(&db, "home_session_folder"));
-    assert_eq!(snapshot(&db), before);
+        let faulty = FailOnSqlDb {
+            inner: Arc::clone(&db),
+            fail_on,
+        };
+        let Err(error) = Home::open(&faulty, "ignored-id", 1_000) else {
+            panic!("mid-migration fault ({fail_on}) must fail Home::open");
+        };
+        assert!(
+            matches!(error, Error::Sql(sql::Error::StorageFull)),
+            "expected StorageFull on {fail_on}, got {error:?}"
+        );
+        assert!(!has_table(&db, "home_project"));
+        assert!(!has_table(&db, "home_session_folder"));
+        assert_eq!(snapshot(&db), before);
 
-    // Without the fault, the same rev-6 fixture migrates cleanly to rev 7.
-    let home = Home::open(db.as_ref(), "ignored-id", 1_500).unwrap();
-    assert_eq!(
-        (home.id(), home.schema_revision(), home.generation()),
-        (HOME_ID, 7, 2)
-    );
+        // Without the fault, the same rev-6 fixture migrates cleanly to rev 8.
+        let home = Home::open(db.as_ref(), "ignored-id", 1_500).unwrap();
+        assert_eq!(
+            (home.id(), home.schema_revision(), home.generation()),
+            (HOME_ID, 8, 2)
+        );
+    }
 }
 
 #[test]
@@ -462,17 +596,17 @@ fn home_refuses_revisions_below_cut_floor_and_above_readable_unchanged() {
         assert_eq!(snapshot(&db), before, "revision {older} mutated database");
     }
 
-    let newer_db = build_home_v6_fixture(8);
+    let newer_db = build_home_v6_fixture(9);
     let before = snapshot(&newer_db);
     let Err(refused) = Home::open(&newer_db, "ignored-id", 1_000) else {
-        panic!("revision 8 home must be refused as newer");
+        panic!("revision 9 home must be refused as newer");
     };
     assert!(
         matches!(
             refused,
             Error::Sql(sql::Error::NewerRevision {
-                stored: 8,
-                readable: 7,
+                stored: 9,
+                readable: 8,
             })
         ),
         "unexpected {refused:?}"

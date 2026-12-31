@@ -15,6 +15,73 @@ pub(super) const V6_SCHEMA: &[(&str, &str)] = &[(
     "CREATE TABLE home_runner_roots(name TEXT PRIMARY KEY, machine TEXT NOT NULL, roots TEXT NOT NULL) WITHOUT ROWID",
 )];
 
+/// Schema revision 8 migration: strips removed external-agent fields and the
+/// removed `amp` pack exposure key from every persisted `home_settings` JSON
+/// row so stores upgraded from revision 6 or 7 deserialize under strict
+/// `HostedLineTools` / `HostedTemplateTools` decoding.
+pub(super) fn migrate_v8_strip_external_agents(tx: &impl Sql) -> Result<()> {
+    let mut rows = Vec::new();
+    tx.visit(
+        "SELECT revision, document FROM home_settings ORDER BY revision ASC",
+        &[],
+        |row| {
+            rows.push((row.u64(0)?, row.text(1)?.to_owned()));
+            Ok(())
+        },
+    )?;
+    for (revision, document) in rows {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&document) else {
+            continue;
+        };
+        if strip_external_agents_from_settings(&mut value) {
+            let updated = serde_json::to_string(&value)?;
+            tx.run(
+                "UPDATE home_settings SET document=?1 WHERE revision=?2",
+                &[Text(&updated), U64(revision)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn strip_external_agents_from_settings(value: &mut serde_json::Value) -> bool {
+    let Some(line_tools) = value
+        .as_object_mut()
+        .and_then(|root| root.get_mut("line_tools"))
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    changed |= line_tools.remove("root_external_agents").is_some();
+    changed |= line_tools.remove("external_agent_default_mode").is_some();
+    if let Some(templates) = line_tools
+        .get_mut("templates")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for template in templates.values_mut() {
+            let Some(template_obj) = template.as_object_mut() else {
+                continue;
+            };
+            changed |= template_obj.remove("external_agents").is_some();
+            let remove_empty_exposure = if let Some(exposure) = template_obj
+                .get_mut("exposure")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                let removed_amp = exposure.remove("amp").is_some();
+                changed |= removed_amp;
+                removed_amp && exposure.is_empty()
+            } else {
+                false
+            };
+            if remove_empty_exposure {
+                template_obj.remove("exposure");
+            }
+        }
+    }
+    changed
+}
+
 /// Maximum encoded bytes kept for one runner's cached roots list.
 const MAX_RUNNER_ROOTS_BYTES: usize = 64 * 1024;
 

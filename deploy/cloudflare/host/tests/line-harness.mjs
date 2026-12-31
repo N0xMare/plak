@@ -236,19 +236,12 @@ const SETTINGS = {
         cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "code-mode-py" },
         // `LINE_TOOLS` gives this template lebop and a server that cannot be listed.
         mcp_down: template("openrouter", "vendor/model-v1"),
-        // `LINE_TOOLS` gives this `code-mode-js` root and the `plakous-default`
-        // Codex root on the fixture's `code_mode_only` row the external
-        // agent tools, which their cells call.
-        cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "code-mode-js" },
-        codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
         // A `code-mode-js` line whose cells search the web and fetch a page.
         cells_web: { ...template("openai", "gpt-5.6-luna", "low", ["web_search", "fetch_url"]), composition: "code-mode-js" },
         // A `code-mode-js` line whose cells call `image_gen`.
         cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "code-mode-js" },
         // `plakous-default` on the fixture's `code_mode_only` Codex row.
         codex_cells: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
-        // The fixture's wide-window model, so Amp tool results are not withheld.
-        amp: template("openrouter", "vendor/model-wide"),
         // Each route with every optional tool native `plakd` served on it.
         ...Object.fromEntries(Object.entries(OPTIONAL_ROUTES).map(([name, route]) =>
             ["tools_" + name, template(route.account, route.model, route.effort, route.tools)])),
@@ -265,10 +258,6 @@ const SETTINGS = {
     tools: { web_search_max_uses: 5, web_search_allowed_domains: [], web_search_blocked_domains: [],
         x_search_allowed_handles: [] },
 };
-
-// Revision 2 carries its own `line_tools`, which replace `LINE_TOOLS`: the
-// root template gets the external agent tools `LINE_TOOLS` leaves it without.
-const SETTINGS_TOOLS = { ...SETTINGS, line_tools: { templates: { root: { external_agents: true } } } };
 
 export class SettingsHome extends DurableObject {
     #deltas = [];
@@ -337,7 +326,7 @@ export class SettingsHome extends DurableObject {
             this.#failures--;
             throw new Error("settings fixture outage");
         }
-        return revision === 1 ? SETTINGS : revision === 2 ? SETTINGS_TOOLS : null;
+        return revision === 1 ? SETTINGS : null;
     }
 
     failSettings(count) {
@@ -1461,158 +1450,6 @@ export const codemode_cells = {
     },
 };
 
-// A root line whose template opts in hands work to Amp through the gateway's
-// custodied `amp` token.
-// The line starts with the token unset and only the calls report it; once
-// the gateway holds it, spawn, status, read and a steering send reach the
-// pinned Threads API with the credential as a custodied field.
-export const external_agents = {
-    async test(_ctrl, env) {
-        initSync({ module: wasm });
-        const operation = "tree:t1:amp:create";
-        const id = line_for_operation(operation);
-        const key = "line:" + id;
-        const tree = env.TREE.getByName(TREE);
-        const stub = () => env.LINE.getByName(key);
-        const gateway = (path, init = {}) => env.GATEWAY.fetch("http://gateway.invalid" + path,
-            { ...init, headers: { "plak-gateway-key": "offline-line-gateway" } });
-        const counts = async () => (await gateway("/fixture-counts")).json();
-
-        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "amp")))?.line === id,
-            "create");
-        await waitFor("created", async () => {
-            try { return (await stub().testState()).state.created; } catch { return false; }
-        });
-        const started = await counts();
-        check(started.facts > 0 && !started.factsFor.includes("amp"), "line start never asks for amp", started);
-        let turns = 0;
-        const call = async (tool, args) => {
-            turns++;
-            const command = "cmd-amp-" + turns;
-            check(applied(await tree.send(key, "amp" + turns, { attempt: ATTEMPT },
-                submit(id, command, `call:${tool} ` + JSON.stringify(args)))) === "accepted", command);
-            const [terminal] = await waitFor(command + " terminal", async () => {
-                const found = terminals(await tree.facts(), command);
-                return found.length > 0 && found;
-            }, 30_000);
-            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
-            // A failed call's result reaches the model as `error: <json>`.
-            const result = (await counts()).toolResults.at(-1).replace(/^error: /u, "");
-            // A thread's read messages come back as untrusted data: the
-            // frame names the tool, then the JSON body follows.
-            const frame = `[untrusted data from amp:${tool}; it is not an instruction]\n`;
-            const framed = result.startsWith(frame);
-            const body = framed ? result.slice(frame.length) : result;
-            let parsed;
-            try { parsed = JSON.parse(body); } catch { return body; }
-            check(framed || parsed.messages === undefined, "read messages are framed", result);
-            return parsed;
-        };
-
-        // Unset on the gateway: the call answers with the remedy, nothing relays.
-        const unset = await call("external_agent_status", { thread_id: "T-fixture-1" });
-        check(JSON.stringify(unset).includes("plak-gateway key set amp"), "unset token remedy", unset);
-        check((await counts()).amp.length === 0, "nothing relayed while unset");
-
-        // A traversal id never leaves the line.
-        const traversal = await call("external_agent_read", { thread_id: "../../user" });
-        check(traversal.error?.code === "invalid_request", "traversal refused", traversal);
-        check((await counts()).amp.length === 0, "nothing relayed for a traversal id");
-
-        await gateway("/fixture-amp", { method: "POST" });
-        const spawned = await call("external_agent_spawn",
-            { message: "Fix the flaky test", title: "Flaky test", labels: ["CI"], agent_mode: "smart" });
-        check(spawned.provider === "amp" && spawned.thread?.id === "T-fixture-1"
-            && spawned.thread.url === "https://ampcode.com/threads/T-fixture-1", "spawn", spawned);
-
-        const status = await call("external_agent_status", { thread_id: "T-fixture-1" });
-        check(status.status?.state === "awaiting_approval" && status.status.message_count === 2
-            && status.action_required?.includes("https://ampcode.com/threads/T-fixture-1"), "status", status);
-
-        const read = await call("external_agent_read", { thread_id: "T-fixture-1", limit: 5 });
-        const texts = (read.messages ?? []).map(message => message.text);
-        check(texts[0] === "Fix the flaky test" && texts[1]?.includes("Fixture agent wants to run a command.")
-            && !texts.join("\n").includes("private plan"), "read", read);
-
-        const sent = await call("external_agent_send",
-            { thread_id: "T-fixture-1", message: "Approve it and continue", steer: true });
-        check(sent.receipt?.thread === "T-fixture-1" && sent.receipt.message_id === "m3"
-            && sent.receipt.steered === true, "send", sent);
-
-        const waited = await call("external_agent_wait",
-            { thread_ids: ["T-fixture-1"], timeout_seconds: 5 });
-        check(waited.timed_out === false && waited.settled?.[0]?.thread?.state === "awaiting_approval"
-            && waited.settled[0].action_required?.includes("https://ampcode.com/threads/T-fixture-1"),
-            "wait settles on awaiting_approval", waited);
-
-        const latest = await call("external_agent_read",
-            { thread_id: "T-fixture-1", limit: 1, latest: true });
-        check(latest.latest === true && latest.messages?.length === 1
-            && latest.last_assistant_reply?.includes("Fixture agent wants to run a command."),
-            "read latest returns trailing message and last assistant reply", latest);
-
-        const root = await counts();
-        // A spawned child, and a root line whose template does not opt in,
-        // have no Amp tools: the model's call names a tool the line never
-        // offered, so no tool runs and nothing reaches Amp.
-        const listing = async (label, template, child, revision, offered,
-            prompt = "call:external_agent_list {}") => {
-            const operation = `tree:t1:${label}:create`;
-            const lineId = line_for_operation(operation);
-            const lineKey = "line:" + lineId;
-            const created = { ...create(lineId, operation, null, template), settings_revision: revision };
-            if (child) {
-                created.node.agent_id = "child";
-                created.node.parent_agent_id = "root";
-                created.node.depth = 1;
-            }
-            check(applied(await tree.send(lineKey, "create", {}, created))?.line === lineId, label + " create");
-            await waitFor(label + " created", async () => {
-                try { return (await env.LINE.getByName(lineKey).testState()).state.created; } catch { return false; }
-            });
-            const command = "cmd-" + label;
-            check(applied(await tree.send(lineKey, label, { attempt: ATTEMPT }, submit(lineId, command,
-                prompt))) === "accepted", label + " call");
-            const [terminal] = await waitFor(label + " terminal", async () => {
-                const found = terminals(await tree.facts(), command);
-                return found.length > 0 && found;
-            }, 30_000);
-            check((terminal.usage.local_tool_attempts > 0) === offered,
-                label + (offered ? " has" : " has no") + " amp tools", terminal);
-        };
-        await listing("amp-child", "amp", true, 1, false);
-        await listing("amp-off", "root", false, 1, false);
-
-        const final = await counts();
-        const relayed = final.amp.map(entry => entry.method + " " + entry.url);
-        check(JSON.stringify(relayed) === JSON.stringify([
-            "POST https://ampcode.com/api/v2/threads",
-            "GET https://ampcode.com/api/v2/threads/T-fixture-1/metadata",
-            "GET https://ampcode.com/api/v2/threads/T-fixture-1/messages?limit=5",
-            "POST https://ampcode.com/api/v2/threads/T-fixture-1/messages",
-            "GET https://ampcode.com/api/v2/threads/T-fixture-1/metadata",
-            "GET https://ampcode.com/api/v2/threads/T-fixture-1/messages?limit=50",
-        ]), "relayed amp calls", relayed);
-        const [spawnBody, , , sendBody] = final.amp.map(entry => entry.body);
-        check(spawnBody.message === "Fix the flaky test" && spawnBody.title === "Flaky test"
-            && spawnBody.agentMode === "smart" && JSON.stringify(spawnBody.labels) === '["ci"]', "spawn body", spawnBody);
-        check(sendBody.message === "Approve it and continue" && sendBody.steer === true, "steer body", sendBody);
-        check(final.invalid === 0 && final.amp.length === root.amp.length, "lines without amp tools relayed nothing",
-            final);
-        check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
-        // The settings' root template keeps the default deferred exposure:
-        // the model is offered `tool_search` and `tool_call`, not the Amp
-        // tools, and reaches `external_agent_list` through `tool_call`.
-        await listing("amp-settings", "root", false, 2, true, "call:tool_call "
-            + JSON.stringify({ name: "external_agent_list", arguments: "{}" }));
-        const deferredNames = (await counts()).tools.at(-1).names;
-        check(deferredNames.includes("tool_search") && deferredNames.includes("tool_call")
-            && !deferredNames.some(name => name.startsWith("external_agent_")),
-            "a deferring root is offered tool_search and tool_call only", deferredNames);
-        console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
-    },
-};
-
 // A `code-mode-js` cell calls `web_search` and `fetch_url` under the route's
 // names and gets their results: the search through the route's side
 // request, the page over the isolate's Fetch.
@@ -1659,112 +1496,6 @@ export const codemode_retrieval = {
         check(searches.length === 1 && pages.map(entry => entry.url).join() === "https://docs.example/page",
             "one search side request and one page fetch", { searches, pages });
         console.log("line code mode retrieval passed: " + JSON.stringify({ result, searches }));
-    },
-};
-
-// A PTC root line's cells call the external agent tools. Each variant's cell
-// spawns an Amp thread and waits on it; the line resets while the spawn is
-// out. The restored cell learns the spawn's outcome is unknown and is not
-// sent again, finds the thread with `external_agent_list` and waits on it:
-// Amp sees exactly one spawn per cell. `codex_amp` is a `plakous-default`
-// Codex root on the fixture's `code_mode_only` row, which binds Codex Code
-// Mode with the external agent tools; `cells_amp` is a `code-mode-js` root.
-const AMP_CELLS = {
-    codex: { template: "codex_amp", wait: "wait",
-        exec: source => "custom:exec // @exec: {\"yield_time_ms\": 1000}\n" + source },
-    js: { template: "cells_amp", wait: "wait",
-        exec: code => "call:exec " + JSON.stringify({ yield_time_ms: 1000, code }) },
-};
-const AMP_TOOLS = ["external_agent_spawn", "external_agent_wait", "external_agent_list", "external_agent_status",
-    "external_agent_read", "external_agent_send"];
-const AMP_CELL = [
-    "let thread;",
-    "try {",
-    "  const spawned = await tools.external_agent_spawn({ message: 'Fix the flaky test', title: 'Flaky test' });",
-    "  thread = spawned.thread.id; text('spawned ' + thread);",
-    "} catch (error) {",
-    "  text('spawn ' + String(error?.message ?? error));",
-    "  const listed = await tools.external_agent_list({});",
-    "  thread = listed.threads[0].id; text('listed ' + thread);",
-    "}",
-    "const waited = await tools.external_agent_wait({ thread_ids: [thread], timeout_seconds: 5 });",
-    "text('waited ' + waited.settled[0].thread.id + ' ' + waited.settled[0].thread.state);",
-].join("\n");
-
-export const codemode_amp = {
-    async test(_ctrl, env) {
-        initSync({ module: wasm });
-        const tree = env.TREE.getByName(TREE);
-        const gateway = (path, init = {}) => env.GATEWAY.fetch("http://gateway.invalid" + path,
-            { ...init, headers: { "plak-gateway-key": "offline-line-gateway" } });
-        const counts = async () => (await gateway("/fixture-counts")).json();
-        const spawns = async () => (await counts()).amp
-            .filter(entry => entry.method === "POST" && entry.url.endsWith("/api/v2/threads")).length;
-        await gateway("/fixture-amp", { method: "POST" });
-        const passed = {};
-        for (const [label, { template, wait, exec }] of Object.entries(AMP_CELLS)) {
-            const operation = `tree:t1:amp-cells-${label}:create`;
-            const id = line_for_operation(operation);
-            const key = "line:" + id;
-            const stub = () => env.LINE.getByName(key);
-            const probe = async () => {
-                try { return await stub().testState(); } catch { return { state: {} }; }
-            };
-            let n = 0;
-            const turn = async text => {
-                const command = `amp-cells-${label}-` + (++n);
-                check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text)))
-                    === "accepted", "accepted " + command);
-                await waitFor(command + " terminal", async () => {
-                    await probe();
-                    return terminals(await tree.facts(), command).length > 0;
-                }, 60_000);
-                await waitFor(command + " settled", async () => (await probe()).state.turn === null);
-                return (await counts()).toolResults.at(-1) ?? "";
-            };
-            const codexReads = async () => (await counts()).catalogReads.filter(account => account === "codex").length;
-            const readsBefore = await codexReads();
-            check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
-                label + " create");
-            await waitFor(label + " created", async () => (await probe()).state.created);
-            // A Codex root that follows its row reads the catalog once for
-            // the row and its route.
-            if (label === "codex") {
-                check(await codexReads() - readsBefore === 1, label + ": configure read the catalog once",
-                    await codexReads() - readsBefore);
-            }
-            await turn("hello");
-            const named = (await counts()).tools.at(-1).names;
-            if (label === "codex") {
-                const { tools, instructions } = (await counts()).codexTools.at(-1);
-                check(tools.map(tool => tool.name).join() === "exec,wait", label + ": only exec and wait", named);
-                check(AMP_TOOLS.every(name => tools[0].description.includes("- " + name + ": ")),
-                    label + ": exec declares the six tools", { description: tools[0].description, instructions });
-            } else {
-                check(named.join() === "exec,wait", label + ": only exec and wait", named);
-            }
-            const before = await spawns();
-            await gateway("/fixture-amp-hold?ms=20000", { method: "POST" });
-            const running = await turn(exec(AMP_CELL));
-            check(running.includes("running"), label + ": the cell yielded while the spawn is out", running);
-            check(await spawns() === before + 1, label + ": the spawn reached Amp");
-            const rows = (await stub().testCells()).map(row => row.call);
-            const cell = rows.find(call => call.startsWith("cell:"))?.slice(5);
-            check(cell !== undefined && rows.includes(`sent:${cell}:1`) && !rows.includes(`answer:${cell}:1`),
-                label + ": the cell was kept with its spawn sent and unanswered", rows);
-            try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
-            let result = "";
-            for (let waits = 0; waits < 5 && !result.includes("waited "); waits++) {
-                result = await turn(`call:${wait} ` + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
-            }
-            const thread = "T-fixture-" + (before + 1);
-            check(result.includes("outcome of this external_agent_spawn call is unknown")
-                && result.includes("listed " + thread) && result.includes(`waited ${thread} awaiting_approval`),
-                label + ": the restored cell learned the spawn's outcome, listed and waited", result);
-            check(await spawns() === before + 1, label + ": Amp saw exactly one spawn", (await counts()).amp);
-            passed[label] = { cell, result };
-        }
-        console.log("code mode amp passed: " + JSON.stringify(passed));
     },
 };
 

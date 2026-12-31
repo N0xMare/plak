@@ -615,14 +615,27 @@ fn each_account_is_listed_with_its_provider_or_as_a_key() {
     let names = [
         "mcp-docs",
         "xai-api",
-        "amp",
         "openai-compat",
         "openrouter/two",
         "grok/two",
         "codex",
         "claude",
     ];
-    host.lists(&names.map(|name| row(name, "ready")));
+    let mut rows: Vec<Value> = names.into_iter().map(|name| row(name, "ready")).collect();
+    // An older gateway may still report a legacy API-key or unknown account;
+    // the UI model classifies it without panicking.
+    rows.push(row("legacy-key", "ready"));
+    rows.push(json!({
+        "account": "legacy-unknown",
+        "provider": "legacy-unknown",
+        "credential": null,
+        "status": "signed_out",
+        "consent": null,
+        "ready": false,
+        "email": null,
+        "plan": null
+    }));
+    host.lists(&rows);
     let all = host.client.accounts().all().iter();
     let families: Vec<_> = all
         .map(|account| (&*account.name, account.family))
@@ -634,10 +647,11 @@ fn each_account_is_listed_with_its_provider_or_as_a_key() {
             ("codex", Family::Codex),
             ("grok/two", Family::Grok),
             ("openrouter/two", Family::OpenRouter),
-            ("amp", Family::Amp),
             ("mcp-docs", Family::ApiKeys),
             ("xai-api", Family::ApiKeys),
             ("openai-compat", Family::ApiKeys),
+            ("legacy-key", Family::ApiKeys),
+            ("legacy-unknown", Family::Other),
         ]
     );
 }

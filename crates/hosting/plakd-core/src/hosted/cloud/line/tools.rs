@@ -1,10 +1,10 @@
-//! Line tools: Streamable HTTP MCP servers and the external agent tools,
+//! Line tools: Streamable HTTP MCP servers and tool exposure,
 //! each enabled per settings template. The settings
 //! document's `line_tools` table configures them; a home whose settings have none falls back to the deployment's
 //! `LINE_TOOLS` document of the same shape:
 //!
 //! ```json
-//! { "templates": { "root": { "external_agents": true, "mcp": ["lebop"] } },
+//! { "templates": { "root": { "mcp": ["lebop"] } },
 //!   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
 //!     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
 //!     "tools": ["search"] } } }
@@ -193,8 +193,6 @@ pub struct McpCandidate {
 /// A `LINE_TOOLS` document that names a missing server or secret refuses
 /// the activation.
 pub struct LineTools {
-    root_external_agents: bool,
-    external_agent_default_mode: Option<String>,
     templates: BTreeMap<String, HostedTemplateTools>,
     servers: BTreeMap<String, Arc<Server>>,
     heap: CellHeap,
@@ -309,13 +307,7 @@ impl LineTools {
         for (name, enabled) in &document.templates {
             admit_exposure(name, enabled).map_err(Unresolved::Invalid)?;
         }
-        let external_agent_default_mode = document
-            .external_agent_default_mode
-            .map(|mode| mode.trim().to_owned())
-            .filter(|mode| !mode.is_empty());
         Ok(Self {
-            root_external_agents: document.root_external_agents,
-            external_agent_default_mode,
             templates: document.templates,
             servers,
             heap,
@@ -325,21 +317,6 @@ impl LineTools {
     /// The deployment's heap bounds of Code Mode cells.
     pub const fn cell_heap(&self) -> CellHeap {
         self.heap
-    }
-
-    /// Whether `template` offers the external agent tools, which spend the
-    /// gateway's Amp account; off unless `root_external_agents` or the
-    /// template opts in.
-    pub fn external_agents(&self, template: Option<&str>) -> bool {
-        let override_flag = template
-            .and_then(|template| self.templates.get(template))
-            .and_then(|tools| tools.external_agents);
-        override_flag.unwrap_or(self.root_external_agents)
-    }
-
-    /// Optional default `agent_mode` for `external_agent_spawn`.
-    pub fn external_agent_default_mode(&self) -> Option<&str> {
-        self.external_agent_default_mode.as_deref()
     }
 
     /// How `template`'s lines present each deferred namespace: each enabled
@@ -596,7 +573,7 @@ mod tests {
     fn parse_deployment_handles_empty_and_prefixes_errors() {
         let none = |_: &str| None;
         let tools = LineTools::parse_deployment("  ", &none, CellHeap::default()).unwrap();
-        assert!(!tools.external_agents(None));
+        assert!(tools.exposure(None).is_empty());
 
         let err = LineTools::parse_deployment("{bad", &none, CellHeap::default())
             .err()

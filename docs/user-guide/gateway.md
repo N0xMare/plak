@@ -155,8 +155,7 @@ gateway. Retention is `audit_retention_days` (default 30).
 ## What the gateway relays
 
 The gateway relays the subscription logins `codex`, `claude` and `grok`, the
-API-key accounts `openai`, `anthropic`, `xai-api` and `openrouter`, the
-`amp` service key that hosted external-agent tools use, and, when
+API-key accounts `openai`, `anthropic`, `xai-api` and `openrouter`, and, when
 `gateway.toml` names one, the [`openai-compat`](#a-local-or-lan-model-server)
 server. Each goes only to its provider's pinned upstream. Each `[mcp.<server>]`
 table relays the bearer stored as account `mcp-<server>` only by POST or the closing DELETE to that
@@ -165,8 +164,8 @@ table's exact URL, for a `line_tools` server marked `"gateway": true` (see
 accounts come from the same custody.
 
 These environment variables in the gateway's environment override the stored
-key files: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`,
-`OPENROUTER_API_KEY` and `AMP_PAT`. While one is set, `key set` and
+key files: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY` and
+`OPENROUTER_API_KEY`. While one is set, `key set` and
 `key clear` for that account refuse with
 `the gateway environment variable <NAME> overrides the stored key`. Named
 accounts (`openai/work`) never read the environment. No `.env` file is read.
@@ -178,7 +177,7 @@ Changing the environment needs a gateway restart.
 or usage listing and never a model call, through the running service and
 prints one line per account: `ok`, or why the check failed. It never prints a
 credential, and it exits non-zero when any check fails. Without an account it
-checks every account that holds a key or login, except `amp`, MCP accounts
+checks every account that holds a key or login, except MCP accounts
 and `openai-compat`, which have no such request. A subscription login is
 refreshed first when its refresh is due.
 

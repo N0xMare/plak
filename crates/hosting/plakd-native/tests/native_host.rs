@@ -1444,8 +1444,8 @@ async fn pre_migration_backup_runs_before_home_admission_on_older_revision() {
     assert!(
         entries
             .iter()
-            .any(|name| name.ends_with("-pre-migrate-r5-to-r7")),
-        "expected pre-migrate-r5-to-r7 backup in {entries:?}"
+            .any(|name| name.ends_with("-pre-migrate-r5-to-r8")),
+        "expected pre-migrate-r5-to-r8 backup in {entries:?}"
     );
 }
 

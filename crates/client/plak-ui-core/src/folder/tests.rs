@@ -781,7 +781,7 @@ fn a_text_names_a_file_only_when_it_looks_like_one() {
         "and/or",
         "localhost:8080",
         "127.0.0.1:8080",
-        "https://ampcode.com/a.rs",
+        "https://example.com/a.rs",
         "/etc/passwd.md",
         "/work/plaked/a.rs",
         "../a.rs",

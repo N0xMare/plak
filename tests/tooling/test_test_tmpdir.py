@@ -221,7 +221,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
             "XAI_API_KEY",
             "ANTHROPIC_API_KEY",
             "OPENROUTER_API_KEY",
-            "AMP_PAT",
         }
         listed_names = subprocess.check_output(["bash", str(script), "--unset-names"], text=True)
         self.assertEqual(set(listed_names.splitlines()), stripped_names)
@@ -452,7 +451,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
             "XAI_API_KEY",
             "ANTHROPIC_API_KEY",
             "OPENROUTER_API_KEY",
-            "AMP_PAT",
         )
         env = dict(
             os.environ,

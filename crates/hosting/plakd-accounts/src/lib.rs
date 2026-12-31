@@ -29,7 +29,7 @@ pub mod secrets;
 #[cfg(all(not(target_arch = "wasm32"), feature = "usage"))]
 pub mod usage;
 
-pub use account::{AccountAdmissionError, AccountName, AccountRef, ServiceKey, Vertical};
+pub use account::{AccountAdmissionError, AccountName, AccountRef, Vertical};
 #[cfg(not(target_arch = "wasm32"))]
 pub use home::{
     APPLICATION, application_state_home, product_home, resolve_product_home, user_home,

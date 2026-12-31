@@ -45,7 +45,6 @@ need `store`, which includes the SQLite engine on native targets.
 | `openai-compat` | Direct Chat Completions to an operator-configured OpenAI-compatible endpoint |
 | `mcp` | MCP client integration |
 | `web-fetch` | Local page fetching |
-| `external-agents` | `plakous::external_agents`: the Amp Threads client and the `external_agent_*` tool pack |
 | `wasm-runtime` | wasm32 only: `plakous::runtime::WasmRuntime` over the JavaScript host's timers and clocks |
 | `full` | All supported native features above, plus internal integrations outside the supported API |
 

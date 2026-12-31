@@ -44,10 +44,12 @@ const KEY: &str = "home";
 /// history with its full-text index and `sessions_query` views, control replay
 /// settlement times, wire upgrade tickets and uploads, MCP tool listings,
 /// runner roots, staged session imports, and redelivery failure counts.
-/// A store at an earlier revision is refused. Revision 7 adds the projects.
+/// A store at an earlier revision is refused. Revision 7 adds the projects;
+/// revision 8 strips removed external-agent settings keys from persisted
+/// `home_settings` rows.
 const OLDEST_REVISION: u64 = 6;
-const WRITE_REVISION: u64 = 7;
-const READABLE_REVISION: u64 = 7;
+const WRITE_REVISION: u64 = 8;
+const READABLE_REVISION: u64 = 8;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -160,6 +162,9 @@ impl Home {
                         for (_, ddl) in projects::V7_SCHEMA {
                             tx.run(ddl, &[])?;
                         }
+                    }
+                    SchemaStep::MigrateTo(8) => {
+                        settings::migrate_v8_strip_external_agents(tx)?;
                     }
                     _ => return Err(Error::Protocol("unsupported home store revision")),
                 }
