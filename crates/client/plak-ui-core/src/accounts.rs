@@ -165,7 +165,15 @@ impl Accounts {
             self.asked_at = None;
             return true;
         }
+        if self
+            .gateway
+            .value()
+            .is_some_and(|told| told.state != GatewayState::Reachable)
+        {
+            self.asked_at = None;
+        }
         let Some(listed) = listed else {
+            self.asked_at = None;
             return true;
         };
         self.known = true;

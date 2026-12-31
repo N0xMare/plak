@@ -779,3 +779,21 @@ fn huge_usage_numbers_saturate_without_overflow() {
     );
     assert_eq!(total.costed(), Some(u64::MAX));
 }
+
+#[test]
+fn an_unreachable_or_accountless_gateway_answer_does_not_lock_out_reloads() {
+    for reply in [
+        json!({"gateway": "unreachable"}),
+        json!({"gateway": "unreachable", "accounts": []}),
+        json!({"gateway": "reachable", "accounts": null}),
+    ] {
+        let mut host = Host::default();
+        assert_eq!(host.does(Action::LoadAccounts), [format!("GET {LIST}")]);
+        host.answers(LIST, Ok(reply.clone()));
+        assert_eq!(
+            host.does(Action::LoadAccounts),
+            [format!("GET {LIST}")],
+            "reply {reply} must not lock out reloads for 60s"
+        );
+    }
+}

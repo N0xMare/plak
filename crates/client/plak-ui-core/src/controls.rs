@@ -304,9 +304,15 @@ impl Controls {
                 text,
                 last,
             })) => {
-                if *offset != asked.offset || (!last && *end <= asked.offset) {
-                    Some(UNEXPECTED.into())
-                } else {
+                let expected_end = u64::try_from(text.len())
+                    .ok()
+                    .and_then(|len| asked.offset.checked_add(len));
+                let matches = matches!(&asked.control, Control::ReadQueued { id: expected } if expected == id)
+                    && asked.revision == Some(*revision)
+                    && *offset == asked.offset
+                    && expected_end == Some(*end)
+                    && (*last || *end > asked.offset);
+                if matches {
                     asked.text.push_str(text);
                     if *last {
                         let text = std::mem::take(&mut asked.text);
@@ -326,6 +332,8 @@ impl Controls {
                     } else {
                         Some(UNEXPECTED.into())
                     }
+                } else {
+                    Some(UNEXPECTED.into())
                 }
             }
             Ok(_) => Some(UNEXPECTED.into()),

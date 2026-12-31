@@ -364,6 +364,52 @@ fn a_queued_read_whose_cursor_does_not_advance_fails_instead_of_looping() {
 }
 
 #[test]
+fn a_queued_read_rejects_mismatched_item_revision_or_byte_end() {
+    let cut = || {
+        queue(
+            vec![queued("one", 1, "lo", true)],
+            QueueDrainState::LiveAutoDrain,
+        )
+    };
+    let read_one = Control::ReadQueued { id: "one".into() };
+    let answer = |id: &str, revision, offset, end, text: &str, last| {
+        Ok(Answer::V14(AnswerV14::QueueItem {
+            id: id.into(),
+            revision,
+            offset,
+            end,
+            text: text.into(),
+            last,
+        }))
+    };
+    for bad in [
+        answer("two", 1, 0, 3, "lon", false),
+        answer("one", 2, 0, 3, "lon", false),
+        answer("one", 1, 0, 2, "lon", false),
+        answer("one", 1, 0, 4, "lon", false),
+        answer("one", 1, 0, 9, "long", true),
+    ] {
+        let mut app = App::live(0, &[]);
+        app.act(cut());
+        app.act(Action::Control(read_one.clone()));
+        let ticket = app.asked();
+        assert_eq!(app.answer(ticket, bad), unsure(&read_one, UNEXPECTED));
+        app.quiet();
+        let shown = &app.client.open().unwrap().queue().unwrap().items;
+        assert_eq!(*shown, [queued("one", 1, "lo", true)]);
+    }
+
+    // A `QueueItem` answer to a non-read control is rejected as unexpected.
+    let mut app = App::live(0, &[]);
+    app.act(Action::Control(Control::Stop));
+    let ticket = app.asked();
+    assert_eq!(
+        app.answer(ticket, answer("one", 1, 0, 4, "long", true)),
+        unsure(&Control::Stop, UNEXPECTED)
+    );
+}
+
+#[test]
 fn a_control_that_was_not_done_is_told_once_and_never_asked_again() {
     let mut app = App::live(0, &[]);
     app.act(Action::Control(Control::StopProcesses));
