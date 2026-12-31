@@ -141,18 +141,6 @@ fn optional_tools() -> Result<Vec<DeferredTool>, Box<dyn std::error::Error>> {
         ("web", "web_search", "Search the web.", ToolEffect::ReadOnly),
         ("web", "fetch_url", "Fetch one page.", ToolEffect::ReadOnly),
         (
-            "amp",
-            "external_agent_spawn",
-            "Start a cloud sub-agent.",
-            ToolEffect::Mutating,
-        ),
-        (
-            "amp",
-            "external_agent_wait",
-            "Wait on cloud sub-agents.",
-            ToolEffect::ReadOnly,
-        ),
-        (
             "mcp:linear",
             "mcp__linear__list_issues",
             "List issues.",
@@ -472,17 +460,17 @@ fn inventory(role: CodingRole, optional: Optional) -> Option<&'static str> {
     match (optional, role) {
         (Optional::None, _) => None,
         (Optional::Deferred, CodingRole::Mutate) => Some(
-            "Deferred capabilities (inspect before calling): sessions (2), web (2), amp (2), mcp:linear (2)",
+            "Deferred capabilities (inspect before calling): sessions (2), web (2), mcp:linear (2)",
         ),
         (Optional::Deferred, CodingRole::ReadOnly) => Some(
-            "Deferred capabilities (inspect before calling): sessions (2), web (2), amp (1), mcp:linear (1)",
+            "Deferred capabilities (inspect before calling): sessions (2), web (2), mcp:linear (1)",
         ),
-        (Optional::WebEager, CodingRole::Mutate) => Some(
-            "Deferred capabilities (inspect before calling): sessions (2), amp (2), mcp:linear (2)",
-        ),
-        (Optional::WebEager, CodingRole::ReadOnly) => Some(
-            "Deferred capabilities (inspect before calling): sessions (2), amp (1), mcp:linear (1)",
-        ),
+        (Optional::WebEager, CodingRole::Mutate) => {
+            Some("Deferred capabilities (inspect before calling): sessions (2), mcp:linear (2)")
+        }
+        (Optional::WebEager, CodingRole::ReadOnly) => {
+            Some("Deferred capabilities (inspect before calling): sessions (2), mcp:linear (1)")
+        }
     }
 }
 
@@ -562,18 +550,17 @@ fn direct_matrix_holds_every_invariant() -> TestResult {
                     }
                 }
                 let listed = catalog.search("").to_string();
-                for mutating in ["external_agent_spawn", "mcp__linear__create_issue"] {
-                    assert_eq!(
-                        listed.contains(mutating),
-                        role == CodingRole::Mutate && optional != Optional::None,
-                        "{label}: {mutating}"
-                    );
-                    assert_eq!(
-                        catalog.tool(mutating).is_some(),
-                        role == CodingRole::Mutate && optional != Optional::None,
-                        "{label}: tool_call reaches {mutating}"
-                    );
-                }
+                let mutating = "mcp__linear__create_issue";
+                assert_eq!(
+                    listed.contains(mutating),
+                    role == CodingRole::Mutate && optional != Optional::None,
+                    "{label}: {mutating}"
+                );
+                assert_eq!(
+                    catalog.tool(mutating).is_some(),
+                    role == CodingRole::Mutate && optional != Optional::None,
+                    "{label}: tool_call reaches {mutating}"
+                );
 
                 // 5. The base and the Turn-0 Direct schemas stay inside the budget.
                 assert!(tokens(PLAK_BASE_INSTRUCTIONS) <= BASE_PROMPT_TOKENS);

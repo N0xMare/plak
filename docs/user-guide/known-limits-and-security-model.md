@@ -85,10 +85,12 @@ values matter in a long session, write them to a file the later steps read.
 
 ## Home storage upgrades are forward-only
 
-Home storage revision 7, Tree storage revision 3 and Line storage revision 10
-cannot be read by an older Worker. A Home at revision 6 is migrated; earlier
-Home, Tree and Line revisions are refused. A deploy that
-upgrades it cannot be rolled back; keep a settings export before deploying.
+Home storage revision 8, Tree storage revision 4 and Line storage revision 10
+cannot be read by an older host. A Home at revision 6 or 7 and a Tree at
+revision 3 are migrated in place (Home revision 8 strips retired built-in Amp
+external-agent settings fields from persisted home settings); earlier Home,
+Tree and Line revisions are refused. A deploy that upgrades storage cannot be
+rolled back; keep a settings export before deploying.
 
 Opening an epoch-43 session store upgrades it to epoch 44 in place. A store
 written at epoch 42 or older is refused in place, not migrated, and its

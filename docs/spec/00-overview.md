@@ -166,7 +166,7 @@ describes the supported surface.
 Provider adapters, native subscriptions and evaluators are independent
 choices. Auth, web fetch and MCP select no provider. Frozen subscription
 and MCP vocabulary stays readable without the corresponding implementation.
-Code Mode, MCP and external agents support `wasm32-unknown-unknown`.
+Code Mode and MCP support `wasm32-unknown-unknown`.
 The hidden gateway and portable runner integrations remain unsupported
 even under `full`. Neither gateway feature selects a provider or JWT crypto.
 See [feature isolation](01-plakous-library.md#121-feature-closures).

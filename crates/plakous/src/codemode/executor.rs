@@ -438,7 +438,7 @@ impl NestedTool {
     }
 
     /// [`Self::from_registration`] for a tool whose text is always one JSON
-    /// object, such as an external agent tool: it resolves to that value.
+    /// object: it resolves to that value.
     ///
     /// # Errors
     ///

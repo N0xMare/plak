@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use plakd_accounts::home::AccountHome;
 use plakd_accounts::secrets::ApiKeyWriteError;
-use plakd_accounts::{AccountRef, ServiceKey, Vertical};
+use plakd_accounts::{AccountRef, Vertical};
 use plakous::application::ApplicationExecutor;
 use plakous::gateway::protocol::admin::{
     AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase, LoginRow,
@@ -549,7 +549,7 @@ impl GatewayAccounts {
     }
 
     fn facts_for(&mut self, account: &GatewayAccount) -> Result<AccountFacts, GatewayRefusal> {
-        let parsed = if is_service_key(account) {
+        let parsed = if is_mcp_key(account) {
             None
         } else {
             Some(account_ref(account).map_err(|_| GatewayRefusal::AccountUnknown {})?)
@@ -594,7 +594,8 @@ impl GatewayAccounts {
         })
     }
 
-    /// The model routes' accounts, then each service key's one account.
+    /// The model routes' accounts, then any configured `openai-compat` and MCP
+    /// bearer accounts.
     fn accounts(&self) -> Result<Vec<GatewayAccount>, AdminRefusal> {
         self.model_accounts()
             .map_err(|_| AdminRefusal::Unavailable {})?
@@ -604,7 +605,6 @@ impl GatewayAccounts {
                 self.openai_compat
                     .then(|| crate::custody::OPENAI_COMPAT.to_owned()),
             )
-            .chain(ServiceKey::ALL.map(|key| key.as_str().to_owned()))
             .chain(self.mcp.iter().cloned())
             .map(|account| GatewayAccount::new(account).map_err(|_| AdminRefusal::Unavailable {}))
             .collect()
@@ -798,7 +798,7 @@ impl GatewayAccounts {
     /// account, its store slot for a subscription. A default account is never
     /// removed.
     fn remove(&self, account: &GatewayAccount) -> AdminResponse {
-        if is_service_key(account) {
+        if is_mcp_key(account) {
             return refused(AdminRefusal::DefaultNotRemovable {});
         }
         let Ok(parsed) = account_ref(account) else {
@@ -1184,7 +1184,7 @@ impl GatewayAccounts {
 
     fn allowance(&self, account: GatewayAccount) -> AccountReply {
         let parsed = match account_ref(&account) {
-            _ if is_service_key(&account) => {
+            _ if is_mcp_key(&account) => {
                 return AccountReply::Ready(crate::allowance::not_observed(&account));
             }
             Err(refusal) => return AccountReply::Ready(refused(refusal)),
@@ -1318,11 +1318,10 @@ fn profile_facts(
     })
 }
 
-/// Whether `account` is a service's one key account: a [`ServiceKey`] or an
-/// MCP server's bearer, with no login and no named accounts.
-fn is_service_key(account: &GatewayAccount) -> bool {
-    ServiceKey::parse(account.as_str()).is_some()
-        || plakd_accounts::secrets::is_mcp_key_account(account.as_str())
+/// Whether `account` is an MCP server's bearer account, with no login and no
+/// named accounts.
+fn is_mcp_key(account: &GatewayAccount) -> bool {
+    plakd_accounts::secrets::is_mcp_key_account(account.as_str())
 }
 
 fn key_refusal(error: ApiKeyWriteError, rejected: AdminRefusal) -> AdminRefusal {
@@ -2103,7 +2102,7 @@ mod tests {
     fn removing_a_default_account_is_refused_as_such() {
         let (_dir, home) = crate::tests::home();
         let accounts = crate::tests::open_accounts(&home);
-        for name in ["claude", "openai", "amp"] {
+        for name in ["claude", "openai", "mcp-docs"] {
             assert_eq!(
                 accounts.remove(&account(name)),
                 refused(AdminRefusal::DefaultNotRemovable {})
@@ -2147,48 +2146,5 @@ mod tests {
             accounts.login_cancel(&owner, &attempt),
             refused(AdminRefusal::AttemptUnknown {})
         );
-    }
-
-    /// The Amp token is one more listed account, signed out until a key is
-    /// set and ready after, with the model routes' accounts unchanged.
-    #[test]
-    fn the_amp_token_is_listed_after_the_model_routes() {
-        let (_dir, home) = crate::tests::home();
-        let mut accounts = crate::tests::open_accounts(&home);
-        let amp = account("amp");
-        let listed = accounts.accounts().unwrap();
-        let models = accounts.model_accounts().unwrap();
-        assert_eq!(listed.len(), models.len() + 1);
-        assert!(
-            models
-                .iter()
-                .zip(&listed)
-                .all(|(model, listed)| listed.as_str() == model.to_string())
-        );
-        assert_eq!(listed.last(), Some(&amp));
-        assert_eq!(
-            accounts.facts_for(&amp).unwrap().credential.status,
-            CredentialStatus::SignedOut
-        );
-        assert_eq!(
-            accounts
-                .facts_for(&account("openai"))
-                .unwrap()
-                .credential
-                .status,
-            CredentialStatus::SignedOut
-        );
-        assert_eq!(
-            accounts.key_set(&amp, "sgamp_user_synthetic"),
-            changed(amp.clone(), None)
-        );
-        let facts = accounts.facts_for(&amp).unwrap();
-        assert_eq!(facts.credential.status, CredentialStatus::Ready);
-        assert!(facts.key.is_some());
-        assert_eq!(accounts.key_clear(&amp), changed(amp.clone(), None));
-        assert!(matches!(
-            accounts.key_set(&account("amp/work"), "x"),
-            AdminResponse::Refused { .. }
-        ));
     }
 }

@@ -56,7 +56,7 @@ keys are refused at every level.
 | `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
 | `api` | `{"full_window": bool}`, optional | `full_window: true` binds `openai`, `anthropic` and `xai-api` templates to the model's full input window instead of its long-context price threshold. `false` when left out. |
 | `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32) and `workspace_idle_seconds` 1 to 65535 (600). `workspace_budget_mib` 1 to 65535 (4096) is a disk budget Home keeps but no session uses yet. |
-| `line_tools` | object, optional | MCP servers, external agents and tool exposure per template. Replaces [`LINE_TOOLS`](#line_tools) for this home. Only the owner's `PUT /admin/settings` changes it. |
+| `line_tools` | object, optional | MCP servers and tool exposure per template. Replaces [`LINE_TOOLS`](#line_tools) for this home. Only the owner's `PUT /admin/settings` changes it. |
 
 ### Profiles
 
@@ -83,7 +83,7 @@ range, and refuse the rest when the line is built.
 | `protocol` | `auto`, `chat`, `responses`, `messages` | OpenRouter supports all three protocols and resolves `auto` to `chat`. Other routes require `auto`. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `mutate` | The template's capability ceiling. |
-| `tools` | array | Optional tools the route serves: `web_search` on every route but `openai-compat`; `web_fetch` on `claude` and `anthropic`; `x_search` on `grok` and `xai-api`; `image_gen` on `codex`, `openai`, `grok` and `xai-api`; `fetch_url` on every route. Any other tool refuses the line. Configure MCP servers and external agents through [`line_tools`](#top-level-keys) or `LINE_TOOLS`. |
+| `tools` | array | Optional tools the route serves: `web_search` on every route but `openai-compat`; `web_fetch` on `claude` and `anthropic`; `x_search` on `grok` and `xai-api`; `image_gen` on `codex`, `openai`, `grok` and `xai-api`; `fetch_url` on every route. Any other tool refuses the line. Configure MCP servers through [`line_tools`](#top-level-keys) or `LINE_TOOLS`. |
 | `spawns` | array of template names | What this template may spawn when it runs as a child. |
 | `runner` | runner name or `null` | For the root, it must match the session's runner if set. A child template must leave it `null`. |
 | `may_adopt` | bool | The root can adopt sealed candidates. A child also needs spawn authority and `may_adopt: true` to adopt from its subtree. |
@@ -103,10 +103,7 @@ line's other tools, the runner's coding tools among them. A cell that is
 still running when its yield window ends keeps running; the model observes it
 with `wait`, in the same turn or a later one. Each tool a cell calls shows in the session as its
 own row under the cell. A cell may call `image_gen`; it gets the tool's text,
-and the image is written to the workspace once. On a root line with
-`external_agents`, its cells call the six external agent tools; a cell
-restored after the line restarted never sends a spawn or a message twice,
-and is told when a spawn's outcome is unknown.
+and the image is written to the workspace once.
 
 ### Human metadata
 
@@ -173,7 +170,7 @@ production keys start with `PLAK_HOST_` and the preview environment's with
 | `ADMIN_CLIENT_ID_FILE` | File holding the owner's Access service-token client ID (Worker secret `ACCESS_ADMIN_CLIENT_ID`). |
 | `ASSETS_DIR` | Optional absolute path to a web client build. |
 | `RUNNER_LINK_SCRIPT`, `HOME_ID`, `RUNNERS`, `RUNNER_EDGE_KEY_FILE` | Runner pairing; see [Runners](runners.md). |
-| `LINE_TOOLS` | Optional one-line JSON: MCP servers, external agents and tool exposure per template. |
+| `LINE_TOOLS` | Optional one-line JSON: MCP servers and tool exposure per template. |
 | `CODE_MODE_HEAP_MIB` | Optional JSON such as `{"javascript": 16, "python": 32}`: the heap bound in MiB of each JavaScript cell and each Python session of a Code Mode line, 1 to 4096. A bound you omit or set to `null` keeps its default, 16 and 32, which fit Cloudflare; a self-hosted workerd may raise them (`run.sh` reads `PLAK_LOCAL_CODE_MODE_HEAP_MIB`). Any other value refuses every line until you fix it. |
 | `LINE_WARM_MS` | Optional whole milliseconds a root agent keeps its session in memory after a turn, so a follow-up within that time skips setting it up again: 600000 (10 minutes) when unset, at most 840000; `0` or any other value releases it at once. See [Limits and scaling](limits-and-scaling.md#agent-start-up-under-bursts). |
 | `ACCESS_BROWSER_SERVICE_CLIENT_ID` | Optional client ID of one Access service token the host admits as the browser principal `service:<client id>`, for the `plak` CLI ([CLI](cli.md)). The settings document must list that principal. |
@@ -186,7 +183,7 @@ instead; see [Getting started](getting-started.md#run-the-local-host).
 ### `LINE_TOOLS`
 
 `LINE_TOOLS` gives named settings templates Streamable HTTP MCP servers and
-external agent tools. `lead` below is a template name; `root` is reserved.
+tool exposure. `lead` below is a template name; `root` is reserved.
 Unlisted templates get no MCP servers. A settings
 document with a `line_tools` key of the same shape replaces it for that home,
 so you can edit the tools with the settings; the secrets it names still come
@@ -195,7 +192,7 @@ server the document lacks, or that sets an `Authorization` header instead of
 `bearer_secret`.
 
 ```json
-{ "templates": { "lead": { "mcp": ["lebop"], "external_agents": true } },
+{ "templates": { "lead": { "mcp": ["lebop"] } },
   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
     "tools": ["search"] } } }
@@ -214,7 +211,7 @@ server the document lacks, or that sets an `Authorization` header instead of
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
   secrets or variables.
 - Optional tools are deferred by default: the prompt lists each namespace
-  (`sessions`, `web`, `image`, `amp`, `mcp:<server>`) with its count, and the
+  (`sessions`, `web`, `image`, `mcp:<server>`) with its count, and the
   model finds them with `tool_search` and runs them with `tool_call`, or in
   Code Mode with `tools.search` and `tools.call` inside `exec`. Set a
   server's `"exposure": "eager"`, or a template's
@@ -225,13 +222,6 @@ server the document lacks, or that sets an `Authorization` header instead of
   background; saving settings forgets every listing. A server that cannot be
   listed is left out of that line and reported degraded; it never holds up
   the line or the other servers.
-- `root_external_agents` defaults to `false`. All roots, even those using
-  unlisted templates, inherit it unless their template sets `external_agents`
-  to `true` or `false`. Spawned children never get these tools.
-  `external_agent_default_mode` sets the default `agent_mode` for spawns.
-  Enabling the tools gives a root line `external_agent_spawn`, `_wait`,
-  `_list`, `_status`, `_read` and `_send`, which run Amp threads with the
-  gateway's `amp` key and spend that account's credits.
 
 ## `gateway.toml`
 
@@ -278,7 +268,7 @@ refused.
 | `PLAK_HOME` | gateway, runner | The product home, default `~/.plak`. Must be absolute. |
 | `XDG_STATE_HOME` | gateway, `run.sh` | The state home, default `~/.local/state`. Holds subscription logins and the local host's state. |
 | `XDG_RUNTIME_DIR` | gateway | Where the default socket goes. |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `AMP_PAT` | gateway | Override the default account's stored key. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | gateway | Override the default account's stored key. |
 | `PLAK_RUNNER_EDGE_CHANNELS` | runner uplink | Channels one uplink serves at once, 1 to 128, default 128. The uplink declares it to the relay. |
 | `PLAK_WASM_WORKERD` | `run.sh` | The `workerd` executable, default `workerd` on `PATH`. |
 | `PLAK_VERSION`, `PLAK_RELEASE_BASE`, `PLAK_SKIP_ATTESTATION` | `install.sh` | The release to install, a mirror base URL, and skipping the attestation check. |

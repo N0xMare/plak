@@ -825,7 +825,7 @@ fn a_home_at_revision_six_gains_the_project_tables() {
     })
     .unwrap();
     let home = Home::open(&db, "ignored-id", 10).unwrap();
-    assert_eq!((home.id(), home.schema_revision()), ("prod-home-id", 7));
+    assert_eq!((home.id(), home.schema_revision()), ("prod-home-id", 8));
     operation(&db, &home, |tx| {
         assert_eq!(tx.settings()?.revision, 1);
         assert_eq!(tx.projects()?.projects, []);
@@ -2398,7 +2398,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
         Ok(())
     });
     let reopened = Home::open(&db, "ignored", 6_000).unwrap();
-    assert_eq!(reopened.schema_revision(), 7);
+    assert_eq!(reopened.schema_revision(), 8);
     operation(&db, &reopened, |tx| {
         tx.record_mcp_listing("lebop:abc", &McpListingReport::Listed { listing }, 6_000)?;
         assert!(tx.mcp_listing("lebop:abc", 6_000)?.unwrap().fresh);
@@ -2406,7 +2406,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
     });
     assert_eq!(
         Home::open(&db, "ignored", 6_001).unwrap().schema_revision(),
-        7
+        8
     );
 }
 

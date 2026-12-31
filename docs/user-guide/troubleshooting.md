@@ -216,9 +216,6 @@ cannot free space in it.
 - `session store disk is full`: free physical space on the backing store.
   The logical reserve does not set aside disk blocks.
 
-``Amp API key is not set; run `plak-gateway key set amp` `` comes from the
-external-agent tools when the gateway holds no `amp` key.
-
 ## Wire sockets
 
 The host closes a socket with code `1008` and one of these reasons:
@@ -246,13 +243,28 @@ cut** to SQLite-only storage. A redeploy on the old state cannot fix it.
    `If-Match: "0"`. Expect `204`, then read it back. Re-establish runner
    pins separately. A `412` means someone already changed settings.
 
-Home storage revision 7, Tree storage revision 3 and Line storage revision 10
-are forward-only: once an object runs on a Worker that writes them, an older
-Worker answers `retry_later` and refuses to open it. A Home at revision 6 is
-migrated when it opens; Home, Tree and Line objects stored at an earlier
-revision are refused, not migrated. Roll forward.
-Keep a settings export (`GET /admin/settings`) before deploying a schema
-change.
+Home storage revision 8, Tree storage revision 4 and Line storage revision 10
+are forward-only: once an object runs on a host that writes them, an older
+host answers `retry_later` and refuses to open it. A Home at revision 6 or 7
+and a Tree at revision 3 are migrated in place when they open; Home, Tree and
+Line objects stored at an earlier revision are refused, not migrated. Roll
+forward. Keep a settings export (`GET /admin/settings`) before deploying a
+schema change.
+
+Home revision 8 normalizes retired built-in Amp settings keys
+(`root_external_agents`, `external_agent_default_mode`, template
+`external_agents`, and `exposure.amp`) in place inside SQLite, while external
+`PUT /admin/settings`, `host.toml`, `LINE_TOOLS`, and pre-revision-8 fleet
+archives strictly reject them: remove those keys from deployment config
+(`LINE_TOOLS` / `host.toml`) before deploying, and when restoring a
+pre-revision-8 fleet archive, publish sanitized settings separately rather than
+editing `settings.json` inside the archive (which breaks `manifest.json`'s
+`settings_sha256` checksum) and run `plak import-all --skip-settings --adopt`. Live
+lines whose frozen tool registry previously bound built-in `external_agent_*`
+tools fail closed on reopen by design; start a new session, fork, or import
+settled history to continue. On the gateway, revoke and remove any leftover
+`$PLAK_HOME/secrets/amp.key` file manually (`plak-gateway key clear amp` no
+longer recognizes the retired `amp` account).
 
 A refused Home answers every request `503`. The Worker log names the stored
 revision and the oldest this build reads in a line that starts with

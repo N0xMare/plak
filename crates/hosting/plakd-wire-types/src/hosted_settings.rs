@@ -73,9 +73,9 @@ pub struct HostedSettings {
         skip_serializing_if = "HostedOrchestrationSettings::is_default"
     )]
     pub orchestration: HostedOrchestrationSettings,
-    /// MCP servers, Code Mode and external agents per template. When
-    /// omitted, lines read the deployment's `LINE_TOOLS` document instead.
-    /// It names secrets; their values stay in the deployment.
+    /// MCP servers and tool exposure per template. When omitted, lines read
+    /// the deployment's `LINE_TOOLS` document instead. It names secrets; their
+    /// values stay in the deployment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_tools: Option<HostedLineTools>,
 }
@@ -201,14 +201,6 @@ impl HostedOrchestrationSettings {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostedLineTools {
-    /// Offer the external agent tools on every root line unless its
-    /// template sets `external_agents: false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub root_external_agents: bool,
-    /// Default `agent_mode` for `external_agent_spawn` when the model
-    /// omits one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_agent_default_mode: Option<String>,
     /// Tools per settings template name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub templates: BTreeMap<String, HostedTemplateTools>,
@@ -240,15 +232,12 @@ impl HostedToolExposure {
 
 /// The deferred namespaces of the optional packs a template may present
 /// eagerly; an MCP server's is `mcp:<id>`.
-pub const PACK_NAMESPACES: [&str; 4] = ["sessions", "web", "image", "amp"];
+pub const PACK_NAMESPACES: [&str; 3] = ["sessions", "web", "image"];
 
 /// The line tools one template enables.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostedTemplateTools {
-    /// Overrides `root_external_agents` for this template's root lines.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_agents: Option<bool>,
     /// MCP server ids, each one configured under `mcp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,

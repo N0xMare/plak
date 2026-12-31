@@ -124,7 +124,6 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
             templates: [(
                 template.to_owned(),
                 HostedTemplateTools {
-                    external_agents: None,
                     mcp: vec![server.to_owned()],
                     exposure: [
                         ("web".to_owned(), HostedToolExposure::Eager),
@@ -144,7 +143,6 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
                 },
             )]
             .into(),
-            ..HostedLineTools::default()
         };
     let mut settings = settings();
     settings.line_tools = Some(tools("lead", "docs", "X-Workspace", Some("DOCS_TOKEN")));
@@ -865,35 +863,6 @@ fn a_line_binds_both_code_mode_runtimes_on_every_row() {
             Ok(pinned)
         );
     }
-}
-
-/// A Codex `plakous-default` root whose settings give every root line the
-/// external agent tools binds JavaScript Code Mode on a `CodeModeOnly` row: its
-/// cells call those tools.
-#[test]
-fn a_codex_root_with_the_external_agent_tools_follows_a_code_mode_only_row() {
-    let mut settings = settings();
-    settings.line_tools = Some(HostedLineTools {
-        root_external_agents: true,
-        ..Default::default()
-    });
-    let lead = settings.templates.get_mut("lead").unwrap();
-    lead.account = "codex".to_owned();
-    lead.model = "gpt-6.2-sol".to_owned();
-    lead.effort = Some("low".to_owned());
-    lead.tools = Vec::new();
-    let template = settings.templates["lead"].clone();
-    let bound = resolve_line(
-        &settings,
-        &template,
-        "codex".parse().expect("account"),
-        "build",
-        None,
-        false,
-        row(NativeToolMode::CodeModeOnly),
-    )
-    .map(|line| line.composition);
-    assert_eq!(bound, Ok(CompositionSelection::CodeModeJs));
 }
 
 /// The OpenAI API table names only reviewed API models.

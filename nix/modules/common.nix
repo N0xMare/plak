@@ -87,11 +87,6 @@ let
 
   hostTemplateToolsType = types.submodule {
     options = {
-      externalAgents = mkOption {
-        type = types.nullOr types.bool;
-        default = null;
-        description = "Override root_external_agents for this template's root lines.";
-      };
       mcp = mkOption {
         type = types.listOf types.str;
         default = [ ];
@@ -105,7 +100,7 @@ let
           ]
         );
         default = { };
-        description = "Tool exposure override per namespace (sessions, web, image, amp, or mcp:<id>).";
+        description = "Tool exposure override per namespace (sessions, web, image, or mcp:<id>).";
       };
     };
   };
@@ -228,16 +223,6 @@ let
         };
       };
       lineTools = {
-        rootExternalAgents = mkOption {
-          type = types.bool;
-          default = false;
-          description = "Offer external agent tools on every root line unless overridden by template.";
-        };
-        externalAgentDefaultMode = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "Default agent_mode for external_agent_spawn when omitted.";
-        };
         templates = mkOption {
           type = types.attrsOf hostTemplateToolsType;
           default = { };
@@ -276,13 +261,10 @@ let
       renderTemplate =
         _: t:
         compactAttrs {
-          external_agents = t.externalAgents;
           mcp = if t.mcp != [ ] then t.mcp else null;
           exposure = if t.exposure != { } then t.exposure else null;
         };
       lineTools = compactAttrs {
-        root_external_agents = if cfg.lineTools.rootExternalAgents then true else null;
-        external_agent_default_mode = cfg.lineTools.externalAgentDefaultMode;
         templates =
           if cfg.lineTools.templates != { } then lib.mapAttrs renderTemplate cfg.lineTools.templates else null;
         mcp = if cfg.lineTools.mcp != { } then lib.mapAttrs renderMcp cfg.lineTools.mcp else null;

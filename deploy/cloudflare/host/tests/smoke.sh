@@ -59,13 +59,6 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:c
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:optional_tools"
-# A root line's Amp tools through the gateway's custodied `amp` token.
-rm -rf "$line/durable" && mkdir "$line/durable"
-workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:external_agents"
-# A Codex Code Mode root's and a `code-mode-js` root's cells spawn an Amp thread
-# and wait on it; a reset while the spawn is out sends it no second time.
-rm -rf "$line/durable" && mkdir "$line/durable"
-workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_amp"
 # A `code-mode-js` cell searches the web and fetches a page, and gets both results.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_retrieval"

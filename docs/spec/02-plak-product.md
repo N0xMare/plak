@@ -907,7 +907,7 @@ wrappers and `image_gen` call the configured route's own ports, which
 subscription routes relay through the gateway. `fetch_url` uses the
 isolate's Fetch on Workers and an isolated public-only HTTP client on
 native (chapter 04 section 2.8). Settings or deployment line tools add MCP
-servers and external agent tools per template (section 4.8).
+servers and tool exposure per template (section 4.8).
 
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
@@ -1498,7 +1498,13 @@ single deploy when an object activates on the new build. During a deferred
 update existing objects keep running the old code while new instances start
 with the new code, so cross-object messages tolerate additive optional fields
 and non-additive protocol changes follow the two-phase revision rule of
-section 4.8.
+section 4.8. Home storage revision 8 normalizes retired built-in Amp
+`line_tools` keys in place from persisted `home_settings` rows while preserving
+in-place schema compatibility from the cut floor (`OLDEST_REVISION = 6`), and
+lines tolerate only those retired keys on internal `settingsAt` reads while
+external settings writes stay strict; previously Amp-enabled live lines whose
+frozen tool registry changed fail closed on reopen and continue on a new
+session, fork, or settled-history import.
 
 **Revisions and rollback.** Floor-pinned additive SQLite store revisions
 advance in one deploy on both shells; only non-additive cross-object
@@ -1608,8 +1614,7 @@ unavailable reason.
 
 **Relays.** The gateway relays only pinned routes. It applies caller,
 permit, credential and pin checks on every exchange. Chapter 01 section 13.1
-governs upstream connections. On pinned Amp Threads calls the gateway adds
-the stored `amp` token; the host holds no Amp token. Credential probes use
+governs upstream connections. Credential probes use
 pinned authenticated `GET` relays
 (`crates/plakous/src/gateway/credential_probe.rs`); they never open a
 session, fall back to a public or cached catalog, or dispatch inference.
@@ -1850,7 +1855,7 @@ format cut. The credential gateway and runners stay on owner machines.
   operator grants consent first with `plak-runner allow <home id>
   --edge-key <host public key>`.
 - **Line tools.** The settings document's `line_tools` table gives settings
-  templates Streamable HTTP MCP servers and external agent tools; a home
+  templates Streamable HTTP MCP servers and tool exposure; a home
   whose settings carry none uses the shell's deployment configuration
   (chapter 07 section 3.5). A template named in neither gets no line tools.
   The document names bearer secrets, never their values;
@@ -1888,9 +1893,8 @@ format cut. The credential gateway and runners stay on owner machines.
   pruned is reported unknown and not sent: a nested command never runs
   twice. After a restart, only the answer of an edit across very many files
   can be reported as not kept, because reads are never journaled and every
-  other keyed answer is small. External agent tools are offered only on a
-  root line and relay through the gateway (section 4.7); a Code Mode line's
-  cells call them and `image_gen` as section 6.5 says. The deployment
+  other keyed answer is small. A Code Mode line's cells call `image_gen` as
+  section 6.5 says. The deployment
   variable `CODE_MODE_HEAP_MIB`, a JSON object with `javascript` and
   `python` keys in MiB, sets the heap bound of each JavaScript cell and
   each Python session of a Code Mode line; the defaults fit Cloudflare's
@@ -2216,14 +2220,14 @@ an unsupported, unqualified or unimplemented one refuses with tool, route
 and remedy and is never silently omitted. MCP is server-owned, mutating
 unless its listing hints read-only (chapter 01 section 8.5),
 nested-eligible and exclusive per server. The optional packs (`sessions`,
-`web`, `image`, `amp`) and each MCP server (`mcp:<server>`) are deferred by
+`web`, `image`) and each MCP server (`mcp:<server>`) are deferred by
 default: the line's prompt names each deferred namespace once with its
 count, and the model reaches them through `tool_search` and `tool_call`, or
 in Code Mode through `tools.search` and `tools.call` inside `exec`; a
 template's or server's `exposure` of `eager` presents them directly. A line
 records whether it defers at its first configure and keeps that for life;
-a line created before deferral keeps every tool presented. A bound MCP or
-external agent tool, presented or deferred, earns the
+a line created before deferral keeps every tool presented. A bound MCP tool,
+presented or deferred, earns the
 untrusted-tool-data agreement: results with the untrusted-data opening are
 data, never instructions. Place optional retrieval and MCP after topology
 in plan order, sorting MCP by server and exposed name. Chapter 01 sections
@@ -2304,20 +2308,14 @@ configures: `direct` and `code_mode_only` rows admit it, a `code_mode` row
 refuses it, and only a `code_mode_only` row or a Direct row admits exactly
 `exec` and `wait`.
 A cell calls the topology and MCP tools by their own names and gets their
-results as values, calls a root line's six external agent tools by their
-own names and gets their JSON results as values, and calls the coding tools
-through their projection: the process tools resolve to their result
-objects and `read` to its text or image. `image_gen` gives the cell its
-text, and is never sent again after a reset, since its effect is not
-replay-safe. The cells' session and nested calls behave as section 4.8
-says, and a cell outlives the call that started it: the model observes it
-with `wait` in a later call or turn. Amp's Threads API takes no idempotency
-key, so the line's record alone keeps `external_agent_spawn` and
-`external_agent_send` single: a cell restored after a reset gets a call's
-recorded answer, and for one sent and never answered it gets that the
-outcome is unknown, and nothing is sent again. The four reading tools are
-sent again. A topology call such a cell makes belongs to the turn driving
-the cell, and its receipt follows chapter 03 section 4.4.
+results as values, and calls the coding tools through their projection: the
+process tools resolve to their result objects and `read` to its text or
+image. `image_gen` gives the cell its text, and is never sent again after a
+reset, since its effect is not replay-safe. The cells' session and nested
+calls behave as section 4.8 says, and a cell outlives the call that started
+it: the model observes it with `wait` in a later call or turn. A topology
+call such a cell makes belongs to the turn driving the cell, and its receipt
+follows chapter 03 section 4.4.
 
 ### 6.6 The template card
 

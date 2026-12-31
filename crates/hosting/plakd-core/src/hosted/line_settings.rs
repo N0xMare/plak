@@ -347,13 +347,6 @@ pub fn admit_gateway(id: &str, server: &HostedMcpServer) -> Result<(), String> {
 /// servers, reach each server over HTTPS, and carry no credential value or
 /// deployment name.
 fn admit_line_tools(settings: &HostedSettings, tools: &HostedLineTools) -> Result<(), String> {
-    if tools
-        .external_agent_default_mode
-        .as_deref()
-        .is_some_and(|mode| mode.trim().is_empty())
-    {
-        return Err("line_tools external_agent_default_mode must not be empty".into());
-    }
     for (name, enabled) in &tools.templates {
         if !settings.templates.contains_key(name) {
             return Err(format!(

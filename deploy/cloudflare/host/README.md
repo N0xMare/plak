@@ -118,7 +118,7 @@ before the deploy, in its alarm. It does not read its lines, so their storage
 and any runner copies and pins stay, and its delete does not wait for an
 active turn. Deploy a format cut only when no Tree or Line storage exists.
 Home
-storage is revision 7: revision 2 adds `home_session_override`,
+storage is revision 8: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
@@ -126,8 +126,9 @@ request settled and adds `home_wire_ticket` and `home_wire_upload`;
 revision 5 keeps the lines' MCP tool listings; revision 6 moves runner roots,
 staged imports and redelivery failure counters into SQLite so no Durable Object
 uses KV storage; revision 7 adds `home_project`, whose rows are projects and
-the folders that lead to them, and `home_session_folder`, and
-a store at revision 6 is migrated in place. The session store is the
+the folders that lead to them, and `home_session_folder`; revision 8 strips
+removed external-agent keys from persisted `home_settings` rows, and
+a store at revision 6 or 7 is migrated in place. The session store is the
 facade's epoch-44 row store; open upgrades epoch 43 in place. Epoch 43 is
 the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,
@@ -463,7 +464,14 @@ missing server or secret refuses the activation.
 The retired `code_mode` key is refused, in `LINE_TOOLS` as in a settings
 document's `line_tools`: Code Mode comes from a template's `composition`. A
 line whose session froze the old `code_js` and `code_py` no longer reopens;
-its work continues on a new line.
+its work continues on a new line. Likewise, the retired built-in Amp keys
+(`root_external_agents`, `external_agent_default_mode`, template
+`external_agents`, and `exposure.amp`) are refused in `LINE_TOOLS`, native
+`host.toml`, and external `PUT /admin/settings` — remove them from deployment
+config before upgrading. Home revision 8 strips them in place from persisted
+`home_settings` rows, and previously Amp-enabled live lines whose frozen tool
+registry bound `external_agent_*` refuse reopen fail-closed; fork or continue
+on a fresh line (or import settled history) to preserve history.
 
 A settings template whose `composition` is `code-mode-js` or `code-mode-py`
 presents the model only `exec` and `wait` over one cell session; the line's
@@ -487,16 +495,6 @@ nested runner call is keyed in the runner journal by its derived id, so a
 nested command never runs twice. Each nested call shows in the transcript
 as its own tool row, with `cell_id` and the starting call as
 `parent_call_id`, while the cell runs and on any later attach.
-
-With `external_agents`, a root line (never a spawned child) also registers
-`external_agent_spawn`, `external_agent_list`, `external_agent_status`,
-`external_agent_read`, `external_agent_send` and `external_agent_wait`.
-They run Amp threads with the credential gateway's `amp` token. The Worker holds no
-Amp token: each call relays through `GATEWAY`, which adds the token only on
-the pinned `https://ampcode.com/api/v2` Threads calls. Line start never asks
-the gateway about `amp`; while it holds no ready token, each call answers
-with the remedy `plak-gateway key set amp`. Spawn and send spend the Amp
-account's credits, so a template opts in explicitly.
 
 A server's `binding` and `bearer_secret` may not name the Worker's own
 bindings, secrets or variables (`GATEWAY`, `GATEWAY_KEY`, `HOME`, `TREE`,
@@ -588,12 +586,12 @@ eliminates all Durable Object KV storage in favor of SQLite tables:
    body. Expect `204`; on `412` read again rather than overwriting changes.
    Verify settings and re-pair any runners. Settings do not restore pins.
 
-- `Home` storage is written at revision `7`, `Tree` storage at revision `4`,
-  and `Line` storage at revision `10`. A `Home` at revision `6` and a `Tree` at
-  revision `3` are migrated in place; any other object stored at an earlier
-  revision is refused without migration. Before this build, deploy the one that
-  reads `Tree` revision `4` and still writes `3`: only that one can be rolled
-  back to.
+- `Home` storage is written at revision `8`, `Tree` storage at revision `4`,
+  and `Line` storage at revision `10`. A `Home` at revision `6` or `7` and a
+  `Tree` at revision `3` are migrated in place; any other object stored at an
+  earlier revision is refused without migration. Before this build, deploy the
+  one that reads `Tree` revision `4` and still writes `3`: only that one can be
+  rolled back to.
 - Each bump is **forward-only**: once an object activates on a newer Worker, an
   older Worker that reads only an earlier revision refuses to open its storage
   until rolled forward again. Keep a settings export before deploying a schema

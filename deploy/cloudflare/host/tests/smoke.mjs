@@ -292,11 +292,11 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-// Home is at revision 7 (SQLite-only: lifecycle/usage/blobs, session history,
+// Home is at revision 8 (SQLite-only: lifecycle/usage/blobs, session history,
 // aged control fences, durable wire tickets and uploads, MCP listings, runner
-// roots, staged imports, redelivery failures and projects); Line is at revision
-// 10 and Tree at revision 4.
-const storeOffset = name => (name === "LINE" ? 9n : name === "HOME" ? 6n : 3n);
+// roots, staged imports, redelivery failures, projects, and scrubbed settings);
+// Line is at revision 10 and Tree at revision 4.
+const storeOffset = name => (name === "LINE" ? 9n : name === "HOME" ? 7n : 3n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
@@ -1131,7 +1131,7 @@ export const history = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
         const admission = await home.admission();
-        check(admission.kind === "admitted" && admission.revision === 7n, "Home reopens at revision 7");
+        check(admission.kind === "admitted" && admission.revision === 8n, "Home reopens at revision 8");
         check((await home.browserSettings(browser())).status === 200, "settings survive a reopen");
         const usage = await historyTool(home, "sessions_query",
             { sql: "SELECT input_tokens, cost_micros FROM usage_events_v WHERE id = 'line-smoke:turn-1'" });

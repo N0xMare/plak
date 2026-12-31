@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::home::{self, SecretHome};
 use crate::private_read;
-use crate::{AccountAdmissionError, AccountRef, ServiceKey, Vertical};
+use crate::{AccountAdmissionError, AccountRef, Vertical};
 
 /// Byte bound on one API key.
 pub const MAX_API_KEY_BYTES: usize = 16 * 1024;
@@ -34,13 +34,12 @@ impl std::fmt::Display for ApiKeyWriteError {
 }
 impl std::error::Error for ApiKeyWriteError {}
 
-/// API-key account ids (not OAuth subscription accounts), including the
-/// service keys ([`ServiceKey`]). `openai-compat` has one optional key: the
+/// API-key account ids (not OAuth subscription accounts), including MCP server
+/// bearer accounts (`mcp-<id>`). `openai-compat` has one optional key: the
 /// bearer the credential gateway sends to its configured endpoint.
 #[must_use]
 pub fn is_api_key_account(account: &str) -> bool {
-    ServiceKey::parse(account).is_some()
-        || is_mcp_key_account(account)
+    is_mcp_key_account(account)
         || account
             .parse::<AccountRef>()
             .is_ok_and(|account| account.vertical().is_api())
@@ -59,9 +58,6 @@ pub fn is_mcp_key_account(account: &str) -> bool {
 
 #[must_use]
 pub fn env_var_for_account(account: &str) -> Option<&'static str> {
-    if let Some(service) = ServiceKey::parse(account) {
-        return Some(service.env_var());
-    }
     let account: AccountRef = account.parse().ok()?;
     if account.is_named() {
         return None;
@@ -225,9 +221,9 @@ pub fn key_status(paths: &dyn SecretHome, account: &str) -> Result<KeyStatus, St
 }
 
 /// The vertical and name of a named route account's key; `None` for a default
-/// account or a service key, whose key is the home's key file.
+/// account or an MCP server bearer account, whose key is the home's key file.
 fn named_shelf(account: &str) -> Result<Option<(Vertical, String)>, String> {
-    if ServiceKey::parse(account).is_some() || is_mcp_key_account(account) {
+    if is_mcp_key_account(account) {
         return Ok(None);
     }
     let selected: AccountRef = account

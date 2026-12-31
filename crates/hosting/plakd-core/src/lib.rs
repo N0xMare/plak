@@ -61,7 +61,7 @@ pub mod home {
         HistoryToolCall, HistoryToolReply, Home, HomeTransaction, IngressIdentity, McpListingEntry,
         McpListingReport, NewSession, PairingChange, PairingProof, RunnerPin, RunnerRoots,
         SessionCreation, SessionExport, SessionStop, SettingsUpdate, StagedImageInput, StopSession,
-        StoredImage, SubmitMode, SubmitSession, UsageEvent, stage_key,
+        StoredImage, SubmitMode, SubmitSession, UsageEvent, decode_internal_settings, stage_key,
     };
 
     pub mod wire {
