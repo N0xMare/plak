@@ -149,8 +149,9 @@ pub struct HistorySeed {
     pub source_head: String,
     /// The facade's seed commitment, as lowercase hex, that the source line's
     /// export reports: the source line and head, the replay account and
-    /// model, every segment identity in order and each named value's
-    /// canonical bytes. The destination create operation is not part of it.
+    /// model, every segment identity in order, each named value's canonical
+    /// bytes, and any carried settled terminal job notices. The destination
+    /// create operation is not part of it.
     pub history_digest: String,
     /// Set when the line takes over its source's session on another account.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -194,7 +194,8 @@ impl<H: LineHost> LineActor<H> {
     /// Returns an error if SQL fails.
     pub async fn job_watch(&self) -> Result<Watched> {
         let record = self.inspect(|protocol| journal::host(protocol))?;
-        let (stopped, stops) = (record.user_stopped, self.user_stops.get());
+        let pending_acks = !self.kept_acks.borrow().is_empty();
+        let (stopped, stops) = (record.user_stopped || pending_acks, self.user_stops.get());
         if record.watched.is_empty() && !stopped {
             return Ok(Watched::Idle);
         }
@@ -232,9 +233,28 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         if failures >= WATCH_MAX_FAILURES {
-            self.host()
-                .report("line job watch: the runner stayed unreachable; the watch stops");
-            return self.stop_watching();
+            if !stopped {
+                self.host()
+                    .report("line job watch: the runner stayed unreachable; the watch stops");
+                return self.stop_watching();
+            }
+            // Ordinary wake polling is bounded, but pending user-stop notices
+            // and kept acknowledgements survive a recoverable runner outage
+            // and keep retrying at the capped interval.
+            if !record.watched.is_empty() {
+                self.host()
+                    .report("line job watch: the runner stayed unreachable; the watch stops");
+            }
+            self.transaction(|protocol| {
+                let mut record = journal::host(protocol)?;
+                record.watched.clear();
+                record.watch_since = 0;
+                record.watch_failures = WATCH_MAX_FAILURES;
+                record.watch_ms = WATCH_CAP_MS;
+                journal::arm_job_watch(protocol, now + WATCH_CAP_MS)?;
+                journal::set_host(protocol, &record)
+            })?;
+            return Ok(Watched::Waiting);
         }
         let numbers = match &terminals {
             Ok(Some(ended)) => ended.iter().map(|job| job.number).collect(),

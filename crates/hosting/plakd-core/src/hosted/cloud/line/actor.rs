@@ -670,6 +670,12 @@ impl<H: LineHost> LineActor<H> {
                 super::QueueEdit::Delete { .. }
                 | super::QueueEdit::DiscardHeld
                 | super::QueueEdit::Recover => self.host.wake_flush(),
+                super::QueueEdit::Resume => {
+                    let record = self.inspect(|protocol| super::runner::host(protocol))?;
+                    if !record.watched.is_empty() || record.user_stopped {
+                        self.reopen_before_next_turn();
+                    }
+                }
                 _ => {}
             }
         }
@@ -1037,6 +1043,15 @@ impl<H: LineHost> LineActor<H> {
             }
             // A follow-up the paused drain holds waits for the operator.
             _ if !state.created || state.turn.as_ref().is_some_and(|turn| !turn.held) => {
+                // A warm or wasm32 session follows no job events while idle:
+                // reopen before starting a turn whenever background jobs are
+                // watched or stopped, even if `job_watch` has not fired yet.
+                if self.session.borrow().is_some() {
+                    let record = self.inspect(|protocol| super::runner::host(protocol))?;
+                    if !record.watched.is_empty() || record.user_stopped {
+                        self.drop_session().await;
+                    }
+                }
                 let reopened = self.session.borrow().is_none();
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),

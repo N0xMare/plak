@@ -167,11 +167,12 @@ pub struct PortableSessionHistory {
 
 impl PortableSessionHistory {
     /// The canonical commitment to a hosted seed: the exact source line and
-    /// head, the replay account and model, every segment identity in order
-    /// and each named value's canonical bytes. It excludes the destination
-    /// create operation. The source line exports it with the history; the
-    /// owning tree records it, and the destination admits only a history
-    /// whose commitment equals the recorded value.
+    /// head, the replay account and model, every segment identity in order,
+    /// each named value's canonical bytes, and any carried settled terminal
+    /// job notices. It excludes the destination create operation. The source
+    /// line exports it with the history; the owning tree records it, and the
+    /// destination admits only a history whose commitment equals the recorded
+    /// value.
     ///
     /// # Errors
     /// Returns invalid content if the commitment cannot be encoded.

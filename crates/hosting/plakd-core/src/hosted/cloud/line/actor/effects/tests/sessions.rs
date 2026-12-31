@@ -1322,6 +1322,127 @@ fn a_paused_line_keeps_its_watch_until_resumed_or_taken_by_the_next_turn() {
     }
 }
 
+/// A held turn resumed before `job_watch` runs reopens the warm session,
+/// delivers `<process_notice>` once for the process that exited while paused,
+/// and leaves no trailing wake turn.
+#[test]
+fn a_held_turn_resumed_before_job_watch_delivers_ended_process_notice() {
+    local(async {
+        let start = json!({
+            "finish": "tool_calls",
+            "output": {
+                "tool": {
+                    "name": "process_session_start",
+                    "arguments": {
+                        "command": "i=0; while [ ! -e release ] && [ \"$i\" -lt 600 ]; do sleep 0.02; i=$((i + 1)); done; echo done",
+                        "workdir": ".",
+                        "login": false,
+                        "tty": false,
+                        "keep_stdin_open": false,
+                        "yield_time_ms": 0,
+                        "max_output_bytes": 8192
+                    }
+                }
+            }
+        });
+        let line = SessionLine::new(Value::Array(vec![start, said("started"), said("resumed")]));
+        line.fixture.place();
+        let actor = line.activate(process_tools(&line));
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "start bg");
+        actor.drive().await;
+        assert!(actor.holds_session());
+        assert_eq!(
+            actor.transaction(|p| journal::host(p)).unwrap().watched,
+            [1]
+        );
+
+        // Queue and hold a follow-up, then let the background process exit while
+        // the warm session stays open and before `job_watch` ever runs.
+        line.submit(&actor, "cmd-2", "held prompt");
+        actor
+            .transaction(|p| {
+                p.sql()
+                    .run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
+                Ok(())
+            })
+            .unwrap();
+        std::fs::write(line.fixture.root.join("release"), "").unwrap();
+        wait_kept(&actor, 1).await;
+        assert!(actor.holds_session());
+
+        // Resume before `job_watch` runs.
+        assert!(actor.edit_queue(&line::QueueEdit::Resume).unwrap());
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(state.turn.is_none(), "{state:?}");
+        let record = actor.transaction(|p| journal::host(p)).unwrap();
+        assert!(record.watched.is_empty(), "{record:?}");
+        assert!(record.woken.is_empty(), "{record:?}");
+        assert_eq!(kept(&actor).await, 0);
+        let history = actor.sessions().export_history(state.head).await.unwrap();
+        let json = serde_json::to_string(history.segments()).unwrap();
+        assert_eq!(json.matches("<process_notice ").count(), 1, "{json}");
+        assert!(json.contains("id=\\\"p1\\\""), "{json}");
+        assert!(json.contains("done"), "{json}");
+        assert_eq!(actor.job_watch().await.unwrap(), Watched::Idle);
+    });
+}
+
+/// A runner outage longer than `WATCH_MAX_FAILURES` stops ordinary wake
+/// polling, but keeps pending user-stop notices and deferred acknowledgements
+/// alive until the runner recovers.
+#[test]
+fn a_long_runner_outage_does_not_drop_user_stop_notices_or_kept_acks() {
+    local(async {
+        let (line, actor, number) = line_with_a_job("sleep 30", [said("1")]).await;
+        actor.watch_jobs(vec![number]).unwrap();
+        let stopped = actor.stop_processes(None, false).await.unwrap();
+        assert_eq!(stopped, line::jobs::Stopped::Accepted);
+        wait_kept(&actor, 1).await;
+        assert!(
+            actor
+                .keeps_ack(&serde_json::json!({ "numbers": [number] }))
+                .unwrap()
+        );
+
+        let runner = &line.fixture.runner;
+        runner.sever.set(true);
+        for attempt in 1..=(line::jobs::WATCH_MAX_FAILURES + 5) {
+            assert_eq!(
+                actor.job_watch().await.unwrap(),
+                Watched::Waiting,
+                "attempt {attempt}"
+            );
+            let now = actor.host().now_ms();
+            actor.host().now.set(now + line::jobs::WATCH_CAP_MS);
+            assert!(
+                actor.take_alarm().unwrap().job_watch,
+                "attempt {attempt} must keep watch armed"
+            );
+            let record = actor.transaction(|p| journal::host(p)).unwrap();
+            assert!(record.user_stopped, "attempt {attempt}: {record:?}");
+            if attempt >= line::jobs::WATCH_MAX_FAILURES {
+                assert!(record.watched.is_empty(), "attempt {attempt}: {record:?}");
+            }
+        }
+        assert_eq!(sent(&actor, "line-user-stop:"), Vec::<String>::new());
+        assert_eq!(*actor.kept_acks.borrow(), [number].into());
+
+        // Once the runner returns, the stop notice is published and the kept
+        // acknowledgement is delivered.
+        runner.sever.set(false);
+        assert_eq!(kept(&actor).await, 1);
+        assert_eq!(actor.job_watch().await.unwrap(), Watched::Waiting);
+        assert_eq!(sent(&actor, "line-user-stop:").len(), 1);
+        assert_eq!(kept(&actor).await, 0);
+        assert_eq!(actor.job_watch().await.unwrap(), Watched::Idle);
+        let record = actor.transaction(|p| journal::host(p)).unwrap();
+        assert!(!record.user_stopped, "{record:?}");
+    });
+}
+
 /// The user's stop starts while the runner answers a read, which does not show
 /// the process ended, or fails as the last one the watch allows. The line reads
 /// again.
