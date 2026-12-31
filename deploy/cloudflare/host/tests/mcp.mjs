@@ -63,8 +63,8 @@ check(older.result.protocolVersion === "2024-11-05", "an older revision is answe
 server.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 const listed = await request("tools/list", {});
 const names = listed.result.tools.map(item => item.name);
-check(JSON.stringify(names) === JSON.stringify(["plak_run", "plak_send", "plak_wait", "plak_read", "plak_list",
-    "plak_stop", "plak_catalog"]), "tools/list names the seven tools", names);
+check(JSON.stringify(names) === JSON.stringify(["plak_run", "plak_send", "plak_wait", "plak_read",
+    "plak_inspect", "plak_list", "plak_stop", "plak_catalog"]), "tools/list names the eight tools", names);
 check(listed.result.tools.every(item => item.inputSchema.type === "object" && item.description.length < 400),
     "each tool has a short description and an object schema", listed.result.tools);
 check((await request("ping")).result !== undefined, "ping");
@@ -80,13 +80,17 @@ check(JSON.stringify(catalog.value.templates.map(row => [row.name, row.model, ro
     [["coder", "openrouter=vendor/model-wide", "not_evaluated"]]),
 "plak_catalog lists each template with its readiness", catalog.value.templates);
 
-// A run on the defaults that finishes within its wait.
-const done = await tool("plak_run", { prompt: bash("echo mcp-one") });
+// A run on the defaults with a title that finishes within its wait.
+const done = await tool("plak_run", { prompt: bash("echo mcp-one"), title: "MCP run one" });
 check(!done.error && done.value.state === "idle" && done.value.outcome === "completed"
     && done.value.text === "tool done" && /^[0-9a-f-]{36}$/.test(done.value.session), "plak_run completes", done);
 const first = done.value.session;
 check((await report()).executions.filter(command => command === "echo mcp-one").length === 1,
     "the run's command ran once");
+const inspected = await tool("plak_inspect", { session: first, include: ["agents"] });
+check(!inspected.error && inspected.value.session === first
+    && inspected.value.agents.length === 1 && inspected.value.agents[0].state === "idle"
+    && /^[0-9a-f-]{36}$/.test(inspected.value.agents[0].agent), "plak_inspect reads agents", inspected);
 
 // A second prompt, then the transcript: the last turn, then pages forward.
 const sent = await tool("plak_send", { session: first.slice(0, 8), prompt: "mcp second" });
@@ -111,7 +115,11 @@ const short = await tool("plak_wait", { session: busy, timeout_seconds: 1 });
 check(!short.error && short.value.state === "running", "plak_wait before the turn ends", short);
 const listing = await tool("plak_list");
 check(!listing.error && listing.value.sessions.some(row => row.session === busy && row.activity === "busy")
-    && listing.value.sessions.some(row => row.session === first && row.activity === "idle"), "plak_list", listing);
+    && listing.value.sessions.some(row => row.session === first && row.activity === "idle"
+        && row.title === "MCP run one"), "plak_list", listing);
+const active = await tool("plak_list", { machine: "fake", active_only: true });
+check(!active.error && active.value.sessions.some(row => row.session === busy)
+    && !active.value.sessions.some(row => row.session === first), "plak_list filters active", active);
 
 // A plain prompt to the busy session is refused before anything is sent.
 const refused = await tool("plak_send", { session: busy, prompt: "mcp not now" });
@@ -146,6 +154,12 @@ const cutWait = await tool("plak_wait", { session: cut.value.session });
 check(!cutWait.error && cutWait.value.outcome === "cancelled", "the interrupted turn reads cancelled", cutWait);
 const stopped = await tool("plak_stop", { session: halted.value.session, mode: "stop" });
 check(!stopped.error && stopped.value.state === "idle", "plak_stop stops", stopped);
+const archived = await tool("plak_stop", { session: halted.value.session, mode: "archive" });
+check(!archived.error && archived.value.archived === true && archived.value.state === "archived",
+    "plak_stop archives an idle session", archived);
+const multi = await tool("plak_wait", { sessions: [first, cut.value.session], wait_for: "all" });
+check(!multi.error && multi.value.timed_out === false && multi.value.running.length === 0
+    && multi.value.settled.length === 2, "plak_wait watches multiple sessions", multi);
 
 // A prompt the session refuses before its turn starts: the fixture's model
 // accepts no image input.
@@ -173,4 +187,4 @@ check((await pending).result !== undefined, "a call in flight at end of input is
 check(await exited === 0, "the server exits 0 at end of input", stderr);
 check(unsolicited.length === 0 && stderr === "", "nothing unsolicited on stdout and nothing on stderr", { unsolicited, stderr });
 
-console.log("PASS mcp: initialize, tools/list, seven tools, a turn past its wait and refused prompts");
+console.log("PASS mcp: initialize, tools/list, eight tools, a turn past its wait and refused prompts");

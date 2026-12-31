@@ -163,8 +163,8 @@ enum Command {
     Wire(catalog::WireCommand),
     /// Print the agent skill for this build.
     Skill,
-    /// Serve run, send, wait, read, list, stop and catalog as MCP tools on
-    /// stdio.
+    /// Serve run, send, wait, read, inspect, list, stop and catalog as MCP
+    /// tools on stdio.
     #[command(after_help = "Example: claude mcp add plak -- plak mcp")]
     Mcp,
 }

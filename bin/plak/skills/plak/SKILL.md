@@ -64,8 +64,12 @@ means the session needs a valid choice.
 ## MCP
 
 An agent that takes tools instead of a shell can run `plak mcp`, an MCP
-server with seven tools: `plak_run` (with `accounts` as `["KIND=ACCOUNT"]`),
-`plak_send`, `plak_wait`, `plak_read`, `plak_list`, `plak_stop` and
-`plak_catalog`. A call waits at most 50 s; while `state` is `running`, call
-`plak_wait`. `plak_read` pages forward with its `next` key. The no-resend rule
-is the same.
+server with eight tools: `plak_run` (with optional `title`, `project` or
+`workspace`, and `accounts` as `["KIND=ACCOUNT"]`), `plak_send` (prompt/queue/
+steer, or `agent` to mail a subagent), `plak_wait` (one `session`, or 1–10
+`sessions` with `wait_for` `"any"` or `"all"`), `plak_read`, `plak_inspect`
+(agents, background processes, workspace changes and `diff_path`), `plak_list`
+(with `machine` and `active_only` filters), `plak_stop` (`interrupt`, `stop`
+or `archive`) and `plak_catalog` (including `projects`). A call waits at most
+50 s; while `state` is `running`, call `plak_wait`. `plak_read` pages forward
+with its `next` key. The no-resend rule is the same.

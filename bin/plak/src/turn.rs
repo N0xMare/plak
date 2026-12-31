@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
-use plak_client::session::{Finished, Mode, NewSession, Outcome, Row, Sent, Settled, Until, View};
+use plak_client::session::{
+    Finished, Mode, NewProjectSession, NewSession, Outcome, Row, Sent, Settled, Until, View,
+};
 use plak_client::{Connection, Error};
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::notice_remedy::NoticeRemedy;
@@ -200,9 +202,6 @@ fn pair<'a>(text: &'a str, what: &str) -> Result<(&'a str, &'a str), Failure> {
 /// Creates a session from the arguments and the host's defaults.
 pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Created, Failure> {
     let defaults = connection.host().config.clone();
-    let machine = args.machine.clone().or(defaults.machine).ok_or_else(|| {
-        Failure::usage("no machine given").hint("--machine NAME, or set one with plak host add")
-    })?;
     let workspace = args
         .workspace
         .clone()
@@ -216,6 +215,43 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
             "{workspace} is not an absolute path"
         )));
     }
+    create_with(connection, args, Placement::Workspace(workspace)).await
+}
+
+/// Creates a session of stored project `project_id` from the arguments and the
+/// host's defaults. When `project_has_profile` is true and neither `profile`
+/// nor `template` is given, the project's default profile wins over the host's.
+pub async fn create_project(
+    connection: &mut Connection,
+    args: &NewArgs,
+    project_id: String,
+    project_has_profile: bool,
+) -> Result<Created, Failure> {
+    create_with(
+        connection,
+        args,
+        Placement::Project {
+            id: project_id,
+            has_profile: project_has_profile,
+        },
+    )
+    .await
+}
+
+enum Placement {
+    Workspace(String),
+    Project { id: String, has_profile: bool },
+}
+
+async fn create_with(
+    connection: &mut Connection,
+    args: &NewArgs,
+    placement: Placement,
+) -> Result<Created, Failure> {
+    let defaults = connection.host().config.clone();
+    let machine = args.machine.clone().or(defaults.machine).ok_or_else(|| {
+        Failure::usage("no machine given").hint("--machine NAME, or set one with plak host add")
+    })?;
     let model = args
         .model
         .as_deref()
@@ -237,10 +273,21 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
         })
         .collect::<Result<_, _>>()?;
     let request_id = args.request_id.unwrap_or_else(uuid::Uuid::new_v4);
+    let project_profile = matches!(
+        placement,
+        Placement::Project {
+            has_profile: true,
+            ..
+        }
+    );
     let profile = if args.template.is_some() {
         None
+    } else if args.profile.is_some() {
+        args.profile.clone()
+    } else if project_profile {
+        None
     } else {
-        args.profile.clone().or(defaults.profile)
+        defaults.profile
     };
     let runner = connection.runner(&machine).await.map_err(|error| {
         let failure = Failure::from_error("find the machine", &error);
@@ -249,20 +296,37 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
             _ => failure,
         }
     })?;
-    let (session, node) = connection
-        .create(NewSession {
-            request_id: request_id.to_string(),
-            runner,
-            workspace,
-            profile: profile.clone(),
-            template: args.template.clone(),
-            model,
-            accounts,
-        })
-        .await
-        .map_err(|error| {
-            Failure::after_send("create the session", &error).with_create_id(request_id)
-        })?;
+    let created = match placement {
+        Placement::Workspace(workspace) => {
+            connection
+                .create(NewSession {
+                    request_id: request_id.to_string(),
+                    runner,
+                    workspace,
+                    profile: profile.clone(),
+                    template: args.template.clone(),
+                    model,
+                    accounts,
+                })
+                .await
+        }
+        Placement::Project { id: project, .. } => {
+            connection
+                .create_project(NewProjectSession {
+                    request_id: request_id.to_string(),
+                    runner,
+                    project,
+                    profile: profile.clone(),
+                    template: args.template.clone(),
+                    model,
+                    accounts,
+                })
+                .await
+        }
+    };
+    let (session, node) = created.map_err(|error| {
+        Failure::after_send("create the session", &error).with_create_id(request_id)
+    })?;
     // Creation takes no title; the session is renamed once it exists.
     if let Some(title) = &args.title {
         connection

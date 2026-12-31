@@ -1,4 +1,4 @@
-//! `plak mcp`: seven tools for an agent, as MCP over stdio. Each line on
+//! `plak mcp`: eight tools for an agent, as MCP over stdio. Each line on
 //! stdin is one JSON-RPC 2.0 message and each answer is one line on stdout.
 //! A tool call opens its own connection and goes through the same paths as
 //! the commands, so the server holds no session state, and calls run side
@@ -8,51 +8,67 @@
 //! after about 60 seconds, so no call waits longer than [`WAIT_CAP`]: a
 //! longer turn returns `running`, and the caller polls with `plak_wait`.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use plak_client::Connection;
-use plak_client::routes;
 use plak_client::session::{Finished, Mode, Outcome, Sent, Until, View};
+use plak_client::{Connection, Error, Host, routes};
 use plakd_wire_types::intent::SessionIntent;
+use plakd_wire_types::projects::{Project, ProjectList};
+use plakd_wire_types::v14::SessionRow;
 use plakd_wire_types::views::transcript::RowKey;
-use plakd_wire_types::wire;
+use plakd_wire_types::wire::{self, InvalidTitleKind, SessionActivity};
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncBufReadExt as _;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::turn::{self, NewArgs, Range};
 use crate::{Exit, Failure, Target};
 
+mod inspect;
+#[cfg(test)]
+mod tests;
+
 /// The longest a call waits, counted from the call's start. The common
 /// 60-second client timeout leaves 10 seconds to read and send the answer.
 const WAIT_CAP: Duration = Duration::from_secs(50);
-/// The most text one result carries.
+/// Margin inside [`WAIT_CAP`] so multi-session waits format their timeout
+/// response before the outer call deadline fires.
+const MULTI_WAIT_MARGIN: Duration = Duration::from_millis(500);
+/// The most text or JSON payload one bounded result carries.
 const MAX_BYTES: usize = 20_000;
 /// The most sessions `plak_list` returns.
 const MAX_SESSIONS: usize = 50;
+/// The most sessions one `plak_wait` call watches together.
+const MAX_WAIT_SESSIONS: usize = 10;
+/// Wire limit for `SessionIntent::MailTopologyNode` message bodies.
+const MAX_MAIL_BYTES: usize = 256 * 1024;
 /// MCP revisions this server speaks, newest first. Every one of them has
 /// the same initialize, tools/list and tools/call.
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Plak runs agent turns in sessions on paired machines. \
-plak_run starts a session with a prompt; plak_send prompts an existing one. A call returns \
-within its wait (at most 50 s): a turn still going returns state \"running\", so call plak_wait \
-until state is \"idle\", which carries the outcome and the last text. Check the outcome: the \
-text of a turn that did not complete can be cut short. Never resend a prompt after \
-a timeout or an error: the turn may be running, so check plak_wait or plak_list first. \
-plak_read pages the transcript, plak_stop interrupts, plak_catalog lists machines, profiles \
-and accounts. An error is one line naming the host's refusal and what to try next. Delete, \
-archive, rename and settings are in the plak command line.";
+plak_run starts a session (optionally with title or project) and sends a prompt; plak_send \
+prompts an existing session or mails a subagent (agent). Calls wait at most 50 s: a turn still \
+going returns state \"running\", so poll plak_wait (one session or 1-10 sessions with wait_for \
+any/all) until \"idle\" carries the outcome and text. Check outcome: incomplete turns can have \
+cut text. Never resend after a timeout or error; check plak_wait or plak_list first. plak_read \
+pages transcripts, plak_inspect reads agents, processes, changes and diffs, plak_stop \
+interrupts, stops or archives, and plak_catalog lists defaults, machines, profiles, templates, \
+accounts and projects. Errors are one line with refusal and next step. Delete, unarchive, \
+rename and settings stay in the plak command line.";
 
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 8] = [
     "plak_run",
     "plak_send",
     "plak_wait",
     "plak_read",
+    "plak_inspect",
     "plak_list",
     "plak_stop",
     "plak_catalog",
@@ -70,11 +86,14 @@ fn tools() -> Value {
     json!({"tools": [
         tool("plak_run",
             "Start a session and send it a prompt. Returns {session, state}; state \"idle\" adds \
-    outcome and text, \"running\" means poll plak_wait. Omitted machine, workspace and \
-    profile use the host's defaults (plak_catalog).",
+    outcome and text, \"running\" means poll plak_wait. Give workspace or project (not both), \
+    and optional title (1-128 chars). Omitted machine, workspace and profile use host defaults \
+    (plak_catalog).",
             json!({"prompt": {"type": "string"},
                 "machine": {"type": "string", "description": "Paired machine"},
                 "workspace": {"type": "string", "description": "Absolute path on the machine"},
+                "project": {"type": "string", "description": "Project ID or unique name instead of workspace (plak_catalog)"},
+                "title": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Session title"},
                 "profile": {"type": "string"},
                 "template": {"type": "string", "description": "Root template instead of a profile"},
                 "model": {"type": "string", "description": "ACCOUNT=MODEL for the template"},
@@ -87,19 +106,27 @@ fn tools() -> Value {
                 "wait_seconds": wait("Default 50; 0 returns once the turn starts")}),
             &["prompt"]),
         tool("plak_send",
-            "Prompt a session. mode \"prompt\" (default) needs it idle, \"queue\" runs after the \
-    current turn, \"steer\" redirects the current turn. Returns like plak_run; a refusal, such as \
-    a busy session, is an error and nothing was sent.",
+            "Prompt a session or mail a subagent. Without agent: mode \"prompt\" (default) needs \
+    idle, \"queue\" runs after the current turn, \"steer\" redirects it; returns like plak_run. \
+    With agent: mails that subagent (mode \"steer\" marks urgent) and returns {session, agent, \
+    state: \"mailed\"}.",
             json!({"session": session, "prompt": {"type": "string"},
                 "mode": {"type": "string", "enum": ["prompt", "queue", "steer"]},
+                "agent": {"type": "string", "description": "Subagent ID (from plak_inspect)"},
                 "wait_seconds": wait("Default 50; 0 returns once the prompt is admitted")}),
             &["session", "prompt"]),
         tool("plak_wait",
-            "Wait for a session to go idle. Returns {session, state}: \"running\" means ask \
-    again, \"idle\" adds the last turn's outcome and text. waiting says why a prompt has not \
-    started and what helps.",
-            json!({"session": session, "timeout_seconds": wait("Default 50")}),
-            &["session"]),
+            "Wait for one session (session) or 1-10 sessions (sessions, wait_for \"any\" default \
+    or \"all\") to go idle. Single returns {session, state, outcome?, text?, waiting?}; multi \
+    returns {settled, running, timed_out} within 20 KB.",
+            json!({"session": session,
+                "sessions": {"type": "array", "items": {"type": "string"},
+                    "minItems": 1, "maxItems": MAX_WAIT_SESSIONS,
+                    "description": "1-10 session IDs or unique prefixes"},
+                "wait_for": {"type": "string", "enum": ["any", "all"],
+                    "description": "With sessions: \"any\" (default) or \"all\""},
+                "timeout_seconds": wait("Default 50")}),
+            &[]),
         tool("plak_read",
             "Read a transcript, one line per row; a tool call is one line unless detail is \
     \"full\". Without since, the last turn; since \"start\" or an earlier result's next pages \
@@ -109,19 +136,32 @@ fn tools() -> Value {
                 "agent": {"type": "string", "description": "Subagent ID"},
                 "detail": {"type": "string", "enum": ["summary", "full"]}}),
             &["session"]),
+        tool("plak_inspect",
+            "Inspect a session's agent tree, background processes and workspace changes, or fetch \
+    one changed file's unified diff via diff_path. Read-only; at most 20 KB.",
+            json!({"session": session,
+                "include": {"type": "array",
+                    "items": {"type": "string", "enum": ["agents", "processes", "changes"]},
+                    "description": "Sections to include (default: agents, processes, changes)"},
+                "diff_path": {"type": "string",
+                    "description": "Relative path from changes to fetch a unified diff for"}}),
+            &["session"]),
         tool("plak_list",
-            "List sessions, most recent first, with activity, machine, workspace and title.",
-            json!({"include_archived": {"type": "boolean"}}),
+            "List sessions, most recent first, with activity, machine, workspace, title and live \
+    children/processes counts. Optional filters: include_archived, machine, active_only.",
+            json!({"include_archived": {"type": "boolean"},
+                "machine": {"type": "string", "description": "Filter by machine name"},
+                "active_only": {"type": "boolean", "description": "Only non-idle or live work"}}),
             &[]),
         tool("plak_stop",
-            "Interrupt a session's turn (mode \"interrupt\", default) or stop it with its \
-    processes and subagents (\"stop\"). Waits up to 30 s; returns {session, state}.",
+            "Interrupt a turn (\"interrupt\", default), stop the session with its processes and \
+    subagents (\"stop\"), or archive an idle session (\"archive\"). Returns {session, state}.",
             json!({"session": session,
-                "mode": {"type": "string", "enum": ["interrupt", "stop"]}}),
+                "mode": {"type": "string", "enum": ["interrupt", "stop", "archive"]}}),
             &["session"]),
         tool("plak_catalog",
             "What plak_run can use: the host's defaults, machines with presence and workspace \
-    roots, profiles, templates and account readiness.",
+    roots, profiles, templates, account readiness and projects.",
             json!({}),
             &[]),
     ]})
@@ -248,6 +288,7 @@ async fn call(host: Option<&str>, name: &str, arguments: &Map<String, Value>) ->
             "plak_send" => send_prompt(host, &args, started, &mut phase).await,
             "plak_wait" => wait(host, &args, started, &mut phase).await,
             "plak_read" => read(host, &args, &mut phase).await,
+            "plak_inspect" => inspect::inspect(host, &args, &mut phase).await,
             "plak_list" => list(host, &args).await,
             "plak_stop" => stop(host, &args, &mut phase).await,
             _ => catalog(host, &args).await,
@@ -293,6 +334,8 @@ fn tool_hint(hint: &str) -> String {
         "plak_read"
     } else if word("plak ls") {
         "plak_list"
+    } else if word("plak agents") {
+        "plak_inspect"
     } else if word("plak machines") || word("plak profiles") {
         "plak_catalog"
     } else if word("plak interrupt") {
@@ -306,7 +349,7 @@ fn tool_hint(hint: &str) -> String {
     } else if word("--machine") {
         "give machine (see plak_catalog), or set a default with plak host add"
     } else if word("--workspace") {
-        "give workspace, or set a default with plak host add"
+        "give workspace or project (see plak_catalog), or set a default with plak host add"
     } else if word("the same command") {
         "the same call again in a moment"
     } else {
@@ -334,6 +377,16 @@ impl Arguments<'_> {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(text)) => Ok(Some(text.clone())),
             Some(_) => Err(Failure::usage(format!("{key} must be a string"))),
+        }
+    }
+
+    fn non_blank(&self, key: &str) -> Result<Option<String>, Failure> {
+        match self.text(key)? {
+            None => Ok(None),
+            Some(text) if text.trim().is_empty() => {
+                Err(Failure::usage(format!("{key} cannot be empty")))
+            }
+            Some(text) => Ok(Some(text)),
         }
     }
 
@@ -417,13 +470,131 @@ impl Arguments<'_> {
             Some(_) => Err(bad()),
         }
     }
+
+    /// `1..=MAX_WAIT_SESSIONS` distinct non-empty session IDs or prefixes.
+    fn sessions(&self, key: &str) -> Result<Option<Vec<String>>, Failure> {
+        let Some(value) = self.0.get(key) else {
+            return Ok(None);
+        };
+        if value.is_null() {
+            return Ok(None);
+        }
+        let Value::Array(items) = value else {
+            return Err(Failure::usage(format!(
+                "{key} must be a list of 1 to {MAX_WAIT_SESSIONS} session IDs"
+            )));
+        };
+        if items.is_empty() || items.len() > MAX_WAIT_SESSIONS {
+            return Err(Failure::usage(format!(
+                "{key} must have 1 to {MAX_WAIT_SESSIONS} session IDs"
+            )));
+        }
+        let mut seen = HashSet::with_capacity(items.len());
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(id) = item.as_str().filter(|id| !id.trim().is_empty()) else {
+                return Err(Failure::usage(format!(
+                    "{key} must be a list of non-empty session IDs"
+                )));
+            };
+            if !seen.insert(id.to_owned()) {
+                return Err(Failure::usage(format!("duplicate session {id}")));
+            }
+            ids.push(id.to_owned());
+        }
+        Ok(Some(ids))
+    }
+}
+
+/// Validates a session title against the host's rules before creating anything.
+fn check_title(title: Option<String>) -> Result<Option<String>, Failure> {
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    wire::validate_title(&title).map_err(|kind| match kind {
+        InvalidTitleKind::Empty => Failure::usage("title cannot be empty"),
+        InvalidTitleKind::TooLong => {
+            Failure::usage("title must be at most 128 characters and 512 bytes")
+        }
+        InvalidTitleKind::ControlCharacter => {
+            Failure::usage("title cannot contain control characters")
+        }
+    })?;
+    Ok(Some(title))
+}
+
+/// Matches a project by exact ID, unique name (exact then case-insensitive),
+/// or unique ID prefix.
+fn match_project<'a>(projects: &'a [Project], query: &str) -> Result<&'a Project, Failure> {
+    if let Some(exact) = projects.iter().find(|project| project.id == query) {
+        return Ok(exact);
+    }
+    let exact_name: Vec<&Project> = projects
+        .iter()
+        .filter(|project| project.name == query)
+        .collect();
+    if exact_name.len() == 1 {
+        return Ok(exact_name[0]);
+    }
+    if exact_name.len() > 1 {
+        return Err(Failure::usage(format!(
+            "{} projects are named {query}; give the project ID",
+            exact_name.len()
+        ))
+        .hint("plak_catalog"));
+    }
+    let folded: Vec<&Project> = projects
+        .iter()
+        .filter(|project| project.name.eq_ignore_ascii_case(query))
+        .collect();
+    if folded.len() == 1 {
+        return Ok(folded[0]);
+    }
+    if folded.len() > 1 {
+        return Err(Failure::usage(format!(
+            "{} projects match {query}; give the project ID",
+            folded.len()
+        ))
+        .hint("plak_catalog"));
+    }
+    let prefix: Vec<&Project> = projects
+        .iter()
+        .filter(|project| project.id.starts_with(query))
+        .collect();
+    match prefix.as_slice() {
+        [project] => Ok(project),
+        [] => Err(Failure::usage(format!("no project matches {query}")).hint("plak_catalog")),
+        many => Err(Failure::usage(format!(
+            "{} projects match {query}; give more of the ID",
+            many.len()
+        ))
+        .hint("plak_catalog")),
+    }
+}
+
+/// Reads stored projects from `GET /api/projects`. Hosts without projects
+/// return `404`/`405`/`501`, which `optional` treats as an empty list.
+async fn fetch_projects(host: &Host, optional: bool) -> Result<Vec<Project>, Failure> {
+    match routes::get(host, "/api/projects").await {
+        Ok(value) => serde_json::from_value::<ProjectList>(value)
+            .map(|list| list.projects)
+            .map_err(|error| {
+                Failure::new(Exit::Connect, format!("read the projects: {error}"))
+                    .hint("plak status")
+            }),
+        Err(Error::Http {
+            status: 404 | 405 | 501,
+            ..
+        }) if optional => Ok(Vec::new()),
+        Err(error) => Err(Failure::from_error("read the projects", &error).hint("plak_catalog")),
+    }
 }
 
 /// Connects and finds the session `args` names.
 async fn session(
     host: Option<&str>,
     args: &Arguments<'_>,
-) -> Result<(Connection, plakd_wire_types::v14::SessionRow), Failure> {
+) -> Result<(Connection, SessionRow), Failure> {
     let target = Target {
         session: Some(args.required("session")?),
         last: false,
@@ -457,6 +628,8 @@ async fn run(
         "prompt",
         "machine",
         "workspace",
+        "project",
+        "title",
         "profile",
         "template",
         "model",
@@ -465,14 +638,20 @@ async fn run(
         "wait_seconds",
     ])?;
     let prompt = args.required("prompt")?;
+    let workspace = args.text("workspace")?;
+    let project = args.non_blank("project")?;
+    if workspace.is_some() && project.is_some() {
+        return Err(Failure::usage("give workspace or project, not both"));
+    }
+    let title = check_title(args.text("title")?)?;
     let new = NewArgs {
         machine: args.text("machine")?,
-        workspace: args.text("workspace")?,
+        workspace,
         profile: args.text("profile")?,
         template: args.text("template")?,
         model: args.text("model")?,
         account: args.accounts("accounts")?,
-        title: None,
+        title,
         request_id: None,
     };
     if new.profile.is_some() && new.template.is_some() {
@@ -487,9 +666,22 @@ async fn run(
         .map_err(|_| Failure::usage("image read failed"))??;
     let wait = args.seconds("wait_seconds")?;
     let host = crate::host(host)?;
+    let resolved_project = match project.as_deref() {
+        Some(query) => {
+            let projects = fetch_projects(&host, false).await?;
+            let found = match_project(&projects, query)?;
+            Some((found.id.clone(), found.profile.is_some()))
+        }
+        None => None,
+    };
     let mut connection = crate::connect(&host).await?;
     *phase = "session creation outcome unknown; check plak_list before retrying".into();
-    let created = turn::create(&mut connection, &new).await?;
+    let created = match resolved_project {
+        Some((project_id, has_profile)) => {
+            turn::create_project(&mut connection, &new, project_id, has_profile).await?
+        }
+        None => turn::create(&mut connection, &new).await?,
+    };
     let session = created.session;
     *phase = format!("session {session}: prompt not submitted");
     let mut view = crate::attach(&mut connection, &created.node)
@@ -516,14 +708,42 @@ async fn send_prompt(
     started: Instant,
     phase: &mut String,
 ) -> Result<Value, Failure> {
-    args.check(&["session", "prompt", "mode", "wait_seconds"])?;
+    args.check(&["session", "prompt", "mode", "agent", "wait_seconds"])?;
     let prompt = args.required("prompt")?;
     let mode = match args.choice("mode", &["prompt", "queue", "steer"])? {
         "queue" => Mode::FollowUp,
         "steer" => Mode::Steer,
         _ => Mode::Prompt,
     };
+    let agent = args.non_blank("agent")?;
     let wait = args.seconds("wait_seconds")?;
+    if let Some(agent) = agent {
+        if prompt.len() > MAX_MAIL_BYTES {
+            return Err(Failure::usage(format!(
+                "prompt is over {MAX_MAIL_BYTES} bytes for agent mail"
+            )));
+        }
+        let (mut connection, row) = session(host, args).await?;
+        *phase = format!("session {}: mail to agent {agent} not sent", row.session);
+        let view = crate::attach(&mut connection, &row.node).await?;
+        *phase = format!(
+            "session {}: mail to agent {agent} outcome unknown; do not resend; use plak_inspect",
+            row.session
+        );
+        let intent = SessionIntent::MailTopologyNode {
+            agent_id: agent.clone(),
+            message: prompt,
+            urgent: mode == Mode::Steer,
+        };
+        connection.control(&view, intent).await.map_err(|error| {
+            let mut failure = Failure::after_send(&format!("mail agent {agent}"), &error);
+            if failure.refusal.as_deref() == Some("unknown_node") {
+                failure.hint = Some("plak_inspect".to_owned());
+            }
+            located(failure, &row.session, Some(&view))
+        })?;
+        return Ok(json!({"session": row.session, "agent": agent, "state": "mailed"}));
+    }
     let (mut connection, row) = session(host, args).await?;
     *phase = format!("session {}: prompt not submitted", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
@@ -591,11 +811,43 @@ async fn wait(
     started: Instant,
     phase: &mut String,
 ) -> Result<Value, Failure> {
-    args.check(&["session", "timeout_seconds"])?;
+    args.check(&["session", "sessions", "wait_for", "timeout_seconds"])?;
+    let single = args.text("session")?;
+    let multi = args.sessions("sessions")?;
+    let wait_for_given = args.text("wait_for")?;
+    let wait_all = args.choice("wait_for", &["any", "all"])? == "all";
     let timeout = args.seconds("timeout_seconds")?;
-    let (mut connection, row) = session(host, args).await?;
-    *phase = format!("waiting for session {}", row.session);
-    let mut view = crate::attach(&mut connection, &row.node).await?;
+
+    match (single, multi) {
+        (Some(_), Some(_)) => Err(Failure::usage("give session or sessions, not both")),
+        (None, None) => Err(Failure::usage("give session or sessions")),
+        (Some(single), None) => {
+            if single.trim().is_empty() {
+                return Err(Failure::usage("session is required"));
+            }
+            if wait_for_given.is_some() {
+                return Err(Failure::usage("wait_for is only used with sessions"));
+            }
+            let target = Target {
+                session: Some(single),
+                last: false,
+            };
+            let (mut connection, row) = crate::session(host, &target).await?;
+            *phase = format!("waiting for session {}", row.session);
+            wait_one(&mut connection, &row, started + timeout).await
+        }
+        (None, Some(requested)) => {
+            multi_wait(host, requested, wait_all, timeout, started, phase).await
+        }
+    }
+}
+
+async fn wait_one(
+    connection: &mut Connection,
+    row: &SessionRow,
+    deadline: Instant,
+) -> Result<Value, Failure> {
+    let mut view = crate::attach(connection, &row.node).await?;
     if view.idle() {
         let finished = connection
             .last_turn(&mut view)
@@ -604,18 +856,279 @@ async fn wait(
         if finished.start.is_none() {
             return Ok(json!({"session": row.session, "state": "idle"}));
         }
-        return report(&mut connection, &mut view, &row.session, finished).await;
+        return report(connection, &mut view, &row.session, finished).await;
     }
     let finished = turn::await_turn(
-        &mut connection,
+        connection,
         &mut view,
         &row.session,
         None,
-        Some(started + timeout),
+        Some(deadline),
         &mut |_| {},
     )
     .await?;
-    report(&mut connection, &mut view, &row.session, finished).await
+    report(connection, &mut view, &row.session, finished).await
+}
+
+enum WatchOutcome {
+    Settled(Value),
+    Running { waiting: Option<String> },
+    Error(Failure),
+}
+
+async fn watch_session(
+    host: Host,
+    existing: Option<Connection>,
+    row: SessionRow,
+    timeout: Duration,
+    deadline: Instant,
+    outer_deadline: Instant,
+) -> WatchOutcome {
+    let run = async {
+        let mut connection = match existing {
+            Some(connection) => connection,
+            None => crate::connect(&host).await?,
+        };
+        wait_one(&mut connection, &row, deadline).await
+    };
+    let result = if timeout.is_zero() {
+        run.await
+    } else {
+        tokio::time::timeout_at(outer_deadline, run)
+            .await
+            .unwrap_or_else(|_| Ok(json!({"session": row.session, "state": "running"})))
+    };
+    match result {
+        Ok(value) if value["state"] == "running" => WatchOutcome::Running {
+            waiting: value["waiting"].as_str().map(str::to_owned),
+        },
+        Ok(value) => WatchOutcome::Settled(value),
+        Err(failure) => WatchOutcome::Error(failure),
+    }
+}
+
+async fn multi_wait(
+    host: Option<&str>,
+    requested: Vec<String>,
+    wait_all: bool,
+    timeout: Duration,
+    started: Instant,
+    phase: &mut String,
+) -> Result<Value, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let mut rows = Vec::with_capacity(requested.len());
+    let mut canonical = HashSet::with_capacity(requested.len());
+    for id in requested {
+        let target = Target {
+            session: Some(id),
+            last: false,
+        };
+        let row = turn::resolve(&mut connection, &target).await?;
+        if !canonical.insert(row.session.clone()) {
+            return Err(Failure::usage(format!("duplicate session {}", row.session)));
+        }
+        rows.push(row);
+    }
+    *phase = format!("waiting for {} sessions", rows.len());
+
+    let effective_timeout = timeout.min(WAIT_CAP.saturating_sub(MULTI_WAIT_MARGIN));
+    let deadline = started + effective_timeout;
+    let outer_deadline = (deadline + Duration::from_millis(250))
+        .min(started + WAIT_CAP.saturating_sub(Duration::from_millis(100)));
+    let count = rows.len();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut reused = Some(connection);
+    let mut handles = Vec::with_capacity(count);
+    for (index, row) in rows.iter().cloned().enumerate() {
+        let host = host.clone();
+        let existing = reused.take();
+        let tx = tx.clone();
+        handles.push(tokio::task::spawn_local(async move {
+            let outcome =
+                watch_session(host, existing, row, timeout, deadline, outer_deadline).await;
+            let _ = tx.send((index, outcome));
+        }));
+    }
+    drop(tx);
+
+    let mut outcomes: Vec<Option<WatchOutcome>> = (0..count).map(|_| None).collect();
+    let mut received = 0;
+    let mut settled_any = false;
+    while received < count {
+        let Some((index, outcome)) = rx.recv().await else {
+            break;
+        };
+        settled_any |= !matches!(outcome, WatchOutcome::Running { .. });
+        outcomes[index] = Some(outcome);
+        received += 1;
+        if !wait_all && settled_any {
+            while let Ok((index, outcome)) = rx.try_recv() {
+                outcomes[index] = Some(outcome);
+            }
+            break;
+        }
+    }
+    for handle in handles {
+        handle.abort();
+    }
+
+    let mut settled = Vec::new();
+    let mut running = Vec::new();
+    let mut waiting = Map::new();
+    for (row, outcome) in rows.into_iter().zip(outcomes) {
+        match outcome {
+            Some(WatchOutcome::Settled(value)) => settled.push(value),
+            Some(WatchOutcome::Error(failure)) => settled.push(json!({
+                "session": row.session,
+                "state": "error",
+                "error": error_line(&failure),
+            })),
+            Some(WatchOutcome::Running { waiting: reason }) => {
+                if let Some(reason) = reason {
+                    waiting.insert(row.session.clone(), reason.into());
+                }
+                running.push(row.session);
+            }
+            None => running.push(row.session),
+        }
+    }
+    let timed_out = if wait_all {
+        !running.is_empty()
+    } else {
+        settled.is_empty()
+    };
+    Ok(bound_multi_wait(settled, &running, &waiting, timed_out))
+}
+
+/// Keeps a multi-session `plak_wait` response within [`MAX_BYTES`] by
+/// water-filling settled `text` budgets fairly across sessions.
+fn bound_multi_wait(
+    mut settled: Vec<Value>,
+    running: &[String],
+    waiting: &Map<String, Value>,
+    timed_out: bool,
+) -> Value {
+    let build = |settled: &[Value]| {
+        let mut object = json!({
+            "settled": settled,
+            "running": running,
+            "timed_out": timed_out,
+        });
+        if !waiting.is_empty() {
+            object["waiting"] = Value::Object(waiting.clone());
+        }
+        object
+    };
+    let initial = build(&settled);
+    if initial.to_string().len() <= MAX_BYTES {
+        return initial;
+    }
+
+    // Measure the envelope with every settled `text` and `text_cut` stripped,
+    // plus worst-case key/note overhead for entries that carry text.
+    let mut stripped = settled.clone();
+    let mut text_entries: Vec<(usize, usize)> = Vec::new();
+    let mut cut_overhead = 0usize;
+    for (index, item) in stripped.iter_mut().enumerate() {
+        if let Some(obj) = item.as_object_mut()
+            && let Some(text) = obj.get("text").and_then(Value::as_str)
+        {
+            let full_len = text.len();
+            let json_len = serde_json::to_string(text).map_or(usize::MAX, |s| s.len());
+            let session = obj
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let sample_note = format!(
+                "the first {full_len} of {full_len} bytes; plak log {session} prints it whole"
+            );
+            // `,"text":` (8) + `,"text_cut":"..."` (14 + note len)
+            cut_overhead += 8 + 14 + sample_note.len();
+            obj.remove("text");
+            obj.remove("text_cut");
+            text_entries.push((index, json_len));
+        }
+    }
+    let baseline = build(&stripped).to_string().len() + cut_overhead;
+    let mut remaining = MAX_BYTES.saturating_sub(baseline);
+
+    text_entries.sort_by_key(|&(_, json_len)| json_len);
+    let mut left = text_entries.len();
+    for (index, json_len) in text_entries {
+        let share = remaining / left;
+        if json_len <= share {
+            remaining = remaining.saturating_sub(json_len);
+        } else if let Some(obj) = settled[index].as_object_mut() {
+            let session = obj
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let original = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let (head, _) = cut_json_string(&original, share.max(2));
+            let used = serde_json::to_string(head).map_or(2, |s| s.len());
+            let head_len = head.len();
+            obj.insert("text".into(), head.into());
+            obj.insert(
+                "text_cut".into(),
+                format!(
+                    "the first {head_len} of {} bytes; plak log {session} prints it whole",
+                    original.len()
+                )
+                .into(),
+            );
+            remaining = remaining.saturating_sub(used);
+        }
+        left -= 1;
+    }
+
+    let mut result = build(&settled);
+    // Final guard against any rounding/escaping excess.
+    while result.to_string().len() > MAX_BYTES {
+        let excess = result.to_string().len() - MAX_BYTES;
+        let longest = settled
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let text = item["text"].as_str()?;
+                (!text.is_empty()).then_some((i, serde_json::to_string(text).ok()?.len()))
+            })
+            .max_by_key(|&(_, len)| len);
+        let Some((index, len)) = longest else {
+            break;
+        };
+        let target = len.saturating_sub(excess + 16).max(2);
+        if let Some(obj) = settled[index].as_object_mut() {
+            let session = obj
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let original = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let (head, _) = cut_json_string(&original, target);
+            let head_len = head.len();
+            obj.insert("text".into(), head.into());
+            obj.insert(
+                "text_cut".into(),
+                format!(
+                    "the first {head_len} of {} bytes; plak log {session} prints it whole",
+                    original.len()
+                )
+                .into(),
+            );
+        }
+        result = build(&settled);
+    }
+    result
 }
 
 /// A turn's result: `running`, or ended with its outcome and answer. `running`
@@ -677,6 +1190,43 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
         end -= 1;
     }
     (&text[..end], true)
+}
+
+/// The longest UTF-8 prefix of `text` whose JSON-encoded string (including
+/// surrounding quotes) fits in `max_json_bytes`, and whether it was cut.
+fn cut_json_string(text: &str, max_json_bytes: usize) -> (&str, bool) {
+    if max_json_bytes < 2 {
+        return ("", !text.is_empty());
+    }
+    let fits = |prefix: &str| {
+        serde_json::to_string(prefix).is_ok_and(|encoded| encoded.len() <= max_json_bytes)
+    };
+    if fits(text) {
+        return (text, false);
+    }
+    let mut low = 0usize;
+    let mut high = text.len().min(max_json_bytes.saturating_sub(2));
+    while high > 0 && !text.is_char_boundary(high) {
+        high -= 1;
+    }
+    while low < high {
+        let mut mid = low + (high - low).div_ceil(2);
+        while mid > low && !text.is_char_boundary(mid) {
+            mid -= 1;
+        }
+        if mid == low {
+            break;
+        }
+        if fits(&text[..mid]) {
+            low = mid;
+        } else {
+            high = mid.saturating_sub(1);
+            while high > low && !text.is_char_boundary(high) {
+                high -= 1;
+            }
+        }
+    }
+    (&text[..low], true)
 }
 
 /// Keep the first row even when it alone needs the whole byte budget.
@@ -766,43 +1316,88 @@ async fn read(
     Ok(object)
 }
 
+/// Whether a session is non-idle or holds live children/processes/held work.
+fn is_active_row(row: &SessionRow) -> bool {
+    !matches!(
+        row.activity,
+        SessionActivity::Idle | SessionActivity::Stopped
+    ) || row.live_work.children > 0
+        || row.live_work.processes > 0
+        || row.live_work.held_children > 0
+}
+
+/// Whether a session still has active running work that archive refuses.
+fn is_running_row(row: &SessionRow) -> bool {
+    matches!(
+        row.activity,
+        SessionActivity::Busy | SessionActivity::Continuing
+    ) || row.live_work.children > 0
+        || row.live_work.processes > 0
+}
+
+/// Formats one directory row for `plak_list`.
+fn list_row(row: &SessionRow) -> Value {
+    let label = row.title.clone().or_else(|| {
+        row.preview
+            .as_ref()
+            .map(|preview| preview.as_str().to_owned())
+    });
+    let mut object = json!({"session": row.session, "activity": row.activity,
+        "machine": row.runner.name, "workspace": row.workspace});
+    if let Some(label) = label {
+        object["title"] = turn::one_line(&label, 80).into();
+    }
+    if row.archived {
+        object["archived"] = true.into();
+    }
+    if row.live_work.children > 0 {
+        object["children"] = row.live_work.children.into();
+    }
+    if row.live_work.processes > 0 {
+        object["processes"] = row.live_work.processes.into();
+    }
+    if row.live_work.held_children > 0 {
+        object["held_children"] = row.live_work.held_children.into();
+    }
+    if !row.attention.is_empty() {
+        object["attention"] = json!(row.attention);
+    }
+    object
+}
+
+/// Filters and formats directory rows for `plak_list`.
+fn build_list(rows: &[SessionRow], machine: Option<&str>, active_only: bool) -> Value {
+    let filtered: Vec<&SessionRow> = rows
+        .iter()
+        .filter(|row| {
+            machine.is_none_or(|name| row.runner.name == name || row.runner.runner_id == name)
+        })
+        .filter(|row| !active_only || is_active_row(row))
+        .collect();
+    let sessions: Vec<Value> = filtered
+        .iter()
+        .take(MAX_SESSIONS)
+        .map(|row| list_row(row))
+        .collect();
+    let mut object = json!({"sessions": sessions});
+    if filtered.len() > MAX_SESSIONS {
+        object["more"] = (filtered.len() - MAX_SESSIONS).into();
+    }
+    object
+}
+
 async fn list(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure> {
-    args.check(&["include_archived"])?;
+    args.check(&["include_archived", "machine", "active_only"])?;
     let archived = args.flag("include_archived")?;
+    let machine = args.non_blank("machine")?;
+    let active_only = args.flag("active_only")?;
     let host = crate::host(host)?;
     let mut connection = crate::connect(&host).await?;
     let rows = connection
         .sessions(archived)
         .await
         .map_err(|error| Failure::from_error("list sessions", &error))?;
-    let sessions: Vec<Value> = rows
-        .iter()
-        .take(MAX_SESSIONS)
-        .map(|row| {
-            let label = row.title.clone().or_else(|| {
-                row.preview
-                    .as_ref()
-                    .map(|preview| preview.as_str().to_owned())
-            });
-            let mut object = json!({"session": row.session, "activity": row.activity,
-                "machine": row.runner.name, "workspace": row.workspace});
-            if let Some(label) = label {
-                object["title"] = turn::one_line(&label, 80).into();
-            }
-            if row.archived {
-                object["archived"] = true.into();
-            }
-            if !row.attention.is_empty() {
-                object["attention"] = json!(row.attention);
-            }
-            object
-        })
-        .collect();
-    let mut object = json!({"sessions": sessions});
-    if rows.len() > MAX_SESSIONS {
-        object["more"] = (rows.len() - MAX_SESSIONS).into();
-    }
-    Ok(object)
+    Ok(build_list(&rows, machine.as_deref(), active_only))
 }
 
 async fn stop(
@@ -811,8 +1406,32 @@ async fn stop(
     phase: &mut String,
 ) -> Result<Value, Failure> {
     args.check(&["session", "mode"])?;
-    let mode = args.choice("mode", &["interrupt", "stop"])?;
+    let mode = args.choice("mode", &["interrupt", "stop", "archive"])?;
     let (mut connection, row) = session(host, args).await?;
+    if mode == "archive" {
+        if is_running_row(&row) {
+            return Err(Failure {
+                refusal: Some("busy".to_owned()),
+                ..Failure::new(
+                    Exit::Refused,
+                    format!(
+                        "session {} still has active work; nothing was archived",
+                        row.session
+                    ),
+                )
+                .hint("plak_stop with mode stop, or plak_wait")
+            });
+        }
+        *phase = format!("session {}: archive outcome unknown", row.session);
+        connection
+            .call(wire::Op::ArchiveSession {
+                session: row.session.clone(),
+                archived: true,
+            })
+            .await
+            .map_err(|error| Failure::after_send("archive the session", &error))?;
+        return Ok(json!({"session": row.session, "state": "archived", "archived": true}));
+    }
     *phase = format!("session {}: stop outcome unknown", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if mode == "stop" {
@@ -836,13 +1455,23 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
     args.check(&[])?;
     let host = crate::host(host)?;
     let mut connection = crate::connect(&host).await?;
-    let options = connection
-        .options()
-        .await
-        .map_err(|error| Failure::from_error("read the session options", &error))?;
-    let status = routes::get(&host, "/api/runners/status")
-        .await
-        .map_err(|error| Failure::from_error("read the machines", &error))?;
+    let (options, status, projects) = tokio::join!(
+        async {
+            connection
+                .options()
+                .await
+                .map_err(|error| Failure::from_error("read the session options", &error))
+        },
+        async {
+            routes::get(&host, "/api/runners/status")
+                .await
+                .map_err(|error| Failure::from_error("read the machines", &error))
+        },
+        fetch_projects(&host, true),
+    );
+    let options = options?;
+    let status = status?;
+    let projects = projects?;
     let machines: Vec<Value> = status["runners"]
         .as_array()
         .into_iter()
@@ -892,69 +1521,13 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
             defaults.insert(key.to_owned(), value.clone().into());
         }
     }
-    Ok(
-        json!({"defaults": defaults, "machines": machines, "profiles": profiles,
-        "templates": templates, "accounts": accounts}),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{Arguments, cut, tool_hint};
-
-    #[test]
-    fn only_an_oversized_row_needs_a_partial_row_marker() {
-        let exact = "é".repeat(10_000);
-        assert_eq!(super::first_row(&exact), None);
-        assert_eq!(
-            super::first_row(&format!("{exact}x")),
-            Some(format!("{}…", "é".repeat(9_998)))
-        );
+    let mut object = json!({"defaults": defaults, "machines": machines, "profiles": profiles,
+        "templates": templates, "accounts": accounts});
+    if !projects.is_empty() {
+        object["projects"] = projects
+            .iter()
+            .map(|project| json!({"id": project.id, "name": project.name}))
+            .collect();
     }
-
-    #[test]
-    fn a_cut_keeps_whole_characters() {
-        assert_eq!(cut("abc", 3), ("abc", false));
-        assert_eq!(cut("aé", 2), ("a", true));
-        assert_eq!(cut("aéb", 3), ("aé", true));
-    }
-
-    #[test]
-    fn command_hints_become_tools() {
-        assert_eq!(tool_hint("plak wait 9f2c"), "plak_wait");
-        assert_eq!(tool_hint("plak log 9f2c"), "plak_read");
-        assert_eq!(
-            tool_hint("plak send 9f2c --queue PROMPT, or plak send 9f2c --steer PROMPT"),
-            "plak_send with mode queue or steer, or plak_wait"
-        );
-        assert_eq!(tool_hint("plak status"), "plak status");
-        assert_eq!(
-            tool_hint("plak run --account KIND=ACCOUNT; see plak accounts"),
-            "give accounts as KIND=ACCOUNT (see plak_catalog)"
-        );
-    }
-
-    /// Both shapes give the same choices `plak run --account` takes.
-    #[test]
-    fn accounts_take_a_list_or_an_object() {
-        let read = |value: serde_json::Value| {
-            let mut map = serde_json::Map::new();
-            map.insert("accounts".to_owned(), value);
-            Arguments(&map).accounts("accounts")
-        };
-        assert_eq!(
-            read(json!(["claude=work", "openai=personal"])).ok(),
-            Some(vec!["claude=work".to_owned(), "openai=personal".to_owned()])
-        );
-        assert_eq!(
-            read(json!({"claude": "work"})).ok(),
-            Some(vec!["claude=work".to_owned()])
-        );
-        assert_eq!(read(json!(null)).ok(), Some(Vec::new()));
-        assert!(read(json!("claude=work")).is_err());
-        assert!(read(json!([1])).is_err());
-        assert!(read(json!({"claude": 1})).is_err());
-    }
+    Ok(object)
 }

@@ -283,19 +283,21 @@ codex mcp add plak -- plak mcp
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
-| `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
-| `plak_wait` | `session`, `timeout_seconds` | `running`, which means ask again, or `idle` with the last turn's `outcome` and `text`. `running` has `waiting` when a prompt cannot start yet: why, and the command that helps |
+| `plak_run` | `prompt`, `machine`, `workspace` or `project`, `title` (1–128 chars), `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
+| `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `agent` (subagent ID), `wait_seconds` | The same for root prompts; with `agent`, `{session, agent, state: "mailed"}` (`mode: "steer"` marks urgent). A refusal is an error and nothing was sent |
+| `plak_wait` | `session` or `sessions` (1–10 IDs/prefixes) + `wait_for` (`any`, `all`), `timeout_seconds` | Single: `running` (with `waiting` when blocked) or `idle` with `outcome` and `text`. Multi: `{settled, running, timed_out}` bounded to 20 KB |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
-| `plak_list` | `include_archived` | Up to 50 sessions with activity, machine, workspace and title |
-| `plak_stop` | `session`, `mode` (`interrupt`, `stop`) | The session's state once it is idle, waiting up to 30 s |
-| `plak_catalog` | none | The host's defaults, machines with presence and roots, profiles, templates and account readiness |
+| `plak_inspect` | `session`, `include` (`["agents", "processes", "changes"]`), `diff_path` | Read-only snapshot of live agents, background processes, changed files and optional bounded unified diff, at most 20 KB |
+| `plak_list` | `include_archived`, `machine`, `active_only` | Up to 50 sessions with activity, machine, workspace, title and non-zero live `children`/`processes` counts |
+| `plak_stop` | `session`, `mode` (`interrupt`, `stop`, `archive`) | `{session, state}` (`idle` after interrupt/stop waiting up to 30 s, or `archived` with `archived: true` for an idle session) |
+| `plak_catalog` | none | The host's defaults, machines with presence and roots, profiles, templates, account readiness and stored `projects` (when present) |
 
 A tool call never waits longer than 50 seconds, because MCP clients
 commonly end a call after 60. When the wait runs out it returns `"state":
 "running"`, which means ask again: the agent calls `plak_wait` until it reads
-`idle`. The last turn can be over by then, because a wait makes sure that no
-queued prompt follows.
+`idle`. With `sessions`, `plak_wait` watches 1 to 10 sessions concurrently
+until `"any"` (default) or `"all"` settle. The last turn can be over by then,
+because a wait makes sure that no queued prompt follows.
 `wait_seconds: 0` returns once the turn is admitted. `plak_read` without
 `since` shows the last turn; `since: "start"` and then each result's `next`
 page forward through the whole transcript.
@@ -304,7 +306,7 @@ A failed call is one line with `isError` set: what failed, the host's
 refusal name, and the tool to try next. The server never sends a prompt
 twice. After a dropped connection it attaches again and reports what the
 transcript shows, and a prompt whose delivery is unknown says not to resend
-it. Delete, archive, rename, settings and account refresh are commands only.
+it. Delete, unarchive, rename, settings and account refresh are commands only.
 
 ## Output and exit codes
 

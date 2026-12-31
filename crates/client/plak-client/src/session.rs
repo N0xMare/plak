@@ -520,6 +520,18 @@ pub struct NewSession {
     pub accounts: Vec<wire::AccountChoice>,
 }
 
+/// The settings of a new project session.
+#[derive(Clone, Debug)]
+pub struct NewProjectSession {
+    pub request_id: String,
+    pub runner: wire::RunnerLabel,
+    pub project: String,
+    pub profile: Option<String>,
+    pub template: Option<String>,
+    pub model: Option<wire::CreationModel>,
+    pub accounts: Vec<wire::AccountChoice>,
+}
+
 impl Connection {
     /// The session directory, most recently active first.
     pub async fn sessions(&mut self, include_archived: bool) -> Result<Vec<SessionRow>> {
@@ -657,6 +669,29 @@ impl Connection {
         {
             Answer::Wire(wire::Answer::Created { session, node, .. }) => Ok((session, node)),
             other => Err(unexpected("new_session", &other)),
+        }
+    }
+
+    /// Creates a session of a stored project; a repeat with the same request ID
+    /// answers the session it created. Returns its ID and root node.
+    pub async fn create_project(
+        &mut self,
+        new: NewProjectSession,
+    ) -> Result<(String, NodeAddress)> {
+        match self
+            .call(wire::Op::NewProjectSession {
+                runner: new.runner,
+                project: new.project,
+                profile: new.profile,
+                template: new.template,
+                model: new.model,
+                request_id: new.request_id,
+                accounts: new.accounts,
+            })
+            .await?
+        {
+            Answer::Wire(wire::Answer::Created { session, node, .. }) => Ok((session, node)),
+            other => Err(unexpected("new_project_session", &other)),
         }
     }
 

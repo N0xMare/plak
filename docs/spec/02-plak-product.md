@@ -1946,7 +1946,10 @@ title and archive metadata over wire protocol 14. `plak import --adopt` uses
 keeps the target host's existing `principals` while replacing the rest of the
 settings document under `If-Match` compare-and-swap.
 A session whose import is pending (section 3.1) gets neither, and the command
-reports its tree and an unknown outcome. Other clients are maintained
+reports its tree and an unknown outcome. `plak mcp` serves the same client
+surface over stdio as eight bounded MCP tools (`bin/plak/src/mcp.rs`), reusing
+wire protocol 14 and the session-read routes without holding session state or
+replaying prompts. Other clients are maintained
 independently and speak wire protocol 14 (section 4.4); a deployment may serve an
 operator-supplied web build behind the same ingress (section 4.5).
 
