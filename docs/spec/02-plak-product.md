@@ -316,8 +316,9 @@ section 5.10). The carrier is `crates/plakous/src/sessions/portable.rs`.
 On the hosted host the carrier moves history only within one home. A seeded
 tree create records a `HistorySeed` naming the source line, its exact head
 and the seed commitment `history_digest`. The commitment covers the source
-line and head, the replay account and model, every segment identity in order
-and each named value's canonical bytes; it excludes the destination create.
+line and head, the replay account and model, every segment identity in order,
+each named value's canonical bytes, and any settled, undelivered terminal job
+notices carried by the export; it excludes the destination create.
 The destination line fetches the source line's export of that head and lets
 the facade install it only if its commitment equals the recorded digest
 (chapter 03 section 14.4). A mismatch or an unexportable head settles the

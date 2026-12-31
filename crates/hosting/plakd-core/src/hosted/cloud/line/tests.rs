@@ -804,6 +804,51 @@ fn the_seed_commitment_is_stable_across_builds_and_transfer() {
         line_id_genesis().checkpoint_id(),
     );
     assert_ne!(received.line_seed_digest(line, moved).unwrap(), digest);
+
+    // An export document written before `job_notices` existed still decodes
+    // cleanly, and empty `job_notices` is omitted on serialization.
+    let encoded_empty =
+        serde_json::to_value(LineHistory::from_portable(&history).unwrap()).unwrap();
+    assert!(
+        encoded_empty.get("job_notices").is_none(),
+        "{encoded_empty}"
+    );
+    let legacy: LineHistory = serde_json::from_value(encoded_empty).unwrap();
+    assert_eq!(
+        legacy
+            .into_portable()
+            .unwrap()
+            .line_seed_digest(line, source)
+            .unwrap(),
+        digest
+    );
+
+    // Carried job notices survive transfer and bind the seed commitment.
+    let notice = PortableJobNotice {
+        number: 1,
+        command: "sleep 30".to_owned(),
+        started_at: plakous::model::Timestamp::new(1_700_000_000, 0).unwrap(),
+        outcome: plakous::sessions::PortableJobOutcome::Stopped {
+            by: plakous::tools::JobStopReason::User,
+        },
+        elapsed: std::time::Duration::from_secs(2),
+        tail: String::new(),
+    };
+    let with_notice = history.with_job_notices(vec![notice]).unwrap();
+    let notice_digest = with_notice.line_seed_digest(line, source).unwrap();
+    assert_ne!(notice_digest, digest);
+    let transferred_notice: LineHistory = serde_json::from_slice(
+        &serde_json::to_vec(&LineHistory::from_portable(&with_notice).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        transferred_notice
+            .into_portable()
+            .unwrap()
+            .line_seed_digest(line, source)
+            .unwrap(),
+        notice_digest
+    );
 }
 
 #[test]

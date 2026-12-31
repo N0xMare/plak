@@ -46,7 +46,10 @@ pub use context_state::{
 };
 #[cfg(test)]
 pub(crate) use jobs::fixture_job_owner;
-pub use jobs::{JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal};
+pub use jobs::{
+    JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal, SeededJobNotice,
+    validate_seeded_job_notices,
+};
 
 use lifecycle::validate_lifecycle;
 pub use lifecycle::{

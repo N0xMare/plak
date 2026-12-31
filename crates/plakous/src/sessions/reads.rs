@@ -1,7 +1,7 @@
 use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CallId, ExactSource,
-    PortableSessionHistory, RuntimeLifecycle, SessionCallDetailOutcome, SessionLocator,
-    call_detail, require_export_job_terminals,
+    PortableJobNotice, PortableSessionHistory, RuntimeLifecycle, SessionCallDetailOutcome,
+    SessionLocator, call_detail, require_export_job_terminals,
 };
 
 fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsError> {
@@ -29,6 +29,12 @@ pub(super) fn portable_history(exact: &ExactSource) -> PortableSessionHistory {
         state.binding().requested_model().clone(),
     );
     history.named_state = state.named_state().clone();
+    history.job_notices = state
+        .jobs()
+        .rows()
+        .iter()
+        .filter_map(PortableJobNotice::from_row)
+        .collect();
     history
 }
 

@@ -1671,6 +1671,86 @@ async fn e2e_ui_core_sends_a_prompt_again_that_followed_a_process_notice() {
     stack.shutdown().await;
 }
 
+/// After an account limit, a stopped background process, a failed compaction
+/// (which records the job's terminal into the checkpoint without committing a
+/// notice), and an account move, the new account is told once that the process
+/// ended, with no duplicate wake turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_ui_core_delivers_ended_process_notice_after_limit_failed_compaction_and_move() {
+    let stack = E2eStack::start().await;
+    let accounts = &stack.gateway.state.accounts;
+    accounts.others.lock().unwrap().push(SECOND);
+    let (mut control, id, node) = session(&stack).await;
+    let mut app = App::open(&stack.client_host, &id).await;
+    app.send("follow process", false);
+    app.until("reply", |app| app.replied("started") && !app.running())
+        .await;
+
+    // Limit the account so the next turn hits a limit while the process still runs.
+    let resets_at = accounts.limit(GATEWAY_ACCOUNT, 3600);
+    app.send("work", false);
+    let limited = Standing::Limited {
+        resets_at: Some(resets_at),
+    };
+    app.until("limit", |app| app.standing() == limited).await;
+
+    // Stop the background process; the stopped turn keeps it from waking here.
+    app.control(Control::StopProcesses);
+    app.until("stopped process", |app| rows(app).contains(&STOPPED[1]))
+        .await;
+
+    // Trigger manual compaction while still limited: the line opens the session
+    // (seeing the stopped process), compaction fails under the limit, and
+    // cleanup records the job terminal into the checkpoint without committing
+    // `<process_notice>`.
+    let view = control.attach(&node).await.unwrap();
+    control
+        .control(&view, SessionIntent::Compact)
+        .await
+        .unwrap();
+    app.until("failed compaction", |app| {
+        rows(app)
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains("compact"))
+    })
+    .await;
+
+    // Move to the second account: the carried terminal notice must reach the
+    // model once on the first turn there, and never repeat on the next turn.
+    let from = accounts.requests().len();
+    app.decide(AccountStep::Move(SECOND.to_owned()));
+    app.until("reply on the other account", |app| {
+        app.free_on(SECOND) && !app.running() && accounts.requests().len() > from
+    })
+    .await;
+    app.send("last", false);
+    app.until("last reply", |app| {
+        app.replied("echo last") && !app.running()
+    })
+    .await;
+
+    let requests = accounts.requests().split_off(from);
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let first_users = requests[0].users();
+    let notices: Vec<_> = first_users
+        .iter()
+        .filter(|text| text.contains("<process_notice"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{first_users:?}");
+    assert!(
+        notices[0].contains("status=\"stopped\" by=\"user\"") && notices[0].contains("sleep 300"),
+        "{notices:?}"
+    );
+    let asked = asked(&stack, from);
+    let [(first_text, 1), (second_text, 1)] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert!(first_text.starts_with("work"), "{first_text}");
+    assert_eq!(second_text, "last");
+    assert_eq!(app.failed, []);
+    stack.shutdown().await;
+}
+
 /// A decision that never reached the host stays in doubt while things stand as
 /// they did, and is forgotten once another device went on with something else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

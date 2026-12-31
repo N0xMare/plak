@@ -206,11 +206,28 @@ pub(super) fn prepare_durable_genesis(
     )?;
     let presentation = construction_tool_presentation(builder, exposure)?;
     let stable_prefix = presentation.request_prefix(stable_prefix)?;
+    let line = plakous_model::LineId::started_by(identities.branch_id);
+    let job_owner = plakous_tools::JobOwner {
+        line,
+        generation: 1,
+        session_id: identities.session_id,
+        branch_id: identities.branch_id,
+        fence: 1,
+    };
+    let mut owner_prefix = [0_u8; 8];
+    owner_prefix.copy_from_slice(&identities.checkpoint_id.as_uuid().as_bytes()[..8]);
+    let jobs = crate::manifest::JobLedger::from_seed(
+        builder.job_counter_seed,
+        &builder.initial_job_notices,
+        job_owner,
+        owner_prefix,
+    )
+    .map_err(runtime_manifest_error)?;
     initial_memory_checkpoint(
         identities.session_id,
         identities.branch_id,
         identities.checkpoint_id,
-        (plakous_model::LineId::started_by(identities.branch_id), 1),
+        (line, 1),
         &stable_prefix,
         &harness_plan,
         &builder.provider_configuration,
@@ -223,7 +240,6 @@ pub(super) fn prepare_durable_genesis(
         durability,
         history,
         builder.initial_named_state.clone(),
-        crate::manifest::JobLedger::new(builder.job_counter_seed, Vec::new())
-            .map_err(runtime_manifest_error)?,
+        jobs,
     )
 }

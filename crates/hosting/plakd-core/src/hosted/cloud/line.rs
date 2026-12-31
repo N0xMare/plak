@@ -31,7 +31,7 @@ use plakd_wire_types::topology::AttemptId;
 use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::model::{HistorySegment, ModelId};
 use plakous::sessions::{
-    AgentSessions, PortableSessionHistory, SessionLocator, SessionOperationId,
+    AgentSessions, PortableJobNotice, PortableSessionHistory, SessionLocator, SessionOperationId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1441,6 +1441,9 @@ pub struct LineHistory {
     pub model: ModelId,
     /// Session-owned named values, ordered by key.
     pub named: BTreeMap<String, Value>,
+    /// Settled background-process notices awaiting delivery, ordered by job number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub job_notices: Vec<PortableJobNotice>,
 }
 
 impl LineHistory {
@@ -1456,16 +1459,18 @@ impl LineHistory {
             named: history
                 .named_state()
                 .map_err(|error| Error::Operation(error.to_string().into()))?,
+            job_notices: history.job_notices().to_vec(),
         })
     }
 
     /// The history to seed from.
     ///
     /// # Errors
-    /// Refuses invalid named state.
+    /// Refuses invalid named state or job notices.
     pub fn into_portable(self) -> Result<PortableSessionHistory> {
         PortableSessionHistory::new(self.segments, self.account, self.model)
             .with_named_state(self.named)
+            .and_then(|history| history.with_job_notices(self.job_notices))
             .map_err(|error| Error::Operation(error.to_string().into()))
     }
 }

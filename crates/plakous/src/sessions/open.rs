@@ -72,6 +72,13 @@ impl AgentSessions {
             .map_or_else(plakous_agent::internal::NamedState::default, |history| {
                 history.named_state.clone()
             });
+        let job_notices: Vec<_> = history.as_ref().map_or_else(Vec::new, |history| {
+            history
+                .job_notices
+                .iter()
+                .map(super::PortableJobNotice::to_seeded)
+                .collect()
+        });
         let history = match history {
             Some(history) => {
                 let mut retain_replay = history.retains_replay_for(&runtime);
@@ -110,9 +117,12 @@ impl AgentSessions {
         }
         match Box::pin(self.runtime.create_seeded(
             operation_id.as_str(),
-            plakous_agent::internal::facade_support::agent_builder_with_named_state(
-                runtime.builder,
-                named_state,
+            plakous_agent::internal::facade_support::agent_builder_with_job_notices(
+                plakous_agent::internal::facade_support::agent_builder_with_named_state(
+                    runtime.builder,
+                    named_state,
+                ),
+                job_notices,
             ),
             history,
         ))

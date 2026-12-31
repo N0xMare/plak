@@ -127,6 +127,13 @@ impl AgentBuilder {
         self.initial_named_state = state;
         self
     }
+    pub(crate) fn seed_job_notices(
+        mut self,
+        notices: Vec<crate::manifest::SeededJobNotice>,
+    ) -> Self {
+        self.initial_job_notices = notices;
+        self
+    }
     pub(crate) fn with_line_origin(mut self, origin: crate::session::LineOrigin) -> Self {
         self.line_origin = origin;
         self
@@ -196,6 +203,7 @@ impl AgentBuilder {
         let initial_model_authority = configured_model.initial_authority().clone();
         Self {
             initial_named_state: crate::manifest::NamedState::default(),
+            initial_job_notices: Vec::new(),
             line_origin: crate::session::LineOrigin::Created,
             model,
             provider_configuration,

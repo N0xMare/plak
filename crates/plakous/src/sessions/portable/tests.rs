@@ -356,3 +356,134 @@ fn opaque_tool_result_parts_strip_without_breaking_the_exchange()
     }
     Ok(())
 }
+
+#[test]
+fn portable_job_notices_validate_survive_stripping_and_bind_seed_digest()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    use plakous_model::{BranchId, CheckpointId, LineId, SessionId, Timestamp};
+    use plakous_tools::JobStopReason;
+
+    use super::{PortableJobNotice, PortableJobOutcome};
+    use crate::sessions::SessionLocator;
+
+    let base = PortableSessionHistory::new(
+        vec![HistorySegment::new(
+            HistorySegmentKind::Conversation,
+            vec![item(None)?],
+        )?],
+        "00ff".to_owned(),
+        ModelId::new("probe-model")?,
+    );
+    let notice = PortableJobNotice {
+        number: 2,
+        command: "sleep 30".to_owned(),
+        started_at: Timestamp::new(1_700_000_000, 123_000)?,
+        outcome: PortableJobOutcome::Stopped {
+            by: JobStopReason::User,
+        },
+        elapsed: Duration::from_millis(2500),
+        tail: "done\n".to_owned(),
+    };
+
+    // Invalid bounds, numbers, or ordering are refused.
+    for bad in [
+        vec![PortableJobNotice {
+            number: 0,
+            ..notice.clone()
+        }],
+        vec![PortableJobNotice {
+            number: u32::MAX,
+            ..notice.clone()
+        }],
+        vec![notice.clone(), notice.clone()],
+        vec![
+            PortableJobNotice {
+                number: 3,
+                ..notice.clone()
+            },
+            notice.clone(),
+        ],
+        vec![PortableJobNotice {
+            command: String::new(),
+            ..notice.clone()
+        }],
+        vec![PortableJobNotice {
+            command: "a\0b".to_owned(),
+            ..notice.clone()
+        }],
+        vec![PortableJobNotice {
+            command: "x".repeat(1025),
+            ..notice.clone()
+        }],
+        vec![PortableJobNotice {
+            tail: "x".repeat(4097),
+            ..notice.clone()
+        }],
+        vec![PortableJobNotice {
+            tail: "a\0b".to_owned(),
+            ..notice.clone()
+        }],
+        (1..=129)
+            .map(|number| PortableJobNotice {
+                number,
+                ..notice.clone()
+            })
+            .collect(),
+    ] {
+        assert!(base.clone().with_job_notices(bad).is_err());
+    }
+
+    // Notices survive replay stripping intact.
+    let with_notice = base.clone().with_job_notices(vec![notice.clone()])?;
+    let stripped = with_notice.clone().without_replay()?;
+    assert_eq!(stripped.job_notices(), std::slice::from_ref(&notice));
+
+    // Empty notices keep the exact original seed commitment; adding or altering
+    // any notice field changes it.
+    let line = LineId::try_from(uuid::Uuid::from_u128(10))?;
+    let source = SessionLocator::new(
+        SessionId::try_from(uuid::Uuid::from_u128(11))?,
+        BranchId::try_from(uuid::Uuid::from_u128(12))?,
+        CheckpointId::try_from(uuid::Uuid::from_u128(13))?,
+    );
+    let plain_digest = base.line_seed_digest(line, source)?;
+    assert_eq!(
+        base.clone()
+            .with_job_notices(Vec::new())?
+            .line_seed_digest(line, source)?,
+        plain_digest
+    );
+    let notice_digest = with_notice.line_seed_digest(line, source)?;
+    assert_ne!(notice_digest, plain_digest);
+    for mutated in [
+        PortableJobNotice {
+            number: 3,
+            ..notice.clone()
+        },
+        PortableJobNotice {
+            command: "sleep 31".to_owned(),
+            ..notice.clone()
+        },
+        PortableJobNotice {
+            outcome: PortableJobOutcome::Exited { exit_code: Some(0) },
+            ..notice.clone()
+        },
+        PortableJobNotice {
+            elapsed: Duration::from_millis(2501),
+            ..notice.clone()
+        },
+        PortableJobNotice {
+            tail: "other\n".to_owned(),
+            ..notice
+        },
+    ] {
+        let other = base
+            .clone()
+            .with_job_notices(vec![mutated])?
+            .line_seed_digest(line, source)?;
+        assert_ne!(other, notice_digest);
+    }
+    Ok(())
+}

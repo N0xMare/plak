@@ -297,3 +297,159 @@ async fn native_hosted_line_export_and_seeded_create_enforce_commitment() -> Tes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn carried_terminal_job_notices_round_trip_and_deliver_once_on_seeded_line() -> TestResult {
+    use std::time::Duration;
+
+    use crate::sessions::{PortableJobNotice, PortableJobOutcome};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let workspace = Arc::new(WorkspacePolicy::host(&root, ".")?);
+    let src_path = root.join("src.sqlite3");
+    let dst_path = root.join("dst.sqlite3");
+
+    let source_sessions = AgentSessions::new(SessionBackend::open_hosted_sqlite(&src_path)?)?;
+    let CreateSessionOutcome::Created { session, .. } = source_sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:notice-source")?,
+            durable_completing_runtime_binding_for(
+                workspace.clone(),
+                descriptor()?,
+                b"account-alpha",
+            )?,
+        ))
+        .await?;
+    let result = session
+        .agent()
+        .prompt("first prompt")
+        .await?
+        .result()
+        .await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    let head = session.release().await?;
+    let (source_line, history) = source_sessions.export_hosted_line(head).await?;
+
+    let notice = PortableJobNotice {
+        number: 3,
+        command: "echo done".to_owned(),
+        started_at: Timestamp::new(1_700_000_000, 0)?,
+        outcome: PortableJobOutcome::Exited { exit_code: Some(0) },
+        elapsed: Duration::from_secs(4),
+        tail: "done output\n".to_owned(),
+    };
+    let carried = history.clone().with_job_notices(vec![notice.clone()])?;
+    let digest = carried.line_seed_digest(source_line, head)?;
+
+    let dest_sessions = AgentSessions::new(SessionBackend::open_seeded_hosted_sqlite(
+        &dst_path, &digest,
+    )?)?;
+    // Stripping the carried job notice fails seed commitment verification.
+    let stripped_err = dest_sessions
+        .create_seeded_hosted_line(
+            CreateSessionRequest::new(
+                SessionOperationId::new("create:stripped-notice")?,
+                durable_completing_runtime_binding_for(
+                    workspace.clone(),
+                    descriptor()?,
+                    b"account-beta",
+                )?,
+            )
+            .with_history(history),
+            source_line,
+            head,
+        )
+        .await
+        .expect_err("stripping carried job notice must fail commitment");
+    assert_eq!(
+        stripped_err.kind(),
+        AgentSessionsErrorKind::IdentityConflict
+    );
+
+    // Seed with the carried notice on a different account.
+    let CreateSessionOutcome::Created { session, .. } = dest_sessions
+        .create_seeded_hosted_line(
+            CreateSessionRequest::new(
+                SessionOperationId::new("create:seeded-with-notice")?,
+                durable_completing_runtime_binding_for(
+                    workspace.clone(),
+                    descriptor()?,
+                    b"account-beta",
+                )?,
+            )
+            .with_history(carried),
+            source_line,
+            head,
+        )
+        .await?;
+    // Genesis ledger preserves the carried notice and advances next_id past it.
+    assert_eq!(agent_checkpoint(session.agent()).jobs().next_id(), 4);
+    assert_eq!(agent_checkpoint(session.agent()).jobs().rows().len(), 1);
+    let genesis_head = session.release().await?;
+    let (_, reexported) = dest_sessions.export_hosted_line(genesis_head).await?;
+    assert_eq!(reexported.job_notices(), &[notice]);
+
+    // First turn on the destination delivers <process_notice> once and consumes the row.
+    let OpenSessionOutcome::Opened { session, .. } = dest_sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("open:deliver-notice")?,
+            genesis_head,
+            durable_completing_runtime_binding_for(
+                workspace.clone(),
+                descriptor()?,
+                b"account-beta",
+            )?,
+        ))
+        .await?
+    else {
+        return Err("expected opened seeded session".into());
+    };
+    let result = session
+        .agent()
+        .prompt("continue on beta")
+        .await?
+        .result()
+        .await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    let after_turn = session.release().await?;
+    let (_, exported_after) = dest_sessions.export_hosted_line(after_turn).await?;
+    assert_eq!(exported_after.job_notices(), []);
+    let first_json = serde_json::to_string(exported_after.segments())?;
+    assert_eq!(
+        first_json.matches("<process_notice ").count(),
+        1,
+        "{first_json}"
+    );
+    assert!(first_json.contains("id=\\\"p3\\\""), "{first_json}");
+    assert!(first_json.contains("echo done"), "{first_json}");
+    assert!(first_json.contains("done output"), "{first_json}");
+
+    // A subsequent turn does not repeat the consumed process notice.
+    let OpenSessionOutcome::Opened { session, .. } = dest_sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("open:second-turn")?,
+            after_turn,
+            durable_completing_runtime_binding_for(workspace, descriptor()?, b"account-beta")?,
+        ))
+        .await?
+    else {
+        return Err("expected opened session for second turn".into());
+    };
+    let result = session
+        .agent()
+        .prompt("second prompt")
+        .await?
+        .result()
+        .await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    let after_second = session.release().await?;
+    let (_, exported_second) = dest_sessions.export_hosted_line(after_second).await?;
+    let second_json = serde_json::to_string(exported_second.segments())?;
+    assert_eq!(
+        second_json.matches("<process_notice ").count(),
+        1,
+        "{second_json}"
+    );
+    Ok(())
+}

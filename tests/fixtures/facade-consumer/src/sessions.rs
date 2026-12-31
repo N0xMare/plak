@@ -14,6 +14,11 @@ pub(crate) fn surface_is_nameable() {
     let _ = |history: plakous::sessions::PortableSessionHistory| {
         history.with_named_state(Default::default()).and_then(|history| history.named_state())
     };
+    let _ = |history: plakous::sessions::PortableSessionHistory| {
+        let _: &[plakous::sessions::PortableJobNotice] = history.job_notices();
+        let _ = std::any::type_name::<plakous::sessions::PortableJobOutcome>();
+        history.with_job_notices(Vec::new())
+    };
     let _ = |session: &plakous::sessions::OpenedSession| {
         let _: Option<&plakous::agent::AgentError> = session.replay_validation_error();
     };

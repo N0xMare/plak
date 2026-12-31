@@ -89,7 +89,7 @@ pub use call_detail::{
 };
 mod error;
 mod portable;
-pub use portable::PortableSessionHistory;
+pub use portable::{PortableJobNotice, PortableJobOutcome, PortableSessionHistory};
 mod transcript;
 pub use transcript::{SessionTranscriptItem, SessionTranscriptPart};
 mod registry;

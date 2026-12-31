@@ -122,6 +122,55 @@ impl LineJobTerminal {
     }
 }
 
+/// One settled background process whose completion notice is seeded into a
+/// new session's genesis ledger for delivery on its next turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeededJobNotice {
+    /// Process handle number (`p<N>`).
+    pub number: u32,
+    /// Bounded displayed command.
+    pub command: String,
+    /// UTC start time.
+    pub started_at: Timestamp,
+    /// Exact durable terminal outcome.
+    pub terminal: JobTerminal,
+}
+
+impl SeededJobNotice {
+    /// Validates one seeded job notice against durable `JobRow` bounds.
+    pub fn validate(&self) -> Result<(), StateError> {
+        if self.number == 0
+            || self.number == u32::MAX
+            || self.command.is_empty()
+            || self.command.len() > 1024
+            || self.command.contains('\0')
+        {
+            return Err(StateError::InvalidText {
+                field: "job notice",
+            });
+        }
+        self.terminal.validate()
+    }
+}
+
+/// Validates a bounded, strictly ordered list of seeded terminal job notices.
+pub fn validate_seeded_job_notices(notices: &[SeededJobNotice]) -> Result<(), StateError> {
+    if notices.len() > MAX_JOB_ROWS {
+        return Err(StateError::ComponentSize);
+    }
+    let mut previous = 0;
+    for notice in notices {
+        notice.validate()?;
+        if notice.number <= previous {
+            return Err(StateError::InvalidText {
+                field: "job number",
+            });
+        }
+        previous = notice.number;
+    }
+    Ok(())
+}
+
 /// Durable metadata for one promoted process, including exact terminal evidence.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobRow {
@@ -224,6 +273,36 @@ impl JobLedger {
             previous = row.number;
         }
         Ok(Self { next_id, rows })
+    }
+
+    /// Seeds a genesis ledger from `job_counter_seed` and any carried settled
+    /// terminal job notices, advancing `next_id` past every carried number so
+    /// new jobs on the destination never collide with them.
+    pub(crate) fn from_seed(
+        job_counter_seed: u32,
+        notices: &[SeededJobNotice],
+        owner: JobOwner,
+        owner_prefix: [u8; 8],
+    ) -> Result<Self, StateError> {
+        validate_seeded_job_notices(notices)?;
+        let mut next_id = job_counter_seed;
+        let mut rows = Vec::with_capacity(notices.len());
+        for notice in notices {
+            let mut bytes = [0_u8; 16];
+            bytes[..8].copy_from_slice(&owner_prefix);
+            bytes[8..].copy_from_slice(&u64::from(notice.number).to_be_bytes());
+            next_id = next_id.max(notice.number + 1);
+            rows.push(JobRow {
+                number: notice.number,
+                command: notice.command.clone(),
+                started_at: notice.started_at,
+                owner,
+                session_id: ProcessSessionId::new(bytes)?,
+                owner_generation: ProcessSessionOwnerGeneration::new(1)?,
+                terminal: Some(notice.terminal.clone()),
+            });
+        }
+        Self::new(next_id, rows)
     }
 
     /// Returns the next never-before-issued process number.

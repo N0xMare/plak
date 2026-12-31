@@ -15,6 +15,15 @@ pub fn agent_builder_with_named_state(
     builder.seed_named_state(state)
 }
 
+/// Seeds validated settled job notices at the new session's genesis.
+#[must_use]
+pub fn agent_builder_with_job_notices(
+    builder: AgentBuilder,
+    notices: Vec<crate::manifest::SeededJobNotice>,
+) -> AgentBuilder {
+    builder.seed_job_notices(notices)
+}
+
 /// Records the provenance of the new line a durable genesis starts.
 #[must_use]
 pub fn agent_builder_with_line_origin(

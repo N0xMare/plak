@@ -156,7 +156,7 @@ pub mod internal {
         ReconstructiveComponent, RecoveryAction, RecoveryObligation, RuntimeCompactionStrategy,
         RuntimeComponentKind, RuntimeContextTransition, RuntimeContextTransitionKind,
         RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
-        ToolBindings, WorkingRecoveryPhase,
+        SeededJobNotice, ToolBindings, WorkingRecoveryPhase, validate_seeded_job_notices,
     };
 
     pub use crate::profile::{

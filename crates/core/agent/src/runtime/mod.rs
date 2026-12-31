@@ -133,6 +133,7 @@ pub(crate) struct DurableRuntimeBootstrap {
 /// Builder for one independently owned agent actor.
 pub struct AgentBuilder {
     initial_named_state: crate::manifest::NamedState,
+    initial_job_notices: Vec<crate::manifest::SeededJobNotice>,
     /// Provenance recorded for a new line.
     line_origin: crate::session::LineOrigin,
     model: Arc<dyn LanguageModel>,

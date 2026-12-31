@@ -1,29 +1,164 @@
 //! A session's committed conversation, carried out of one durable session to
 //! seed a new one.
 //!
-//! The carrier holds committed history and named JSON values, but no live
-//! operation ledger, context anchors or provider
+//! The carrier holds committed history, named JSON values and any settled
+//! background-process notices awaiting delivery, but no live operation ledger,
+//! live processes, context anchors or provider
 //! continuation. Provider-opaque replay material (encrypted reasoning,
 //! thinking signatures, opaque items, native compaction items) travels with it
 //! but seeds the new session only when the seeding runtime binds the same
 //! account and model the material was produced under; otherwise it is
 //! stripped, as a target that could not have produced it would refuse it.
 
+use std::time::Duration;
+
 use plakous_model::{
     CanonicalHistory, CompactionBlock, ContentBlock, ConversationItem, HistorySegment,
     HistorySegmentKind, ModelId, OpaqueFallback, ReasoningBlock, ReasoningVisibility, TextBlock,
-    ToolResultBlock, ToolResultPart, hex_lower,
+    Timestamp, ToolResultBlock, ToolResultPart, hex_lower,
 };
+use plakous_tools::JobStopReason;
+use serde::{Deserialize, Serialize};
 
 use super::{AgentSessionsError, AgentSessionsErrorKind, SessionRuntimeBinding};
 use plakous_agent::internal::facade_support::agent_builder_target_authority;
+use plakous_agent::internal::{
+    JobRow, JobTerminal, JobTerminalStatus, SeededJobNotice, validate_seeded_job_notices,
+};
+
+/// Terminal outcome of a settled background process carried across history export.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortableJobOutcome {
+    /// Natural process exit, with exit code when available.
+    Exited {
+        /// Exit status code, when the OS reported one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// Explicit stop or construction-bound runtime cap.
+    Stopped {
+        /// Attribution for the stop.
+        by: JobStopReason,
+    },
+    /// Ownership was explicitly relinquished without proving exit.
+    Released,
+}
+
+/// One settled background process whose completion notice has not yet been
+/// committed into canonical history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableJobNotice {
+    /// Process handle number (`p<N>`).
+    pub number: u32,
+    /// Bounded displayed command.
+    pub command: String,
+    /// UTC start time.
+    pub started_at: Timestamp,
+    /// Terminal outcome.
+    pub outcome: PortableJobOutcome,
+    /// Fixed elapsed runtime.
+    pub elapsed: Duration,
+    /// Bounded sanitized output tail (at most 4 KiB).
+    pub tail: String,
+}
+
+impl PortableJobNotice {
+    pub(super) fn from_row(row: &JobRow) -> Option<Self> {
+        let terminal = row.terminal.as_ref()?;
+        let outcome = match terminal.status {
+            JobTerminalStatus::Exited => PortableJobOutcome::Exited {
+                exit_code: terminal.exit_code,
+            },
+            JobTerminalStatus::Stopped => PortableJobOutcome::Stopped {
+                by: terminal.stopper?,
+            },
+            JobTerminalStatus::Released => PortableJobOutcome::Released,
+        };
+        Some(Self {
+            number: row.number,
+            command: row.command.clone(),
+            started_at: row.started_at,
+            outcome,
+            elapsed: terminal.elapsed,
+            tail: terminal.tail.clone(),
+        })
+    }
+
+    pub(super) fn to_seeded(&self) -> SeededJobNotice {
+        let (status, exit_code, stopper) = match self.outcome {
+            PortableJobOutcome::Exited { exit_code } => {
+                (JobTerminalStatus::Exited, exit_code, None)
+            }
+            PortableJobOutcome::Stopped { by } => (JobTerminalStatus::Stopped, None, Some(by)),
+            PortableJobOutcome::Released => (JobTerminalStatus::Released, None, None),
+        };
+        SeededJobNotice {
+            number: self.number,
+            command: self.command.clone(),
+            started_at: self.started_at,
+            terminal: JobTerminal {
+                status,
+                exit_code,
+                stopper,
+                elapsed: self.elapsed,
+                tail: self.tail.clone(),
+            },
+        }
+    }
+
+    #[cfg(any(
+        not(target_arch = "wasm32"),
+        test,
+        feature = "test-support",
+        all(target_arch = "wasm32", feature = "sessions-wasm-sql")
+    ))]
+    fn encode_for_digest(&self, encoded: &mut Vec<u8>) -> Result<(), AgentSessionsError> {
+        let push = |out: &mut Vec<u8>, bytes: &[u8]| -> Result<(), AgentSessionsError> {
+            let length = u64::try_from(bytes.len()).map_err(|error| invalid_history(&error))?;
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(bytes);
+            Ok(())
+        };
+        encoded.extend_from_slice(&self.number.to_be_bytes());
+        push(encoded, self.command.as_bytes())?;
+        encoded.extend_from_slice(&self.started_at.seconds().to_be_bytes());
+        encoded.extend_from_slice(&self.started_at.nanoseconds().to_be_bytes());
+        match self.outcome {
+            PortableJobOutcome::Exited { exit_code: None } => encoded.push(0),
+            PortableJobOutcome::Exited {
+                exit_code: Some(code),
+            } => {
+                encoded.push(1);
+                encoded.extend_from_slice(&code.to_be_bytes());
+            }
+            PortableJobOutcome::Stopped { by } => {
+                let tag = match by {
+                    JobStopReason::Model => 0,
+                    JobStopReason::User => 1,
+                    JobStopReason::SessionExit => 2,
+                    JobStopReason::AttemptEnded => 3,
+                    JobStopReason::HardCap => 4,
+                };
+                encoded.extend_from_slice(&[2, tag]);
+            }
+            PortableJobOutcome::Released => encoded.push(3),
+        }
+        encoded.extend_from_slice(&self.elapsed.as_secs().to_be_bytes());
+        encoded.extend_from_slice(&self.elapsed.subsec_nanos().to_be_bytes());
+        push(encoded, self.tail.as_bytes())
+    }
+}
 
 /// The committed canonical conversation of one quiescent session head, plus
-/// the account and model its provider replay material is bound to, and its
-/// committed session-owned named values.
+/// the account and model its provider replay material is bound to, its
+/// committed session-owned named values, and any settled background-process
+/// notices awaiting delivery.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortableSessionHistory {
     pub(super) named_state: plakous_agent::internal::NamedState,
+    pub(super) job_notices: Vec<PortableJobNotice>,
     segments: Vec<HistorySegment>,
     replay_account: String,
     replay_model: ModelId,
@@ -82,6 +217,15 @@ impl PortableSessionHistory {
             encoded.extend_from_slice(&length.to_be_bytes());
             encoded.extend_from_slice(field);
         }
+        if !self.job_notices.is_empty() {
+            // `NamedState` keys are non-empty, so a zero-length field
+            // unambiguously separates carried terminal job notices without
+            // changing the commitment of histories that carry none.
+            encoded.extend_from_slice(&0_u64.to_be_bytes());
+            for notice in &self.job_notices {
+                notice.encode_for_digest(&mut encoded)?;
+            }
+        }
         Ok(plakous_model::sha256_hex(&[&encoded]))
     }
 
@@ -98,6 +242,7 @@ impl PortableSessionHistory {
     ) -> Self {
         Self {
             named_state: plakous_agent::internal::NamedState::default(),
+            job_notices: Vec::new(),
             segments,
             replay_account,
             replay_model,
@@ -134,6 +279,28 @@ impl PortableSessionHistory {
                     .map_err(|error| invalid_history(&error))
             })
             .collect()
+    }
+
+    /// Attaches settled background-process notices awaiting delivery,
+    /// validated in ascending job-number order before creation.
+    ///
+    /// # Errors
+    /// Refuses invalid numbers, out-of-order/duplicate numbers, invalid bounds,
+    /// or more notices than a checkpoint ledger holds.
+    pub fn with_job_notices(
+        mut self,
+        notices: Vec<PortableJobNotice>,
+    ) -> Result<Self, AgentSessionsError> {
+        let seeded: Vec<_> = notices.iter().map(PortableJobNotice::to_seeded).collect();
+        validate_seeded_job_notices(&seeded).map_err(|error| invalid_history(&error))?;
+        self.job_notices = notices;
+        Ok(self)
+    }
+
+    /// Settled background-process notices awaiting delivery, ordered by job number.
+    #[must_use]
+    pub fn job_notices(&self) -> &[PortableJobNotice] {
+        &self.job_notices
     }
 
     /// Removes all provider replay from an externally supplied document.

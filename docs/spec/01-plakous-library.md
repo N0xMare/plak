@@ -761,10 +761,12 @@ cannot decode is a typed integrity refusal that waiting cannot change.
 The library has one fork: export the exact Quiescent head (Section 5.10) and
 create a new session seeded with that history, on the source's binding or
 another. The source stays unchanged and writable. The seeded session starts a
-new line at generation one with no job rows or pending notices;
-`SessionRuntimeBinding::with_job_counter` continues the source's job
-numbering. Section 5.10 decides which provider replay the seeded history
-keeps. Retry the create with the same operation id to reconcile.
+new line at generation one with no live jobs, carrying any settled,
+undelivered terminal job notices exported in the portable history (and
+advancing `next_id` past them); `SessionRuntimeBinding::with_job_counter`
+continues the source's job numbering. Section 5.10 decides which provider
+replay the seeded history keeps. Retry the create with the same operation id
+to reconcile.
 
 ### 5.7 Binding changes
 
@@ -775,8 +777,9 @@ encrypted reasoning; omit unbound reasoning and refuse protected opaque
 material without a portable projection. Never retag ciphertext or turn it
 into plain text.
 
-Jobs and pending notices stay with the source session; the fork starts with
-none (Section 5.6). Chapter 03, Section 5.3 owns child follow-up eligibility
+Live jobs stay with the source session; settled, undelivered terminal job
+notices travel with portable history for delivery on the destination's next
+turn (Section 5.6). Chapter 03, Section 5.3 owns child follow-up eligibility
 after a binding change.
 
 ### 5.8 Branch authority
@@ -815,9 +818,10 @@ Quiescent head and terminal job evidence. Metadata reads do not load history;
 settled content reads include binding, revision and segments, not named
 state. No durable write or execution; recheck identities across stores.
 
-Portable history holds ordered segments, producing account/model and
-committed named state. Validate portable named-state grammar/quotas; seed it
-atomically with history. Neither stripping nor validation discards it.
+Portable history holds ordered segments, producing account/model, committed
+named state, and settled, undelivered terminal job notices. Validate portable
+named-state grammar/quotas and job-notice ordering/bounds; seed both
+atomically with history. Neither stripping nor validation discards them.
 The neutral carrier needs store, not an evaluator, worker or HTTP. Portable
 encoders use facade data/accessors, not runtime serde stability.
 
@@ -4091,8 +4095,10 @@ keeping their ownership evidence does not move the terminal generation back.
 
 All publication paths preserve `jobs`: normal/terminal/history commits,
 compaction and re-fold, abandonment/recovery and branch seeding. A seeded new
-session starts with no job rows, and `SessionRuntimeBinding::with_job_counter`
-copies only `next_id` when continuing a source's job numbering.
+session starts with no live jobs, carrying any settled, undelivered terminal
+job notices from portable history and advancing `next_id` past them;
+`SessionRuntimeBinding::with_job_counter` copies only `next_id` when
+continuing a source's job numbering.
 
 **Jobs belong to the agent line.** `JobOwner { line, generation, session_id,
 branch_id, fence }` names the line head that owns a process service: the
