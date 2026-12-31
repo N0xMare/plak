@@ -144,7 +144,7 @@ The last command prints a `plak-runner init-edge` command. Run it as
 sudo -u plakrunner -H plak-runner init-edge --home-id <home-id> --host-key <host-key> \
   --url-template 'ws://127.0.0.1:8787/v1/private/{fingerprint}/<home-id>' \
   --token-file /var/lib/plakrunner/.plak/edge/relay.token \
-  --name build --root /var/lib/plakrunner/src
+  --runner-name build --root /var/lib/plakrunner/src
 ```
 
 Save this as `/etc/systemd/user/plak-runner.service`:

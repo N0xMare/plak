@@ -226,9 +226,9 @@ compatibility claim across hosted homes. Within a release series, each
 object store pins its format-cut floor and migrates any store from that
 floor to the current write revision atomically in place on open, one
 revision at a time, on both native and Cloudflare shells; stores below the
-floor are refused unchanged (chapter 02 §§4.6, 4.8). A non-additive revision
-either declares a format cut or starts a fresh hosted home, which refuses
-imports from the retired home.
+floor are refused unchanged (chapter 02 §§4.6, 4.8). A non-additive revision either declares a format cut or starts a fresh
+hosted home, which refuses default imports from the retired home unless
+the owner explicitly adopts them across homes (chapter 02 §2.5.1).
 
 ## How to read the rest of these docs
 
