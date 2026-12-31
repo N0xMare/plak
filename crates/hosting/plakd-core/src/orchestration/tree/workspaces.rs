@@ -513,6 +513,9 @@ impl ProductAgentTree {
     }
 
     /// Records a reclamation's removal: `clean_removed`, or retained.
+    /// A refusal carrying a typed `reclamation_refusal` came from the read-only
+    /// coverage probe and keeps the copy usable; any other failure may have
+    /// occurred during removal and blocks follow-up turns until discarded.
     pub(crate) fn hosted_finish_reclaim(
         &mut self,
         workspace_id: &str,
@@ -525,7 +528,10 @@ impl ProductAgentTree {
                     self.bump();
                 }
             }
-            Err(error) => self.retain_copy(workspace_id, &error.detail),
+            Err(error) if error.reclamation_refusal.is_some() => {
+                self.retain_copy(workspace_id, &error.detail);
+            }
+            Err(error) => self.retain_copy_recovery(workspace_id, &error.detail),
         }
     }
 
@@ -611,17 +617,169 @@ impl ProductAgentTree {
     /// Keeps a copy whose coverage could not be proved; it is not
     /// reclaimed again, and its owner may still discard it.
     pub(crate) fn retain_copy(&mut self, workspace_id: &str, reason: &str) {
+        self.record_retained_copy(workspace_id, reason, false);
+    }
+
+    /// Keeps a copy whose reclamation removal failed or had an uncertain
+    /// outcome; it is neither reclaimed again nor re-tasked, and its owner may
+    /// still discard it to retry cleanup.
+    fn retain_copy_recovery(&mut self, workspace_id: &str, reason: &str) {
+        self.record_retained_copy(workspace_id, reason, true);
+    }
+
+    fn record_retained_copy(&mut self, workspace_id: &str, reason: &str, recovery_required: bool) {
         let id = retained_id(workspace_id);
-        let canonical =
-            serde_json::json!({ "workspace_id": workspace_id, "reason": reason }).to_string();
+        let canonical = if recovery_required {
+            serde_json::json!({
+                "workspace_id": workspace_id,
+                "reason": reason,
+                "recovery_required": true,
+            })
+            .to_string()
+        } else {
+            serde_json::json!({ "workspace_id": workspace_id, "reason": reason }).to_string()
+        };
         let caller = self
             .workspaces
             .get(workspace_id)
             .map_or(&self.root_agent_id, |row| &row.owner_agent_id);
         self.put_hosted_operation(OperationRecord::intent(id, caller, VCS_RETAINED, canonical));
     }
+
+    /// Whether a failed reclamation left `workspace_id` requiring recovery and
+    /// therefore ineligible for follow-up turns.
+    pub(super) fn workspace_reclaim_recovery_required(&self, workspace_id: &str) -> bool {
+        let Some(row) = self.operations.get(&retained_id(workspace_id)) else {
+            return false;
+        };
+        serde_json::from_str::<serde_json::Value>(&row.canonical_request)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("recovery_required")
+                    .and_then(serde_json::Value::as_bool)
+            })
+            .unwrap_or(false)
+    }
 }
 
 fn retained_id(workspace_id: &str) -> String {
     format!("plak:vcs_retained:{workspace_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestration::tree::{AttemptRecord, NodePlacement, NodeRecord};
+    use plakd_wire_types::vcs::{ReclamationRefusal, VcsErrorKind};
+
+    fn tree_with_idle_fork(agent: &str) -> ProductAgentTree {
+        let mut tree = ProductAgentTree::bootstrap_root_at(
+            "tree".to_owned(),
+            "root".to_owned(),
+            "root-session".to_owned(),
+            PathBuf::from("/work"),
+            "model".to_owned(),
+            NodePlacement {
+                runner_id: None,
+                workspace: None,
+            },
+        )
+        .unwrap();
+        let ws_id = ProductAgentTree::copy_workspace_id(agent);
+        let copy_path = PathBuf::from(format!("/work/.plak/worktrees/00000000-{agent}"));
+        tree.workspaces.insert(
+            ws_id.clone(),
+            WorkspaceRecord {
+                resolves: None,
+                conflict_base: None,
+                conflict_target: None,
+                conflict_paths: Vec::new(),
+                input_candidate_id: None,
+                workspace_id: ws_id.clone(),
+                owner_agent_id: "root".to_owned(),
+                path: copy_path.clone(),
+                mode: WorkspaceMode::Fork,
+                status: WorkspaceStatus::Active,
+                base_commit: Some("a".repeat(40)),
+                base_content: Some("b".repeat(64)),
+                base_change_id: None,
+                generation: 1,
+                adopter_agent_id: None,
+            },
+        );
+        let mut node = NodeRecord {
+            agent_id: agent.to_owned(),
+            parent_agent_id: Some("root".to_owned()),
+            depth: 1,
+            status: NodeStatus::Completed,
+            workspace_id: ws_id,
+            path: copy_path,
+            session_locator: Some("child-session".to_owned()),
+            ..tree.nodes["root"].clone()
+        };
+        let mut attempt = AttemptRecord::open(&mut node, 1, 100);
+        attempt.status = AttemptStatus::Completed;
+        attempt.ended_at = Some(200);
+        node.status = NodeStatus::Completed;
+        node.active_turn = false;
+        tree.nodes.insert(agent.to_owned(), node);
+        tree.attempts.insert(attempt.attempt_id.clone(), attempt);
+        tree
+    }
+
+    #[test]
+    fn failed_reclaim_removal_blocks_followups_while_probe_refusal_keeps_copy_usable() {
+        // 1. Read-only coverage probe refusal (`StaticCoverage`) stops future
+        //    automatic reclamation but leaves the intact copy re-taskable.
+        let mut tree = tree_with_idle_fork("c1");
+        let ws = ProductAgentTree::copy_workspace_id("c1");
+        tree.hosted_finish_reclaim(
+            &ws,
+            Err(VcsError::reclamation_refused(
+                ReclamationRefusal::StaticCoverage,
+                "ignored content is not covered by normal sealing",
+            )),
+        );
+        assert_eq!(tree.reclaim_due(&ws), None);
+        assert!(!tree.workspace_reclaim_recovery_required(&ws));
+        tree.admit_hosted_followup(&tree.nodes["c1"], false)
+            .expect("probe refusal must keep intact copy re-taskable");
+
+        // 2. Removal failure (`RecoveryRequired`) stops automatic reclamation
+        //    AND blocks follow-up admission so a gutted copy is never re-tasked,
+        //    while still allowing explicit `discard` to retry cleanup.
+        let mut tree = tree_with_idle_fork("c2");
+        let ws = ProductAgentTree::copy_workspace_id("c2");
+        tree.hosted_finish_reclaim(
+            &ws,
+            Err(VcsError::new(
+                VcsErrorKind::RecoveryRequired,
+                "remove copy subdirectory: Permission denied",
+            )),
+        );
+        assert_eq!(tree.reclaim_due(&ws), None);
+        assert!(tree.workspace_reclaim_recovery_required(&ws));
+        let err = tree
+            .admit_hosted_followup(&tree.nodes["c2"], false)
+            .unwrap_err();
+        assert_eq!(err.code, Code::FollowupWorkspaceGone);
+        let (discard, stage) = tree.hosted_begin_discard("root", "c2", "runner").unwrap();
+        assert_eq!(discard.status, WorkspaceStatus::Discarding);
+        assert!(stage.is_some());
+
+        // 3. Untyped runner failure during reclaim removal (no `reclamation_refusal`)
+        //    also fails closed against follow-up turns.
+        let mut tree = tree_with_idle_fork("c3");
+        let ws = ProductAgentTree::copy_workspace_id("c3");
+        tree.hosted_finish_reclaim(
+            &ws,
+            Err(VcsError::mint_unavailable("runner disconnected mid-unmint")),
+        );
+        assert!(tree.workspace_reclaim_recovery_required(&ws));
+        let err = tree
+            .admit_hosted_followup(&tree.nodes["c3"], false)
+            .unwrap_err();
+        assert_eq!(err.code, Code::FollowupWorkspaceGone);
+    }
 }

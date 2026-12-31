@@ -380,9 +380,10 @@ Drop the copy base, not independent retained candidate pins. Failed automatic
 prune restores prior status and faults the root, not closed nodes; retry on
 reopen. An old discarding row whose occupants closed can be retried once per
 process. Already absent Git directory and registration count as removed;
-discard removes only a provably owned copy directory under the launch
-checkout (never a symlinked, redirected or foreign directory) and only the
-owned branch.
+discard proves existing namespace and copy-pin ownership before unregistering
+and removing only a provably owned copy directory under the launch checkout
+(never a symlinked, redirected, unpinned or foreign directory), drops the owned
+branch, and releases the base pin last.
 
 ### 4.8 `list_machines`
 
@@ -560,7 +561,9 @@ the new workspace and pin F. Ordinary parent edits/commits do not move the copy;
 An incomplete mint keeps its directory and reports recovery. Refuse a
 standalone repository in place of a minted JJ workspace.
 
-Forget registration before deleting its directory, then release the base pin.
+Verify existing namespace ownership, copy base pin and workspace identity
+without creating claims, forget registration before deleting its directory
+(keeping `.jj` until last so retries retain proof), then release the base pin.
 Forget failure retains the directory. Abandon a synthetic base only when no
 visible descendant needs it, never an input candidate. Replace a stale reused
 base pin atomically. Remove and unpin require actual typed acknowledgement,
@@ -608,7 +611,9 @@ unresolved command, is reclaimed once it has been idle for its epoch's
 `workspace_idle_seconds`. An unsealed last
 attempt seals first. The runner then proves the copy holds nothing beyond its
 last seal, or its base when it has none, and removes it (`clean_removed`); a
-copy whose coverage cannot be proved is retained and never reclaimed again.
+copy whose coverage cannot be proved is retained and never reclaimed again,
+while a copy whose removal failed or requires recovery is retained against both
+reclamation and follow-up turns (its owner may still discard it).
 The proof refuses secret, ignored and nested-repository content a seal does
 not hold, other than the root build cache and Plak's own fence; on Git also
 submodules and staged content that differs from the working tree. A JJ copy
@@ -1040,9 +1045,9 @@ seed (source line, source head and history digest) in a tree
 transaction, then creates the line object through its outbox. The
 history digest is the facade's seed commitment, which the source line
 reports with its export of that exact head: it covers the source line and
-head, the replay account and model, every segment identity in order and
-each named value's canonical bytes, and not the destination create
-operation. The new line fetches the export from the source line and
+head, the replay account and model, every segment identity in order, each
+named value's canonical bytes and any carried terminal background-process
+notices, and not the destination create operation. The new line fetches the export from the source line and
 installs it only when the facade finds its commitment equal to the
 recorded digest; it never compares against a value recomputed from the
 transferred document. A repeated create returns the existing line only

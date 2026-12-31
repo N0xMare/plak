@@ -947,6 +947,12 @@ impl ProductAgentTree {
                     "the child's copy was reclaimed or discarded; spawn a new agent",
                 ));
             }
+            if self.workspace_reclaim_recovery_required(&copy) {
+                return Err(TopologyError::new(
+                    Code::FollowupWorkspaceGone,
+                    "the child's copy failed reclamation and requires recovery; discard it or spawn a new agent",
+                ));
+            }
             if self.workspace_stage_open(&copy) {
                 return Err(TopologyError::new(
                     Code::FollowupNotIdle,
