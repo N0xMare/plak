@@ -288,4 +288,22 @@ fn allow_edge_pins_named_and_inferred_multi_edge_tables() {
     let statuses = crate::edge::edge_statuses(&home).unwrap();
     assert_eq!(statuses.len(), 2);
     assert!(statuses.iter().all(|s| s.consented));
+
+    // Mismatched --name: pinning h1 onto [edges.staging] (which targets h2) must fail
+    // without modifying the global `hosts` allowlist or any edge's pinned keys!
+    let k3 = sample_pubkey("allow-k3");
+    let before = format!(
+        "hosts = ['{h2}']\n\
+         [edges.prod]\nurl = 'wss://relay-a.invalid/v1/prod/{fp}/{h1}'\nkey_file = '/k/r.key'\ntoken_file = '/k/a.tok'\n[edges.prod.host_keys]\n'{h1}' = '{k1}'\n\
+         [edges.staging]\nurl = 'wss://relay-b.invalid/v1/staging/{fp}/{h2}'\nkey_file = '/k/r.key'\ntoken_file = '/k/b.tok'\n[edges.staging.host_keys]\n'{h2}' = '{k2}'\n"
+    );
+    std::fs::write(home.config_path(), &before).unwrap();
+    let mismatch = home.allow_edge(h1, Some(&k3), Some("staging")).unwrap_err();
+    assert!(
+        mismatch.message().contains("does not target host"),
+        "{mismatch}"
+    );
+    assert_eq!(std::fs::read_to_string(home.config_path()).unwrap(), before);
+    let after = home.config().unwrap();
+    assert_eq!(after.hosts, vec![h2.to_owned()]);
 }

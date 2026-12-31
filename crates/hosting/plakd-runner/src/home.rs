@@ -371,7 +371,7 @@ fn target_edge_table_mut<'a>(
     edge_name: Option<&str>,
 ) -> crate::Result<&'a mut dyn toml_edit::TableLike> {
     if let Some(name) = edge_name {
-        return document
+        let edge = document
             .get_mut("edges")
             .and_then(toml_edit::Item::as_table_like_mut)
             .and_then(|edges| edges.get_mut(name))
@@ -380,7 +380,17 @@ fn target_edge_table_mut<'a>(
                 Failure::new(format!(
                     "configure [edges.{name}] in runner.toml before granting edge consent"
                 ))
-            });
+            })?;
+        let url_home = edge
+            .get("url")
+            .and_then(toml_edit::Item::as_str)
+            .and_then(crate::edge::relay_home);
+        if url_home.as_deref() != Some(host_id) {
+            return Err(Failure::new(format!(
+                "[edges.{name}] relay url does not target host {host_id}"
+            )));
+        }
+        return Ok(edge);
     }
     if document.get("edge").is_some() {
         return document

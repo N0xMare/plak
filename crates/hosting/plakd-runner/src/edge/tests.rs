@@ -1039,6 +1039,175 @@ fn replace_key_refuses_shared_key_file_or_inode_across_edges() {
     assert_eq!(std::fs::read(&shared_key).unwrap(), shared_bytes);
 }
 
+#[test]
+fn init_edge_refuses_colliding_key_and_token_files_across_edges() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let machine = Machine {
+        home: root.clone(),
+        version: fixture_bind().version,
+        host_instance: String::new(),
+    };
+    let home = machine.runner_home();
+    let fp = fingerprint("cross-role-file-guard");
+    let h1 = "00000000-0000-4000-8000-000000000031";
+    let h2 = "00000000-0000-4000-8000-000000000032";
+    let k1 = keys::generate(&root.join("h1.key"), false).unwrap();
+    let k2 = keys::generate(&root.join("h2.key"), false).unwrap();
+    let tok_a = root.join("tok-a");
+    let tok_b = root.join("tok-b");
+    std::fs::write(&tok_a, "live-prod-token\n").unwrap();
+    std::fs::write(&tok_b, "live-staging-token\n").unwrap();
+    std::fs::set_permissions(&tok_a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&tok_b, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let init = |args: &InitEdge| onboarding::init_edge_for(&machine, args, &fp);
+    init(&InitEdge {
+        home_id: h1.into(),
+        host_key: k1,
+        url: format!("wss://relay-a.invalid/v1/prod/{{fingerprint}}/{h1}"),
+        token_file: tok_a.clone(),
+        key_file: None,
+        roots: vec!["/work".into()],
+        edge_name: Some("prod".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    let config_before = std::fs::read_to_string(home.config_path()).unwrap();
+    let tok_a_bytes = std::fs::read(&tok_a).unwrap();
+
+    // Targeting another edge's token_file as --key-file (both with and without --replace-key)
+    // is refused without touching the token file or runner.toml.
+    for replace_key in [false, true] {
+        let err = init(&InitEdge {
+            home_id: h2.into(),
+            host_key: k2.clone(),
+            url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+            token_file: tok_b.clone(),
+            key_file: Some(tok_a.clone()),
+            roots: vec![],
+            edge_name: Some("staging".into()),
+            runner_name: None,
+            force: false,
+            replace_key,
+        })
+        .unwrap_err();
+        assert!(
+            err.message()
+                .contains("key file must be distinct from other edges' token files"),
+            "replace_key={replace_key}: {err}"
+        );
+        assert_eq!(std::fs::read(&tok_a).unwrap(), tok_a_bytes);
+        assert_eq!(
+            std::fs::read_to_string(home.config_path()).unwrap(),
+            config_before
+        );
+    }
+
+    // Hardlink inode alias to another edge's token_file as --key-file is also refused.
+    let tok_alias = root.join("tok-a-alias");
+    std::fs::hard_link(&tok_a, &tok_alias).unwrap();
+    let alias_err = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok_b,
+        key_file: Some(tok_alias.clone()),
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: true,
+    })
+    .unwrap_err();
+    std::fs::remove_file(&tok_alias).unwrap();
+    assert!(
+        alias_err
+            .message()
+            .contains("key file must be distinct from other edges' token files"),
+        "{alias_err}"
+    );
+    assert_eq!(std::fs::read(&tok_a).unwrap(), tok_a_bytes);
+    assert_eq!(
+        std::fs::read_to_string(home.config_path()).unwrap(),
+        config_before
+    );
+
+    // Default key collision: another edge whose token_file lives at edge/staging.key
+    // refuses `init-edge --name staging` without overwriting that token!
+    let decoy_token = root.join("edge/staging.key");
+    std::fs::write(&decoy_token, "decoy-token-at-default-key\n").unwrap();
+    std::fs::set_permissions(&decoy_token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let h3 = "00000000-0000-4000-8000-000000000033";
+    let k3 = keys::generate(&root.join("h3.key"), false).unwrap();
+    init(&InitEdge {
+        home_id: h3.into(),
+        host_key: k3,
+        url: format!("wss://relay-c.invalid/v1/canary/{{fingerprint}}/{h3}"),
+        token_file: decoy_token.clone(),
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("canary".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap();
+    let decoy_bytes = std::fs::read(&decoy_token).unwrap();
+    let default_collision = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2.clone(),
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: tok_a,
+        key_file: None,
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: true,
+    })
+    .unwrap_err();
+    assert!(
+        default_collision
+            .message()
+            .contains("key file must be distinct from other edges' token files"),
+        "{default_collision}"
+    );
+    assert_eq!(std::fs::read(&decoy_token).unwrap(), decoy_bytes);
+
+    // Reverse cross-role collision: passing another edge's key_file as --token-file is also refused.
+    let reverse_token = root.join("edge/reverse-key-slot");
+    std::fs::write(&reverse_token, "reverse-token-payload\n").unwrap();
+    std::fs::set_permissions(&reverse_token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut raw = std::fs::read_to_string(home.config_path()).unwrap();
+    raw = raw.replace(
+        root.join("edge/canary.key").to_str().unwrap(),
+        reverse_token.to_str().unwrap(),
+    );
+    std::fs::write(home.config_path(), &raw).unwrap();
+    let rev_err = init(&InitEdge {
+        home_id: h2.into(),
+        host_key: k2,
+        url: format!("wss://relay-b.invalid/v1/staging/{{fingerprint}}/{h2}"),
+        token_file: reverse_token,
+        key_file: Some(root.join("edge/staging-unique.key")),
+        roots: vec![],
+        edge_name: Some("staging".into()),
+        runner_name: None,
+        force: false,
+        replace_key: false,
+    })
+    .unwrap_err();
+    assert!(
+        rev_err
+            .message()
+            .contains("token file must be distinct from other edges' key files"),
+        "{rev_err}"
+    );
+}
+
 #[tokio::test]
 async fn supervisor_cancels_monitor_and_errors_when_all_edges_terminate_without_shutdown() {
     // 1. All edge tasks panic/terminate without shutdown -> cancels monitor and returns Err.

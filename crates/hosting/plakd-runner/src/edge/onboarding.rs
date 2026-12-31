@@ -208,9 +208,22 @@ fn distinct_files(paths: [&Path; 3]) -> Result<()> {
     Ok(())
 }
 
+fn canonical_or_absolute(path: &Path) -> Result<PathBuf> {
+    let abs = absolute(path)?;
+    if let Ok(canon) = abs.canonicalize() {
+        return Ok(canon);
+    }
+    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name())
+        && let Ok(canon_parent) = parent.canonicalize()
+    {
+        return Ok(canon_parent.join(name));
+    }
+    Ok(abs)
+}
+
 fn same_file_identity(a: &Path, b: &Path) -> Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
-    if a == b {
+    if a == b || canonical_or_absolute(a)? == canonical_or_absolute(b)? {
         return Ok(true);
     }
     let stat_a = keys::existing_file(a)
@@ -231,38 +244,62 @@ fn same_file_identity(a: &Path, b: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn other_edge_key_files(doc: &toml_edit::DocumentMut, target_edge: Option<&str>) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
+#[derive(Default)]
+struct OtherEdgeFiles {
+    keys: Vec<PathBuf>,
+    tokens: Vec<PathBuf>,
+}
+
+fn other_edge_files(doc: &toml_edit::DocumentMut, target_edge: Option<&str>) -> OtherEdgeFiles {
+    let mut files = OtherEdgeFiles::default();
+    let mut record = |table: &dyn toml_edit::TableLike| {
+        if let Some(path) = table.get("key_file").and_then(toml_edit::Item::as_str) {
+            files.keys.push(PathBuf::from(path));
+        }
+        if let Some(path) = table.get("token_file").and_then(toml_edit::Item::as_str) {
+            files.tokens.push(PathBuf::from(path));
+        }
+    };
     if target_edge.is_some()
-        && let Some(path) = doc
-            .get("edge")
-            .and_then(toml_edit::Item::as_table_like)
-            .and_then(|table| table.get("key_file"))
-            .and_then(toml_edit::Item::as_str)
+        && let Some(edge) = doc.get("edge").and_then(toml_edit::Item::as_table_like)
     {
-        paths.push(PathBuf::from(path));
+        record(edge);
     }
     if let Some(edges) = doc.get("edges").and_then(toml_edit::Item::as_table_like) {
         for (name, item) in edges.iter() {
             if target_edge == Some(name) {
                 continue;
             }
-            if let Some(path) = item
-                .as_table_like()
-                .and_then(|table| table.get("key_file"))
-                .and_then(toml_edit::Item::as_str)
-            {
-                paths.push(PathBuf::from(path));
+            if let Some(table) = item.as_table_like() {
+                record(table);
             }
         }
     }
-    paths
+    files
 }
 
-fn check_no_shared_key_replacement(key: &Path, other_keys: &[PathBuf]) -> Result<()> {
-    for other in other_keys {
-        let other = absolute(other)?;
-        if same_file_identity(key, &other)? {
+fn check_other_edge_file_isolation(
+    key: &Path,
+    token: &Path,
+    replace_key: bool,
+    others: &OtherEdgeFiles,
+) -> Result<()> {
+    for other_token in &others.tokens {
+        let other_token = absolute(other_token)?;
+        if same_file_identity(key, &other_token)? {
+            return Err(Failure::new(
+                "key file must be distinct from other edges' token files",
+            ));
+        }
+    }
+    for other_key in &others.keys {
+        let other_key = absolute(other_key)?;
+        if same_file_identity(token, &other_key)? {
+            return Err(Failure::new(
+                "token file must be distinct from other edges' key files",
+            ));
+        }
+        if replace_key && same_file_identity(key, &other_key)? {
             return Err(Failure::new(
                 "refusing --replace-key: key file is shared with another configured edge",
             ));
@@ -328,24 +365,20 @@ pub(super) fn init_edge_for(
     let key = absolute(args.key_file.as_deref().unwrap_or(&default_key))?;
     let config = home.config_path();
     distinct_files([&key, &token, &config])?;
-    let other_keys = std::cell::RefCell::new(Vec::new());
+    let other_files = std::cell::RefCell::new(OtherEdgeFiles::default());
     let (_, public) = home.update_consent(
         &args.home_id,
         Some(&args.host_key),
         args.edge_name.as_deref(),
         |doc| {
-            let keys = other_edge_key_files(doc, args.edge_name.as_deref());
-            if args.replace_key {
-                check_no_shared_key_replacement(&key, &keys)?;
-            }
-            *other_keys.borrow_mut() = keys;
+            let others = other_edge_files(doc, args.edge_name.as_deref());
+            check_other_edge_file_isolation(&key, &token, args.replace_key, &others)?;
+            *other_files.borrow_mut() = others;
             args.edit(doc, &url, &key, &token)
         },
         |locked| {
             distinct_files([&key, &token, &config])?;
-            if args.replace_key {
-                check_no_shared_key_replacement(&key, &other_keys.borrow())?;
-            }
+            check_other_edge_file_isolation(&key, &token, args.replace_key, &other_files.borrow())?;
             let public = match keys::generate_with_lock(&key, args.replace_key, Some(locked)) {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !args.replace_key => {
                     keys::public(&key)
