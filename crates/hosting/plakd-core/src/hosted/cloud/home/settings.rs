@@ -15,71 +15,298 @@ pub(super) const V6_SCHEMA: &[(&str, &str)] = &[(
     "CREATE TABLE home_runner_roots(name TEXT PRIMARY KEY, machine TEXT NOT NULL, roots TEXT NOT NULL) WITHOUT ROWID",
 )];
 
+/// Maximum rows loaded into memory per keyset-paginated batch during the
+/// schema revision 8 settings normalization.
+const MIGRATE_V8_BATCH_SIZE: usize = 16;
+
 /// Schema revision 8 migration: strips removed external-agent fields and the
 /// removed `amp` pack exposure key from every persisted `home_settings` JSON
 /// row so stores upgraded from revision 6 or 7 deserialize under strict
 /// `HostedLineTools` / `HostedTemplateTools` decoding.
+///
+/// Iterates in keyset-paginated batches inside the caller's admission
+/// transaction to bound memory on Workers, and fails closed on malformed JSON
+/// rather than advancing `schema_revision` over unmigrated rows.
 pub(super) fn migrate_v8_strip_external_agents(tx: &impl Sql) -> Result<()> {
-    let mut rows = Vec::new();
-    tx.visit(
-        "SELECT revision, document FROM home_settings ORDER BY revision ASC",
-        &[],
-        |row| {
-            rows.push((row.u64(0)?, row.text(1)?.to_owned()));
-            Ok(())
-        },
-    )?;
-    for (revision, document) in rows {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&document) else {
-            continue;
-        };
-        if strip_external_agents_from_settings(&mut value) {
-            let updated = serde_json::to_string(&value)?;
-            tx.run(
-                "UPDATE home_settings SET document=?1 WHERE revision=?2",
-                &[Text(&updated), U64(revision)],
-            )?;
+    let mut cursor: Option<u64> = None;
+    loop {
+        let mut batch = Vec::with_capacity(MIGRATE_V8_BATCH_SIZE);
+        match cursor {
+            None => tx.visit(
+                "SELECT revision, document FROM home_settings ORDER BY revision ASC LIMIT 16",
+                &[],
+                |row| {
+                    batch.push((row.u64(0)?, row.text(1)?.to_owned()));
+                    Ok(())
+                },
+            )?,
+            Some(last) => tx.visit(
+                "SELECT revision, document FROM home_settings WHERE revision > ?1 ORDER BY revision ASC LIMIT 16",
+                &[U64(last)],
+                |row| {
+                    batch.push((row.u64(0)?, row.text(1)?.to_owned()));
+                    Ok(())
+                },
+            )?,
+        }
+        if batch.is_empty() {
+            break;
+        }
+        for (revision, document) in &batch {
+            if let Some(updated) = strip_legacy_external_agents_json(document)? {
+                tx.run(
+                    "UPDATE home_settings SET document=?1 WHERE revision=?2",
+                    &[Text(&updated), U64(*revision)],
+                )?;
+            }
+        }
+        let fetched = batch.len();
+        cursor = batch.last().map(|(revision, _)| *revision);
+        if fetched < MIGRATE_V8_BATCH_SIZE {
+            break;
         }
     }
     Ok(())
 }
 
-fn strip_external_agents_from_settings(value: &mut serde_json::Value) -> bool {
-    let Some(line_tools) = value
-        .as_object_mut()
-        .and_then(|root| root.get_mut("line_tools"))
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return false;
-    };
-    let mut changed = false;
-    changed |= line_tools.remove("root_external_agents").is_some();
-    changed |= line_tools.remove("external_agent_default_mode").is_some();
-    if let Some(templates) = line_tools
-        .get_mut("templates")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for template in templates.values_mut() {
-            let Some(template_obj) = template.as_object_mut() else {
-                continue;
+/// Decodes an internal `Home.settingsAt` RPC reply (`null` or a settings JSON
+/// document), tolerating only the four retired built-in Amp keys
+/// (`line_tools.root_external_agents`, `line_tools.external_agent_default_mode`,
+/// `line_tools.templates.*.external_agents`, and
+/// `line_tools.templates.*.exposure.amp`) during mixed-version Cloudflare
+/// deferred Durable Object rollouts while a rev-7 Home serves a newer Line.
+///
+/// External HTTP `PUT /api/settings` and `PUT /admin/settings` must never call
+/// this helper; they decode strictly into [`HostedSettings`].
+///
+/// # Errors
+/// Returns a JSON error if `reply` is malformed or contains any unknown field
+/// other than the retired built-in Amp keys.
+pub fn decode_internal_settings(
+    reply: &str,
+) -> std::result::Result<Option<HostedSettings>, serde_json::Error> {
+    match serde_json::from_str::<Option<HostedSettings>>(reply) {
+        Ok(Some(mut settings)) => {
+            if let Some(tools) = &mut settings.line_tools {
+                for template in tools.templates.values_mut() {
+                    template.exposure.remove("amp");
+                }
+            }
+            Ok(Some(settings))
+        }
+        Ok(None) => Ok(None),
+        Err(original) => {
+            let Ok(Some(normalized)) = strip_legacy_external_agents_json(reply) else {
+                return Err(original);
             };
-            changed |= template_obj.remove("external_agents").is_some();
-            let remove_empty_exposure = if let Some(exposure) = template_obj
-                .get_mut("exposure")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                let removed_amp = exposure.remove("amp").is_some();
-                changed |= removed_amp;
-                removed_amp && exposure.is_empty()
-            } else {
-                false
-            };
-            if remove_empty_exposure {
-                template_obj.remove("exposure");
+            serde_json::from_str::<HostedSettings>(&normalized).map(Some)
+        }
+    }
+}
+
+/// Lossless JSON tree used only by the rev-8 settings scrubber and internal
+/// `settingsAt` compatibility decoder. Unlike `serde_json::Value`, it never
+/// special-cases `$serde_json::private::RawValue` keys when the workspace
+/// enables `serde_json/raw_value`, and preserves object key order.
+enum JsonNode {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Str(String),
+    Array(Vec<Self>),
+    Object(Vec<(String, Self)>),
+}
+
+impl Serialize for JsonNode {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Null => serializer.serialize_unit(),
+            Self::Bool(value) => serializer.serialize_bool(*value),
+            Self::Int(value) => serializer.serialize_i64(*value),
+            Self::Uint(value) => serializer.serialize_u64(*value),
+            Self::Float(value) => serializer.serialize_f64(*value),
+            Self::Str(value) => serializer.serialize_str(value),
+            Self::Array(items) => {
+                use serde::ser::SerializeSeq as _;
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(item)?;
+                }
+                seq.end()
+            }
+            Self::Object(entries) => {
+                use serde::ser::SerializeMap as _;
+                let mut map = serializer.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
             }
         }
     }
-    changed
+}
+
+impl<'de> Deserialize<'de> for JsonNode {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = JsonNode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Null)
+            }
+
+            fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Int(value))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Uint(value))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Float(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Str(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E> {
+                Ok(JsonNode::Str(value))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(JsonNode::Array(items))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    entries.push((key, value));
+                }
+                Ok(JsonNode::Object(entries))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn retain_without(entries: &mut Vec<(String, JsonNode)>, key: &str) -> bool {
+    let before = entries.len();
+    entries.retain(|(existing, _)| existing != key);
+    entries.len() != before
+}
+
+/// Strips only the retired built-in Amp keys from a persisted `home_settings`
+/// JSON object using [`JsonNode`] so unrelated fields (including arbitrary
+/// header maps) are preserved verbatim without `serde_json::Value` raw-value
+/// mangling. Returns `Ok(None)` when the document contains none of those keys.
+fn strip_legacy_external_agents_json(
+    document: &str,
+) -> std::result::Result<Option<String>, serde_json::Error> {
+    use serde::de::Error as _;
+
+    let mut node: JsonNode = serde_json::from_str(document)?;
+    let JsonNode::Object(ref mut root) = node else {
+        return Err(serde_json::Error::custom(
+            "home_settings document must be a JSON object",
+        ));
+    };
+    let mut changed = false;
+    for (key, value) in root.iter_mut() {
+        if key != "line_tools" {
+            continue;
+        }
+        let line_tools = match value {
+            JsonNode::Null => continue,
+            JsonNode::Object(entries) => entries,
+            _ => {
+                return Err(serde_json::Error::custom(
+                    "line_tools must be a JSON object",
+                ));
+            }
+        };
+        changed |= retain_without(line_tools, "root_external_agents");
+        changed |= retain_without(line_tools, "external_agent_default_mode");
+        for (lt_key, lt_value) in line_tools.iter_mut() {
+            if lt_key != "templates" {
+                continue;
+            }
+            let templates = match lt_value {
+                JsonNode::Null => continue,
+                JsonNode::Object(entries) => entries,
+                _ => {
+                    return Err(serde_json::Error::custom(
+                        "line_tools.templates must be a JSON object",
+                    ));
+                }
+            };
+            for (_, template_val) in templates.iter_mut() {
+                let JsonNode::Object(template) = template_val else {
+                    return Err(serde_json::Error::custom(
+                        "line_tools template entry must be a JSON object",
+                    ));
+                };
+                changed |= retain_without(template, "external_agents");
+                let mut remove_empty_exposure = false;
+                for (t_key, t_value) in template.iter_mut() {
+                    if t_key != "exposure" {
+                        continue;
+                    }
+                    let exposure = match t_value {
+                        JsonNode::Null => continue,
+                        JsonNode::Object(entries) => entries,
+                        _ => {
+                            return Err(serde_json::Error::custom(
+                                "line_tools template exposure must be a JSON object",
+                            ));
+                        }
+                    };
+                    if retain_without(exposure, "amp") {
+                        changed = true;
+                        if exposure.is_empty() {
+                            remove_empty_exposure = true;
+                        }
+                    }
+                }
+                if remove_empty_exposure {
+                    retain_without(template, "exposure");
+                }
+            }
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    serde_json::to_string(&node).map(Some)
 }
 
 /// Maximum encoded bytes kept for one runner's cached roots list.

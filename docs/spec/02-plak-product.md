@@ -1498,7 +1498,13 @@ single deploy when an object activates on the new build. During a deferred
 update existing objects keep running the old code while new instances start
 with the new code, so cross-object messages tolerate additive optional fields
 and non-additive protocol changes follow the two-phase revision rule of
-section 4.8.
+section 4.8. Home storage revision 8 normalizes retired built-in Amp
+`line_tools` keys in place from persisted `home_settings` rows while preserving
+in-place schema compatibility from the cut floor (`OLDEST_REVISION = 6`), and
+lines tolerate only those retired keys on internal `settingsAt` reads while
+external settings writes stay strict; previously Amp-enabled live lines whose
+frozen tool registry changed fail closed on reopen and continue on a new
+session, fork, or settled-history import.
 
 **Revisions and rollback.** Floor-pinned additive SQLite store revisions
 advance in one deploy on both shells; only non-additive cross-object

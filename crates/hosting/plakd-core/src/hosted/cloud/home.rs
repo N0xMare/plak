@@ -36,7 +36,9 @@ pub use sessions::{
     CloseNode, ForkSession, MessageNode, NewSession, SessionCreation, SessionStop, StopSession,
     SubmitMode, SubmitSession,
 };
-pub use settings::{PairingChange, PairingProof, RunnerPin, RunnerRoots, SettingsUpdate};
+pub use settings::{
+    PairingChange, PairingProof, RunnerPin, RunnerRoots, SettingsUpdate, decode_internal_settings,
+};
 
 const KEY: &str = "home";
 /// Revision 6 holds all Home durable state in SQLite with no Durable Object KV:

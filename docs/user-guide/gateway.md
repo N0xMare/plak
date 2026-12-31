@@ -169,7 +169,10 @@ key files: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY` and
 `key clear` for that account refuse with
 `the gateway environment variable <NAME> overrides the stored key`. Named
 accounts (`openai/work`) never read the environment. No `.env` file is read.
-Changing the environment needs a gateway restart.
+Changing the environment needs a gateway restart. If you upgraded from a build
+that held a retired built-in `amp` token, revoke it and remove any leftover
+`$PLAK_HOME/secrets/amp.key` file on disk manually (`plak-gateway key clear amp`
+no longer recognizes `amp`).
 
 ## Checking credentials
 

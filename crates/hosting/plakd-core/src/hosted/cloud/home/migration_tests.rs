@@ -342,7 +342,10 @@ impl Database for FailOnSqlDb {
 }
 
 fn legacy_settings_with_removed_amp_fields(principals: &[&str]) -> String {
-    let mut value = serde_json::to_value(tests::settings(principals)).unwrap();
+    let mut base = tests::settings(principals);
+    let helper = base.templates["coder"].clone();
+    base.templates.insert("helper".to_owned(), helper);
+    let mut value = serde_json::to_value(base).unwrap();
     value["line_tools"] = json!({
         "root_external_agents": true,
         "external_agent_default_mode": "smart",
@@ -356,7 +359,7 @@ fn legacy_settings_with_removed_amp_fields(principals: &[&str]) -> String {
                     "web": "deferred"
                 }
             },
-            "amp-only": {
+            "helper": {
                 "external_agents": false,
                 "exposure": {
                     "amp": "eager"
@@ -366,7 +369,10 @@ fn legacy_settings_with_removed_amp_fields(principals: &[&str]) -> String {
         "mcp": {
             "amp": {
                 "url": "https://amp-mcp.example/mcp",
-                "gateway": true
+                "gateway": true,
+                "headers": {
+                    "X-Workspace": "ws-1"
+                }
             }
         }
     });
@@ -498,9 +504,16 @@ fn home_rev6_and_rev7_with_legacy_external_agent_settings_migrate_cleanly_to_rev
                 ]
                 .into()
             );
-            assert_eq!(line_tools.templates["amp-only"].mcp, Vec::<String>::new());
-            assert_eq!(line_tools.templates["amp-only"].exposure, BTreeMap::new());
+            assert_eq!(line_tools.templates["helper"].mcp, Vec::<String>::new());
+            assert_eq!(line_tools.templates["helper"].exposure, BTreeMap::new());
             assert!(line_tools.mcp["amp"].gateway);
+            assert_eq!(
+                line_tools.mcp["amp"]
+                    .headers
+                    .get("X-Workspace")
+                    .map(String::as_str),
+                Some("ws-1")
+            );
 
             // Older historical settings revisions are scrubbed too so
             // settings_at(1) decodes cleanly.
@@ -512,7 +525,14 @@ fn home_rev6_and_rev7_with_legacy_external_agent_settings_migrate_cleanly_to_rev
                     .contains_key("amp")
             );
 
-            // PUT still strictly refuses legacy `exposure.amp` via admission.
+            // The migrated document itself admits cleanly via PUT.
+            assert!(matches!(
+                tx.put_settings(2, doc)?,
+                SettingsUpdate::Updated { revision: 3, .. }
+            ));
+
+            // PUT still strictly refuses legacy `exposure.amp` with the exact
+            // exposure refusal message.
             let mut rejected = doc.clone();
             rejected
                 .line_tools
@@ -523,14 +543,159 @@ fn home_rev6_and_rev7_with_legacy_external_agent_settings_migrate_cleanly_to_rev
                 .unwrap()
                 .exposure
                 .insert("amp".to_owned(), HostedToolExposure::Eager);
-            assert!(matches!(
-                tx.put_settings(2, &rejected),
-                Err(Error::Operation(_))
-            ));
+            let Err(Error::Operation(error)) = tx.put_settings(3, &rejected) else {
+                panic!("expected exposure.amp refusal on put_settings");
+            };
+            assert!(
+                error.to_string().contains("exposure names `amp`"),
+                "unexpected refusal: {error}"
+            );
             Ok::<_, Error>(())
         })
         .unwrap();
     }
+}
+
+#[test]
+fn home_rev8_migration_paginates_across_batches_and_fails_closed_on_corrupt_json() {
+    let db = build_home_v6_fixture(6);
+    let total_revisions = 25_u64;
+    db.transaction::<_, sql::Error>(|tx| {
+        tx.run("DELETE FROM home_settings", &[])?;
+        for rev in 1..=total_revisions {
+            let principal = format!("owner-{rev}");
+            let doc = legacy_settings_with_removed_amp_fields(&[principal.as_str()]);
+            tx.run(
+                "INSERT INTO home_settings VALUES(?1,?2)",
+                &[U64(rev), Text(&doc)],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let home = Home::open(&db, "ignored-candidate-id", 1_000).unwrap();
+    assert_eq!(home.schema_revision(), 8);
+    db.transaction(|tx| {
+        let tx = home.bind(tx)?;
+        for rev in 1..=total_revisions {
+            let doc = tx.settings_at(rev)?.expect("revision kept");
+            assert_eq!(doc.principals, [format!("owner-{rev}")]);
+            let tools = doc.line_tools.as_ref().unwrap();
+            assert_eq!(tools.templates["coder"].mcp, ["amp"]);
+            assert!(!tools.templates["coder"].exposure.contains_key("amp"));
+        }
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+
+    for (start_revision, bad_document) in [
+        (6_u64, "{not-valid-json"),
+        (7_u64, "[]"),
+        (7_u64, r#"{"line_tools": 42}"#),
+    ] {
+        let corrupt = build_home_v6_fixture(start_revision);
+        corrupt
+            .transaction::<_, sql::Error>(|tx| {
+                if start_revision >= 7 {
+                    for (_, ddl) in projects::V7_SCHEMA {
+                        tx.run(ddl, &[])?;
+                    }
+                }
+                tx.run(
+                    "UPDATE home_settings SET document=?1 WHERE revision=?2",
+                    &[Text(bad_document), U64(1)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let before = snapshot(&corrupt);
+        let Err(error) = Home::open(&corrupt, "ignored-id", 1_000) else {
+            panic!("corrupt rev-{start_revision} row ({bad_document}) must fail Home::open");
+        };
+        assert!(
+            matches!(error, Error::Json(_)),
+            "expected Error::Json for {bad_document}, got {error:?}"
+        );
+        assert_eq!(
+            snapshot(&corrupt),
+            before,
+            "corrupt row must roll back admission unchanged"
+        );
+    }
+}
+
+#[test]
+fn decode_internal_settings_tolerates_only_retired_amp_keys_for_mixed_version_do_rollout() {
+    use crate::hosted::cloud::line::cell_heap::CellHeap;
+    use crate::hosted::cloud::line::tools::LineTools;
+    use crate::hosted::line_settings::admit_hosted_settings;
+    use plakd_wire_types::hosted_settings::HostedToolExposure;
+
+    assert_eq!(decode_internal_settings("null").unwrap(), None);
+
+    // Full legacy rev-7 Home `settingsAt` payload (all 4 retired keys + valid MCP `amp`).
+    let legacy = legacy_settings_with_removed_amp_fields(&["owner"]);
+    let decoded = decode_internal_settings(&legacy).unwrap().unwrap();
+    assert_eq!(admit_hosted_settings(&decoded), Ok(()));
+    let resolved = LineTools::resolve(
+        decoded.line_tools.clone().unwrap(),
+        &|_| None,
+        CellHeap::default(),
+    );
+    assert!(resolved.is_ok(), "resolved failed: {:?}", resolved.err());
+    assert_eq!(
+        decoded.line_tools.as_ref().unwrap().templates["coder"].exposure,
+        [
+            ("mcp:amp".to_owned(), HostedToolExposure::Eager),
+            ("web".to_owned(), HostedToolExposure::Deferred),
+        ]
+        .into()
+    );
+
+    // Rev-7 Home payload containing ONLY `exposure.amp` (no removed struct fields).
+    let mut exposure_only = serde_json::to_value(tests::settings(&["owner"])).unwrap();
+    exposure_only["line_tools"] = json!({
+        "templates": {
+            "coder": {
+                "exposure": { "amp": "eager", "web": "eager" }
+            }
+        }
+    });
+    let decoded_exposure = decode_internal_settings(&exposure_only.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(admit_hosted_settings(&decoded_exposure), Ok(()));
+    assert_eq!(
+        decoded_exposure.line_tools.as_ref().unwrap().templates["coder"].exposure,
+        [("web".to_owned(), HostedToolExposure::Eager)].into()
+    );
+
+    // Any OTHER unknown field must still be strictly refused, even alongside
+    // retired Amp keys.
+    let mut with_bogus: Value = serde_json::from_str(&legacy).unwrap();
+    with_bogus["line_tools"]["unexpected_field"] = json!(true);
+    assert!(decode_internal_settings(&with_bogus.to_string()).is_err());
+
+    let mut with_bogus_template: Value = serde_json::from_str(&legacy).unwrap();
+    with_bogus_template["line_tools"]["templates"]["coder"]["code_mode"] = json!(true);
+    assert!(decode_internal_settings(&with_bogus_template.to_string()).is_err());
+
+    // Raw JSON containing the serde_json `$serde_json::private::RawValue` key
+    // inside a string map survives scrubbing verbatim without raw_value mangling.
+    let raw_key_payload = legacy.replace(
+        r#""X-Workspace":"ws-1""#,
+        r#""$serde_json::private::RawValue":"literal-value""#,
+    );
+    assert!(raw_key_payload.contains("$serde_json::private::RawValue"));
+    let decoded_raw_key = decode_internal_settings(&raw_key_payload).unwrap().unwrap();
+    assert_eq!(
+        decoded_raw_key.line_tools.as_ref().unwrap().mcp["amp"]
+            .headers
+            .get("$serde_json::private::RawValue")
+            .map(String::as_str),
+        Some("literal-value")
+    );
 }
 
 #[test]

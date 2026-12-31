@@ -158,7 +158,7 @@ impl Host {
             .map_err(|_| transient("settings read failed"))?
             .as_string()
             .ok_or_else(|| transient("settings read returned no document"))?;
-        serde_json::from_str::<Option<HostedSettings>>(&reply)
+        plakd_core::home::decode_internal_settings(&reply)
             .map_err(|_| transient("settings read returned an unreadable document"))?
             .ok_or_else(|| refused("the line's settings revision is no longer kept by Home"))
     }
