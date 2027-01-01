@@ -287,6 +287,19 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
         allow_refused: false,
         discard_unstarted: false,
     };
+    // Pin composition and an MCP listing on L0 so we verify both carry over
+    // across an in-place build-upgrade hold.
+    composition::pin(&line.db, plakd_wire_types::CompositionSelection::CodeModeJs).unwrap();
+    let mut pinned_mcp = BTreeMap::new();
+    pinned_mcp.insert("lebop".to_owned(), serde_json::json!([{"name": "search"}]));
+    composition::set_mcp(&line.db, &pinned_mcp).unwrap();
+
+    // `Recover` during `Phase::Refused + HOLDING_UPGRADE` must coalesce as a
+    // no-op without clearing `HOLDING_UPGRADE` or discarding queued inputs.
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 22)));
+    assert_eq!(line.state().phase, Phase::Refused);
+    assert!(line.tx(|p| is_upgrade_hold(p)));
+
     assert_eq!(
         sent(&mut line, "h-normal", normal_hold),
         applied(EffectOutcome::Rejected)
@@ -311,17 +324,33 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
             _ => None,
         })
         .collect();
+    assert!(sent_inputs.iter().any(|input| matches!(
+        input,
+        HeldInput::PinComposition {
+            composition: plakd_wire_types::CompositionSelection::CodeModeJs
+        }
+    )));
+    assert!(sent_inputs.iter().any(|input| matches!(
+        input,
+        HeldInput::PinMcp { server, .. } if server == "lebop"
+    )));
+    let turn_inputs: Vec<_> = sent_inputs
+        .iter()
+        .filter(|input| matches!(input, HeldInput::Turn { .. }))
+        .collect();
     assert!(matches!(
-        &sent_inputs[0],
+        turn_inputs[0],
         HeldInput::Turn { command, held: false, .. } if command == "fresh"
     ));
     assert!(matches!(
-        &sent_inputs[1],
+        turn_inputs[1],
         HeldInput::Turn { command, held: true, .. } if command == "later"
     ));
 
-    // Adopt those inputs onto a fresh successor line: `fresh` is runnable
-    // while `later` stays held behind it.
+    // Adopt those inputs onto a fresh successor line: EVERY adopted turn stays
+    // fenced (`held == true`) until the tree commits genesis and sends
+    // `LineControl::ResumeAdopted`, while pinned composition & MCP listings
+    // are immediately installed before `Create`.
     let mut next = Line::new();
     for (index, input) in sent_inputs.into_iter().enumerate() {
         assert_eq!(
@@ -334,9 +363,34 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
         );
     }
     sent(&mut next, "create", create(OPERATION));
+    assert_eq!(
+        composition::pinned(&next.db).unwrap(),
+        Some(plakd_wire_types::CompositionSelection::CodeModeJs)
+    );
+    assert_eq!(composition::pinned_mcp(&next.db).unwrap(), Some(pinned_mcp));
+    let fenced = next.state().turn.unwrap();
+    assert_eq!(fenced.command, "fresh");
+    assert!(
+        fenced.held,
+        "adopted prompts MUST stay fenced until Tree commits genesis and sends ResumeAdopted"
+    );
+    assert!(next.state().paused);
+
+    // Tree commits genesis and sends `ResumeAdopted { admit: Some("fresh") }`:
+    // `fresh` becomes runnable while `later` stays held behind it.
+    assert_eq!(
+        sent(
+            &mut next,
+            "resume-adopted",
+            LineControl::ResumeAdopted {
+                admit: Some("fresh".to_owned())
+            }
+        ),
+        applied(EffectOutcome::Accepted)
+    );
     let active = next.state().turn.unwrap();
     assert_eq!(active.command, "fresh");
-    assert!(!active.held, "admitted fresh prompt must remain runnable");
+    assert!(!active.held, "admitted fresh prompt must become runnable");
     assert!(next.state().paused, "held follow-ups stay paused behind it");
 
     // Releasing an upgrade hold settles back to `Phase::Refused` (never loops).
@@ -346,4 +400,68 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
     );
     assert_eq!(line.state().phase, Phase::Refused);
     assert!(!line.state().unsettled());
+}
+
+#[test]
+fn upgrade_hold_settles_withdrawn_unstarted_turns_before_export() {
+    let mut line = Line::new();
+    sent(&mut line, "c", create(OPERATION));
+    line.tx(|p| record_created(p));
+    let prompt = root_effect("p1", "cancel me", None);
+    assert_eq!(
+        line.send("m1", Expectations::default(), prompt),
+        applied(EffectOutcome::Accepted)
+    );
+    let follow = root_effect("p2", "keep me", Some("queue"));
+    assert_eq!(
+        line.send("m2", Expectations::default(), follow),
+        applied(EffectOutcome::Accepted)
+    );
+    // Refusing for reseed while `p1` is waiting; operator hits Stop (`Withdraw`)
+    // during `Phase::Refused + HOLDING_UPGRADE` before `Hold` runs.
+    assert!(line.tx(|p| refuse_line_for_reseed(p, "incompatible build", 15)));
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Withdraw, 16)));
+    assert_eq!(
+        sent(
+            &mut line,
+            "h",
+            LineControl::Hold {
+                move_no: 1,
+                allow_refused: true,
+                discard_unstarted: false,
+            }
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    let before = outbox(&line).len();
+    line.tx(|p| answer_hold(p, 1, held(), 20));
+    let emitted = outbox(&line).split_off(before);
+    assert!(
+        emitted.iter().any(|req| matches!(
+            req,
+            TreeRequest::QueueWithdrawn { command, .. } if command == "p1"
+        )),
+        "withdrawn prompt must emit QueueWithdrawn before export: {emitted:?}"
+    );
+    assert!(
+        !emitted.iter().any(|req| matches!(
+            req,
+            TreeRequest::HeldInput {
+                input: HeldInput::Turn { command, .. },
+                ..
+            } if command == "p1"
+        )),
+        "withdrawn prompt must NEVER be exported to the successor line: {emitted:?}"
+    );
+    assert!(emitted.iter().any(|req| matches!(
+        req,
+        TreeRequest::HeldInput {
+            input: HeldInput::Turn {
+                command,
+                held: false,
+                ..
+            },
+            ..
+        } if command == "p2"
+    )));
 }

@@ -299,6 +299,33 @@ pub(in super::super) fn update_notice(
     notice(tx, id, &held)
 }
 
+/// Clears obsolete `RecoverSession` remedies from prior host notices in
+/// session `id` (keeping each notice's text and transcript position) when a
+/// session has recovered or been proven permanently unrecoverable in place.
+pub(in super::super) fn clear_recover_remedies(tx: &impl Sql, id: &str) -> Result<()> {
+    let stale: Vec<String> = notices(tx, id, "plak:host-notice:")?
+        .into_iter()
+        .filter(|entry| {
+            matches!(
+                &entry.row,
+                TranscriptRow::Notice(row)
+                    if row.remedy
+                        == Some(plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {})
+            )
+        })
+        .map(|entry| entry.notice_id)
+        .collect();
+    for notice_id in stale {
+        let next_id = format!("{notice_id}:cleared");
+        update_notice(tx, id, &notice_id, &next_id, |row| {
+            if let TranscriptRow::Notice(notice) = row {
+                notice.remedy = None;
+            }
+        })?;
+    }
+    Ok(())
+}
+
 pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntents> {
     let mut intents = host_intents(tx, id)?;
     intents.notices = notices(tx, id, "")?;

@@ -780,10 +780,37 @@ pub fn scripted_agent_builder_with_extensions(
     cursor: Arc<AtomicU64>,
     extensions: Vec<ToolRegistration>,
 ) -> HarnessResult<AgentBuilder> {
+    scripted_agent_builder_with_extensions_for_account(
+        workspace,
+        controller,
+        script,
+        cursor,
+        extensions,
+        b"offline-loopback-account",
+    )
+}
+
+/// [`scripted_agent_builder_with_extensions`] bound to an explicit provider
+/// account identity `account`.
+///
+/// # Errors
+///
+/// As [`scripted_agent_builder_with_extensions`].
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the caller hands the script's ownership to the builder it builds"
+)]
+pub fn scripted_agent_builder_with_extensions_for_account(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: Arc<ScriptPlan>,
+    cursor: Arc<AtomicU64>,
+    extensions: Vec<ToolRegistration>,
+    account: &[u8],
+) -> HarnessResult<AgentBuilder> {
     if script.process_tools {
         return Err("the scripted agent builder takes no process tools".into());
     }
-    let account = b"offline-loopback-account";
     let descriptor = script_descriptor(account, &script)?;
     let model = ScriptedOperation::Turn(cursor).model(
         controller.clone(),

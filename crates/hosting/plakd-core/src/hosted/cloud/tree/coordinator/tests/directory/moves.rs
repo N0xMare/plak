@@ -65,9 +65,14 @@ impl Session {
                         Sent::Create(node.account, Box::new(seed.unwrap()))
                     }
                     Ok(LineControl::Adopt { input }) => {
-                        let (HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. }) =
-                            input;
-                        Sent::Control(format!("adopt {command}"))
+                        let name = match input {
+                            HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. } => {
+                                command
+                            }
+                            HeldInput::PinComposition { .. } => "pin:composition".to_owned(),
+                            HeldInput::PinMcp { server, .. } => format!("pin:mcp:{server}"),
+                        };
+                        Sent::Control(format!("adopt {name}"))
                     }
                     Ok(_) => Sent::Control(body["op"].as_str().unwrap().to_owned()),
                     Err(_) => {
@@ -1097,8 +1102,9 @@ fn build_upgrade_move_hides_moving_to_and_respects_unrecoverable_remedy() {
         assert_eq!(notice.remedy, expected, "unrecoverable={unrecoverable}");
     }
 
-    // A rejected `Hold` during build continuation is unrecoverable (e.g. a
-    // turn already started in the runtime) and must not offer RecoverSession.
+    // A rejected `Hold` during build continuation may come from an older line
+    // build during a rolling deploy (without `allow_refused` support), so it
+    // preserves `RecoverSession` instead of permanently trapping the session.
     let mut session = settled();
     session.send(
         2_000,
@@ -1126,5 +1132,136 @@ fn build_upgrade_move_hides_moving_to_and_respects_unrecoverable_remedy() {
             _ => None,
         })
         .expect("turn error notice");
-    assert_eq!(notice.remedy, None);
+    assert_eq!(
+        notice.remedy,
+        Some(plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {})
+    );
+}
+
+/// Finding #4: `fail_move()` timeout during `BuildUpgrade` must NOT synthesize
+/// an effect receipt for commands still pending in the ordered `tree -> L0`
+/// outbox, so `L0`'s eventual receipt reconciles cleanly without
+/// `contradictory command receipt` or jamming the outbox.
+#[test]
+fn build_upgrade_fail_move_timeout_does_not_poison_pending_outbox_commands() {
+    let mut session = Session::new();
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(
+        1_500,
+        ended(
+            "first",
+            turn(1),
+            FeedTurnOutcome::Completed {
+                finish: FinishReason::Stop,
+            },
+        ),
+    );
+    // Enqueue a prompt onto `tree -> L0` outbox, do NOT deliver it yet!
+    assert_eq!(
+        send(
+            &session.tree,
+            "home",
+            2,
+            root_submission("in-flight", "prompt in outbox"),
+            2_000
+        )
+        .settlement,
+        Settlement::Applied(json!("in-flight"))
+    );
+    // L0 refuses for reseed -> Tree starts BuildUpgrade and queues `Hold` behind
+    // `in-flight` on `tree -> L0`.
+    session.send(
+        2_100,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "incompatible build".to_owned(),
+            reseed: true,
+            unrecoverable: false,
+        },
+    );
+    // Move times out at 2_100 + 180_000 BEFORE `in-flight` was acknowledged!
+    let _ = session.tree.alarm(200_000).unwrap();
+    // Now deliver every remaining frame on `tree -> L0` (`in-flight`, `hold`,
+    // `release`) and acknowledge each receipt: must succeed with zero
+    // `contradictory command receipt` errors!
+    let delivered = session.messages(250_000);
+    assert!(
+        delivered
+            .iter()
+            .any(|(line, sent)| *line == 0 && *sent == Sent::Command("in-flight".to_owned())),
+        "in-flight outbox command must reconcile cleanly after timeout: {delivered:?}"
+    );
+}
+
+/// Finding #7 & #8:
+/// - If a `LimitReset` wait timer fires while a same-account `BuildUpgrade` is
+///   in flight, `finish_move()` re-arms it so `continue:<turn>` still runs on L1.
+/// - If `continue_root()` submits `continue:<turn>` against a session held in
+///   `RecoveryRequired` from a prior incompatible-build refusal, `resubmit()`
+///   starts `BuildUpgrade` and `continue_root()` must NOT overwrite
+///   `account.moving` with a stale `RootAccount` copy.
+#[test]
+fn build_upgrade_preserves_continue_at_reset_wait_across_move_and_resubmit() {
+    // Part 1 (Finding #7): timer fires while BuildUpgrade is already in flight.
+    let mut session = limited();
+    session.messages(3_000);
+    assert_eq!(session.continue_at_reset(2, 1), "accepted");
+    session.send(
+        4_000,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "incompatible build".to_owned(),
+            reseed: true,
+            unrecoverable: false,
+        },
+    );
+    assert_eq!(
+        session.messages(5_000),
+        [(0, Sent::Control("hold".to_owned()))]
+    );
+    // Reset timer is at 100s (100_000ms): fires while BuildUpgrade is in flight!
+    assert_eq!(session.messages(100_000), []);
+    // Now complete BuildUpgrade onto L1 -> finish_move() re-arms the due wait!
+    session.held(1, &[]);
+    let _ = session.messages(105_000);
+    session.on(1, 1, Vec::new());
+    let sent_after = session.messages(110_000);
+    let again = Sent::Command(format!("continue:{}", turn(1)));
+    assert!(
+        sent_after
+            .iter()
+            .any(|(line, sent)| *line == 1 && *sent == again),
+        "continue-at-reset must fire on L1 after BuildUpgrade completes: {sent_after:?}"
+    );
+
+    // Part 2 (Finding #8): session is in RecoveryRequired from a prior
+    // incompatible-build refusal with an unsent continue-at-reset wait. When
+    // the reset timer fires, `continue_root -> resubmit -> start_upgrade_move`
+    // starts BuildUpgrade without clobbering `account.moving`.
+    let mut session = limited();
+    session.messages(3_000);
+    assert_eq!(session.continue_at_reset(2, 1), "accepted");
+    session.send(
+        4_000,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "the session cannot be reopened: session old was created by an incompatible build; start a new session (reconstruction: harness plan)".to_owned(),
+            reseed: false,
+            unrecoverable: false,
+        },
+    );
+    // Fire the reset timer at 100_000ms -> starts BuildUpgrade and holds
+    // `continue:<turn>` in `moving.waiting`!
+    let at_reset = session.messages(100_000);
+    assert_eq!(at_reset, [(0, Sent::Control("hold".to_owned()))]);
+    session.held(1, &[]);
+    let _ = session.messages(105_000);
+    session.on(1, 1, Vec::new());
+    let after = session.messages(110_000);
+    assert!(
+        after
+            .iter()
+            .any(|(line, sent)| *line == 1 && *sent == again),
+        "continue_root must preserve BuildUpgrade move started by resubmit: {after:?}"
+    );
 }

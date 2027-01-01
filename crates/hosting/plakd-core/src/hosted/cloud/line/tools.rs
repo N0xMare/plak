@@ -376,7 +376,7 @@ impl LineTools {
         home: &Rc<dyn ListingHome>,
         background: &Background<'_>,
     ) -> Result<(Vec<McpCandidate>, BTreeMap<String, Value>), Box<dyn std::error::Error>> {
-        if let Some(pinned) = pinned {
+        if existing_line && let Some(pinned) = pinned {
             let mut candidates = Vec::new();
             for (name, listing_value) in pinned {
                 let server = self
@@ -403,8 +403,43 @@ impl LineTools {
                     .ok_or_else(|| format!("mcp server {name} is not configured"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut candidates = Vec::new();
+        let mut bound = BTreeMap::new();
         let mut active = Vec::with_capacity(servers.len());
         for server in servers {
+            if let Some(listing_value) = pinned.and_then(|map| map.get(server.name.as_str())) {
+                // Seeded build-upgrade successor line: reuse the source line's
+                // pinned listing for servers still enabled on this template so
+                // a transient MCP outage during upgrade never drops tools.
+                let transport = match server.transport(gateway, fetch) {
+                    Ok(transport) => transport,
+                    Err(error) => {
+                        home.degraded(&format!("mcp server {} is degraded: {error}", server.name));
+                        home.record(&server.key, &McpListingReport::Failed { failure: error });
+                        continue;
+                    }
+                };
+                let mut tools: Vec<McpTool> = serde_json::from_value(listing_value.clone())?;
+                if let Some(allowlist) = &server.allowlist {
+                    tools.retain(|tool| allowlist.contains(&tool.name));
+                }
+                let client = Arc::new(server.lazy(&transport));
+                let mut listed = Vec::new();
+                let pinned_ok = append_candidates(&server, &client, &tools, &mut listed)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        let listing =
+                            serde_json::to_value(&tools).map_err(|error| error.to_string())?;
+                        composition::pin_listing(&mut bound, server.name.as_str(), listing)
+                    });
+                match pinned_ok {
+                    Ok(()) => candidates.append(&mut listed),
+                    Err(error) => {
+                        home.degraded(&format!("mcp server {} is degraded: {error}", server.name));
+                    }
+                }
+                continue;
+            }
             match server.transport(gateway, fetch) {
                 Ok(transport) => active.push((server, transport)),
                 Err(error) if existing_line => return Err(error.into()),
@@ -418,8 +453,6 @@ impl LineTools {
             listed_tools(server, transport, existing_line, home, background)
         }))
         .await;
-        let mut candidates = Vec::new();
-        let mut bound = BTreeMap::new();
         for ((server, _), listed) in active.iter().zip(listed) {
             let Some((client, mut tools)) = listed? else {
                 continue;
@@ -591,5 +624,97 @@ mod tests {
             err.starts_with("LINE_TOOLS: ") && err.contains("missing"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn seeded_line_reuses_pinned_mcp_without_live_listing_and_drops_removed_servers() {
+        struct NoopHome;
+        impl ListingHome for NoopHome {
+            fn read<'a>(&'a self, _: &'a str) -> LocalBoxFuture<'a, Option<McpListingEntry>> {
+                Box::pin(async { None })
+            }
+            fn record(&self, _: &str, _: &McpListingReport) {}
+            fn degraded(&self, _: &str) {}
+        }
+
+        let none = |_: &str| None;
+        let tools = LineTools::parse_deployment(
+            r#"{
+                "mcp": {
+                    "lebop": { "url": "https://mcp.example.test/mcp" }
+                },
+                "templates": {
+                    "root": { "mcp": ["lebop"] }
+                }
+            }"#,
+            &none,
+            CellHeap::default(),
+        )
+        .unwrap();
+
+        let gateway = GatewayCustody::with_http_transport(
+            Arc::new(NoopTransport),
+            plakous::gateway::SensitiveBytes::new(b"plakgw1.test.key".to_vec()),
+            |_| None,
+        )
+        .unwrap();
+        let fetch = |_: &str| -> Transport { Arc::new(PanicMcpTransport) };
+        let home: Rc<dyn ListingHome> = Rc::new(NoopHome);
+        let spawn = |_: LocalBoxFuture<'static, ()>| {};
+
+        let mut pinned = BTreeMap::new();
+        pinned.insert(
+            "lebop".to_owned(),
+            serde_json::json!([{
+                "name": "search",
+                "description": "Search docs",
+                "inputSchema": { "type": "object", "properties": {} }
+            }]),
+        );
+        pinned.insert(
+            "removed_srv".to_owned(),
+            serde_json::json!([{
+                "name": "stale",
+                "description": "Removed server tool",
+                "inputSchema": { "type": "object", "properties": {} }
+            }]),
+        );
+
+        let (candidates, bound) = tools
+            .mcp_tools(
+                Some("root"),
+                false,
+                Some(&pinned),
+                &gateway,
+                &fetch,
+                &home,
+                &spawn,
+            )
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].tool.registration().name().as_str(),
+            "mcp__lebop__search"
+        );
+        assert!(bound.contains_key("lebop"));
+        assert!(
+            !bound.contains_key("removed_srv"),
+            "removed MCP server must not be retained in bound pins: {bound:?}"
+        );
+    }
+
+    struct NoopTransport;
+    impl HttpTransport for NoopTransport {
+        fn send(&self, _: plakous::runtime::HttpRequest) -> plakous::runtime::HttpResponseFuture {
+            panic!("gateway transport must not be called for pinned MCP server without auth")
+        }
+    }
+
+    struct PanicMcpTransport;
+    impl HttpTransport for PanicMcpTransport {
+        fn send(&self, _: plakous::runtime::HttpRequest) -> plakous::runtime::HttpResponseFuture {
+            panic!("live MCP HTTP listing must not run when adopted pinned_mcp covers server")
+        }
     }
 }

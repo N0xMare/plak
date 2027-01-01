@@ -341,13 +341,29 @@ pub async fn seed_line(
         |error: &dyn std::fmt::Display| SeedFailure::Transient(host_error(error.to_string()));
     let admitted = admit_export_reply(reply, seed)?;
     let operation = SessionOperationId::new(operation).map_err(|error| transient(&error))?;
+    let runtime = SessionRuntimeBinding::new(builder);
+    if seed
+        .moved
+        .as_ref()
+        .is_some_and(|moved| moved.notice.is_empty())
+    {
+        // Same-account build-upgrade continuation must never silently cross an
+        // underlying provider-account binding change (spec 02 §4.6).
+        let target_account =
+            plakous::model::hex_lower(runtime.target_binding().account_binding().bytes());
+        if admitted.history.replay_account() != target_account {
+            return Err(SeedFailure::Refused(
+                "the provider account changed since this session was recorded; move the session to the new account or start a new session"
+                    .to_owned(),
+            ));
+        }
+    }
     // The store admits the tree's recorded commitment; the facade then checks
     // the delivered history against it.
     let sessions = store
         .open_seeded(&seed.history_digest)
         .map_err(|error| transient(&error))?;
-    let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
-        .with_history(admitted.history);
+    let request = CreateSessionRequest::new(operation, runtime).with_history(admitted.history);
     match sessions
         .create_seeded_hosted_line(request, admitted.source_line, admitted.source)
         .await

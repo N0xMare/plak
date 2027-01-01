@@ -438,14 +438,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return Ok(());
         };
         self.end_wait(tx, &mut account)?;
+        // Persist the cleared wait before `resubmit` so a build-upgrade move
+        // started inside `submit` sees current account state and is never
+        // overwritten by a stale local snapshot afterwards.
+        write(tree, &account)?;
         if self.resubmit(tx, tree, &wait.turn, now)? {
+            let mut account = read(tree)?;
             account.wait = Some(Wait {
                 at: now.max(0).unsigned_abs() / 1000,
                 sent: true,
                 ..wait
             });
+            write(tree, &account)?;
         }
-        write(tree, &account)
+        Ok(())
     }
 
     /// Submits the failed root turn `turn` once more, on the line the root

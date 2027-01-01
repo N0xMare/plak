@@ -1109,8 +1109,11 @@ impl<H: LineHost> LineActor<H> {
     /// complete at the head it names.
     async fn hold(&self, state: &LineState, move_no: u64) -> Result<Step> {
         self.publish_feed().await?;
-        let head = self.state()?.map_or(state.head, |state| state.head);
         let upgrade = self.inspect(|protocol| super::is_upgrade_hold(protocol))?;
+        if upgrade {
+            self.settle_finished_turn()?;
+        }
+        let head = self.state()?.map_or(state.head, |state| state.head);
         let reply = super::ops::export_history(self, &head.to_string())
             .await
             .map_err(|error| failure(error.to_string()))?;
@@ -1199,7 +1202,6 @@ impl<H: LineHost> LineActor<H> {
                 .await
                 .map_err(failure)?
                 .is_some();
-        let mut seeded_now = false;
         let session = if created {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
@@ -1219,7 +1221,6 @@ impl<H: LineHost> LineActor<H> {
                     *self.sessions.borrow_mut() = Rc::new(sessions);
                     self.seed_failures.set(0);
                     self.transaction(|protocol| super::record_created(protocol))?;
-                    seeded_now = true;
                     session
                 }
                 Err(SeedFailure::Refused(reason)) => {
@@ -1254,11 +1255,6 @@ impl<H: LineHost> LineActor<H> {
         self.publish_feed().await?;
         let now = self.host.now_ms();
         self.transaction(|protocol| super::finish_recovery(protocol, now))?;
-        if seeded_now {
-            // Deliver the seeded genesis to the tree before starting any
-            // adopted turn so the root switches lines before live streaming.
-            self.flush().await;
-        }
         Ok(Ensured::Ready(agent, setup.summary()))
     }
 
@@ -1288,13 +1284,12 @@ impl<H: LineHost> LineActor<H> {
             ))
             .map_err(failure)?;
             let since = self.host.now_ms();
+            let runtime = SessionRuntimeBinding::new(builder);
+            let current_account =
+                plakous::model::hex_lower(runtime.target_binding().account_binding().bytes());
             let opened = self
                 .sessions()
-                .open(OpenSessionRequest::new(
-                    operation,
-                    head,
-                    SessionRuntimeBinding::new(builder),
-                ))
+                .open(OpenSessionRequest::new(operation, head, runtime))
                 .await;
             setup.add("open", since, self.host.now_ms());
             let outcome = match opened {
@@ -1303,7 +1298,7 @@ impl<H: LineHost> LineActor<H> {
                     let runner = self.link_failure.take();
                     self.drop_unowned().await;
                     return self
-                        .open_failed(&error, runner, head, state)
+                        .open_failed(&error, runner, state, &current_account)
                         .await
                         .map(Opened::Step);
                 }
@@ -1871,8 +1866,8 @@ impl<H: LineHost> LineActor<H> {
         &self,
         error: &AgentSessionsError,
         runner: Option<LinkError>,
-        head: SessionLocator,
         state: &LineState,
+        current_account: &str,
     ) -> Result<Step> {
         let runner = runner.filter(|_| error.kind() == AgentSessionsErrorKind::Internal);
         if let Some(LinkError::Busy(busy)) = &runner {
@@ -1895,8 +1890,10 @@ impl<H: LineHost> LineActor<H> {
         if runner.is_some() || !open_is_final(error) {
             return self.back_off(&reason);
         }
-        if error.kind() == AgentSessionsErrorKind::IncompatibleBuild {
-            return self.handle_incompatible_open(head, state, &reason).await;
+        if error.kind() == AgentSessionsErrorKind::IncompatibleBuild && !error.account_changed() {
+            return self
+                .handle_incompatible_open(state, &reason, current_account)
+                .await;
         }
         let now = self.host.now_ms();
         self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
@@ -1904,21 +1901,29 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Handles an `IncompatibleBuild` reopen refusal: if the line is a
-    /// quiescent, exportable root line (no mid-turn working checkpoint and no
-    /// unsettled background processes), asks the tree to continue the session
-    /// in place on a fresh compatible line seeded from its portable history.
-    /// Otherwise fails closed as unrecoverable without offering `RecoverSession`.
+    /// quiescent, exportable root line on the same underlying provider account
+    /// (no mid-turn working checkpoint and no unsettled background processes),
+    /// asks the tree to continue the session in place on a fresh compatible
+    /// line seeded from its portable history. Otherwise fails closed without
+    /// silently crossing an account boundary or offering a dead-end recovery.
     async fn handle_incompatible_open(
         &self,
-        head: SessionLocator,
         state: &LineState,
         reason: &str,
+        current_account: &str,
     ) -> Result<Step> {
         let now = self.host.now_ms();
         if state.binding.spawned_child || !state.created {
             self.transaction(|protocol| super::refuse_line_unrecoverable(protocol, reason, now))?;
             return Ok(Step::Progress);
         }
+        // Publish any already-committed feed facts first and settle a finished
+        // turn (`BeforeSettle` crash) so a completed quiescent session is not
+        // misclassified as mid-turn.
+        self.publish_feed().await?;
+        self.settle_finished_turn()?;
+        let state = self.state()?.unwrap_or_else(|| state.clone());
+        let head = state.head;
         if state
             .turn
             .as_ref()
@@ -1928,8 +1933,6 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::refuse_line_unrecoverable(protocol, msg, now))?;
             return Ok(Step::Progress);
         }
-        self.publish_feed().await?;
-        let head = self.state()?.map_or(head, |state| state.head);
         let reply = match super::ops::export_history(self, &head.to_string()).await {
             Ok(reply) => reply,
             Err(error) => {
@@ -1940,7 +1943,15 @@ impl<H: LineHost> LineActor<H> {
         };
         let now = self.host.now_ms();
         match serde_json::from_str::<ExportReply>(&reply)? {
-            ExportReply::Export(_) => {
+            ExportReply::Export(export) => {
+                if export.history.account != current_account {
+                    // An account alias rebound to a different provider account
+                    // must still cross an explicit account-move boundary
+                    // (spec 02 §4.6), never a silent same-account build upgrade.
+                    let msg = "the session cannot be reopened: the provider account changed since this session was recorded";
+                    self.transaction(|protocol| super::refuse_line(protocol, msg, now))?;
+                    return Ok(Step::Progress);
+                }
                 self.drop_session().await;
                 self.transaction(|protocol| super::refuse_line_for_reseed(protocol, reason, now))?;
             }
@@ -1955,6 +1966,20 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         Ok(Step::Progress)
+    }
+
+    /// Settles an active turn whose terminal feed fact was already published
+    /// (for example after a crash at `LineCut::BeforeSettle`).
+    fn settle_finished_turn(&self) -> Result<()> {
+        self.transaction(|protocol| {
+            if let Some(turn) = super::state(protocol)?
+                .and_then(|state| state.turn)
+                .filter(|turn| turn.fact.is_some())
+            {
+                let _ = super::settle_turn(protocol, &turn.command, turn.turn.as_deref())?;
+            }
+            Ok(())
+        })
     }
 
     async fn unrecoverable_incompatible_reason(

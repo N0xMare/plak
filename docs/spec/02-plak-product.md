@@ -921,12 +921,13 @@ turn of its attempt fails that attempt `line_refused`; one refused later stays
 the tree withdraws every root command the line had not settled, keeping a
 receipt the line already gave, and posts one error row naming the reason with the
 recover remedy unless the refusal is permanently unrecoverable in place (such as
-a non-quiescent incompatible-build checkpoint); no feed fact is fabricated. The
-session is then idle and deletable, and the root takes no command until the
-operator's recover reopens its line, except that a fresh root prompt or recover
-on a root held in `recovery_required` from a prior incompatible-build refusal
-probes the root line for quiescent in-place continuation (section 4.8). A
-transient configure failure (settings read, gateway
+a non-quiescent incompatible-build checkpoint), in which case obsolete
+`recover_session` remedies on earlier notices are also cleared; no feed fact is
+fabricated. The session is then idle and deletable, and the root takes no
+command until the operator's recover reopens its line, except that a fresh root
+prompt or recover on a root held in `recovery_required` from a prior
+incompatible-build refusal probes the root line for quiescent in-place
+continuation (section 4.8). A transient configure failure (settings read, gateway
 custody, discovery) backs off without counting toward that bound; a
 deterministic configure refusal refuses the line at once. A refused session
 open refuses the line at once when no retry can change it: it names a frozen
@@ -1911,22 +1912,31 @@ format cut. The credential gateway and runners stay on owner machines.
   or prompt reconstruction changed refuses exact reopen (`IncompatibleBuild`,
   for example `reconstruction: harness plan`): one whose cells' nested tools
   changed, one whose optional tool pack changed, and one whose session froze
-  `code_js`. When that refusal hits a **quiescent** root line (strictly
-  verified at the persisted checkpoint via `export_hosted_line`:
-  `RuntimeLifecycle::Quiescent` with no unsettled background processes and no
-  started turn), the line asks its tree to continue the session in place on a
-  fresh successor root line seeded from its exported portable history under the
-  current build's harness plan and tools, reusing the same session ID, tree,
-  transcript cursor and unstarted queue, posting one info notice
-  (`plakd: continued session on updated build`) and retiring the old line. Both
-  an incoming prompt and `Recover` on a quiescent root line already held in
+  `code_js`. When that refusal hits a **quiescent** root line on the same
+  underlying provider account binding (strictly verified at the persisted
+  checkpoint via `export_hosted_line`: `RuntimeLifecycle::Quiescent` with no
+  unsettled background processes, after settling any turn whose terminal fact
+  was already committed, and matching the current gateway account binding),
+  the line asks its tree to continue the session in place on a fresh successor
+  root line seeded from its exported portable history under the current
+  build's harness plan and tools, reusing the same session ID, tree,
+  transcript cursor, pinned composition/MCP listings and unstarted queue
+  (dropping any prompt already marked withdrawn), posting one info notice
+  (`plakd: continued session on updated build`) and retiring the old line.
+  Adopted turns on the successor line stay fenced behind a paused drain until
+  the tree receives the successor's genesis and commits the root switch (then
+  releasing runnable turns via `LineControl::ResumeAdopted`), so a successor
+  never runs tools before the switch commits and mixed-version rollouts never
+  permanently mark a quiescent line unrecoverable on a rejected hold. Both an
+  incoming prompt and `Recover` on a quiescent root line already held in
   `recovery_required` from a prior incompatible-build refusal trigger the same
-  authoritative quiescent export check and in-place re-seeding. A non-quiescent
-  mid-turn checkpoint (`Working` recovery), unsettled background processes, an
-  unreadable runtime epoch or a spawned child NEVER re-seeds and NEVER replays
-  a mutating tool: it fails closed as unrecoverable and omits the
-  `recover_session` remedy so the operator is directed to start a new session
-  rather than trapped in a dead-end recover loop.
+  authoritative quiescent export check, account-binding check, and in-place
+  re-seeding. A non-quiescent mid-turn checkpoint (`Working` recovery),
+  unsettled background processes, an unreadable runtime epoch or a spawned
+  child NEVER re-seeds and NEVER replays a mutating tool: it fails closed as
+  unrecoverable and omits (and clears obsolete) `recover_session` remedies so
+  the operator is directed to start a new session rather than trapped in a
+  dead-end recover loop.
 - **Cell rows.** Each nested call a line's cell makes is its own tool row in
   the line's transcript, with `cell_id` naming the cell and `parent_call_id`
   the call that started it, also when a later `wait` continues the cell. No

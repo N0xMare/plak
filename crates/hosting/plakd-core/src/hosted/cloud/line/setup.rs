@@ -416,11 +416,7 @@ pub async fn configure<H: SetupHost>(
     // out degraded; a definition no request can fix refuses the line.
     let since = now();
     let listings = host.listings();
-    let pinned_mcp = if existing_line {
-        composition::pinned_mcp(database).map_err(transient)?
-    } else {
-        None
-    };
+    let pinned_mcp = composition::pinned_mcp(database).map_err(transient)?;
     let (mcp, bound_mcp) = line_tools
         .mcp_tools(
             template,

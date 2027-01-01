@@ -727,6 +727,32 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
         })))
         .is_ok()
     );
+    let resume_all: LineControl =
+        serde_json::from_value(with_extra(json!({"op": "resume_adopted"}))).unwrap();
+    assert_eq!(resume_all, LineControl::ResumeAdopted { admit: None });
+    let resume_one: LineControl = serde_json::from_value(with_extra(json!({
+        "op": "resume_adopted", "admit": "cmd-1"
+    })))
+    .unwrap();
+    assert_eq!(
+        resume_one,
+        LineControl::ResumeAdopted {
+            admit: Some("cmd-1".to_owned())
+        }
+    );
+    assert!(
+        serde_json::from_value::<HeldInput>(with_extra(json!({
+            "kind": "pin_composition",
+            "composition": plakd_wire_types::CompositionSelection::CodeModeJs.as_str()
+        })))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<HeldInput>(with_extra(json!({
+            "kind": "pin_mcp", "server": "lebop", "listing": []
+        })))
+        .is_ok()
+    );
     let account_refused = RootAccountRefused {
         account_refused: plakd_wire_types::AccountChoiceRefusal::RootBusy,
     };

@@ -61,6 +61,13 @@ pub(super) struct Moving {
     /// Whether the source line handed over an active (non-held) turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     adopted_active: bool,
+    /// First runnable (`held: false`) command handed over by the source line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopted_admit: Option<String>,
+    /// Whether the source line also handed over at least one paused
+    /// (`held: true`) turn behind its drain pause.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adopted_paused: bool,
 }
 
 impl Moving {
@@ -177,6 +184,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             until: now.saturating_add(MOVE_MS),
             kind: MoveKind::Account,
             adopted_active: false,
+            adopted_admit: None,
+            adopted_paused: false,
         };
         self.enqueue_control(
             tx,
@@ -239,6 +248,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             until: now.saturating_add(MOVE_MS),
             kind: MoveKind::BuildUpgrade,
             adopted_active: false,
+            adopted_admit: None,
+            adopted_paused: false,
         };
         self.enqueue_control(
             tx,
@@ -295,14 +306,34 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         if let Some((mut account, mut moving)) = Self::held_for(tree, line, move_no)? {
-            if matches!(&input, HeldInput::Turn { held: false, .. }) {
-                moving.adopted_active = true;
-            }
-            let (HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. }) = &input;
+            let msg_suffix = match &input {
+                HeldInput::Turn {
+                    command,
+                    held: false,
+                    ..
+                } => {
+                    moving.adopted_active = true;
+                    if moving.adopted_admit.is_none() {
+                        moving.adopted_admit = Some(command.clone());
+                    }
+                    command.clone()
+                }
+                HeldInput::Turn {
+                    command,
+                    held: true,
+                    ..
+                } => {
+                    moving.adopted_paused = true;
+                    command.clone()
+                }
+                HeldInput::Steer { command, .. } => command.clone(),
+                HeldInput::PinComposition { .. } => "pin:composition".to_owned(),
+                HeldInput::PinMcp { server, .. } => format!("pin:mcp:{server}"),
+            };
             self.enqueue_control(
                 tx,
                 &moving.line,
-                &format!("adopt:{}:{command}", moving.line),
+                &format!("adopt:{}:{msg_suffix}", moving.line),
                 Expectations::default(),
                 &LineControl::Adopt { input },
                 now,
@@ -419,6 +450,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         } else {
             "plakd: continued session on updated build".to_owned()
         };
+        if was_recovery {
+            rows::clear_recover_remedies(tx, &session)?;
+        }
         rows::post_notice(
             tx,
             &session,
@@ -429,14 +463,34 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree.hosted_move_root(line.clone(), genesis, moving.account.clone());
         self.retire(tx, &source, now)?;
         account.retired.push(source);
-        // The wait was for the limit of the account the root left.
+        // The wait was for the limit of the account the root left; a same-
+        // account build continuation keeps any pending unsent reset wait and
+        // re-arms it in case its timer fired while the move was in flight.
         if moving.is_account_move() {
             self.end_wait(tx, &mut account)?;
+        } else if let Some(wait) = account.wait.as_ref().filter(|wait| !wait.sent) {
+            self.arm_wait(tx, wait)?;
         }
         self.end_move(tx)?;
         write(tree, &account)?;
         if was_recovery {
             self.settle_waits(tx, tree, now)?;
+        }
+        // Release adopted runnable turns on the successor line strictly AFTER
+        // this transaction commits the root switch to its genesis.
+        if moving.adopted_active {
+            let admit = moving
+                .adopted_paused
+                .then(|| moving.adopted_admit.clone())
+                .flatten();
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("resume-adopted:{line}"),
+                Expectations::default(),
+                &LineControl::ResumeAdopted { admit },
+                now,
+            )?;
         }
         if moving.is_account_move()
             && let Some(turn) = moving.turn
@@ -622,12 +676,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     let reason = if is_account {
                         "the session started other work first"
                     } else {
-                        "the session cannot be continued on this build; start a new session"
+                        "the session could not pause for build continuation"
                     };
-                    self.fail_move(tx, tree, reason, !is_account, now)?;
+                    // A rejected `Hold` may come from an older line build that
+                    // does not understand `allow_refused` during a rolling
+                    // deploy; only an explicit `unrecoverable: true` refusal
+                    // suppresses `RecoverSession`.
+                    self.fail_move(tx, tree, reason, false, now)?;
                 }
             }
-            LineControl::Release { .. } | LineControl::Adopt { .. } | LineControl::Retire => {}
+            LineControl::Release { .. }
+            | LineControl::Adopt { .. }
+            | LineControl::ResumeAdopted { .. }
+            | LineControl::Retire => {}
             LineControl::Create { seed, .. }
                 if account
                     .moving

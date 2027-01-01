@@ -843,6 +843,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             | LineControl::Hold { .. }
             | LineControl::Release { .. }
             | LineControl::Adopt { .. }
+            | LineControl::ResumeAdopted { .. }
             | LineControl::Retire => {}
         }
         Ok(())
@@ -1103,14 +1104,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map(|command| command.command_id.clone())
                 .collect();
             for command in &commands {
-                rows::reject_unready_root(tx, tree, command, receipt_id)?;
+                rows::reject_unready_root(tx, &self.object, tree, command, receipt_id)?;
                 tree.withdraw_command(command);
             }
             // No runtime turn ran, so no feed fact will carry the refusal:
             // the host writes it as the root's failed-turn row. Never attach
-            // `RecoverSession` when retrying in place cannot succeed.
+            // `RecoverSession` when retrying in place cannot succeed, and
+            // clear any stale `RecoverSession` remedy from earlier notices.
+            let session = rows::root_session_id(tx, tree)?;
+            if !recoverable {
+                rows::clear_recover_remedies(tx, &session)?;
+            }
             if let Some(reason) = reason {
-                let session = rows::root_session_id(tx, tree)?;
                 let text = if commands.is_empty() {
                     format!("plakd: the session's line stopped: {reason}")
                 } else {

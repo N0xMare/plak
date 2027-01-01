@@ -1009,7 +1009,10 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
     // once the root went idle, unless the operator paused the drain; any
     // other start needs an idle line.
     let step = effect.root.as_ref().and_then(|root| root.queue);
-    let running = state.turn.as_ref().is_some_and(|turn| !turn.held);
+    let running = state
+        .turn
+        .as_ref()
+        .is_some_and(|turn| !turn.held && turn.fact.is_none());
     let queued_behind = match &effect.root {
         Some(root) if root.queue == Some(QueueStep::Resume) => running,
         Some(root) => match root.kind {
@@ -1040,7 +1043,7 @@ fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Resul
         tx.run(
             "WITH held AS MATERIALIZED (
                 SELECT command, (SELECT max(ord) FROM line_turn) + row_number() OVER (ORDER BY ord) AS next
-                FROM line_turn WHERE settled=0 AND command<>?1)
+                FROM line_turn WHERE settled=0 AND fact IS NULL AND command<>?1)
              UPDATE line_turn SET ord=held.next FROM held WHERE line_turn.command=held.command",
             &[Text(id)],
         )?;
@@ -1167,6 +1170,32 @@ fn control_line<S: Sql>(
         // is created.
         (LineControl::Adopt { input }, None) => adopt(tx, input)?,
         (_, None) | (LineControl::Adopt { .. }, Some(_)) => return Ok(REJECTED),
+        (LineControl::ResumeAdopted { admit }, Some(state)) => {
+            if state.phase != Phase::Open {
+                return Ok(REJECTED);
+            }
+            match admit {
+                None => {
+                    tx.run("DELETE FROM line_drain", &[])?;
+                }
+                Some(command) => {
+                    let exists = tx
+                        .optional(
+                            "SELECT command FROM line_turn WHERE settled=0 AND command=?1",
+                            &[Text(command)],
+                            |_| Ok(()),
+                        )?
+                        .is_some();
+                    if exists {
+                        tx.run(
+                            "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
+                            &[Text(command)],
+                        )?;
+                    }
+                }
+            }
+            arm_drive(protocol, now)?;
+        }
         (
             LineControl::Hold {
                 move_no,
@@ -1182,15 +1211,15 @@ fn control_line<S: Sql>(
             if *allow_refused {
                 // In-place build-upgrade continuation may hold an open or
                 // previously refused quiescent root line, including one with
-                // unstarted turns, but never a child or a turn that already
-                // started in the runtime.
+                // unstarted turns or a turn whose terminal fact already landed
+                // (`BeforeSettle`), but never a child or a mid-turn active turn.
                 if !matches!(state.phase, Phase::Open | Phase::Refused)
                     || !state.created
                     || state.binding.spawned_child
                     || state
                         .turn
                         .as_ref()
-                        .is_some_and(|turn| turn.turn.is_some() || turn.fact.is_some())
+                        .is_some_and(|turn| turn.turn.is_some() && turn.fact.is_none())
                 {
                     return Ok(REJECTED);
                 }
@@ -1363,13 +1392,37 @@ fn control_line<S: Sql>(
 }
 
 /// Queues input the session's previous line held, behind what it already
-/// handed over. Held follow-ups keep the drain paused; unheld turns (for
-/// example an active prompt handed over during an in-place build-upgrade
-/// continuation) remain runnable.
+/// handed over. Every adopted turn waits behind a paused drain until the tree
+/// commits the move to this line's genesis and (when runnable input was
+/// transferred) sends [`LineControl::ResumeAdopted`].
 fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
-    let (command, revision, text, instruction, is_held) = match input {
+    let (command, revision, text, instruction) = match input {
         HeldInput::Steer { command, text } => {
             tx.run(QUEUE_STEER, &[Text(command), Text(text)])?;
+            return Ok(());
+        }
+        HeldInput::PinComposition { composition } => {
+            tx.run(
+                "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
+                &[Text(composition.as_str())],
+            )?;
+            return Ok(());
+        }
+        HeldInput::PinMcp { server, listing } => {
+            let mut map: BTreeMap<String, Value> = tx
+                .optional(
+                    "SELECT listings FROM line_mcp WHERE singleton='line'",
+                    &[],
+                    |row| serde_json::from_str(row.text(0)?).map_err(|_| super::sql::Error::Shape),
+                )?
+                .unwrap_or_default();
+            if composition::pin_listing(&mut map, server, listing.clone()).is_ok() {
+                let encoded = serde_json::to_string(&map)?;
+                tx.run(
+                    "INSERT OR REPLACE INTO line_mcp VALUES('line',?1)",
+                    &[Text(&encoded)],
+                )?;
+            }
             return Ok(());
         }
         HeldInput::Turn {
@@ -1377,8 +1430,8 @@ fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
             revision,
             text,
             instruction,
-            held,
-        } => (command, revision, text, instruction, *held),
+            ..
+        } => (command, revision, text, instruction),
     };
     let sha = plakous::model::sha256_hex(&[text.as_bytes()]);
     if tx.run(
@@ -1403,32 +1456,7 @@ fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
     if *instruction {
         tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(command)])?;
     }
-    if is_held {
-        // If an earlier adopted turn was runnable (a fresh prompt admitted
-        // ahead of a paused queue), preserve it as `admit` when pausing.
-        let prior_admit = if drain_pause(tx)?.is_none() {
-            tx.optional(
-                "SELECT command FROM line_turn WHERE settled=0 AND command<>?1 ORDER BY ord ASC LIMIT 1",
-                &[Text(command)],
-                |row| Ok(row.text(0)?.to_owned()),
-            )?
-        } else {
-            None
-        };
-        pause_drain_now(tx)?;
-        if let Some(admit) = prior_admit {
-            tx.run(
-                "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
-                &[Text(&admit)],
-            )?;
-        }
-    } else if drain_pause(tx)?.is_some() {
-        tx.run(
-            "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
-            &[Text(command)],
-        )?;
-    }
-    Ok(())
+    pause_drain_now(tx)
 }
 
 /// Whether the current hold is for an in-place build-upgrade continuation.
@@ -1486,8 +1514,12 @@ pub fn answer_hold<S: Sql>(
     };
     let retry = now + FIRST_RETRY_MS;
     if matches!(outcome, HoldOutcome::Held { .. }) {
+        // Settle any operator withdrawal (`interrupt=1`) already recorded on
+        // an unstarted turn before exporting inputs, so the successor line
+        // never resurrects a prompt the operator withdrew.
+        settle_interrupted_unstarted(protocol, &state, now)?;
         let pause = drain_pause(protocol.sql())?;
-        for (index, input) in held_input(protocol.sql(), pause.as_ref())?
+        for (index, input) in held_input(protocol.sql(), pause.as_ref(), upgrade)?
             .into_iter()
             .enumerate()
         {
@@ -1517,9 +1549,38 @@ pub fn answer_hold<S: Sql>(
     )
 }
 
-/// Every follow-up and recovered runner answer no turn took yet, in order.
-fn held_input(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Vec<HeldInput>> {
+/// Every follow-up, recovered runner answer, and (on in-place build-upgrade
+/// continuation) pinned composition / MCP listings no turn took yet, in order.
+fn held_input(
+    tx: &impl Sql,
+    pause: Option<&DrainPause>,
+    include_pins: bool,
+) -> Result<Vec<HeldInput>> {
     let mut inputs = Vec::new();
+    if include_pins {
+        if let Some(composition) = tx.optional(
+            "SELECT composition FROM line_composition WHERE singleton='line'",
+            &[],
+            |row| {
+                plakd_wire_types::CompositionSelection::parse(row.text(0)?)
+                    .ok_or(super::sql::Error::Shape)
+            },
+        )? {
+            inputs.push(HeldInput::PinComposition { composition });
+        }
+        if let Some(mcp) = tx.optional(
+            "SELECT listings FROM line_mcp WHERE singleton='line'",
+            &[],
+            |row| {
+                serde_json::from_str::<BTreeMap<String, Value>>(row.text(0)?)
+                    .map_err(|_| super::sql::Error::Shape)
+            },
+        )? {
+            for (server, listing) in mcp {
+                inputs.push(HeldInput::PinMcp { server, listing });
+            }
+        }
+    }
     tx.visit(
         concat!(
             "SELECT t.command,t.text,",
@@ -1527,7 +1588,7 @@ fn held_input(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Vec<HeldInput
             ",",
             sql_i64!("(SELECT count(*) FROM line_instruction i WHERE i.command=t.command)"),
             " FROM line_turn t LEFT JOIN line_queue q ON q.command=t.command
-             WHERE t.settled=0 ORDER BY t.ord ASC"
+             WHERE t.settled=0 AND t.interrupt=0 ORDER BY t.ord ASC"
         ),
         &[],
         |row| {
@@ -2312,6 +2373,9 @@ fn refuse_line_with<S: Sql>(
     if state.phase != Phase::Open {
         return Ok(false);
     }
+    if reseed {
+        settle_interrupted_unstarted(protocol, &state, now)?;
+    }
     set_phase(protocol, Phase::Refused)?;
     if reseed {
         // Accept follow-ups already in flight on `tree -> line` ahead of the
@@ -3005,7 +3069,7 @@ fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<QueueView> {
             ",",
             sql_i64!("t.turn IS NOT NULL OR t.fact IS NOT NULL"),
             " FROM line_turn t LEFT JOIN line_queue q ON q.command=t.command
-             WHERE t.settled=0 ORDER BY t.ord ASC"
+             WHERE t.settled=0 AND t.interrupt=0 ORDER BY t.ord ASC"
         ),
         &[],
         |row| {
@@ -3236,6 +3300,12 @@ fn recover_line<S: Sql>(
         Phase::Open if state.idle() => reopen(protocol, now)?,
         Phase::Open if backing_off => retry_now(protocol, now)?,
         Phase::Refused => {
+            if is_upgrade_hold(protocol)? {
+                // In-place build continuation is already awaiting the tree's
+                // `Hold`; coalesce without clearing `HOLDING_UPGRADE` or
+                // discarding in-flight prompts/steers/images.
+                return Ok(false);
+            }
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
             // it refused; only a started turn still runs to its terminal.
@@ -3246,6 +3316,32 @@ fn recover_line<S: Sql>(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// Drops any unstarted turn the operator already marked for withdrawal
+/// (`interrupt=1`, `turn IS NULL`, `fact IS NULL`) and notifies the tree,
+/// so an in-place hold or build-upgrade continuation never resurrects a
+/// withdrawn prompt on the successor line.
+fn settle_interrupted_unstarted<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    now: i64,
+) -> Result<()> {
+    let mut interrupted = Vec::new();
+    protocol.sql().visit(
+        "SELECT command FROM line_turn
+         WHERE settled=0 AND turn IS NULL AND fact IS NULL AND interrupt=1
+         ORDER BY ord ASC",
+        &[],
+        |row| {
+            interrupted.push(row.text(0)?.to_owned());
+            Ok(())
+        },
+    )?;
+    for command in interrupted {
+        withdraw_queued(protocol, state, &command, now)?;
+    }
+    Ok(())
 }
 
 /// Drops queued follow-up `id` and withdraws its command from the tree.
@@ -3289,6 +3385,21 @@ pub fn edit_queue<S: Sql>(
     let tx = protocol.sql();
     let (id, revision) = match edit {
         QueueEdit::Recover => return recover_line(protocol, state, now),
+        QueueEdit::Withdraw
+            if is_upgrade_hold(protocol)?
+                && matches!(state.phase, Phase::Refused | Phase::Holding(_)) =>
+        {
+            // An operator stop while an in-place build continuation is holding
+            // cancels an unstarted prompt before `answer_hold` exports it.
+            let Some(turn) = state.turn.filter(waiting_to_start) else {
+                return Ok(false);
+            };
+            tx.run(
+                "UPDATE line_turn SET interrupt=1 WHERE command=?1",
+                &[Text(&turn.command)],
+            )?;
+            return Ok(true);
+        }
         _ if state.phase != Phase::Open => return Ok(false),
         QueueEdit::Resume => {
             tx.run("DELETE FROM line_drain", &[])?;

@@ -15,7 +15,9 @@ use plakous::construction::AgentBuilderSessionExt;
 use plakous::sessions::{AgentSessions, AgentSessionsError, SessionBackend, SessionOperationId};
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
-use plakous_offline_crash_harness::{BoundaryController, scripted_agent_builder_with_extensions};
+use plakous_offline_crash_harness::{
+    BoundaryController, scripted_agent_builder_with_extensions_for_account,
+};
 use serde_json::json;
 
 use crate::hosted::cloud::line::actor::{
@@ -99,6 +101,12 @@ struct SharedRig {
     plan_v2: ResolvedHarnessPlan,
     /// Optional hook to simulate a failing Build V2 replacement line.
     fail_v2_configure: Cell<bool>,
+    /// Optional hook to fail `LineHost::deliver` from seeded replacement lines
+    /// so we can test the pre-genesis ownership fence and move timeout.
+    block_seeded_deliver: Cell<bool>,
+    /// Optional hook to return an `AgentBuilder` bound to a different
+    /// underlying provider account on Build V2 (same alias, rebound account).
+    rebound_v2_account: Cell<bool>,
 }
 
 struct RigHost {
@@ -165,6 +173,8 @@ impl SharedRig {
             plan_v1,
             plan_v2,
             fail_v2_configure: Cell::new(false),
+            block_seeded_deliver: Cell::new(false),
+            rebound_v2_account: Cell::new(false),
         });
         rig.create_tree();
         (tmp, rig)
@@ -190,6 +200,18 @@ impl SharedRig {
             &self.mutating_calls,
         )
         .harness_plan(plan)
+    }
+
+    fn builder_for_account(&self, account: &[u8]) -> AgentBuilder {
+        let build = self.build.get();
+        build_agent_for_account(
+            &self.workspace,
+            build,
+            &self.script.borrow(),
+            &self.cursor,
+            &self.mutating_calls,
+            account,
+        )
     }
 
     fn create_tree(&self) {
@@ -422,17 +444,21 @@ impl LineHost for RigHost {
         &'a self,
         _: &'a LineBinding,
         _: RunnerTools,
-        _: bool,
+        existing_line: bool,
         _: &'a SetupTimes,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
-        if self.rig.build.get() == Build::V2 && self.rig.fail_v2_configure.get() {
+        if self.rig.build.get() == Build::V2 && self.rig.fail_v2_configure.get() && !existing_line {
             return Box::pin(async {
                 Err(ConfigureFailure::Refused(
                     "replacement configure refused".to_owned(),
                 ))
             });
         }
-        let builder = self.rig.builder();
+        let builder = if self.rig.build.get() == Build::V2 && self.rig.rebound_v2_account.get() {
+            self.rig.builder_for_account(b"rebound-other-account")
+        } else {
+            self.rig.builder()
+        };
         Box::pin(async move { Ok(builder) })
     }
 
@@ -476,8 +502,18 @@ impl LineHost for RigHost {
         ack: i64,
     ) -> LocalFuture<'a, Result<Vec<Delivery>, HostError>> {
         let rig = Rc::clone(&self.rig);
+        let line_key = self.line_key.clone();
         let batch = batch.to_vec();
         Box::pin(async move {
+            let is_seeded = rig
+                .line_actor(&line_key)
+                .state()
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.seed.is_some());
+            if is_seeded && rig.block_seeded_deliver.get() {
+                return Err("simulated genesis delivery outage".into());
+            }
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());
             };
@@ -528,6 +564,24 @@ fn build_agent(
     cursor: &Arc<AtomicU64>,
     mutating_calls: &Arc<AtomicUsize>,
 ) -> AgentBuilder {
+    build_agent_for_account(
+        workspace,
+        build,
+        script,
+        cursor,
+        mutating_calls,
+        b"offline-loopback-account",
+    )
+}
+
+fn build_agent_for_account(
+    workspace: &Path,
+    build: Build,
+    script: &Arc<ScriptPlan>,
+    cursor: &Arc<AtomicU64>,
+    mutating_calls: &Arc<AtomicUsize>,
+    account: &[u8],
+) -> AgentBuilder {
     let controller = BoundaryController::quiet_from_evidence_path(
         CrashBoundary::None,
         workspace.join("evidence.jsonl"),
@@ -571,12 +625,13 @@ fn build_agent(
             .unwrap(),
         );
     }
-    scripted_agent_builder_with_extensions(
+    scripted_agent_builder_with_extensions_for_account(
         workspace,
         controller,
         Arc::clone(script),
         Arc::clone(cursor),
         extensions,
+        account,
     )
     .unwrap()
 }
@@ -786,6 +841,13 @@ async fn already_refused_quiescent_session_recovers_in_place_via_recover_session
     rig.pump().await;
 
     let transcript = rig.transcript();
+    assert!(
+        !transcript.iter().any(|row| matches!(
+            row,
+            TranscriptRow::Notice(n) if n.remedy == Some(NoticeRemedy::RecoverSession {})
+        )),
+        "stale RecoverSession remedies must be cleared after recovery: {transcript:?}"
+    );
     assert!(transcript.iter().any(|row| matches!(
         row,
         TranscriptRow::Notice(n)
@@ -835,6 +897,13 @@ async fn already_refused_quiescent_session_recovers_in_place_on_next_prompt() {
     assert_eq!(rig.root_status(), NodeStatus::Running);
 
     let transcript = rig.transcript();
+    assert!(
+        !transcript.iter().any(|row| matches!(
+            row,
+            TranscriptRow::Notice(n) if n.remedy == Some(NoticeRemedy::RecoverSession {})
+        )),
+        "stale RecoverSession remedies must be cleared after recovery: {transcript:?}"
+    );
     assert!(transcript.iter().any(|row| matches!(
         row,
         TranscriptRow::Notice(n)
@@ -1169,9 +1238,18 @@ async fn failed_upgrade_replacement_does_not_loop_and_recovers_once_fixed() {
     );
     rig.pump().await;
 
-    // Must settle cleanly in RecoveryRequired on L0 without infinite retries!
+    // Verify the replacement line L1 was genuinely created & retired (not L0
+    // failing configure before upgrade even started!), and L0 settled cleanly
+    // in RecoveryRequired without infinite retries.
     assert_eq!(rig.root_line_id(), l0_id);
     assert_eq!(rig.root_status(), NodeStatus::RecoveryRequired);
+    let closed_after_fail = rig.directory_closed_lines();
+    assert!(
+        closed_after_fail
+            .iter()
+            .any(|closed| closed != &line_object(&l0_id)),
+        "expected replacement line L1 to be created and retired on configure failure: {closed_after_fail:?}"
+    );
     assert_eq!(
         rig.line_actor(&line_object(&l0_id))
             .state()
@@ -1330,6 +1408,19 @@ async fn already_refused_working_checkpoint_from_prior_build_fails_closed_on_dir
         latest_err.remedy, None,
         "dead-end RecoverSession remedy must be stripped: {latest_err:?}"
     );
+    // Every prior stale Turn-scope RecoverSession host notice in the transcript
+    // must ALSO have its remedy cleared so no dead-end host Recover button
+    // remains.
+    let transcript = rig.transcript();
+    assert!(
+        !transcript.iter().any(|row| matches!(
+            row,
+            TranscriptRow::Notice(n)
+                if n.scope == NoticeScope::Turn
+                    && n.remedy == Some(NoticeRemedy::RecoverSession {})
+        )),
+        "all obsolete host Turn RecoverSession remedies must be cleared: {transcript:?}"
+    );
 
     // Any subsequent prompt is rejected up front because the dead-end remedy
     // is gone.
@@ -1341,5 +1432,224 @@ async fn already_refused_working_checkpoint_from_prior_build_fails_closed_on_dir
                 if body["code"] == json!(TopologyErrorCode::RecipientRecoveryRequired)
         ),
         "expected RecipientRecoveryRequired after terminal refusal: {again:?}"
+    );
+}
+
+/// Finding #1: Successor L1 MUST stay strictly fenced (adopted turns held)
+/// until Tree receives L1's genesis and commits `finish_move()`; if genesis
+/// delivery fails and the move times out, L1 NEVER runs any turn or mutating
+/// tool before being retired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successor_line_is_fenced_until_tree_commits_genesis_and_never_runs_on_timeout() {
+    let (_tmp, rig) = SharedRig::new(json!([
+        {"output": {"text": "Ack turn 1."}},
+        {"output": {"tool": {"name": "unknown_mutating", "arguments": {}}}, "finish": "tool_calls"},
+        {"output": {"text": "must never run"}}
+    ]))
+    .await;
+    rig.pump().await;
+    let l0_id = rig.root_line_id();
+    assert_eq!(
+        rig.submit_prompt(2, "cmd-1", "remember-fence"),
+        Settlement::Applied(json!("cmd-1"))
+    );
+    rig.pump().await;
+    assert_eq!(rig.mutating_calls.load(Ordering::SeqCst), 0);
+
+    // Upgrade to Build V2, block L1's genesis delivery to Tree, and submit a
+    // prompt whose turn would invoke `unknown_mutating` if L1 ran pre-commit!
+    rig.build.set(Build::V2);
+    rig.block_seeded_deliver.set(true);
+    rig.cold_restart().await;
+    assert_eq!(
+        rig.submit_prompt(3, "cmd-2", "dangerous if run pre-commit"),
+        Settlement::Applied(json!("cmd-2"))
+    );
+    rig.pump().await;
+
+    // L1 was created and seeded, but its genesis never reached Tree -> adopted
+    // turn MUST remain fenced (`held == true`) and ZERO mutating tool ran!
+    assert_eq!(rig.root_line_id(), l0_id);
+    assert_eq!(
+        rig.mutating_calls.load(Ordering::SeqCst),
+        0,
+        "successor L1 must NEVER execute a mutating tool before Tree commits genesis"
+    );
+    let l1_key = rig
+        .lines
+        .borrow()
+        .keys()
+        .find(|k| *k != &line_object(&l0_id))
+        .cloned()
+        .expect("successor L1 must exist");
+    let l1_state = rig.line_actor(&l1_key).state().unwrap().unwrap();
+    assert!(l1_state.created, "L1 must have seeded");
+    assert!(
+        l1_state.turn.as_ref().is_some_and(|t| t.held),
+        "adopted turn on L1 must stay fenced before ResumeAdopted: {l1_state:?}"
+    );
+
+    // Advance past MOVE_MS (180s) -> Tree times out `fail_move`, retires L1,
+    // and releases L0. Still ZERO mutating tools executed!
+    rig.bump_now(200_000);
+    rig.pump().await;
+    assert_eq!(rig.mutating_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.root_line_id(), l0_id);
+    assert_eq!(rig.root_status(), NodeStatus::RecoveryRequired);
+    assert!(
+        rig.directory_closed_lines().contains(&l1_key),
+        "timed-out L1 must be retired"
+    );
+}
+
+/// Catch A (`claude-opus-5-6` #276): If the actor died at `BeforeSettle` (the
+/// turn's terminal already committed in the SQLite store with
+/// `RuntimeLifecycle::Quiescent`, but `line_turn` still had `settled=0` and
+/// `turn=Some(..)`), reopening on Build V2 settles the finished turn first
+/// instead of misclassifying it as mid-turn, then cleanly re-seeds onto L1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn before_settle_finished_turn_on_incompatible_build_settles_and_reseeds_cleanly() {
+    let (_tmp, rig) = SharedRig::new(json!([
+        {"output": {"text": "Ack turn 1."}},
+        {"output": "history_report"}
+    ]))
+    .await;
+    rig.pump().await;
+    let l0_id = rig.root_line_id();
+    assert_eq!(
+        rig.submit_prompt(2, "cmd-1", "before-settle-marker"),
+        Settlement::Applied(json!("cmd-1"))
+    );
+    rig.pump().await;
+
+    // Simulate a real `LineCut::BeforeSettle` crash: `publish_feed` already
+    // recorded Turn 1's terminal fact (`fact IS NOT NULL`) and SQLite committed
+    // `RuntimeLifecycle::Quiescent`, but the actor died right before
+    // `settle_turn` marked `settled=1`.
+    {
+        let l0 = rig.line_actor(&line_object(&l0_id));
+        l0.host
+            .db
+            .transaction(|tx| {
+                use crate::hosted::cloud::sql::Sql as _;
+                tx.run("UPDATE line_turn SET settled=0 WHERE command='cmd-1'", &[])?;
+                Ok::<_, crate::hosted::cloud::Error>(())
+            })
+            .unwrap();
+        let state = l0.state().unwrap().unwrap();
+        assert!(
+            state
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.turn.is_some() && t.fact.is_some()),
+            "expected unsettled BeforeSettle turn row with published fact: {state:?}"
+        );
+    }
+
+    // Upgrade to Build V2, cold-restart, and send Turn 2!
+    rig.build.set(Build::V2);
+    rig.cold_restart().await;
+    assert_eq!(
+        rig.submit_prompt(3, "cmd-2", "after-before-settle"),
+        Settlement::Applied(json!("cmd-2"))
+    );
+    rig.pump().await;
+
+    assert_ne!(rig.root_line_id(), l0_id);
+    assert_eq!(rig.root_status(), NodeStatus::Running);
+    let transcript = rig.transcript();
+    let reply = transcript
+        .iter()
+        .rev()
+        .find_map(|row| match row {
+            TranscriptRow::Assistant { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("Turn 2 reply");
+    assert!(
+        reply.contains("before-settle-marker") && reply.contains("after-before-settle"),
+        "re-seeded session after BeforeSettle must preserve Turn 1 & Turn 2: {reply}"
+    );
+}
+
+/// Finding #6: When an account alias is rebound to a different underlying
+/// provider account simultaneously with a build change, neither `open_failed`
+/// nor `ops::seed_line` may silently cross the account boundary via
+/// `BuildUpgrade`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_binding_change_with_build_change_refuses_silent_upgrade_continuation() {
+    let (_tmp, rig) = SharedRig::new(json!([
+        {"output": {"text": "Ack turn 1."}},
+        {"output": "history_report"}
+    ]))
+    .await;
+    rig.pump().await;
+    let l0_id = rig.root_line_id();
+    assert_eq!(
+        rig.submit_prompt(2, "cmd-1", "secret-on-account-a"),
+        Settlement::Applied(json!("cmd-1"))
+    );
+    rig.pump().await;
+
+    // (1) Reopening L0 on Build V2 with a DIFFERENT underlying provider
+    // account binding must refuse without starting BuildUpgrade!
+    rig.build.set(Build::V2);
+    rig.rebound_v2_account.set(true);
+    rig.cold_restart().await;
+    assert_eq!(
+        rig.submit_prompt(3, "cmd-2", "must not silently cross accounts"),
+        Settlement::Applied(json!("cmd-2"))
+    );
+    rig.pump().await;
+
+    assert_eq!(
+        rig.root_line_id(),
+        l0_id,
+        "account binding change must NOT trigger silent same-account BuildUpgrade"
+    );
+    assert_eq!(rig.root_status(), NodeStatus::RecoveryRequired);
+    assert!(
+        !rig.transcript().iter().any(|row| matches!(
+            row,
+            TranscriptRow::Notice(n) if n.text == "plakd: continued session on updated build"
+        )),
+        "must not emit build continuation notice across an account change"
+    );
+
+    // (2) Direct `ops::seed_line` check (Path 2b): a same-account BuildUpgrade
+    // seed (`moved.notice.is_empty()`) MUST refuse when the target builder's
+    // provider account binding differs from `export.history.replay_account()`.
+    let l0 = rig.line_actor(&line_object(&l0_id));
+    let head = l0.state().unwrap().unwrap().head.to_string();
+    let reply = ops::export_history(&l0, &head).await.unwrap();
+    let line::ExportReply::Export(export) = serde_json::from_str(&reply).unwrap() else {
+        panic!("expected export");
+    };
+    let upgrade_seed = HistorySeed {
+        source_line: l0_id.clone(),
+        source_head: head,
+        history_digest: export.history_digest,
+        moved: Some(crate::hosted::cloud::tree::MovedSession {
+            feed_base: 5,
+            notice: String::new(),
+        }),
+    };
+    let store = DiskSeedStore {
+        path: rig.dir.join("account-mismatch-seed.sqlite3"),
+    };
+    let Err(err) = ops::seed_line(
+        &reply,
+        &upgrade_seed,
+        "seed-account-mismatch",
+        rig.builder_for_account(b"rebound-other-account"),
+        &store,
+    )
+    .await
+    else {
+        panic!("same-account BuildUpgrade seed must refuse mismatched provider account");
+    };
+    assert!(
+        matches!(err, SeedFailure::Refused(ref msg) if msg.contains("provider account changed")),
+        "expected SeedFailure::Refused naming provider account change, got: {err:?}"
     );
 }

@@ -208,6 +208,20 @@ pub enum HeldInput {
         /// The answer.
         text: String,
     },
+    /// The source line's pinned composition, carried across an in-place
+    /// build-upgrade continuation so follow-catalog sessions do not drift.
+    PinComposition {
+        /// Pinned composition selection.
+        composition: CompositionSelection,
+    },
+    /// One pinned MCP server tool listing carried across an in-place
+    /// build-upgrade continuation so a transient outage cannot drop tools.
+    PinMcp {
+        /// MCP server name.
+        server: String,
+        /// Frozen listing JSON value.
+        listing: Value,
+    },
 }
 
 /// What a line answers a [`LineControl::Hold`] with, once it stands still.
@@ -292,10 +306,20 @@ pub enum LineControl {
         move_no: u64,
     },
     /// Take over input the session's previous line held. It arrives before
-    /// the create, and waits in the paused queue.
+    /// the create, and waits in the paused queue until the tree commits the
+    /// move.
     Adopt {
         /// The input.
         input: HeldInput,
+    },
+    /// Releases adopted input on a successor line after the tree commits the
+    /// move to its genesis: `admit: None` clears the drain pause so all adopted
+    /// turns run in order; `admit: Some(command)` admits only that front turn
+    /// ahead of held follow-ups.
+    ResumeAdopted {
+        /// Optional single front command to admit ahead of a paused queue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admit: Option<String>,
     },
     /// Close a line whose session another line runs. What it still holds is
     /// that line's, so nothing of it is discarded.

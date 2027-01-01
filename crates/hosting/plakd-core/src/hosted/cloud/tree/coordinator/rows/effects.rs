@@ -184,14 +184,25 @@ pub(in super::super) fn refused_starts(
 
 pub(in super::super) fn reject_unready_root(
     tx: &impl Sql,
+    outbox: &Object,
     tree: &ProductAgentTree,
     command: &str,
     receipt: &str,
 ) -> Result<()> {
-    if prior(tx, tree, command)?.is_none() {
-        let effect = command_effect(tx, tree, command)?;
-        acknowledge_effect(tx, tree, &effect, receipt, EffectOutcome::Rejected)?;
+    if prior(tx, tree, command)?.is_some() {
+        return Ok(());
     }
+    let effect = command_effect(tx, tree, command)?;
+    // Leave commands already dispatched in the ordered outbox for their
+    // authoritative line receipt so a synthetic refusal never collides with
+    // the line's eventual receipt and jams the outbox.
+    if outbox
+        .bind(tx)?
+        .is_pending(&line_object(&effect.line_id), command)?
+    {
+        return Ok(());
+    }
+    acknowledge_effect(tx, tree, &effect, receipt, EffectOutcome::Rejected)?;
     Ok(())
 }
 

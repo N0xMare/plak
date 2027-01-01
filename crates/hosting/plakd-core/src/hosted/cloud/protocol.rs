@@ -402,6 +402,18 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         Ok(self.outbound(dst)?.1)
     }
 
+    /// Whether `msg_id` is still pending acknowledgement in the outbox to `dst`.
+    pub fn is_pending(&self, dst: &str, msg_id: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .optional(
+                "SELECT msg_id FROM object_protocol_outbox WHERE dst=?1 AND msg_id=?2",
+                &[Text(dst), Text(msg_id)],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
     /// Read a bounded batch of committed frames in sequence order, starting
     /// at the first unacknowledged sequence. The delivery window caps the
     /// eligible in-flight sequences so a missed final prune leaves at most
