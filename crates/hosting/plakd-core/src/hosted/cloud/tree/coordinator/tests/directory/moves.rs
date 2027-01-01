@@ -1297,3 +1297,88 @@ fn account_move_beats_reseed_refusal_and_releases_source_line() {
         "tree must send Release when declining reseed so L0 clears HOLDING_UPGRADE: {sent:?}"
     );
 }
+
+#[test]
+fn hand_over_drops_already_withdrawn_prompt_so_successor_never_executes_it() {
+    let mut session = Session::new();
+    session.fact(1_000, accepted("first", turn(1)));
+    session.fact(
+        1_001,
+        ended(
+            "first",
+            turn(1),
+            FeedTurnOutcome::Completed {
+                finish: FinishReason::Stop,
+            },
+        ),
+    );
+
+    // Submit a prompt whose rejection/withdrawal already happened on the tree
+    // before a delayed line hands it back in `HeldInput`.
+    send(
+        &session.tree,
+        "home",
+        2,
+        root_submission("stale-cmd", "do not run"),
+        2_000,
+    );
+    let deliveries = session.tree.alarm(3_000).unwrap();
+    assert_eq!(deliveries.len(), 1);
+    let rejected = fake_line(session.dir.path(), &deliveries[0], false, false);
+    session.tree.acknowledge(&rejected, 3_001).unwrap();
+
+    // Now start a BuildUpgrade on L0 and have L0 hand over both `stale-cmd`
+    // (already withdrawn/rejected!) and a legitimate host wake (`jobs:1`).
+    session.send(
+        4_000,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "incompatible build".to_owned(),
+            reseed: true,
+            unrecoverable: false,
+        },
+    );
+    assert_eq!(
+        session.messages(5_000),
+        [(0, Sent::Control("hold".to_owned()))]
+    );
+    session.send(
+        5_100,
+        TreeRequest::HeldInput {
+            move_no: 1,
+            input: HeldInput::Turn {
+                command: "stale-cmd".to_owned(),
+                revision: 1,
+                text: "do not run".to_owned(),
+                instruction: false,
+                held: false,
+            },
+        },
+    );
+    session.send(
+        5_200,
+        TreeRequest::HeldInput {
+            move_no: 1,
+            input: HeldInput::Turn {
+                command: "jobs:1".to_owned(),
+                revision: 1,
+                text: "a job ended".to_owned(),
+                instruction: true,
+                held: true,
+            },
+        },
+    );
+    let forwarded = session.messages(6_000);
+    assert!(
+        !forwarded
+            .iter()
+            .any(|(line, msg)| *line == 1 && *msg == Sent::Control("adopt stale-cmd".to_owned())),
+        "withdrawn/rejected prompt must never be adopted onto L1: {forwarded:?}"
+    );
+    assert!(
+        forwarded
+            .iter()
+            .any(|(line, msg)| *line == 1 && *msg == Sent::Control("adopt jobs:1".to_owned())),
+        "legitimate host wake must still be adopted onto L1: {forwarded:?}"
+    );
+}

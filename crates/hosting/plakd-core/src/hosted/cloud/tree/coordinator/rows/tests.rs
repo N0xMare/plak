@@ -723,4 +723,25 @@ async fn settle_effect_unjams_stale_root_frame_after_legacy_synthetic_refusal() 
         store.outbox_pending(&object, &root_line, 10).unwrap().1,
         Vec::<Envelope>::new()
     );
+
+    // Even if `hosted_prune_commands` evicted the withdrawn root command above
+    // 3,072 entries (`tree.command(id) == None`), the durable `rejected`
+    // binding still unjams its stale outbox frame instead of wedging forever.
+    let pruned_tree = ProductAgentTree::bootstrap_root_at(
+        ROOT.to_owned(),
+        ROOT.to_owned(),
+        "fixture".to_owned(),
+        directory.path().to_path_buf(),
+        "initial".to_owned(),
+        NodePlacement {
+            runner_id: None,
+            workspace: None,
+        },
+    )
+    .unwrap();
+    assert!(pruned_tree.command(&submission.command_id).is_none());
+    let (_, pruned_outcome) = store
+        .read_with(|tx| settle_effect(tx, &pruned_tree, &frame, &accepted))
+        .unwrap();
+    assert_eq!(pruned_outcome, EffectOutcome::Rejected);
 }

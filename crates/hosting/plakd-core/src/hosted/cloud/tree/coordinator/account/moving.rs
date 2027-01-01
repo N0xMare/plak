@@ -306,6 +306,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         if let Some((mut account, mut moving)) = Self::held_for(tree, line, move_no)? {
+            // Never forward a prompt that the tree already withdrew, settled,
+            // or durably recorded as rejected (e.g. a delayed frame accepted by
+            // `L0` after an older tree synthetically rejected it).
+            if let HeldInput::Turn {
+                command,
+                instruction: false,
+                ..
+            } = &input
+                && (tree
+                    .command(command)
+                    .is_some_and(|known| known.withdrawn || known.fact.is_some())
+                    || rows::prior_rejected(tx, tree, command)?)
+            {
+                return encode(ControlReply::Accepted);
+            }
             let command = match &input {
                 HeldInput::Turn {
                     command,

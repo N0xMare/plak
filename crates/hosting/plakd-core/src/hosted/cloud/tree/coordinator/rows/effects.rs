@@ -240,7 +240,11 @@ pub(super) fn acknowledge_effect(
     Ok(true)
 }
 
-fn prior_rejected(tx: &impl Sql, tree: &ProductAgentTree, command: &str) -> Result<bool> {
+pub(in super::super) fn prior_rejected(
+    tx: &impl Sql,
+    tree: &ProductAgentTree,
+    command: &str,
+) -> Result<bool> {
     Ok(tx
         .optional(
             "SELECT identity FROM identity_bindings WHERE identity=?1 AND kind='delivery' AND owner_session_id=?2 AND terminal_disposition='rejected'",
@@ -271,13 +275,14 @@ pub(in super::super) fn settle_effect(
     // An older tree build (prior to the `outbox.is_pending` guard in
     // `reject_unready_root`) could synthetically withdraw and persist a
     // `rejected` receipt for a root command whose outbox frame was still in
-    // flight. If that stale frame's authoritative line receipt arrives after
-    // upgrade, honor the already-published synthetic refusal instead of
-    // permanently wedging the ordered `tree -> line` outbox.
+    // flight (and `hosted_prune_commands` may later evict that withdrawn entry
+    // above 3,072 commands, leaving `tree.command(command) == None`). If that
+    // stale frame's authoritative line receipt arrives after upgrade, honor
+    // the durable synthetic refusal instead of wedging `tree -> line` forever.
     if effect.root.is_some()
         && tree
             .command(command)
-            .is_some_and(|known| known.withdrawn && known.fact.is_none())
+            .is_none_or(|known| known.withdrawn && known.fact.is_none())
         && prior_rejected(tx, tree, command)?
     {
         return Ok((effect, EffectOutcome::Rejected));
