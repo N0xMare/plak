@@ -1321,10 +1321,11 @@ fn control_line<S: Sql>(
                     set_phase(protocol, Phase::Open)?;
                     arm_drive(protocol, now)?;
                 }
-            } else if state.phase == Phase::Refused && is_upgrade_hold(protocol)? {
-                // Tree declined a reseed request (e.g. an account move was
-                // already in flight) or timed out before `Hold` landed: clear
-                // `HOLDING_UPGRADE` so future `Recover` requests are not suppressed.
+            } else if *move_no == 0 && state.phase == Phase::Refused && is_upgrade_hold(protocol)? {
+                // Tree explicitly declined a reseed request (`move_no == 0`,
+                // never an unrelated account-move `Release { move_no >= 1 }`):
+                // clear `HOLDING_UPGRADE` so future `Recover` requests are not
+                // suppressed.
                 discard_unstarted_inputs(protocol, now)?;
                 set_phase(protocol, Phase::Refused)?;
                 protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;

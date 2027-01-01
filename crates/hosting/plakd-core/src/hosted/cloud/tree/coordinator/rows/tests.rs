@@ -652,3 +652,75 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     .unwrap();
     assert!(!repeated);
 }
+
+#[tokio::test]
+async fn settle_effect_unjams_stale_root_frame_after_legacy_synthetic_refusal() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("coordinator.sqlite3");
+    let (mut tree, row, submission, _) = fixture(directory.path());
+    let (store, object) = open(&path);
+    let effect = save(&store, &tree, |tx| {
+        save_session(tx, &tree, &row)?;
+        submit(tx, ROOT, &submission)?;
+        let effect = command_effect(tx, &tree, &submission.command_id)?;
+        enqueue_effect(tx, &object, &effect, 50)?;
+        // Simulate an older tree build (before the `outbox.is_pending` guard)
+        // writing a synthetic `rejected` refusal on `LineRefused` while the
+        // command's outbox frame remained pending.
+        acknowledge_effect(
+            tx,
+            &tree,
+            &effect,
+            "line-refused:99",
+            EffectOutcome::Rejected,
+        )?;
+        Ok(effect)
+    })
+    .unwrap();
+    tree.stored_revision = tree.revision;
+    let root_line = line_object(&effect.line_id);
+    let frame = store
+        .outbox_pending(&object, &root_line, 10)
+        .unwrap()
+        .1
+        .into_iter()
+        .next()
+        .expect("pending root frame");
+    let accepted = receipt(Line::open(ROOT_LINE).receive(&frame));
+
+    // Before `withdraw_command`, a contradictory receipt is STILL refused.
+    let unwithdrawn = save(&store, &tree, |tx| {
+        object
+            .bind(tx)?
+            .acknowledge(&accepted, 60, |_, frame, receipt| {
+                settle_effect(tx, &tree, frame, receipt)
+                    .map_err(|e| crate::hosted::cloud::Error::Operation(e.to_string().into()))?;
+                Ok(())
+            })
+            .map_err(TreeStoreError::from)
+    });
+    assert!(unwithdrawn.is_err());
+
+    // Once the older tree also withdrew the root command, `settle_effect`
+    // honors the synthetic refusal so the delayed authoritative receipt pops
+    // the stale outbox head instead of wedging `tree -> line` forever.
+    assert!(tree.withdraw_command(&submission.command_id));
+    let mut settled_outcome = None;
+    let ack = save(&store, &tree, |tx| {
+        Ok(object
+            .bind(tx)?
+            .acknowledge(&accepted, 60, |_, frame, receipt| {
+                let (_, outcome) = settle_effect(tx, &tree, frame, receipt)
+                    .map_err(|e| crate::hosted::cloud::Error::Operation(e.to_string().into()))?;
+                settled_outcome = Some(outcome);
+                Ok(())
+            })?)
+    })
+    .unwrap();
+    assert_eq!(ack, Acknowledgement::Settled);
+    assert_eq!(settled_outcome, Some(EffectOutcome::Rejected));
+    assert_eq!(
+        store.outbox_pending(&object, &root_line, 10).unwrap().1,
+        Vec::<Envelope>::new()
+    );
+}

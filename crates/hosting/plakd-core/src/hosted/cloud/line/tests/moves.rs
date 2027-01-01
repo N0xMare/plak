@@ -437,6 +437,25 @@ fn release_clears_stale_holding_upgrade_in_refused_phase_so_recover_succeeds() {
     assert!(line.tx(|p| is_upgrade_hold(p)));
     // While `HOLDING_UPGRADE` is set, `Recover` coalesces (returns false).
     assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 16)));
+    // An unrelated account-move `Release { move_no: 1 }` arriving in
+    // `Phase::Refused + HOLDING_UPGRADE` must NOT clear `HOLDING_UPGRADE` or
+    // discard the accepted unstarted prompt `p1`.
+    assert_eq!(
+        sent(
+            &mut line,
+            "rel-account-move",
+            LineControl::Release {
+                move_no: 1,
+                resume_adopted: false,
+                admit: None,
+            }
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Refused);
+    assert!(line.tx(|p| is_upgrade_hold(p)));
+    assert!(line.state().turn.is_some());
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 17)));
     // Tree declines reseed and sends `Release { move_no: 0 }` -> clears
     // `HOLDING_UPGRADE` and drops withdrawn unstarted inputs.
     assert_eq!(

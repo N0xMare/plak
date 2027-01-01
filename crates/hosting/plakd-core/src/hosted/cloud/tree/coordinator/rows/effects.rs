@@ -240,13 +240,26 @@ pub(super) fn acknowledge_effect(
     Ok(true)
 }
 
+fn prior_rejected(tx: &impl Sql, tree: &ProductAgentTree, command: &str) -> Result<bool> {
+    Ok(tx
+        .optional(
+            "SELECT identity FROM identity_bindings WHERE identity=?1 AND kind='delivery' AND owner_session_id=?2 AND terminal_disposition='rejected'",
+            &[
+                Text(&format!("plak:effect-receipt:{command}")),
+                Text(&tree.tree_id),
+            ],
+            |_| Ok(()),
+        )?
+        .is_some())
+}
+
 pub(in super::super) fn settle_effect(
     tx: &impl Sql,
     tree: &ProductAgentTree,
     frame: &Envelope,
     receipt: &Receipt,
 ) -> Result<(CommandEffect, EffectOutcome)> {
-    let effect = super::super::decode(&frame.body)?;
+    let effect: CommandEffect = super::super::decode(&frame.body)?;
     let outcome = match &receipt.settlement {
         Settlement::Applied(body) => super::super::decode(body)?,
         Settlement::Fenced => EffectOutcome::Rejected,
@@ -254,6 +267,21 @@ pub(in super::super) fn settle_effect(
             return Err(TreeStoreError::corrupt("missing original line receipt"));
         }
     };
+    let command = &effect.command.command_id;
+    // An older tree build (prior to the `outbox.is_pending` guard in
+    // `reject_unready_root`) could synthetically withdraw and persist a
+    // `rejected` receipt for a root command whose outbox frame was still in
+    // flight. If that stale frame's authoritative line receipt arrives after
+    // upgrade, honor the already-published synthetic refusal instead of
+    // permanently wedging the ordered `tree -> line` outbox.
+    if effect.root.is_some()
+        && tree
+            .command(command)
+            .is_some_and(|known| known.withdrawn && known.fact.is_none())
+        && prior_rejected(tx, tree, command)?
+    {
+        return Ok((effect, EffectOutcome::Rejected));
+    }
     acknowledge_effect(tx, tree, &effect, &receipt.msg_id, outcome)?;
     Ok((effect, outcome))
 }
