@@ -164,6 +164,8 @@ fn create_request() -> LineControl {
         template: Some("coder".to_owned()),
         runner: Some("devbox".to_owned()),
         tools: Vec::new(),
+        pinned_composition: None,
+        pinned_mcp: None,
     }
 }
 
@@ -727,32 +729,76 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
         })))
         .is_ok()
     );
-    let resume_all: LineControl =
-        serde_json::from_value(with_extra(json!({"op": "resume_adopted"}))).unwrap();
-    assert_eq!(resume_all, LineControl::ResumeAdopted { admit: None });
+    let legacy_outcome: HoldOutcome = serde_json::from_value(json!({
+        "kind": "held", "head": "h1", "history_digest": "d1"
+    }))
+    .unwrap();
+    assert!(matches!(
+        legacy_outcome,
+        HoldOutcome::Held {
+            pinned_composition: None,
+            pinned_mcp: None,
+            ..
+        }
+    ));
+    let held_json = serde_json::to_value(&legacy_outcome).unwrap();
+    assert!(held_json.get("pinned_composition").is_none());
+    assert!(held_json.get("pinned_mcp").is_none());
+
+    let legacy_release: LineControl =
+        serde_json::from_value(json!({"op": "release", "move_no": 4})).unwrap();
+    assert_eq!(
+        legacy_release,
+        LineControl::Release {
+            move_no: 4,
+            resume_adopted: false,
+            admit: None,
+        }
+    );
+    let release_json = serde_json::to_value(&legacy_release).unwrap();
+    assert!(release_json.get("resume_adopted").is_none());
+    assert!(release_json.get("admit").is_none());
+
+    let resume_all: LineControl = serde_json::from_value(with_extra(json!({
+        "op": "release", "move_no": 4, "resume_adopted": true
+    })))
+    .unwrap();
+    assert_eq!(
+        resume_all,
+        LineControl::Release {
+            move_no: 4,
+            resume_adopted: true,
+            admit: None,
+        }
+    );
     let resume_one: LineControl = serde_json::from_value(with_extra(json!({
-        "op": "resume_adopted", "admit": "cmd-1"
+        "op": "release", "move_no": 4, "resume_adopted": true, "admit": "cmd-1"
     })))
     .unwrap();
     assert_eq!(
         resume_one,
-        LineControl::ResumeAdopted {
-            admit: Some("cmd-1".to_owned())
+        LineControl::Release {
+            move_no: 4,
+            resume_adopted: true,
+            admit: Some("cmd-1".to_owned()),
         }
     );
-    assert!(
-        serde_json::from_value::<HeldInput>(with_extra(json!({
-            "kind": "pin_composition",
-            "composition": plakd_wire_types::CompositionSelection::CodeModeJs.as_str()
-        })))
-        .is_ok()
-    );
-    assert!(
-        serde_json::from_value::<HeldInput>(with_extra(json!({
-            "kind": "pin_mcp", "server": "lebop", "listing": []
-        })))
-        .is_ok()
-    );
+    let held_with_pins: HoldOutcome = serde_json::from_value(with_extra(json!({
+        "kind": "held",
+        "head": "h1",
+        "history_digest": "d1",
+        "pinned_composition": plakd_wire_types::CompositionSelection::CodeModeJs.as_str(),
+        "pinned_mcp": { "lebop": [] }
+    })))
+    .unwrap();
+    assert!(matches!(
+        held_with_pins,
+        HoldOutcome::Held {
+            pinned_composition: Some(plakd_wire_types::CompositionSelection::CodeModeJs),
+            pinned_mcp: Some(_),
+            ..
+        }
+    ));
     let account_refused = RootAccountRefused {
         account_refused: plakd_wire_types::AccountChoiceRefusal::RootBusy,
     };

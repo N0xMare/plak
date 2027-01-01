@@ -65,14 +65,9 @@ impl Session {
                         Sent::Create(node.account, Box::new(seed.unwrap()))
                     }
                     Ok(LineControl::Adopt { input }) => {
-                        let name = match input {
-                            HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. } => {
-                                command
-                            }
-                            HeldInput::PinComposition { .. } => "pin:composition".to_owned(),
-                            HeldInput::PinMcp { server, .. } => format!("pin:mcp:{server}"),
-                        };
-                        Sent::Control(format!("adopt {name}"))
+                        let (HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. }) =
+                            input;
+                        Sent::Control(format!("adopt {command}"))
                     }
                     Ok(_) => Sent::Control(body["op"].as_str().unwrap().to_owned()),
                     Err(_) => {
@@ -110,6 +105,8 @@ impl Session {
         let outcome = HoldOutcome::Held {
             head: head(&line_create_id(ID, &node)).to_string(),
             history_digest: "2".repeat(64),
+            pinned_composition: None,
+            pinned_mcp: None,
         };
         self.send(5_000, TreeRequest::LineHeld { move_no, outcome });
     }
@@ -283,6 +280,8 @@ fn a_move_without_a_continue_forks_spawns_and_moves_again_from_the_new_account()
             let outcome = HoldOutcome::Held {
                 head: head(&line_create_id(ID, &moved(1))).to_string(),
                 history_digest: "2".repeat(64),
+                pinned_composition: None,
+                pinned_mcp: None,
             };
             let held = TreeRequest::LineHeld {
                 move_no: 2,
@@ -616,6 +615,8 @@ fn a_move_names_the_account_and_the_turn_the_user_saw() {
     let outcome = HoldOutcome::Held {
         head: node,
         history_digest: "2".repeat(64),
+        pinned_composition: None,
+        pinned_mcp: None,
     };
     let held = TreeRequest::LineHeld {
         move_no: 1,
@@ -1263,5 +1264,36 @@ fn build_upgrade_preserves_continue_at_reset_wait_across_move_and_resubmit() {
             .iter()
             .any(|(line, sent)| *line == 1 && *sent == again),
         "continue_root must preserve BuildUpgrade move started by resubmit: {after:?}"
+    );
+}
+
+/// Fix #2 (Tree side): When an account move is already active and `L0` sends
+/// `LineRefused { reseed: true }`, `start_upgrade_move()` returns `false` and
+/// the tree sends `LineControl::Release` to `L0` so `L0` clears its
+/// `HOLDING_UPGRADE` marker instead of staying wedged against future `Recover`.
+#[test]
+fn account_move_beats_reseed_refusal_and_releases_source_line() {
+    let mut session = limited();
+    session.messages(3_000);
+    assert_eq!(session.ask(2, choose(NEXT, Some(1))), "accepted");
+    assert_eq!(
+        session.messages(4_000),
+        [(0, Sent::Control("hold".to_owned()))]
+    );
+    // While the account move is in flight, L0 sends a `LineRefused { reseed: true }`.
+    session.send(
+        4_500,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "incompatible build".to_owned(),
+            reseed: true,
+            unrecoverable: false,
+        },
+    );
+    let sent = session.messages(5_000);
+    assert!(
+        sent.iter()
+            .any(|(line, msg)| *line == 0 && *msg == Sent::Control("release".to_owned())),
+        "tree must send Release when declining reseed so L0 clears HOLDING_UPGRADE: {sent:?}"
     );
 }

@@ -178,6 +178,7 @@ fn create_identity(control: &LineControl) -> Option<impl PartialEq + '_> {
         template,
         runner,
         tools,
+        ..
     } = control
     else {
         return None;
@@ -1113,6 +1114,8 @@ fn control_line<S: Sql>(
                 node,
                 seed,
                 runner,
+                pinned_composition,
+                pinned_mcp,
                 ..
             },
             current,
@@ -1142,6 +1145,35 @@ fn control_line<S: Sql>(
             {
                 return Ok(REJECTED);
             }
+            if let Some(composition) = pinned_composition {
+                tx.run(
+                    "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
+                    &[Text(composition.as_str())],
+                )?;
+            }
+            if let Some(listings) = pinned_mcp {
+                let mut bounded = BTreeMap::new();
+                for (server, listing) in listings {
+                    let _ = composition::pin_listing(&mut bounded, server, listing.clone());
+                }
+                if !bounded.is_empty() {
+                    let encoded = serde_json::to_string(&bounded)?;
+                    tx.run(
+                        "INSERT OR REPLACE INTO line_mcp VALUES('line',?1)",
+                        &[Text(&encoded)],
+                    )?;
+                }
+            }
+            let mut stored_control = control.clone();
+            if let LineControl::Create {
+                pinned_composition,
+                pinned_mcp,
+                ..
+            } = &mut stored_control
+            {
+                *pinned_composition = None;
+                *pinned_mcp = None;
+            }
             let genesis_text = genesis.to_string();
             let seed_text = seed.as_ref().map(serde_json::to_string).transpose()?;
             tx.run(
@@ -1155,7 +1187,7 @@ fn control_line<S: Sql>(
                     Text(&node.tuple_id),
                     Text(&genesis_text),
                     seed_text.as_deref().map_or(Null, Text),
-                    Text(&serde_json::to_string(&control)?),
+                    Text(&serde_json::to_string(&stored_control)?),
                 ],
             )?;
             runner::record_placement(protocol, runner.as_deref(), node)?;
@@ -1170,32 +1202,6 @@ fn control_line<S: Sql>(
         // is created.
         (LineControl::Adopt { input }, None) => adopt(tx, input)?,
         (_, None) | (LineControl::Adopt { .. }, Some(_)) => return Ok(REJECTED),
-        (LineControl::ResumeAdopted { admit }, Some(state)) => {
-            if state.phase != Phase::Open {
-                return Ok(REJECTED);
-            }
-            match admit {
-                None => {
-                    tx.run("DELETE FROM line_drain", &[])?;
-                }
-                Some(command) => {
-                    let exists = tx
-                        .optional(
-                            "SELECT command FROM line_turn WHERE settled=0 AND command=?1",
-                            &[Text(command)],
-                            |_| Ok(()),
-                        )?
-                        .is_some();
-                    if exists {
-                        tx.run(
-                            "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
-                            &[Text(command)],
-                        )?;
-                    }
-                }
-            }
-            arm_drive(protocol, now)?;
-        }
         (
             LineControl::Hold {
                 move_no,
@@ -1212,16 +1218,41 @@ fn control_line<S: Sql>(
                 // In-place build-upgrade continuation may hold an open or
                 // previously refused quiescent root line, including one with
                 // unstarted turns or a turn whose terminal fact already landed
-                // (`BeforeSettle`), but never a child or a mid-turn active turn.
+                // (`BeforeSettle`), but never a child or an uncreated/closed line.
                 if !matches!(state.phase, Phase::Open | Phase::Refused)
                     || !state.created
                     || state.binding.spawned_child
-                    || state
-                        .turn
-                        .as_ref()
-                        .is_some_and(|turn| turn.turn.is_some() && turn.fact.is_none())
                 {
                     return Ok(REJECTED);
+                }
+                if state
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.turn.is_some() && turn.fact.is_none())
+                {
+                    // Confirmed non-quiescent mid-turn state on an updated line:
+                    // accept the control and emit an explicit `unrecoverable: true`
+                    // refusal so the tree strips dead-end `RecoverSession` remedies
+                    // without breaking mixed-version rejection semantics for older lines.
+                    set_phase(protocol, Phase::Refused)?;
+                    protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+                    let outcome = HoldOutcome::Refused {
+                        reason: "the session stopped mid-turn on an incompatible build and cannot be recovered in place; start a new session".to_owned(),
+                        unrecoverable: true,
+                    };
+                    match enqueue(
+                        protocol,
+                        &state.tree,
+                        &format!("line-held:{move_no}"),
+                        TreeRequest::LineHeld {
+                            move_no: *move_no,
+                            outcome,
+                        },
+                        now + FIRST_RETRY_MS,
+                    ) {
+                        Ok(()) | Err(Error::MessageIdInUse) => return Ok(ACCEPTED),
+                        Err(error) => return Err(error),
+                    }
                 }
                 if *discard_unstarted {
                     discard_unstarted_inputs(protocol, now)?;
@@ -1246,8 +1277,40 @@ fn control_line<S: Sql>(
                 arm_drive(protocol, now)?;
             }
         }
-        (LineControl::Release { move_no }, Some(state)) => {
-            if [Phase::Holding(*move_no), Phase::Held(*move_no)].contains(&state.phase) {
+        (
+            LineControl::Release {
+                move_no,
+                resume_adopted,
+                admit,
+            },
+            Some(state),
+        ) => {
+            if *resume_adopted {
+                if state.phase != Phase::Open {
+                    return Ok(REJECTED);
+                }
+                match admit {
+                    None => {
+                        tx.run("DELETE FROM line_drain", &[])?;
+                    }
+                    Some(command) => {
+                        let exists = tx
+                            .optional(
+                                "SELECT command FROM line_turn WHERE settled=0 AND command=?1",
+                                &[Text(command)],
+                                |_| Ok(()),
+                            )?
+                            .is_some();
+                        if exists {
+                            tx.run(
+                                "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
+                                &[Text(command)],
+                            )?;
+                        }
+                    }
+                }
+                arm_drive(protocol, now)?;
+            } else if [Phase::Holding(*move_no), Phase::Held(*move_no)].contains(&state.phase) {
                 if is_upgrade_hold(protocol)? {
                     // The tree already withdrew unresolved commands on the
                     // failed continuation; stay refused without re-arming drive.
@@ -1258,6 +1321,13 @@ fn control_line<S: Sql>(
                     set_phase(protocol, Phase::Open)?;
                     arm_drive(protocol, now)?;
                 }
+            } else if state.phase == Phase::Refused && is_upgrade_hold(protocol)? {
+                // Tree declined a reseed request (e.g. an account move was
+                // already in flight) or timed out before `Hold` landed: clear
+                // `HOLDING_UPGRADE` so future `Recover` requests are not suppressed.
+                discard_unstarted_inputs(protocol, now)?;
+                set_phase(protocol, Phase::Refused)?;
+                protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
             }
         }
         (LineControl::Recover { after }, Some(state)) => {
@@ -1394,35 +1464,11 @@ fn control_line<S: Sql>(
 /// Queues input the session's previous line held, behind what it already
 /// handed over. Every adopted turn waits behind a paused drain until the tree
 /// commits the move to this line's genesis and (when runnable input was
-/// transferred) sends [`LineControl::ResumeAdopted`].
+/// transferred) sends [`LineControl::Release`] with `resume_adopted: true`.
 fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
     let (command, revision, text, instruction) = match input {
         HeldInput::Steer { command, text } => {
             tx.run(QUEUE_STEER, &[Text(command), Text(text)])?;
-            return Ok(());
-        }
-        HeldInput::PinComposition { composition } => {
-            tx.run(
-                "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
-                &[Text(composition.as_str())],
-            )?;
-            return Ok(());
-        }
-        HeldInput::PinMcp { server, listing } => {
-            let mut map: BTreeMap<String, Value> = tx
-                .optional(
-                    "SELECT listings FROM line_mcp WHERE singleton='line'",
-                    &[],
-                    |row| serde_json::from_str(row.text(0)?).map_err(|_| super::sql::Error::Shape),
-                )?
-                .unwrap_or_default();
-            if composition::pin_listing(&mut map, server, listing.clone()).is_ok() {
-                let encoded = serde_json::to_string(&map)?;
-                tx.run(
-                    "INSERT OR REPLACE INTO line_mcp VALUES('line',?1)",
-                    &[Text(&encoded)],
-                )?;
-            }
             return Ok(());
         }
         HeldInput::Turn {
@@ -1500,14 +1546,18 @@ pub fn answer_hold<S: Sql>(
         state
             .turn
             .as_ref()
-            .is_some_and(|turn| turn.turn.is_some() || turn.fact.is_some())
+            .is_some_and(|turn| turn.turn.is_some() && turn.fact.is_none())
     } else {
         state.turn.as_ref().is_some_and(|turn| !turn.held)
     };
     let outcome = if started {
         HoldOutcome::Refused {
-            reason: "the session started a turn".to_owned(),
-            unrecoverable: false,
+            reason: if upgrade {
+                "the session stopped mid-turn on an incompatible build and cannot be recovered in place; start a new session".to_owned()
+            } else {
+                "the session started a turn".to_owned()
+            },
+            unrecoverable: upgrade,
         }
     } else {
         outcome
@@ -1519,7 +1569,7 @@ pub fn answer_hold<S: Sql>(
         // never resurrects a prompt the operator withdrew.
         settle_interrupted_unstarted(protocol, &state, now)?;
         let pause = drain_pause(protocol.sql())?;
-        for (index, input) in held_input(protocol.sql(), pause.as_ref(), upgrade)?
+        for (index, input) in held_input(protocol.sql(), pause.as_ref())?
             .into_iter()
             .enumerate()
         {
@@ -1549,38 +1599,9 @@ pub fn answer_hold<S: Sql>(
     )
 }
 
-/// Every follow-up, recovered runner answer, and (on in-place build-upgrade
-/// continuation) pinned composition / MCP listings no turn took yet, in order.
-fn held_input(
-    tx: &impl Sql,
-    pause: Option<&DrainPause>,
-    include_pins: bool,
-) -> Result<Vec<HeldInput>> {
+/// Every follow-up and recovered runner answer no turn took yet, in order.
+fn held_input(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Vec<HeldInput>> {
     let mut inputs = Vec::new();
-    if include_pins {
-        if let Some(composition) = tx.optional(
-            "SELECT composition FROM line_composition WHERE singleton='line'",
-            &[],
-            |row| {
-                plakd_wire_types::CompositionSelection::parse(row.text(0)?)
-                    .ok_or(super::sql::Error::Shape)
-            },
-        )? {
-            inputs.push(HeldInput::PinComposition { composition });
-        }
-        if let Some(mcp) = tx.optional(
-            "SELECT listings FROM line_mcp WHERE singleton='line'",
-            &[],
-            |row| {
-                serde_json::from_str::<BTreeMap<String, Value>>(row.text(0)?)
-                    .map_err(|_| super::sql::Error::Shape)
-            },
-        )? {
-            for (server, listing) in mcp {
-                inputs.push(HeldInput::PinMcp { server, listing });
-            }
-        }
-    }
     tx.visit(
         concat!(
             "SELECT t.command,t.text,",

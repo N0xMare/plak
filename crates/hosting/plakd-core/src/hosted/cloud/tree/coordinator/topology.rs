@@ -843,7 +843,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             | LineControl::Hold { .. }
             | LineControl::Release { .. }
             | LineControl::Adopt { .. }
-            | LineControl::ResumeAdopted { .. }
             | LineControl::Retire => {}
         }
         Ok(())
@@ -902,8 +901,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };
         let id = node.agent_id.clone();
-        if reseed && id == tree.root_agent_id && self.start_upgrade_move(tx, tree, false, now)? {
-            return encode(ControlReply::Accepted);
+        if reseed && id == tree.root_agent_id {
+            if self.start_upgrade_move(tx, tree, false, now)? {
+                return encode(ControlReply::Accepted);
+            }
+            // Release the source line's `HOLDING_UPGRADE` marker (for example
+            // when an account move beat the reseed refusal) so it never stays
+            // stranded and suppresses future `Recover` requests.
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("release-reseed:{receipt_id}"),
+                Expectations::default(),
+                &LineControl::Release {
+                    move_no: 0,
+                    resume_adopted: false,
+                    admit: None,
+                },
+                now,
+            )?;
         }
         self.refuse_creation_with_remedy(
             tx,

@@ -208,20 +208,6 @@ pub enum HeldInput {
         /// The answer.
         text: String,
     },
-    /// The source line's pinned composition, carried across an in-place
-    /// build-upgrade continuation so follow-catalog sessions do not drift.
-    PinComposition {
-        /// Pinned composition selection.
-        composition: CompositionSelection,
-    },
-    /// One pinned MCP server tool listing carried across an in-place
-    /// build-upgrade continuation so a transient outage cannot drop tools.
-    PinMcp {
-        /// MCP server name.
-        server: String,
-        /// Frozen listing JSON value.
-        listing: Value,
-    },
 }
 
 /// What a line answers a [`LineControl::Hold`] with, once it stands still.
@@ -234,6 +220,15 @@ pub enum HoldOutcome {
         head: String,
         /// The export's [`HistorySeed::history_digest`].
         history_digest: String,
+        /// Source line's pinned composition carried across an in-place
+        /// build-upgrade continuation so follow-catalog sessions do not drift.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_composition: Option<CompositionSelection>,
+        /// Source line's pinned MCP server tool listings carried across an
+        /// in-place build-upgrade continuation so a transient outage cannot
+        /// drop tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_mcp: Option<std::collections::BTreeMap<String, Value>>,
     },
     /// Its history cannot be handed over; it goes on as before.
     Refused {
@@ -278,6 +273,14 @@ pub enum LineControl {
         /// The node's granted topology tools, executed by this tree.
         #[serde(default)]
         tools: Vec<crate::orchestration::tree::tool_surface::ToolContract>,
+        /// Pinned composition pre-populated from the source line across an
+        /// in-place build-upgrade continuation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_composition: Option<CompositionSelection>,
+        /// Pinned MCP server tool listings pre-populated from the source line
+        /// across an in-place build-upgrade continuation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_mcp: Option<std::collections::BTreeMap<String, Value>>,
     },
     /// Interrupt one exact turn.
     Interrupt {
@@ -300,10 +303,21 @@ pub enum LineControl {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         discard_unstarted: bool,
     },
-    /// That move failed: go on as before the hold.
+    /// That move failed: go on as before the hold; or when `resume_adopted` is
+    /// set on a successor line in `Phase::Open`, releases its adopted runnable
+    /// turns strictly after the tree commits the move to its genesis.
     Release {
         /// The move.
         move_no: u64,
+        /// Releases adopted runnable turns on the successor line once the tree
+        /// commits the move (`admit: None` clears the drain pause;
+        /// `admit: Some(command)` admits only that front turn).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resume_adopted: bool,
+        /// Optional single front command to admit ahead of a paused queue when
+        /// `resume_adopted` is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admit: Option<String>,
     },
     /// Take over input the session's previous line held. It arrives before
     /// the create, and waits in the paused queue until the tree commits the
@@ -311,15 +325,6 @@ pub enum LineControl {
     Adopt {
         /// The input.
         input: HeldInput,
-    },
-    /// Releases adopted input on a successor line after the tree commits the
-    /// move to its genesis: `admit: None` clears the drain pause so all adopted
-    /// turns run in order; `admit: Some(command)` admits only that front turn
-    /// ahead of held follow-ups.
-    ResumeAdopted {
-        /// Optional single front command to admit ahead of a paused queue.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        admit: Option<String>,
     },
     /// Close a line whose session another line runs. What it still holds is
     /// that line's, so nothing of it is discarded.

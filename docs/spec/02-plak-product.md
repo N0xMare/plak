@@ -1925,9 +1925,10 @@ format cut. The credential gateway and runners stay on owner machines.
   (`plakd: continued session on updated build`) and retiring the old line.
   Adopted turns on the successor line stay fenced behind a paused drain until
   the tree receives the successor's genesis and commits the root switch (then
-  releasing runnable turns via `LineControl::ResumeAdopted`), so a successor
-  never runs tools before the switch commits and mixed-version rollouts never
-  permanently mark a quiescent line unrecoverable on a rejected hold. Both an
+  releasing runnable turns via additive fields on `LineControl::Release`), so
+  a successor never runs tools before the switch commits and mixed-version
+  rollouts add zero new cross-object enum variants and never permanently mark
+  a quiescent line unrecoverable on a rejected hold. Both an
   incoming prompt and `Recover` on a quiescent root line already held in
   `recovery_required` from a prior incompatible-build refusal trigger the same
   authoritative quiescent export check, account-binding check, and in-place

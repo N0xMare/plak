@@ -144,6 +144,8 @@ pub(super) fn create(operation: &str) -> LineControl {
         template: None,
         runner: None,
         tools: Vec::new(),
+        pinned_composition: None,
+        pinned_mcp: None,
     }
 }
 
@@ -413,6 +415,8 @@ fn a_seeded_create_records_only_its_exact_seed() {
             settings_revision,
             seed: Some(seed),
             composition: None,
+            pinned_composition: None,
+            pinned_mcp: None,
             template: None,
             runner: None,
             tools: Vec::new(),
@@ -669,6 +673,8 @@ fn only_the_owning_tree_and_the_exact_create_are_accepted() {
         template: None,
         runner: None,
         tools: Vec::new(),
+        pinned_composition: None,
+        pinned_mcp: None,
     })
     .unwrap();
     assert_eq!(
@@ -706,6 +712,8 @@ fn a_repeated_create_compares_only_its_immutable_identity() {
         template: None,
         runner: None,
         tools: Vec::new(),
+        pinned_composition: None,
+        pinned_mcp: None,
     })
     .unwrap();
     assert_ne!(
@@ -760,6 +768,8 @@ fn a_refused_seed_settles_and_reports_once() {
         template: None,
         runner: None,
         tools: Vec::new(),
+        pinned_composition: None,
+        pinned_mcp: None,
     })
     .unwrap();
     line.send("fork", Expectations::default(), body);

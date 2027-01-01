@@ -49,6 +49,8 @@ fn held() -> HoldOutcome {
     HoldOutcome::Held {
         head: "head".to_owned(),
         history_digest: "1".repeat(64),
+        pinned_composition: None,
+        pinned_mcp: None,
     }
 }
 
@@ -109,7 +111,11 @@ fn a_held_line_hands_over_its_queue_and_starts_nothing_until_released() {
     assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
     assert_eq!(queued(&line), queue);
 
-    let release = LineControl::Release { move_no: 7 };
+    let release = LineControl::Release {
+        move_no: 7,
+        resume_adopted: false,
+        admit: None,
+    };
     assert_eq!(sent(&mut line, "r", release), accepted);
     assert_eq!(line.state().phase, Phase::Open);
     assert_eq!(queued(&line), queue);
@@ -324,33 +330,25 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
             _ => None,
         })
         .collect();
-    assert!(sent_inputs.iter().any(|input| matches!(
-        input,
-        HeldInput::PinComposition {
-            composition: plakd_wire_types::CompositionSelection::CodeModeJs
-        }
-    )));
-    assert!(sent_inputs.iter().any(|input| matches!(
-        input,
-        HeldInput::PinMcp { server, .. } if server == "lebop"
-    )));
-    let turn_inputs: Vec<_> = sent_inputs
-        .iter()
-        .filter(|input| matches!(input, HeldInput::Turn { .. }))
-        .collect();
+    assert_eq!(sent_inputs.len(), 4);
     assert!(matches!(
-        turn_inputs[0],
+        &sent_inputs[0],
         HeldInput::Turn { command, held: false, .. } if command == "fresh"
     ));
     assert!(matches!(
-        turn_inputs[1],
+        &sent_inputs[1],
         HeldInput::Turn { command, held: true, .. } if command == "later"
     ));
+    assert!(matches!(
+        &sent_inputs[2],
+        HeldInput::Turn { command, held: true, .. } if command == "jobs:1"
+    ));
+    assert!(matches!(&sent_inputs[3], HeldInput::Steer { .. }));
 
     // Adopt those inputs onto a fresh successor line: EVERY adopted turn stays
     // fenced (`held == true`) until the tree commits genesis and sends
-    // `LineControl::ResumeAdopted`, while pinned composition & MCP listings
-    // are immediately installed before `Create`.
+    // `LineControl::Release { resume_adopted: true, .. }`, while pinned
+    // composition & MCP listings carried on `Create` are installed atomically!
     let mut next = Line::new();
     for (index, input) in sent_inputs.into_iter().enumerate() {
         assert_eq!(
@@ -362,7 +360,17 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
             applied(EffectOutcome::Accepted)
         );
     }
-    sent(&mut next, "create", create(OPERATION));
+    let mut create_next = create(OPERATION);
+    if let LineControl::Create {
+        pinned_composition,
+        pinned_mcp: create_mcp,
+        ..
+    } = &mut create_next
+    {
+        *pinned_composition = Some(plakd_wire_types::CompositionSelection::CodeModeJs);
+        *create_mcp = Some(pinned_mcp.clone());
+    }
+    sent(&mut next, "create", create_next);
     assert_eq!(
         composition::pinned(&next.db).unwrap(),
         Some(plakd_wire_types::CompositionSelection::CodeModeJs)
@@ -372,18 +380,20 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
     assert_eq!(fenced.command, "fresh");
     assert!(
         fenced.held,
-        "adopted prompts MUST stay fenced until Tree commits genesis and sends ResumeAdopted"
+        "adopted prompts MUST stay fenced until Tree commits genesis and releases them"
     );
     assert!(next.state().paused);
 
-    // Tree commits genesis and sends `ResumeAdopted { admit: Some("fresh") }`:
+    // Tree commits genesis and sends `Release { resume_adopted: true, admit: Some("fresh") }`:
     // `fresh` becomes runnable while `later` stays held behind it.
     assert_eq!(
         sent(
             &mut next,
             "resume-adopted",
-            LineControl::ResumeAdopted {
-                admit: Some("fresh".to_owned())
+            LineControl::Release {
+                move_no: 2,
+                resume_adopted: true,
+                admit: Some("fresh".to_owned()),
             }
         ),
         applied(EffectOutcome::Accepted)
@@ -395,11 +405,103 @@ fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays
 
     // Releasing an upgrade hold settles back to `Phase::Refused` (never loops).
     assert_eq!(
-        sent(&mut line, "r-upgrade", LineControl::Release { move_no: 2 }),
+        sent(
+            &mut line,
+            "r-upgrade",
+            LineControl::Release {
+                move_no: 2,
+                resume_adopted: false,
+                admit: None,
+            }
+        ),
         applied(EffectOutcome::Accepted)
     );
     assert_eq!(line.state().phase, Phase::Refused);
     assert!(!line.state().unsettled());
+}
+
+/// Fix #2: If the tree declines a `reseed` refusal (for example an account move
+/// beat it) and sends `LineControl::Release`, `L0` clears `HOLDING_UPGRADE`
+/// even while `Phase::Refused` so subsequent `Recover` succeeds cleanly.
+#[test]
+fn release_clears_stale_holding_upgrade_in_refused_phase_so_recover_succeeds() {
+    let mut line = Line::new();
+    sent(&mut line, "c", create(OPERATION));
+    line.tx(|p| record_created(p));
+    let prompt = root_effect("p1", "hello", None);
+    assert_eq!(
+        line.send("m1", Expectations::default(), prompt),
+        applied(EffectOutcome::Accepted)
+    );
+    assert!(line.tx(|p| refuse_line_for_reseed(p, "incompatible build", 15)));
+    assert!(line.tx(|p| is_upgrade_hold(p)));
+    // While `HOLDING_UPGRADE` is set, `Recover` coalesces (returns false).
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 16)));
+    // Tree declines reseed and sends `Release { move_no: 0 }` -> clears
+    // `HOLDING_UPGRADE` and drops withdrawn unstarted inputs.
+    assert_eq!(
+        sent(
+            &mut line,
+            "rel-reseed",
+            LineControl::Release {
+                move_no: 0,
+                resume_adopted: false,
+                admit: None,
+            }
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Refused);
+    assert!(!line.tx(|p| is_upgrade_hold(p)));
+    // Now `Recover` succeeds cleanly!
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
+    assert_eq!(line.state().phase, Phase::Open);
+}
+
+/// Fix #3: When an updated `L0` has a confirmed mid-turn active turn
+/// (`turn.turn.is_some() && turn.fact.is_none()`) and receives an upgrade
+/// `Hold { allow_refused: true }`, it emits `HoldOutcome::Refused { unrecoverable: true }`
+/// instead of bare `Rejected`, distinguishing confirmed non-quiescence from an
+/// older build ignoring `allow_refused`.
+#[test]
+fn confirmed_mid_turn_upgrade_hold_emits_unrecoverable_refusal() {
+    let mut line = Line::new();
+    sent(&mut line, "c", create(OPERATION));
+    line.tx(|p| record_created(p));
+    let prompt = root_effect("p1", "mid-turn", None);
+    assert_eq!(
+        line.send("m1", Expectations::default(), prompt),
+        applied(EffectOutcome::Accepted)
+    );
+    line.tx(|p| record_turn(p, "p1", "turn-1"));
+    let before = outbox(&line).len();
+    assert_eq!(
+        sent(
+            &mut line,
+            "h-mid",
+            LineControl::Hold {
+                move_no: 4,
+                allow_refused: true,
+                discard_unstarted: false,
+            }
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Refused);
+    let emitted = outbox(&line).split_off(before);
+    assert!(
+        emitted.iter().any(|req| matches!(
+            req,
+            TreeRequest::LineHeld {
+                move_no: 4,
+                outcome: HoldOutcome::Refused {
+                    unrecoverable: true,
+                    ..
+                }
+            }
+        )),
+        "expected explicit unrecoverable HoldOutcome::Refused: {emitted:?}"
+    );
 }
 
 #[test]

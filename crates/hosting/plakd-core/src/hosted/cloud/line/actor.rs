@@ -1111,7 +1111,7 @@ impl<H: LineHost> LineActor<H> {
         self.publish_feed().await?;
         let upgrade = self.inspect(|protocol| super::is_upgrade_hold(protocol))?;
         if upgrade {
-            self.settle_finished_turn()?;
+            self.settle_finished_turn().await?;
         }
         let head = self.state()?.map_or(state.head, |state| state.head);
         let reply = super::ops::export_history(self, &head.to_string())
@@ -1121,9 +1121,19 @@ impl<H: LineHost> LineActor<H> {
             ExportReply::Export(export) => {
                 self.drop_session().await;
                 self.publish_feed().await?;
+                let (pinned_composition, pinned_mcp) = if upgrade {
+                    let comp = super::composition::pinned(self.host.database())?;
+                    let mcp = super::composition::pinned_mcp(self.host.database())?
+                        .filter(|map| !map.is_empty());
+                    (comp, mcp)
+                } else {
+                    (None, None)
+                };
                 HoldOutcome::Held {
                     head: export.head,
                     history_digest: export.history_digest,
+                    pinned_composition,
+                    pinned_mcp,
                 }
             }
             ExportReply::Refused { processes, reason } if upgrade => {
@@ -1921,7 +1931,7 @@ impl<H: LineHost> LineActor<H> {
         // turn (`BeforeSettle` crash) so a completed quiescent session is not
         // misclassified as mid-turn.
         self.publish_feed().await?;
-        self.settle_finished_turn()?;
+        self.settle_finished_turn().await?;
         let state = self.state()?.unwrap_or_else(|| state.clone());
         let head = state.head;
         if state
@@ -1969,17 +1979,30 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Settles an active turn whose terminal feed fact was already published
-    /// (for example after a crash at `LineCut::BeforeSettle`).
-    fn settle_finished_turn(&self) -> Result<()> {
-        self.transaction(|protocol| {
-            if let Some(turn) = super::state(protocol)?
+    /// (for example after a crash at `LineCut::BeforeSettle`), scheduling and
+    /// attempting durable staged-image cleanup identically to normal settle.
+    async fn settle_finished_turn(&self) -> Result<()> {
+        let now = self.host.now_ms();
+        let settled = self.transaction(|protocol| {
+            let Some(turn) = super::state(protocol)?
                 .and_then(|state| state.turn)
                 .filter(|turn| turn.fact.is_some())
-            {
-                let _ = super::settle_turn(protocol, &turn.command, turn.turn.as_deref())?;
-            }
-            Ok(())
-        })
+            else {
+                return Ok(None);
+            };
+            super::settle_turn(protocol, &turn.command, turn.turn.as_deref())?;
+            protocol.set_timer(
+                super::LocalTimerKind::ImageRelease,
+                &turn.command,
+                now + super::DRIVE_INTERVAL_MS,
+            )?;
+            Ok(Some(turn.command))
+        })?;
+        if let Some(command) = settled {
+            self.release_images([command.as_str()]).await;
+            self.reclaim().await;
+        }
+        Ok(())
     }
 
     async fn unrecoverable_incompatible_reason(

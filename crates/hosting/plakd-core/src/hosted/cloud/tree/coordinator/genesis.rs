@@ -283,6 +283,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         seed: Option<HistorySeed>,
         now: i64,
     ) -> Result<()> {
+        self.create_line_with_pins(tx, tree, node, operation_id, seed, None, None, now)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal helper forwarding optional carried pins onto LineControl::Create"
+    )]
+    pub(super) fn create_line_with_pins(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        node: NodeRecord,
+        operation_id: String,
+        seed: Option<HistorySeed>,
+        pinned_composition: Option<plakd_wire_types::CompositionSelection>,
+        pinned_mcp: Option<std::collections::BTreeMap<String, Value>>,
+        now: i64,
+    ) -> Result<()> {
         let context = genesis_context(tree)?;
         let id = node.agent_id.as_str();
         let template = match &node.template {
@@ -331,6 +349,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 template,
                 runner,
                 tools,
+                pinned_composition,
+                pinned_mcp,
             },
             now,
         )

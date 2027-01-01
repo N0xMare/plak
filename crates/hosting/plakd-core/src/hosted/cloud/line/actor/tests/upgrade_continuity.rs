@@ -107,6 +107,8 @@ struct SharedRig {
     /// Optional hook to return an `AgentBuilder` bound to a different
     /// underlying provider account on Build V2 (same alias, rebound account).
     rebound_v2_account: Cell<bool>,
+    /// Recorded `delete_command_images` calls for verifying staged-image cleanup.
+    released_images: RefCell<Vec<String>>,
 }
 
 struct RigHost {
@@ -175,6 +177,7 @@ impl SharedRig {
             fail_v2_configure: Cell::new(false),
             block_seeded_deliver: Cell::new(false),
             rebound_v2_account: Cell::new(false),
+            released_images: RefCell::new(Vec::new()),
         });
         rig.create_tree();
         (tmp, rig)
@@ -538,6 +541,16 @@ impl LineHost for RigHost {
         0
     }
     fn delivery_settled(&self) {}
+    fn delete_command_images<'a>(
+        &'a self,
+        command_id: &'a str,
+    ) -> LocalFuture<'a, Result<(), HostError>> {
+        self.rig
+            .released_images
+            .borrow_mut()
+            .push(command_id.to_owned());
+        Box::pin(async { Ok(()) })
+    }
 }
 
 fn open_tree(dir: &Path, now: i64) -> TreeCoordinator<NativeDatabase> {
@@ -1486,7 +1499,7 @@ async fn successor_line_is_fenced_until_tree_commits_genesis_and_never_runs_on_t
     assert!(l1_state.created, "L1 must have seeded");
     assert!(
         l1_state.turn.as_ref().is_some_and(|t| t.held),
-        "adopted turn on L1 must stay fenced before ResumeAdopted: {l1_state:?}"
+        "adopted turn on L1 must stay fenced before Release(resume_adopted): {l1_state:?}"
     );
 
     // Advance past MOVE_MS (180s) -> Tree times out `fail_move`, retires L1,
@@ -1522,6 +1535,25 @@ async fn before_settle_finished_turn_on_incompatible_build_settles_and_reseeds_c
     );
     rig.pump().await;
 
+    // Also pin composition & an MCP listing on L0 to verify they carry end-to-end
+    // through `HoldOutcome::Held` -> `LineControl::Create` onto L1 (even when
+    // L0 has zero or more turns!).
+    let mut expected_mcp = BTreeMap::new();
+    expected_mcp.insert("lebop".to_owned(), json!([{"name": "search"}]));
+    {
+        let l0 = rig.line_actor(&line_object(&l0_id));
+        line::composition::pin(
+            &l0.host.db,
+            plakd_wire_types::CompositionSelection::CodeModeJs,
+        )
+        .unwrap();
+        line::composition::set_mcp(&l0.host.db, &expected_mcp).unwrap();
+    }
+
+    // Clear recorded image releases from Turn 1's initial run so we prove
+    // `BeforeSettle` settlement explicitly runs staged-image cleanup for `cmd-1`.
+    rig.released_images.borrow_mut().clear();
+
     // Simulate a real `LineCut::BeforeSettle` crash: `publish_feed` already
     // recorded Turn 1's terminal fact (`fact IS NOT NULL`) and SQLite committed
     // `RuntimeLifecycle::Quiescent`, but the actor died right before
@@ -1555,8 +1587,27 @@ async fn before_settle_finished_turn_on_incompatible_build_settles_and_reseeds_c
     );
     rig.pump().await;
 
-    assert_ne!(rig.root_line_id(), l0_id);
+    let l1_id = rig.root_line_id();
+    assert_ne!(l1_id, l0_id);
     assert_eq!(rig.root_status(), NodeStatus::Running);
+    // Fix #4: `BeforeSettle` recovery must release staged images for `cmd-1`.
+    assert!(
+        rig.released_images.borrow().iter().any(|id| id == "cmd-1"),
+        "BeforeSettle recovery must run staged-image cleanup for cmd-1: {:?}",
+        rig.released_images.borrow()
+    );
+    // Fix #1: pinned composition and MCP listings carried onto L1 via Create!
+    {
+        let l1 = rig.line_actor(&line_object(&l1_id));
+        assert_eq!(
+            line::composition::pinned(&l1.host.db).unwrap(),
+            Some(plakd_wire_types::CompositionSelection::CodeModeJs)
+        );
+        assert_eq!(
+            line::composition::pinned_mcp(&l1.host.db).unwrap(),
+            Some(expected_mcp)
+        );
+    }
     let transcript = rig.transcript();
     let reply = transcript
         .iter()

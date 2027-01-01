@@ -306,7 +306,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         if let Some((mut account, mut moving)) = Self::held_for(tree, line, move_no)? {
-            let msg_suffix = match &input {
+            let command = match &input {
                 HeldInput::Turn {
                     command,
                     held: false,
@@ -316,7 +316,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     if moving.adopted_admit.is_none() {
                         moving.adopted_admit = Some(command.clone());
                     }
-                    command.clone()
+                    command
                 }
                 HeldInput::Turn {
                     command,
@@ -324,16 +324,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     ..
                 } => {
                     moving.adopted_paused = true;
-                    command.clone()
+                    command
                 }
-                HeldInput::Steer { command, .. } => command.clone(),
-                HeldInput::PinComposition { .. } => "pin:composition".to_owned(),
-                HeldInput::PinMcp { server, .. } => format!("pin:mcp:{server}"),
+                HeldInput::Steer { command, .. } => command,
             };
             self.enqueue_control(
                 tx,
                 &moving.line,
-                &format!("adopt:{}:{msg_suffix}", moving.line),
+                &format!("adopt:{}:{command}", moving.line),
                 Expectations::default(),
                 &LineControl::Adopt { input },
                 now,
@@ -363,11 +361,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .node(&tree.root_agent_id)
             .map_err(topology_error)?
             .clone();
-        let (head, history_digest) = match outcome {
+        let (head, history_digest, pinned_composition, pinned_mcp) = match outcome {
             HoldOutcome::Held {
                 head,
                 history_digest,
-            } if root.session_locator.as_ref() == Some(&head) => (head, history_digest),
+                pinned_composition,
+                pinned_mcp,
+            } if root.session_locator.as_ref() == Some(&head) => {
+                (head, history_digest, pinned_composition, pinned_mcp)
+            }
             outcome => {
                 let (reason, unrecoverable) = match outcome {
                     HoldOutcome::Refused {
@@ -381,10 +383,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         };
         let session = rows::root_session_id(tx, tree)?;
-        let notice = if moving.is_account_move() {
-            account_notice(&root.account, &moving.account)
+        let (notice, carry_comp, carry_mcp) = if moving.is_account_move() {
+            (account_notice(&root.account, &moving.account), None, None)
         } else {
-            String::new()
+            (String::new(), pinned_composition, pinned_mcp)
         };
         let seed = HistorySeed {
             source_line: line.clone(),
@@ -403,7 +405,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             node.status = NodeStatus::Running;
         }
         let operation = line_create_id(&tree.tree_id, &moved_root(tree, move_no));
-        self.create_line(tx, tree, node, operation, Some(seed), now)?;
+        self.create_line_with_pins(
+            tx,
+            tree,
+            node,
+            operation,
+            Some(seed),
+            carry_comp,
+            carry_mcp,
+            now,
+        )?;
         moving.reached = true;
         account.moving = Some(moving);
         write(tree, &account)?;
@@ -477,7 +488,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             self.settle_waits(tx, tree, now)?;
         }
         // Release adopted runnable turns on the successor line strictly AFTER
-        // this transaction commits the root switch to its genesis.
+        // this transaction commits the root switch to its genesis, using the
+        // existing `LineControl::Release` variant with additive fields so an
+        // older line build ignores them cleanly without deserialization failure.
         if moving.adopted_active {
             let admit = moving
                 .adopted_paused
@@ -488,7 +501,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 line,
                 &format!("resume-adopted:{line}"),
                 Expectations::default(),
-                &LineControl::ResumeAdopted { admit },
+                &LineControl::Release {
+                    move_no: account.moves,
+                    resume_adopted: true,
+                    admit,
+                },
                 now,
             )?;
         }
@@ -527,6 +544,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Expectations::default(),
                 &LineControl::Release {
                     move_no: account.moves,
+                    resume_adopted: false,
+                    admit: None,
                 },
                 now,
             )?;
@@ -685,10 +704,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     self.fail_move(tx, tree, reason, false, now)?;
                 }
             }
-            LineControl::Release { .. }
-            | LineControl::Adopt { .. }
-            | LineControl::ResumeAdopted { .. }
-            | LineControl::Retire => {}
+            LineControl::Release { .. } | LineControl::Adopt { .. } | LineControl::Retire => {}
             LineControl::Create { seed, .. }
                 if account
                     .moving
