@@ -181,9 +181,11 @@ fn page(node: &str, seq: u64, first: bool, committed: Vec<FeedFact>) -> TreeRequ
 #[test]
 fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent() {
     let mut session = limited();
+    send(&session.tree, "home", 2, follow_up("queued"), 2_500);
+    send(&session.tree, "home", 3, follow_up("queued-too"), 2_600);
     session.messages(3_000);
-    assert_eq!(session.continue_at_reset(2, 1), "accepted");
-    assert_eq!(session.ask(3, choose(NEXT, Some(1))), "accepted");
+    assert_eq!(session.continue_at_reset(4, 1), "accepted");
+    assert_eq!(session.ask(5, choose(NEXT, Some(1))), "accepted");
     assert_eq!(session.view()["account"], ACCOUNT);
     assert_eq!(session.view()["moving_to"], NEXT);
     assert_eq!(
@@ -191,7 +193,7 @@ fn a_moved_session_goes_on_once_on_the_new_account_with_everything_the_user_sent
         [(0, Sent::Control("hold".to_owned()))]
     );
     // What arrives now waits, whatever the old account's reset does.
-    send(&session.tree, "home", 4, follow_up("later"), 4_000);
+    send(&session.tree, "home", 6, follow_up("later"), 4_000);
     assert_eq!(session.messages(100_000), []);
 
     session.held(1, &["queued", "queued-too"]);
@@ -361,11 +363,12 @@ fn a_move_without_a_continue_forks_spawns_and_moves_again_from_the_new_account()
 fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
     for fails in ["hold refused", "line refused", "seed refused", "deadline"] {
         let mut session = limited();
+        send(&session.tree, "home", 2, follow_up("queued"), 2_500);
         session.messages(3_000);
-        session.continue_at_reset(2, 1);
-        session.ask(3, choose(NEXT, Some(1)));
+        session.continue_at_reset(3, 1);
+        session.ask(4, choose(NEXT, Some(1)));
         session.messages(3_000);
-        send(&session.tree, "home", 4, follow_up("later"), 4_000);
+        send(&session.tree, "home", 5, follow_up("later"), 4_000);
         let reason = "no such model there".to_owned();
         let started = fails != "hold refused";
         if started {
@@ -439,7 +442,7 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
             assert_eq!(session.view()["account"], ACCOUNT);
             assert_eq!(session.messages(now), []);
         }
-        let choice = session.ask(5, choose("claude/other", None));
+        let choice = session.ask(6, choose("claude/other", None));
         if fails == "deadline" {
             assert_eq!(choice, account_refused("root_busy"));
         } else {
@@ -1356,6 +1359,19 @@ fn hand_over_drops_already_withdrawn_prompt_so_successor_never_executes_it() {
         },
     );
     session.send(
+        5_150,
+        TreeRequest::HeldInput {
+            move_no: 1,
+            input: HeldInput::Turn {
+                command: "pruned-withdrawn-cmd".to_owned(),
+                revision: 1,
+                text: "already pruned".to_owned(),
+                instruction: false,
+                held: false,
+            },
+        },
+    );
+    session.send(
         5_200,
         TreeRequest::HeldInput {
             move_no: 1,
@@ -1374,6 +1390,11 @@ fn hand_over_drops_already_withdrawn_prompt_so_successor_never_executes_it() {
             .iter()
             .any(|(line, msg)| *line == 1 && *msg == Sent::Control("adopt stale-cmd".to_owned())),
         "withdrawn/rejected prompt must never be adopted onto L1: {forwarded:?}"
+    );
+    assert!(
+        !forwarded.iter().any(|(line, msg)| *line == 1
+            && *msg == Sent::Control("adopt pruned-withdrawn-cmd".to_owned())),
+        "pruned/unknown non-instruction prompt must never be adopted onto L1: {forwarded:?}"
     );
     assert!(
         forwarded
