@@ -903,7 +903,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let id = node.agent_id.clone();
         if reseed && id == tree.root_agent_id {
             if self.start_upgrade_move(tx, tree, false, now)? {
-                return encode(ControlReply::Accepted);
+                return Ok(json!({"kind": "reseeding"}));
             }
             // Release the source line's `HOLDING_UPGRADE` marker (for example
             // when an account move beat the reseed refusal) so it never stays

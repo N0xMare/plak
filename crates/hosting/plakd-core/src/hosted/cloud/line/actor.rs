@@ -2541,6 +2541,9 @@ impl<H: LineHost> LineActor<H> {
                             |protocol, envelope, receipt| {
                                 resend |= super::rewind_feed(protocol, receipt)?;
                                 super::recheck_reported(protocol, &envelope.msg_id, now)?;
+                                super::clear_unaccepted_upgrade_hold(
+                                    protocol, envelope, receipt, now,
+                                )?;
                                 super::record_topology_receipt(protocol, envelope, receipt)
                             },
                         )? == Acknowledgement::Settled

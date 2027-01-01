@@ -2342,6 +2342,41 @@ pub fn record_topology_receipt<S: Sql>(
     Ok(())
 }
 
+/// Clears a pending `HOLDING_UPGRADE` marker (and any unstarted inputs queued
+/// behind it) when a `LineRefused { reseed: true }` receipt settles without
+/// the tree confirming an in-place build upgrade (`{"kind":"reseeding"}`),
+/// such as an older tree build during a deferred Cloudflare rollout that
+/// ignored `reseed` and sent neither `Hold` nor `Release`. Without this,
+/// subsequent `Recover` actions stay wedged.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn clear_unaccepted_upgrade_hold<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    envelope: &Envelope,
+    receipt: &Receipt,
+    now: i64,
+) -> Result<()> {
+    let Ok(TreeRequest::LineRefused { reseed: true, .. }) =
+        serde_json::from_value(envelope.body.clone())
+    else {
+        return Ok(());
+    };
+    let confirmed = matches!(
+        &receipt.settlement,
+        Settlement::Applied(body) if body.get("kind").and_then(Value::as_str) == Some("reseeding")
+    );
+    if !confirmed
+        && state(protocol)?.is_some_and(|line| line.phase == Phase::Refused)
+        && is_upgrade_hold(protocol)?
+    {
+        discard_unstarted_inputs(protocol, now)?;
+        set_phase(protocol, Phase::Refused)?;
+        protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    }
+    Ok(())
+}
+
 /// Gives up on a line whose session could not start or reopen within the
 /// actor's bound, and records one typed `LineRefused` for the tree. Returns
 /// false when the line already ended.

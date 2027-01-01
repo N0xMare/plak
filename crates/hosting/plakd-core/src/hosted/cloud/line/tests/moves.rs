@@ -567,3 +567,67 @@ fn upgrade_hold_settles_withdrawn_unstarted_turns_before_export() {
         } if command == "p2"
     )));
 }
+
+#[test]
+fn unaccepted_reseed_receipt_from_older_tree_clears_holding_upgrade_so_recover_succeeds() {
+    let mut line = Line::new();
+    sent(&mut line, "c", create(OPERATION));
+    line.tx(|p| record_created(p));
+    assert!(line.tx(|p| refuse_line_for_reseed(p, "incompatible build", 15)));
+    let envelope = line
+        .tx(|p| p.pending(TREE, 64))
+        .into_iter()
+        .find(|frame| frame.msg_id.starts_with("line-refused:"))
+        .expect("line-refused envelope");
+
+    // In-flight prompt and follow-up accepted while `HOLDING_UPGRADE` is pending.
+    assert_eq!(
+        line.send(
+            "m-prompt",
+            Expectations::default(),
+            root_effect("p1", "prompt", None)
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(
+        line.send(
+            "m-queued",
+            Expectations::default(),
+            root_effect("p2", "queued", Some("queue"))
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+
+    // 1. Updated tree confirming `{"kind":"reseeding"}` keeps `HOLDING_UPGRADE`
+    //    and queued inputs intact so concurrent `Recover` still coalesces
+    //    before `Hold` arrives.
+    let confirmed = Receipt {
+        proto: envelope.proto,
+        admitted_revision: LINE_REVISION,
+        stream: envelope.stream.clone(),
+        seq: envelope.seq,
+        msg_id: envelope.msg_id.clone(),
+        settlement: Settlement::Applied(serde_json::json!({"kind": "reseeding"})),
+    };
+    line.tx(|p| clear_unaccepted_upgrade_hold(p, &envelope, &confirmed, 16));
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 16)));
+    assert!(line.state().turn.is_some());
+    assert_eq!(queued(&line).len(), 1);
+
+    // 2. Older deployed tree ignoring `reseed` returns plain `"accepted"`
+    //    without sending `Hold` or `Release`; receipt settlement clears
+    //    `HOLDING_UPGRADE` and discards stale unstarted inputs immediately so
+    //    future `Recover` works cleanly.
+    let legacy = Receipt {
+        proto: envelope.proto,
+        admitted_revision: LINE_REVISION,
+        stream: envelope.stream.clone(),
+        seq: envelope.seq,
+        msg_id: envelope.msg_id.clone(),
+        settlement: applied(EffectOutcome::Accepted),
+    };
+    line.tx(|p| clear_unaccepted_upgrade_hold(p, &envelope, &legacy, 17));
+    assert!(line.state().turn.is_none());
+    assert_eq!(queued(&line).len(), 0);
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 17)));
+}
