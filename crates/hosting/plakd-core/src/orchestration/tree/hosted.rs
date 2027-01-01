@@ -556,6 +556,9 @@ impl ProductAgentTree {
             root.line_id = Some(line);
             root.session_locator = Some(head.to_string());
             root.account = account;
+            if root.status == NodeStatus::RecoveryRequired {
+                root.status = NodeStatus::Running;
+            }
             self.bump();
         }
     }

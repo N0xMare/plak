@@ -59,6 +59,7 @@ fn input() -> Vec<HeldInput> {
         revision,
         text: text.to_owned(),
         instruction,
+        held: true,
     };
     vec![
         turn("later", 3, "two at last", false),
@@ -75,7 +76,11 @@ fn a_held_line_hands_over_its_queue_and_starts_nothing_until_released() {
     let mut line = with_queue();
     let accepted = applied(EffectOutcome::Accepted);
     let queue = queued(&line);
-    let hold = LineControl::Hold { move_no: 7 };
+    let hold = LineControl::Hold {
+        move_no: 7,
+        allow_refused: false,
+        discard_unstarted: false,
+    };
     assert_eq!(sent(&mut line, "h", hold), accepted);
     assert!(line.state().unsettled(), "the drive must answer");
     line.restart(20);
@@ -116,7 +121,11 @@ fn a_held_line_hands_over_its_queue_and_starts_nothing_until_released() {
 #[test]
 fn work_that_started_refuses_the_hold() {
     let mut line = open_with_turn("cmd-1");
-    let hold = LineControl::Hold { move_no: 1 };
+    let hold = LineControl::Hold {
+        move_no: 1,
+        allow_refused: false,
+        discard_unstarted: false,
+    };
     let refused = sent(&mut line, "h", hold.clone());
     assert_eq!(refused, applied(EffectOutcome::Rejected));
     assert_eq!(line.state().phase, Phase::Open);
@@ -146,7 +155,15 @@ fn a_retired_line_discards_nothing_but_a_closed_one_does() {
     {
         let mut line = with_queue();
         if control == LineControl::Retire {
-            sent(&mut line, "h", LineControl::Hold { move_no: 1 });
+            sent(
+                &mut line,
+                "h",
+                LineControl::Hold {
+                    move_no: 1,
+                    allow_refused: false,
+                    discard_unstarted: false,
+                },
+            );
             line.tx(|p| answer_hold(p, 1, held(), 10));
         }
         assert_eq!(
@@ -249,4 +266,84 @@ fn only_the_first_turn_on_the_new_account_tells_of_the_move() {
     assert_eq!(without_account_notice(&first), "one");
     let quoted = format!("one{notice} and more");
     assert_eq!(without_account_notice(&quoted), quoted);
+}
+
+#[test]
+fn upgrade_hold_adopts_runnable_turn_ahead_of_paused_followups_and_release_stays_refused() {
+    let mut line = with_queue();
+    // Submit a fresh prompt ahead of the paused queue (`later`, `jobs:1`).
+    line.send(
+        "m3",
+        Expectations::default(),
+        root_effect("fresh", "go now", None),
+    );
+    assert!(!line.state().turn.as_ref().unwrap().held);
+    line.tx(|p| refuse_line_for_reseed(p, "incompatible build", 20));
+    assert_eq!(line.state().phase, Phase::Refused);
+
+    // Normal account hold rejects a refused line, while upgrade hold accepts it.
+    let normal_hold = LineControl::Hold {
+        move_no: 2,
+        allow_refused: false,
+        discard_unstarted: false,
+    };
+    assert_eq!(
+        sent(&mut line, "h-normal", normal_hold),
+        applied(EffectOutcome::Rejected)
+    );
+    let upgrade_hold = LineControl::Hold {
+        move_no: 2,
+        allow_refused: true,
+        discard_unstarted: false,
+    };
+    assert_eq!(
+        sent(&mut line, "h-upgrade", upgrade_hold),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Holding(2));
+    let before = outbox(&line).len();
+    line.tx(|p| answer_hold(p, 2, held(), 30));
+    let sent_inputs: Vec<_> = outbox(&line)
+        .split_off(before)
+        .into_iter()
+        .filter_map(|req| match req {
+            TreeRequest::HeldInput { input, .. } => Some(input),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        &sent_inputs[0],
+        HeldInput::Turn { command, held: false, .. } if command == "fresh"
+    ));
+    assert!(matches!(
+        &sent_inputs[1],
+        HeldInput::Turn { command, held: true, .. } if command == "later"
+    ));
+
+    // Adopt those inputs onto a fresh successor line: `fresh` is runnable
+    // while `later` stays held behind it.
+    let mut next = Line::new();
+    for (index, input) in sent_inputs.into_iter().enumerate() {
+        assert_eq!(
+            sent(
+                &mut next,
+                &format!("a{index}"),
+                LineControl::Adopt { input }
+            ),
+            applied(EffectOutcome::Accepted)
+        );
+    }
+    sent(&mut next, "create", create(OPERATION));
+    let active = next.state().turn.unwrap();
+    assert_eq!(active.command, "fresh");
+    assert!(!active.held, "admitted fresh prompt must remain runnable");
+    assert!(next.state().paused, "held follow-ups stay paused behind it");
+
+    // Releasing an upgrade hold settles back to `Phase::Refused` (never loops).
+    assert_eq!(
+        sent(&mut line, "r-upgrade", LineControl::Release { move_no: 2 }),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Refused);
+    assert!(!line.state().unsettled());
 }

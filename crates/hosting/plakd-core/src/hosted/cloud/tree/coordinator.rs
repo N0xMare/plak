@@ -345,6 +345,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             TreeRequest::LineRefused {
                 line: refusing_line,
                 reason,
+                reseed,
+                unrecoverable,
             } => {
                 if line != refusing_line {
                     return refusal(
@@ -352,7 +354,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         "line refusal names another line",
                     );
                 }
-                self.refuse_line(tx, tree, &line, &reason, &frame.msg_id, now)
+                self.refuse_line(
+                    tx,
+                    tree,
+                    &line,
+                    &reason,
+                    reseed,
+                    unrecoverable,
+                    &frame.msg_id,
+                    now,
+                )
             }
             TreeRequest::LineRecovered {
                 line: recovered_line,
@@ -476,6 +487,48 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
+    /// Whether the root is held in `RecoveryRequired` from a prior
+    /// incompatible-build refusal that still offered `RecoverSession` (e.g.
+    /// from a build before automatic quiescent re-seeding), so a fresh prompt
+    /// should trigger the authoritative quiescent export check and in-place
+    /// continuation instead of dead-ending.
+    fn can_reseed_prior_incompatible_refusal(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        session: &str,
+    ) -> Result<bool> {
+        let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+        if root.status != crate::orchestration::protocol::NodeStatus::RecoveryRequired
+            || root.line_id.is_none()
+            || root.session_locator.is_none()
+            || account::moving(tree)?
+        {
+            return Ok(false);
+        }
+        let cursor = rows::view_state(tx, session)?.map_or(0, |(cursor, _)| cursor.get());
+        if cursor == 0 {
+            return Ok(false);
+        }
+        let latest = rows::notices(tx, session, "plak:host-notice:")?
+            .into_iter()
+            .rev()
+            .find_map(|notice| match notice.row {
+                TranscriptRow::Notice(row)
+                    if row.scope == NoticeScope::Turn
+                        && row.tone == plakd_wire_types::views::transcript::NoticeTone::Error =>
+                {
+                    Some((notice.anchor, row))
+                }
+                _ => None,
+            });
+        Ok(latest.is_some_and(|(anchor, row)| {
+            anchor == cursor
+                && row.remedy
+                    == Some(plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {})
+                && row.text.contains("was created by an incompatible build")
+        }))
+    }
+
     fn submit(
         &self,
         tx: &D::Tx<'_>,
@@ -485,15 +538,28 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<Value> {
         let id = rows::root_session_id(tx, tree)?;
         let node = tree.root_agent_id.clone();
+        let status = tree.node(&node).map_err(topology_error)?.status;
+        let mut reseed_prior = false;
         if matches!(
-            tree.node(&node).map_err(topology_error)?.status,
+            status,
             crate::orchestration::protocol::NodeStatus::Closed
                 | crate::orchestration::protocol::NodeStatus::RecoveryRequired
         ) {
-            return refusal(
-                TopologyErrorCode::RecipientRecoveryRequired,
-                "root line cannot accept submissions",
-            );
+            let upgrading = status == crate::orchestration::protocol::NodeStatus::RecoveryRequired
+                && submission.kind == SubmissionKind::RootStart
+                && account::upgrading(tree)?;
+            if !upgrading {
+                reseed_prior = status
+                    == crate::orchestration::protocol::NodeStatus::RecoveryRequired
+                    && submission.kind == SubmissionKind::RootStart
+                    && Self::can_reseed_prior_incompatible_refusal(tx, tree, &id)?;
+                if !reseed_prior {
+                    return refusal(
+                        TopologyErrorCode::RecipientRecoveryRequired,
+                        "root line cannot accept submissions",
+                    );
+                }
+            }
         }
         if let Some(prior) = rows::submission(tx, &id, &submission.command_id)? {
             if prior == *submission {
@@ -550,6 +616,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
         rows::submit(tx, &id, submission)?;
         self.prompted(tx, tree, submission)?;
+        if !known && reseed_prior {
+            self.start_upgrade_move(tx, tree, true, now)?;
+        }
         if !known
             && tree
                 .node(&node)

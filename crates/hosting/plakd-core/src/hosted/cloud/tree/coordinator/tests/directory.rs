@@ -74,7 +74,15 @@ impl Session {
     fn refuse(&mut self, ms: u64) -> Value {
         let line = self.line.clone();
         let reason = "configure refused".to_owned();
-        self.send(ms, TreeRequest::LineRefused { line, reason })
+        self.send(
+            ms,
+            TreeRequest::LineRefused {
+                line,
+                reason,
+                reseed: false,
+                unrecoverable: false,
+            },
+        )
     }
 
     fn recover(&mut self, ms: u64) -> Value {

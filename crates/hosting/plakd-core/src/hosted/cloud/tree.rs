@@ -126,6 +126,18 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde requires a borrowed predicate"
+)]
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// The tree's answer to facts that start past records it does not have: it
 /// refused them, or a page before them, and its node can run again since. Also
 /// its answer to a root line that recovered.
@@ -184,6 +196,10 @@ pub enum HeldInput {
         text: String,
         /// Whether it starts as the host's instruction.
         instruction: bool,
+        /// Whether the turn waits behind a paused queue drain. Defaults to
+        /// `true` for account moves, whose handed-over turns were held.
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        held: bool,
     },
     /// A recovered runner answer the next turn takes.
     Steer {
@@ -209,6 +225,11 @@ pub enum HoldOutcome {
     Refused {
         /// Redacted reason.
         reason: String,
+        /// Whether the refusal is terminal in place (for example a
+        /// non-quiescent checkpoint on an incompatible build), so the tree
+        /// must not offer `RecoverSession`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unrecoverable: bool,
     },
 }
 
@@ -251,11 +272,19 @@ pub enum LineControl {
     },
     /// Close the line, not the Durable Object or its receipts.
     Close,
-    /// Stand still for account move `move_no` of the session: start nothing,
+    /// Stand still for move `move_no` of the session: start nothing,
     /// hand over what is queued and say which head to seed from.
     Hold {
         /// The move, counted within the tree.
         move_no: u64,
+        /// Permits holding a refused quiescent root line (including one with
+        /// unstarted turns) for in-place build-upgrade continuation.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_refused: bool,
+        /// Discards unstarted queued turns and steers that the tree already
+        /// withdrew on a prior refusal before exporting history.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard_unstarted: bool,
     },
     /// That move failed: go on as before the hold.
     Release {
@@ -509,6 +538,16 @@ pub enum TreeRequest {
         line: NodeLineId,
         /// Redacted reason.
         reason: String,
+        /// Set when a quiescent root line failed exact reopen due to an
+        /// incompatible build/harness plan and proved exportable, asking the
+        /// tree to continue the session in place on a fresh seeded line.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reseed: bool,
+        /// Set when the refusal cannot be repaired in place by retrying or
+        /// `RecoverSession` (for example a non-quiescent incompatible-build
+        /// checkpoint).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unrecoverable: bool,
     },
     /// The operator reopened a refused line in place, or an idle line's
     /// session was reopened for a recovery. The tree answers a root's with the

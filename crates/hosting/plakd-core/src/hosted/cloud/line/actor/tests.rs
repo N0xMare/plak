@@ -18,6 +18,7 @@ use crate::hosted::cloud::{Expectations, Receipt, Settlement};
 use crate::hosted::product::line_object;
 
 mod unfinished;
+mod upgrade_continuity;
 
 /// A host whose first delivery waits on a gate the test controls.
 struct FakeHost {

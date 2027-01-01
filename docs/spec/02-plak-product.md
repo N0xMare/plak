@@ -920,9 +920,13 @@ turn of its attempt fails that attempt `line_refused`; one refused later stays
 `recovery_required`; neither runs again (chapter 03 section 14.2). For a root,
 the tree withdraws every root command the line had not settled, keeping a
 receipt the line already gave, and posts one error row naming the reason with the
-recover remedy; no feed fact is fabricated. The session is then idle and
-deletable, and the root takes no command until the operator's recover
-reopens its line. A transient configure failure (settings read, gateway
+recover remedy unless the refusal is permanently unrecoverable in place (such as
+a non-quiescent incompatible-build checkpoint); no feed fact is fabricated. The
+session is then idle and deletable, and the root takes no command until the
+operator's recover reopens its line, except that a fresh root prompt or recover
+on a root held in `recovery_required` from a prior incompatible-build refusal
+probes the root line for quiescent in-place continuation (section 4.8). A
+transient configure failure (settings read, gateway
 custody, discovery) backs off without counting toward that bound; a
 deterministic configure refusal refuses the line at once. A refused session
 open refuses the line at once when no retry can change it: it names a frozen
@@ -1503,8 +1507,9 @@ section 4.8. Home storage revision 8 normalizes retired built-in Amp
 in-place schema compatibility from the cut floor (`OLDEST_REVISION = 6`), and
 lines tolerate only those retired keys on internal `settingsAt` reads while
 external settings writes stay strict; previously Amp-enabled live lines whose
-frozen tool registry changed fail closed on reopen and continue on a new
-session, fork, or settled-history import.
+frozen tool registry changed continue in place on a seeded successor root line
+when quiescent (section 4.8), while non-quiescent lines fail closed without
+replaying mutating tools and continue only on a new session.
 
 **Revisions and rollback.** Floor-pinned additive SQLite store revisions
 advance in one deploy on both shells; only non-additive cross-object
@@ -1902,10 +1907,26 @@ format cut. The credential gateway and runners stay on owner machines.
   and keys are owned by `plakd_core::hosted::cloud::line::cell_heap`; a
   value that is not such an object, or a bound outside that range, refuses
   every line, and a bound that is omitted or `null` keeps its default. The
-  frozen registry must match on reopen, so a line whose tools changed
-  refuses to reopen (reconstruction: harness plan): one whose cells' nested
-  tools changed, and one whose session froze `code_js`. Its work continues
-  on a new line.
+  frozen registry must match on reopen, so a line whose tools, harness plan
+  or prompt reconstruction changed refuses exact reopen (`IncompatibleBuild`,
+  for example `reconstruction: harness plan`): one whose cells' nested tools
+  changed, one whose optional tool pack changed, and one whose session froze
+  `code_js`. When that refusal hits a **quiescent** root line (strictly
+  verified at the persisted checkpoint via `export_hosted_line`:
+  `RuntimeLifecycle::Quiescent` with no unsettled background processes and no
+  started turn), the line asks its tree to continue the session in place on a
+  fresh successor root line seeded from its exported portable history under the
+  current build's harness plan and tools, reusing the same session ID, tree,
+  transcript cursor and unstarted queue, posting one info notice
+  (`plakd: continued session on updated build`) and retiring the old line. Both
+  an incoming prompt and `Recover` on a quiescent root line already held in
+  `recovery_required` from a prior incompatible-build refusal trigger the same
+  authoritative quiescent export check and in-place re-seeding. A non-quiescent
+  mid-turn checkpoint (`Working` recovery), unsettled background processes, an
+  unreadable runtime epoch or a spawned child NEVER re-seeds and NEVER replays
+  a mutating tool: it fails closed as unrecoverable and omits the
+  `recover_session` remedy so the operator is directed to start a new session
+  rather than trapped in a dead-end recover loop.
 - **Cell rows.** Each nested call a line's cell makes is its own tool row in
   the line's transcript, with `cell_id` naming the cell and `parent_call_id`
   the call that started it, also when a later `wait` continues the cell. No

@@ -39,6 +39,7 @@ pub(in super::super) fn follow_line(
     tx: &impl Sql,
     id: &str,
     genesis: SessionLocator,
+    end_limit: bool,
 ) -> Result<()> {
     let session = Text(id);
     let locator = genesis.to_string();
@@ -47,7 +48,7 @@ pub(in super::super) fn follow_line(
         &[session, Text(&locator)],
     )?;
     let (cursor, mut state) = view_state(tx, id)?.ok_or(Shape)?;
-    state.follow(genesis, cursor.checked_next().ok_or(Shape)?);
+    state.follow(genesis, cursor.checked_next().ok_or(Shape)?, end_limit);
     if cells::write(
         tx,
         "session_views",

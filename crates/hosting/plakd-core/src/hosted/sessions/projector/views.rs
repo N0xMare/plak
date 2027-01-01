@@ -503,14 +503,20 @@ impl SessionViewState {
     }
 
     /// Follows another runtime session from its genesis on, whose records are
-    /// numbered from `from`. It runs on another account, which met no limit.
-    pub fn follow(&mut self, genesis: plakous::sessions::SessionLocator, from: FeedSeq) {
+    /// numbered from `from`. Clears any active usage limit when `end_limit` is
+    /// true (account moves); same-account build continuations preserve it.
+    pub fn follow(
+        &mut self,
+        genesis: plakous::sessions::SessionLocator,
+        from: FeedSeq,
+        end_limit: bool,
+    ) {
         self.runtime_session_id = Some(genesis.session_id());
         self.lineage.push(LineageStep {
             branch_id: genesis.branch_id(),
             from_seq: from.get(),
         });
-        if let Some(times) = &mut self.directory_attention {
+        if end_limit && let Some(times) = &mut self.directory_attention {
             times.end_limit();
         }
     }

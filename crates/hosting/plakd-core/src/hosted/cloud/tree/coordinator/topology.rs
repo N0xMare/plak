@@ -857,7 +857,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
-        if self.refuse_moved_line(tx, tree, line, reason, now)? {
+        if self.refuse_moved_line(tx, tree, line, reason, true, now)? {
             return encode(ControlReply::Accepted);
         }
         let Some(node) = tree.hosted_line_node(line) else {
@@ -876,24 +876,43 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// A line that gave up holds its node for recovery; root commands that
     /// cannot start are settled, the reason reaches the root's transcript
-    /// and waits settle.
+    /// and waits settle. When `reseed` is set on a root line, starts an
+    /// in-place build-upgrade continuation onto a fresh seeded line instead
+    /// of stopping the session.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal RPC handler forwarding typed TreeRequest::LineRefused fields"
+    )]
     pub(super) fn refuse_line(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
         reason: &str,
+        reseed: bool,
+        unrecoverable: bool,
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
-        if self.refuse_moved_line(tx, tree, line, reason, now)? {
+        if self.refuse_moved_line(tx, tree, line, reason, unrecoverable, now)? {
             return encode(ControlReply::Accepted);
         }
         let Some(node) = tree.hosted_line_node(line) else {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };
         let id = node.agent_id.clone();
-        self.refuse_creation(tx, tree, &id, Some(reason), receipt_id, now)?;
+        if reseed && id == tree.root_agent_id && self.start_upgrade_move(tx, tree, false, now)? {
+            return encode(ControlReply::Accepted);
+        }
+        self.refuse_creation_with_remedy(
+            tx,
+            tree,
+            &id,
+            Some(reason),
+            receipt_id,
+            now,
+            !unrecoverable,
+        )?;
         encode(ControlReply::Accepted)
     }
 
@@ -1030,6 +1049,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         receipt_id: &str,
         now: i64,
     ) -> Result<()> {
+        self.refuse_creation_with_remedy(tx, tree, id, reason, receipt_id, now, true)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal RPC handler forwarding typed TreeRequest::LineRefused fields"
+    )]
+    pub(super) fn refuse_creation_with_remedy(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        reason: Option<&str>,
+        receipt_id: &str,
+        now: i64,
+        recoverable: bool,
+    ) -> Result<()> {
         // A child whose line never started a turn fails with the reason, and
         // its Result reaches its parent; one that ran holds for recovery.
         let unstarted = id != tree.root_agent_id
@@ -1071,7 +1107,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 tree.withdraw_command(command);
             }
             // No runtime turn ran, so no feed fact will carry the refusal:
-            // the host writes it as the root's failed-turn row.
+            // the host writes it as the root's failed-turn row. Never attach
+            // `RecoverSession` when retrying in place cannot succeed.
             if let Some(reason) = reason {
                 let session = rows::root_session_id(tx, tree)?;
                 let text = if commands.is_empty() {
@@ -1079,14 +1116,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 } else {
                     format!("{PROMPT_NOT_ADMITTED}: {reason}")
                 };
-                rows::refuse_messages(
-                    tx,
-                    &session,
-                    &commands,
-                    TranscriptRow::error(NoticeScope::Turn, text).with_remedy(
+                let mut row = TranscriptRow::error(NoticeScope::Turn, text);
+                if recoverable {
+                    row = row.with_remedy(
                         plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {},
-                    ),
-                )?;
+                    );
+                }
+                rows::refuse_messages(tx, &session, &commands, row)?;
             }
         }
         self.settle_waits(tx, tree, now)

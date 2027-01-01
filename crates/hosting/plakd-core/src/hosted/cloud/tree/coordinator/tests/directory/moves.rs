@@ -93,6 +93,7 @@ impl Session {
                 revision: 1,
                 text: (*command).to_owned(),
                 instruction: false,
+                held: true,
             };
             self.send(5_000, TreeRequest::HeldInput { move_no, input });
         }
@@ -370,7 +371,10 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
         let line = Session::line_of(1);
         let refused = match fails {
             "hold refused" => {
-                let outcome = HoldOutcome::Refused { reason };
+                let outcome = HoldOutcome::Refused {
+                    reason,
+                    unrecoverable: false,
+                };
                 let held = TreeRequest::LineHeld {
                     move_no: 1,
                     outcome,
@@ -378,7 +382,12 @@ fn a_failed_move_leaves_the_session_and_what_was_sent_on_the_old_account() {
                 session.send(5_000, held);
                 None
             }
-            "line refused" => Some(TreeRequest::LineRefused { line, reason }),
+            "line refused" => Some(TreeRequest::LineRefused {
+                line,
+                reason,
+                reseed: false,
+                unrecoverable: false,
+            }),
             "seed refused" => Some(TreeRequest::SeedRefused { line, reason }),
             _ => {
                 session.tree = reopen(session.dir.path(), 5_000);
@@ -469,6 +478,7 @@ fn a_prompt_sent_during_the_move_goes_ahead_of_an_earlier_follow_up() {
         let line = if fails {
             let outcome = HoldOutcome::Refused {
                 reason: "it is busy".to_owned(),
+                unrecoverable: false,
             };
             let held = TreeRequest::LineHeld {
                 move_no: 1,
@@ -1018,4 +1028,103 @@ fn sends_again(older: Option<u8>) {
         6_000,
     );
     shows(&session, &told);
+}
+
+/// An in-place build-upgrade move keeps `moving_to` hidden in `account::view`
+/// (same account), omits `RecoverSession` when `HoldOutcome::Refused` is
+/// unrecoverable or `Hold` is rejected, and keeps `RecoverSession` on
+/// recoverable failures.
+#[test]
+fn build_upgrade_move_hides_moving_to_and_respects_unrecoverable_remedy() {
+    let settled = || {
+        let mut session = Session::new();
+        session.fact(1_000, accepted("first", turn(1)));
+        session.fact(
+            1_500,
+            ended(
+                "first",
+                turn(1),
+                FeedTurnOutcome::Completed {
+                    finish: FinishReason::Stop,
+                },
+            ),
+        );
+        session
+    };
+    for unrecoverable in [false, true] {
+        let mut session = settled();
+        session.send(
+            2_000,
+            TreeRequest::LineRefused {
+                line: Session::line_of(0),
+                reason: "incompatible build".to_owned(),
+                reseed: true,
+                unrecoverable: false,
+            },
+        );
+        // Same-account build continuation is not shown as an account move.
+        assert_eq!(session.view()["moving_to"], json!(null));
+        assert_eq!(
+            session.messages(3_000),
+            [(0, Sent::Control("hold".to_owned()))]
+        );
+
+        session.send(
+            4_000,
+            TreeRequest::LineHeld {
+                move_no: 1,
+                outcome: HoldOutcome::Refused {
+                    reason: "cannot export".to_owned(),
+                    unrecoverable,
+                },
+            },
+        );
+        let rows = session.tree.attach(ID, None).unwrap().unwrap().transcript;
+        let notice = rows
+            .iter()
+            .rev()
+            .find_map(|row| match row {
+                TranscriptRow::Notice(notice)
+                    if notice.scope == NoticeScope::Turn && notice.tone == NoticeTone::Error =>
+                {
+                    Some(notice)
+                }
+                _ => None,
+            })
+            .expect("turn error notice");
+        let expected = (!unrecoverable)
+            .then_some(plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {});
+        assert_eq!(notice.remedy, expected, "unrecoverable={unrecoverable}");
+    }
+
+    // A rejected `Hold` during build continuation is unrecoverable (e.g. a
+    // turn already started in the runtime) and must not offer RecoverSession.
+    let mut session = settled();
+    session.send(
+        2_000,
+        TreeRequest::LineRefused {
+            line: Session::line_of(0),
+            reason: "incompatible build".to_owned(),
+            reseed: true,
+            unrecoverable: false,
+        },
+    );
+    let deliveries = session.tree.alarm(3_000).unwrap();
+    assert_eq!(deliveries.len(), 1);
+    let rejected = fake_line(session.dir.path(), &deliveries[0], false, false);
+    session.tree.acknowledge(&rejected, 3_000).unwrap();
+    let rows = session.tree.attach(ID, None).unwrap().unwrap().transcript;
+    let notice = rows
+        .iter()
+        .rev()
+        .find_map(|row| match row {
+            TranscriptRow::Notice(notice)
+                if notice.scope == NoticeScope::Turn && notice.tone == NoticeTone::Error =>
+            {
+                Some(notice)
+            }
+            _ => None,
+        })
+        .expect("turn error notice");
+    assert_eq!(notice.remedy, None);
 }

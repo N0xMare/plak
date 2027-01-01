@@ -23,7 +23,7 @@ use crate::orchestration::tree::OperationRecord;
 
 mod moving;
 use moving::{MOVE, Moving};
-pub(super) use moving::{keep_for_move, moving, retired_lines};
+pub(super) use moving::{keep_for_move, moving, retired_lines, upgrading};
 
 /// The operation row that holds [`RootAccount`], and its timer's key.
 const ROOT_ACCOUNT: &str = "hosted:root-account";
@@ -220,7 +220,11 @@ pub(super) fn view(
     Ok(kind_of(&root.account).map(|kind| RootAccountView {
         kind,
         account: root.account.clone(),
-        moving_to: account.moving.as_ref().map(|moving| moving.account.clone()),
+        moving_to: account
+            .moving
+            .as_ref()
+            .filter(|moving| moving.is_account_move())
+            .map(|moving| moving.account.clone()),
         limit: limit(&account, state),
     }))
 }
@@ -414,7 +418,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(());
             }
             if key == MOVE {
-                return self.fail_move(tx, tree, "it did not finish in time", now);
+                return self.fail_move(tx, tree, "it did not finish in time", false, now);
             }
             self.continue_root(tx, tree, now)
         })

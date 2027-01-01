@@ -193,6 +193,7 @@ pub const fn definitive_export_refusal(kind: AgentSessionsErrorKind) -> bool {
             | AgentSessionsErrorKind::Pruned
             | AgentSessionsErrorKind::InvalidInput
             | AgentSessionsErrorKind::Integrity
+            | AgentSessionsErrorKind::IncompatibleBuild
     )
 }
 
@@ -560,6 +561,9 @@ mod tests {
             AgentSessionsErrorKind::InvalidInput
         ));
         assert!(definitive_export_refusal(AgentSessionsErrorKind::Integrity));
+        assert!(definitive_export_refusal(
+            AgentSessionsErrorKind::IncompatibleBuild
+        ));
         assert!(!definitive_export_refusal(
             AgentSessionsErrorKind::UnsettledProcesses
         ));

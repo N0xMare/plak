@@ -78,6 +78,10 @@ const DRIVE: &str = "line";
 /// The `line_instruction` row of an open line whose recovery is not done. No
 /// turn has this command, so a build that does not know the row ignores it.
 const RECOVERING: &str = "line-recover";
+/// The `line_instruction` row of a line holding or held for an in-place
+/// build-upgrade continuation (rather than an account move). Uses the same
+/// zero-schema-bump pattern as [`RECOVERING`].
+const HOLDING_UPGRADE: &str = "line-hold-upgrade";
 /// The command id prefix of mail from the user that joins a running turn:
 /// `user-mail:<message>:<turn>`.
 pub(crate) const USER_MAIL: &str = "user-mail:";
@@ -915,7 +919,8 @@ fn apply_command<S: Sql>(
     if let Some(same) = known {
         return Ok(if same { ACCEPTED } else { REJECTED });
     }
-    if state.phase != Phase::Open || !queue_fits(tx, None, &command.text)? {
+    let awaiting_upgrade = state.phase == Phase::Refused && is_upgrade_hold(protocol)?;
+    if (state.phase != Phase::Open && !awaiting_upgrade) || !queue_fits(tx, None, &command.text)? {
         return Ok(REJECTED);
     }
     // A root send-now steers its exact turn. A wake is mail for whichever
@@ -957,7 +962,14 @@ fn apply_command<S: Sql>(
     } else if !queue_turn(tx, &state, effect)? {
         return Ok(REJECTED);
     }
-    remember_command(protocol, id, &text_sha, now)?;
+    if awaiting_upgrade {
+        tx.run(
+            "INSERT INTO line_command VALUES(?1,?2)",
+            &[Text(id), Text(&text_sha)],
+        )?;
+    } else {
+        remember_command(protocol, id, &text_sha, now)?;
+    }
     Ok(ACCEPTED)
 }
 
@@ -1155,27 +1167,68 @@ fn control_line<S: Sql>(
         // is created.
         (LineControl::Adopt { input }, None) => adopt(tx, input)?,
         (_, None) | (LineControl::Adopt { .. }, Some(_)) => return Ok(REJECTED),
-        (LineControl::Hold { move_no }, Some(state)) => {
+        (
+            LineControl::Hold {
+                move_no,
+                allow_refused,
+                discard_unstarted,
+            },
+            Some(state),
+        ) => {
             let next = Phase::Holding(*move_no);
             if state.phase == next {
                 return Ok(ACCEPTED);
             }
-            // Whatever would still move the head or start a turn refuses it.
-            if state.phase != Phase::Open
-                || !state.created
-                || state.recovering
-                || state.compaction.is_some()
-                || state.turn.as_ref().is_some_and(|turn| !turn.held)
-            {
-                return Ok(REJECTED);
+            if *allow_refused {
+                // In-place build-upgrade continuation may hold an open or
+                // previously refused quiescent root line, including one with
+                // unstarted turns, but never a child or a turn that already
+                // started in the runtime.
+                if !matches!(state.phase, Phase::Open | Phase::Refused)
+                    || !state.created
+                    || state.binding.spawned_child
+                    || state
+                        .turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.turn.is_some() || turn.fact.is_some())
+                {
+                    return Ok(REJECTED);
+                }
+                if *discard_unstarted {
+                    discard_unstarted_inputs(protocol, now)?;
+                }
+                set_phase(protocol, next)?;
+                protocol.sql().run(
+                    "INSERT OR IGNORE INTO line_instruction VALUES(?1)",
+                    &[Text(HOLDING_UPGRADE)],
+                )?;
+                arm_drive(protocol, now)?;
+            } else {
+                // Whatever would still move the head or start a turn refuses it.
+                if state.phase != Phase::Open
+                    || !state.created
+                    || state.recovering
+                    || state.compaction.is_some()
+                    || state.turn.as_ref().is_some_and(|turn| !turn.held)
+                {
+                    return Ok(REJECTED);
+                }
+                set_phase(protocol, next)?;
+                arm_drive(protocol, now)?;
             }
-            set_phase(protocol, next)?;
-            arm_drive(protocol, now)?;
         }
         (LineControl::Release { move_no }, Some(state)) => {
             if [Phase::Holding(*move_no), Phase::Held(*move_no)].contains(&state.phase) {
-                set_phase(protocol, Phase::Open)?;
-                arm_drive(protocol, now)?;
+                if is_upgrade_hold(protocol)? {
+                    // The tree already withdrew unresolved commands on the
+                    // failed continuation; stay refused without re-arming drive.
+                    discard_unstarted_inputs(protocol, now)?;
+                    set_phase(protocol, Phase::Refused)?;
+                    protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+                } else {
+                    set_phase(protocol, Phase::Open)?;
+                    arm_drive(protocol, now)?;
+                }
             }
         }
         (LineControl::Recover { after }, Some(state)) => {
@@ -1310,9 +1363,11 @@ fn control_line<S: Sql>(
 }
 
 /// Queues input the session's previous line held, behind what it already
-/// handed over. The queue stays paused, as it was there.
+/// handed over. Held follow-ups keep the drain paused; unheld turns (for
+/// example an active prompt handed over during an in-place build-upgrade
+/// continuation) remain runnable.
 fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
-    let (command, revision, text, instruction) = match input {
+    let (command, revision, text, instruction, is_held) = match input {
         HeldInput::Steer { command, text } => {
             tx.run(QUEUE_STEER, &[Text(command), Text(text)])?;
             return Ok(());
@@ -1322,7 +1377,8 @@ fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
             revision,
             text,
             instruction,
-        } => (command, revision, text, instruction),
+            held,
+        } => (command, revision, text, instruction, *held),
     };
     let sha = plakous::model::sha256_hex(&[text.as_bytes()]);
     if tx.run(
@@ -1347,13 +1403,57 @@ fn adopt<S: Sql>(tx: &S, input: &HeldInput) -> Result<()> {
     if *instruction {
         tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(command)])?;
     }
-    pause_drain_now(tx)
+    if is_held {
+        // If an earlier adopted turn was runnable (a fresh prompt admitted
+        // ahead of a paused queue), preserve it as `admit` when pausing.
+        let prior_admit = if drain_pause(tx)?.is_none() {
+            tx.optional(
+                "SELECT command FROM line_turn WHERE settled=0 AND command<>?1 ORDER BY ord ASC LIMIT 1",
+                &[Text(command)],
+                |row| Ok(row.text(0)?.to_owned()),
+            )?
+        } else {
+            None
+        };
+        pause_drain_now(tx)?;
+        if let Some(admit) = prior_admit {
+            tx.run(
+                "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
+                &[Text(&admit)],
+            )?;
+        }
+    } else if drain_pause(tx)?.is_some() {
+        tx.run(
+            "UPDATE line_drain SET admit=?1 WHERE admit IS NULL",
+            &[Text(command)],
+        )?;
+    }
+    Ok(())
 }
 
-/// Answers the hold of account move `move_no`, once. A held line hands over
+/// Whether the current hold is for an in-place build-upgrade continuation.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub(in crate::hosted::cloud::line) fn is_upgrade_hold<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+) -> Result<bool> {
+    Ok(protocol
+        .sql()
+        .optional(
+            "SELECT command FROM line_instruction WHERE command=?1",
+            &[Text(HOLDING_UPGRADE)],
+            |_| Ok(()),
+        )?
+        .is_some())
+}
+
+/// Answers the hold of move `move_no`, once. A held line hands over
 /// every queued follow-up and recovered answer first, and keeps its own
 /// copies, so a failed move loses none. A turn admitted while the line
-/// settled refuses the hold. Any other phase answers nothing: the hold ended.
+/// settled refuses an account move's hold; an upgrade hold refuses only if a
+/// turn actually started in the runtime. Any other phase answers nothing: the
+/// hold ended.
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
@@ -1367,16 +1467,30 @@ pub fn answer_hold<S: Sql>(
     if state.phase != Phase::Holding(move_no) {
         return Ok(());
     }
-    let outcome = if state.turn.as_ref().is_some_and(|turn| !turn.held) {
+    let upgrade = is_upgrade_hold(protocol)?;
+    let started = if upgrade {
+        state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.turn.is_some() || turn.fact.is_some())
+    } else {
+        state.turn.as_ref().is_some_and(|turn| !turn.held)
+    };
+    let outcome = if started {
         HoldOutcome::Refused {
             reason: "the session started a turn".to_owned(),
+            unrecoverable: false,
         }
     } else {
         outcome
     };
     let retry = now + FIRST_RETRY_MS;
     if matches!(outcome, HoldOutcome::Held { .. }) {
-        for (index, input) in held_input(protocol.sql())?.into_iter().enumerate() {
+        let pause = drain_pause(protocol.sql())?;
+        for (index, input) in held_input(protocol.sql(), pause.as_ref())?
+            .into_iter()
+            .enumerate()
+        {
             enqueue(
                 protocol,
                 &state.tree,
@@ -1386,6 +1500,9 @@ pub fn answer_hold<S: Sql>(
             )?;
         }
         set_phase(protocol, Phase::Held(move_no))?;
+        protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    } else if upgrade {
+        set_phase(protocol, Phase::Refused)?;
         protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
     } else {
         set_phase(protocol, Phase::Open)?;
@@ -1401,8 +1518,8 @@ pub fn answer_hold<S: Sql>(
 }
 
 /// Every follow-up and recovered runner answer no turn took yet, in order.
-fn held_input(tx: &impl Sql) -> Result<Vec<HeldInput>> {
-    let mut held = Vec::new();
+fn held_input(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Vec<HeldInput>> {
+    let mut inputs = Vec::new();
     tx.visit(
         concat!(
             "SELECT t.command,t.text,",
@@ -1414,11 +1531,14 @@ fn held_input(tx: &impl Sql) -> Result<Vec<HeldInput>> {
         ),
         &[],
         |row| {
-            held.push(HeldInput::Turn {
-                command: row.text(0)?.to_owned(),
+            let command = row.text(0)?.to_owned();
+            let is_held = held(pause, &command, false);
+            inputs.push(HeldInput::Turn {
+                command,
                 text: row.text(1)?.to_owned(),
                 revision: u64::try_from(row.i64(2)?).map_err(|_| super::sql::Error::Shape)?,
                 instruction: row.i64(3)? != 0,
+                held: is_held,
             });
             Ok(())
         },
@@ -1427,14 +1547,14 @@ fn held_input(tx: &impl Sql) -> Result<Vec<HeldInput>> {
         "SELECT command,text FROM line_steer WHERE applied=0 ORDER BY ord ASC",
         &[],
         |row| {
-            held.push(HeldInput::Steer {
+            inputs.push(HeldInput::Steer {
                 command: row.text(0)?.to_owned(),
                 text: row.text(1)?.to_owned(),
             });
             Ok(())
         },
     )?;
-    Ok(held)
+    Ok(inputs)
 }
 
 /// What `command`'s turn starts with: its text and, on the first turn of a
@@ -1653,6 +1773,12 @@ fn set_phase<S: Sql>(protocol: &ObjectTransaction<'_, S>, phase: Phase) -> Resul
         "DELETE FROM line_instruction WHERE command=?1",
         &[Text(RECOVERING)],
     )?;
+    if !matches!(phase, Phase::Holding(_) | Phase::Held(_)) {
+        tx.run(
+            "DELETE FROM line_instruction WHERE command=?1",
+            &[Text(HOLDING_UPGRADE)],
+        )?;
+    }
     Ok(())
 }
 
@@ -2145,23 +2271,81 @@ pub fn refuse_line<S: Sql>(
     reason: &str,
     now: i64,
 ) -> Result<bool> {
+    refuse_line_with(protocol, reason, false, false, now)
+}
+
+/// Refuses an open quiescent root line whose session cannot reopen on this
+/// build and asks its tree to continue the session in place on a seeded
+/// successor line.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn refuse_line_for_reseed<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<bool> {
+    refuse_line_with(protocol, reason, true, false, now)
+}
+
+/// Refuses a line permanently when retrying or `RecoverSession` in place
+/// cannot succeed (for example a non-quiescent incompatible-build checkpoint).
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn refuse_line_unrecoverable<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<bool> {
+    refuse_line_with(protocol, reason, false, true, now)
+}
+
+fn refuse_line_with<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    reseed: bool,
+    unrecoverable: bool,
+    now: i64,
+) -> Result<bool> {
     let state = require_state(protocol)?;
     if state.phase != Phase::Open {
         return Ok(false);
     }
     set_phase(protocol, Phase::Refused)?;
+    if reseed {
+        // Accept follow-ups already in flight on `tree -> line` ahead of the
+        // tree's build-upgrade `Hold` so they hand over onto the seeded line
+        // in order without re-arming drive on this refused build.
+        protocol.sql().run(
+            "INSERT OR IGNORE INTO line_instruction VALUES(?1)",
+            &[Text(HOLDING_UPGRADE)],
+        )?;
+    }
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    let request = TreeRequest::LineRefused {
+        line: state.line,
+        reason: reason.to_owned(),
+        reseed,
+        unrecoverable,
+    };
     // A recovered line may refuse again, under a new message identity.
-    enqueue(
+    let base = format!("line-refused:{now}");
+    let mut id = base.clone();
+    let mut again = 0_u32;
+    while let Err(error) = enqueue(
         protocol,
         &state.tree,
-        &format!("line-refused:{now}"),
-        TreeRequest::LineRefused {
-            line: state.line,
-            reason: reason.to_owned(),
-        },
+        &id,
+        request.clone(),
         now + FIRST_RETRY_MS,
-    )?;
+    ) {
+        if !matches!(error, Error::MessageIdInUse) {
+            return Err(error);
+        }
+        again += 1;
+        id = format!("{base}:{again}");
+    }
     Ok(true)
 }
 
@@ -3004,6 +3188,32 @@ pub fn finish_recovery<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) ->
     }
 }
 
+/// Discards unstarted queued turns and steers whose commands the tree already
+/// rejected when the line refused, scheduling image release for each.
+fn discard_unstarted_inputs<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
+    let tx = protocol.sql();
+    let mut discarded = Vec::new();
+    tx.visit(
+        "SELECT command FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
+         UNION SELECT command FROM line_steer WHERE applied=0",
+        &[],
+        |row| {
+            discarded.push(row.text(0)?.to_owned());
+            Ok(())
+        },
+    )?;
+    for command in discarded {
+        protocol.set_timer(LocalTimerKind::ImageRelease, &command, now)?;
+    }
+    tx.run(
+        "UPDATE line_turn SET settled=1
+         WHERE settled=0 AND turn IS NULL AND fact IS NULL",
+        &[],
+    )?;
+    tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+    Ok(())
+}
+
 /// Reopens a refused or idle line in place, as the native `Recover`: the
 /// failure count and configure backoff reset, the drive opens the session now
 /// and then the tree learns the node can run. A refused line first drops the
@@ -3029,25 +3239,7 @@ fn recover_line<S: Sql>(
             set_phase(protocol, Phase::Open)?;
             // The tree rejected every command the line had not started when
             // it refused; only a started turn still runs to its terminal.
-            let mut discarded = Vec::new();
-            tx.visit(
-                "SELECT command FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
-                 UNION SELECT command FROM line_steer WHERE applied=0",
-                &[],
-                |row| {
-                    discarded.push(row.text(0)?.to_owned());
-                    Ok(())
-                },
-            )?;
-            for command in discarded {
-                protocol.set_timer(LocalTimerKind::ImageRelease, &command, now)?;
-            }
-            tx.run(
-                "UPDATE line_turn SET settled=1
-                 WHERE settled=0 AND turn IS NULL AND fact IS NULL",
-                &[],
-            )?;
-            tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+            discard_unstarted_inputs(protocol, now)?;
             pause_drain(protocol, &state)?;
             reopen(protocol, now)?;
         }

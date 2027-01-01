@@ -28,6 +28,18 @@ pub(super) const MOVE: &str = "hosted:root-move";
 /// How long a move may take before the session goes on where it was.
 const MOVE_MS: i64 = 180_000;
 
+/// Why the root is moving to a successor line.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MoveKind {
+    /// Operator moved the root to another account of its provider.
+    #[default]
+    Account,
+    /// Host continued a quiescent root on a fresh compatible line after a
+    /// build/tool/harness-plan update.
+    BuildUpgrade,
+}
+
 /// A move under way.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Moving {
@@ -43,6 +55,18 @@ pub(super) struct Moving {
     waiting: Vec<String>,
     /// When the tree gives up on it.
     until: i64,
+    /// Whether this move is an operator account move or a build continuation.
+    #[serde(default)]
+    kind: MoveKind,
+    /// Whether the source line handed over an active (non-held) turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adopted_active: bool,
+}
+
+impl Moving {
+    pub(super) const fn is_account_move(&self) -> bool {
+        matches!(self.kind, MoveKind::Account)
+    }
 }
 
 /// What names the line of the root's `move_no`th move.
@@ -50,9 +74,17 @@ fn moved_root(tree: &ProductAgentTree, move_no: u64) -> String {
     format!("{}#{move_no}", tree.root_agent_id)
 }
 
-/// Whether the root is on its way to another account.
+/// Whether the root is on its way to another line (account move or build
+/// continuation).
 pub(in super::super) fn moving(tree: &ProductAgentTree) -> Result<bool> {
     Ok(read(tree)?.moving.is_some())
+}
+
+/// Whether the root is in the middle of an in-place build-upgrade continuation.
+pub(in super::super) fn upgrading(tree: &ProductAgentTree) -> Result<bool> {
+    Ok(read(tree)?
+        .moving
+        .is_some_and(|moving| matches!(moving.kind, MoveKind::BuildUpgrade)))
 }
 
 /// The lines a move left behind, which no agent names any more.
@@ -143,13 +175,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             reached: false,
             waiting: Vec::new(),
             until: now.saturating_add(MOVE_MS),
+            kind: MoveKind::Account,
+            adopted_active: false,
         };
         self.enqueue_control(
             tx,
             &line,
             &format!("hold:{}", moving.line),
             Expectations::default(),
-            &LineControl::Hold { move_no },
+            &LineControl::Hold {
+                move_no,
+                allow_refused: false,
+                discard_unstarted: false,
+            },
             now,
         )?;
         self.arm_move(tx, &moving)?;
@@ -157,6 +195,68 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         account.moving = Some(moving);
         write(tree, &account)?;
         encode(ControlReply::Accepted)
+    }
+
+    /// Starts an in-place build-upgrade continuation onto a fresh compatible
+    /// root line seeded from the current quiescent head. Returns `false` if
+    /// the root cannot be continued (closed, no committed head, active turn,
+    /// or an account move is already in flight).
+    pub(in super::super) fn start_upgrade_move(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        discard_unstarted: bool,
+        now: i64,
+    ) -> Result<bool> {
+        let mut account = read(tree)?;
+        if let Some(moving) = &account.moving {
+            return Ok(matches!(moving.kind, MoveKind::BuildUpgrade));
+        }
+        let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+        if root.status == NodeStatus::Closed {
+            return Ok(false);
+        }
+        let session = rows::root_session_id(tx, tree)?;
+        let records = rows::view_state(tx, &session)?.map_or(0, |(cursor, _)| cursor.get());
+        let Some(line) = root
+            .line_id
+            .clone()
+            .filter(|_| root.session_locator.is_some() && records > 0)
+        else {
+            return Ok(false);
+        };
+        if tree.hosted_active_turn(&tree.root_agent_id).is_some() {
+            return Ok(false);
+        }
+        let move_no = account.moves + 1;
+        let moving = Moving {
+            account: root.account.clone(),
+            turn: None,
+            line: line_for_node(&tree.tree_id, &moved_root(tree, move_no))
+                .map_err(topology_error)?,
+            reached: false,
+            waiting: Vec::new(),
+            until: now.saturating_add(MOVE_MS),
+            kind: MoveKind::BuildUpgrade,
+            adopted_active: false,
+        };
+        self.enqueue_control(
+            tx,
+            &line,
+            &format!("hold:{}", moving.line),
+            Expectations::default(),
+            &LineControl::Hold {
+                move_no,
+                allow_refused: true,
+                discard_unstarted,
+            },
+            now,
+        )?;
+        self.arm_move(tx, &moving)?;
+        account.moves = move_no;
+        account.moving = Some(moving);
+        write(tree, &account)?;
+        Ok(true)
     }
 
     pub(super) fn arm_move(&self, tx: &D::Tx<'_>, moving: &Moving) -> Result<()> {
@@ -195,6 +295,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         if let Some((mut account, mut moving)) = Self::held_for(tree, line, move_no)? {
+            if matches!(&input, HeldInput::Turn { held: false, .. }) {
+                moving.adopted_active = true;
+            }
             let (HeldInput::Turn { command, .. } | HeldInput::Steer { command, .. }) = &input;
             self.enqueue_control(
                 tx,
@@ -235,28 +338,39 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 history_digest,
             } if root.session_locator.as_ref() == Some(&head) => (head, history_digest),
             outcome => {
-                let reason = match outcome {
-                    HoldOutcome::Refused { reason } => reason,
-                    HoldOutcome::Held { .. } => "its history is not complete".to_owned(),
+                let (reason, unrecoverable) = match outcome {
+                    HoldOutcome::Refused {
+                        reason,
+                        unrecoverable,
+                    } => (reason, unrecoverable),
+                    HoldOutcome::Held { .. } => ("its history is not complete".to_owned(), false),
                 };
-                self.fail_move(tx, tree, &reason, now)?;
+                self.fail_move(tx, tree, &reason, unrecoverable, now)?;
                 return encode(ControlReply::Accepted);
             }
         };
         let session = rows::root_session_id(tx, tree)?;
+        let notice = if moving.is_account_move() {
+            account_notice(&root.account, &moving.account)
+        } else {
+            String::new()
+        };
         let seed = HistorySeed {
             source_line: line.clone(),
             source_head: head,
             history_digest,
             moved: Some(MovedSession {
                 feed_base: rows::view_state(tx, &session)?.map_or(0, |(cursor, _)| cursor.get()),
-                notice: account_notice(&root.account, &moving.account),
+                notice,
             }),
         };
         let mut node = root;
         node.line_id = Some(moving.line.clone());
         node.account.clone_from(&moving.account);
         node.session_locator = None;
+        if node.status == NodeStatus::RecoveryRequired {
+            node.status = NodeStatus::Running;
+        }
         let operation = line_create_id(&tree.tree_id, &moved_root(tree, move_no));
         self.create_line(tx, tree, node, operation, Some(seed), now)?;
         moving.reached = true;
@@ -294,43 +408,55 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
         let from = root.account.clone();
+        let was_recovery = root.status == NodeStatus::RecoveryRequired;
         let source = root
             .line_id
             .clone()
             .ok_or_else(|| TreeStoreError::corrupt("a moving root has no line"))?;
         let session = rows::root_session_id(tx, tree)?;
+        let notice = if moving.is_account_move() {
+            format!("moved from {from} to {}", moving.account)
+        } else {
+            "plakd: continued session on updated build".to_owned()
+        };
         rows::post_notice(
             tx,
             &session,
             None,
-            TranscriptRow::info(
-                NoticeScope::Session,
-                format!("moved from {from} to {}", moving.account),
-            ),
+            TranscriptRow::info(NoticeScope::Session, notice),
         )?;
-        rows::follow_line(tx, &session, genesis)?;
-        tree.hosted_move_root(line.clone(), genesis, moving.account);
+        rows::follow_line(tx, &session, genesis, moving.is_account_move())?;
+        tree.hosted_move_root(line.clone(), genesis, moving.account.clone());
         self.retire(tx, &source, now)?;
         account.retired.push(source);
         // The wait was for the limit of the account the root left.
-        self.end_wait(tx, &mut account)?;
+        if moving.is_account_move() {
+            self.end_wait(tx, &mut account)?;
+        }
         self.end_move(tx)?;
         write(tree, &account)?;
-        if let Some(turn) = moving.turn
+        if was_recovery {
+            self.settle_waits(tx, tree, now)?;
+        }
+        if moving.is_account_move()
+            && let Some(turn) = moving.turn
             && Self::first_prompt(tx, tree, &moving.waiting)?.is_none()
         {
             self.resubmit(tx, tree, &turn, now)?;
         }
-        self.send_waiting(tx, tree, &moving.waiting, now)
+        self.send_waiting(tx, tree, &moving.waiting, moving.adopted_active, now)
     }
 
-    /// Lets the root go on where it was, and says why. Nothing the user sent
-    /// since is lost, and a continue at the reset still waits.
+    /// Ends a failed move. For an account move, lets the root go on where it
+    /// was and says why. For a build-upgrade continuation, keeps the old line
+    /// refused (never looping), settles unresolved commands and posts the
+    /// failure without a dead-end `RecoverSession` remedy when `unrecoverable`.
     pub(super) fn fail_move(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         reason: &str,
+        unrecoverable: bool,
         now: i64,
     ) -> Result<()> {
         let mut account = read(tree)?;
@@ -353,13 +479,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         if moving.reached {
             self.retire(tx, &moving.line, now)?;
-            account.retired.push(moving.line);
+            account.retired.push(moving.line.clone());
         }
         self.end_move(tx)?;
         if let Some(wait) = account.wait.as_ref().filter(|wait| !wait.sent) {
             self.arm_wait(tx, wait)?;
         }
         write(tree, &account)?;
+        if !moving.is_account_move() {
+            let root_id = tree.root_agent_id.clone();
+            return self.refuse_creation_with_remedy(
+                tx,
+                tree,
+                &root_id,
+                Some(reason),
+                &format!("upgrade-failed:{}", moving.line),
+                now,
+                !unrecoverable,
+            );
+        }
         Self::warn(
             tx,
             tree,
@@ -368,7 +506,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 moving.account
             ),
         )?;
-        self.send_waiting(tx, tree, &moving.waiting, now)?;
+        self.send_waiting(tx, tree, &moving.waiting, false, now)?;
         self.wake_root(tx, tree, now)
     }
 
@@ -413,9 +551,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
         waiting: &[String],
+        adopted_active: bool,
         now: i64,
     ) -> Result<()> {
-        let first = Self::first_prompt(tx, tree, waiting)?.map(|index| &waiting[index]);
+        let first = (!adopted_active)
+            .then(|| Self::first_prompt(tx, tree, waiting))
+            .transpose()?
+            .flatten()
+            .map(|index| &waiting[index]);
         let rest = waiting.iter().filter(|command| Some(*command) != first);
         for command in first.into_iter().chain(rest) {
             if tree.command(command).is_some_and(AgentCommand::unresolved) {
@@ -440,6 +583,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
         reason: &str,
+        unrecoverable: bool,
         now: i64,
     ) -> Result<bool> {
         let account = read(tree)?;
@@ -448,7 +592,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .as_ref()
             .is_some_and(|moving| moving.line == *line)
         {
-            self.fail_move(tx, tree, reason, now)?;
+            self.fail_move(tx, tree, reason, unrecoverable, now)?;
             return Ok(true);
         }
         Ok(account.retired.contains(line))
@@ -468,13 +612,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let applied = |expected: &dyn Fn(&Value) -> bool| matches!(&receipt.settlement, Settlement::Applied(body) if expected(body));
         let account = read(tree)?;
         match control {
-            LineControl::Hold { move_no } => {
+            LineControl::Hold { move_no, .. } => {
                 if account.moves == *move_no
                     && !applied(&|body| {
                         matches!(ControlReply::deserialize(body), Ok(ControlReply::Accepted))
                     })
                 {
-                    self.fail_move(tx, tree, "the session started other work first", now)?;
+                    let is_account = account.moving.as_ref().is_some_and(Moving::is_account_move);
+                    let reason = if is_account {
+                        "the session started other work first"
+                    } else {
+                        "the session cannot be continued on this build; start a new session"
+                    };
+                    self.fail_move(tx, tree, reason, !is_account, now)?;
                 }
             }
             LineControl::Release { .. } | LineControl::Adopt { .. } | LineControl::Retire => {}
@@ -488,7 +638,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     CreatedLine::deserialize(body)
                         .is_ok_and(|created| created.line == *line && created.seed == *seed)
                 }) {
-                    self.fail_move(tx, tree, "the new account's line was refused", now)?;
+                    let reason = if account.moving.as_ref().is_some_and(Moving::is_account_move) {
+                        "the new account's line was refused"
+                    } else {
+                        "the replacement line could not be created"
+                    };
+                    self.fail_move(tx, tree, reason, false, now)?;
                 }
             }
             _ => return Ok(account.retired.contains(line)),

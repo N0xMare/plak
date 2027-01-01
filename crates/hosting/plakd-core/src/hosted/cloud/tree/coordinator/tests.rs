@@ -1692,6 +1692,8 @@ fn a_line_refusal_holds_its_node_and_another_lines_refusal_is_denied() {
         TreeRequest::LineRefused {
             line: other,
             reason: "configure refused".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         20,
     )
@@ -1707,6 +1709,8 @@ fn a_line_refusal_holds_its_node_and_another_lines_refusal_is_denied() {
         TreeRequest::LineRefused {
             line,
             reason: "configure refused".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         21,
     )
@@ -3634,6 +3638,8 @@ fn a_recovered_root_line_takes_submissions_again() {
         TreeRequest::LineRefused {
             line: line.clone(),
             reason: "configure refused".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         20,
     );
@@ -3693,6 +3699,8 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
             TreeRequest::LineRefused {
                 line: line.clone(),
                 reason: "model is not a reviewed xAI API model".to_owned(),
+                reseed: false,
+                unrecoverable: false,
             },
             now,
         )
@@ -5269,6 +5277,8 @@ fn a_child_whose_line_is_refused_before_it_starts_fails_and_tells_its_parent() {
         TreeRequest::LineRefused {
             line,
             reason: "model is not a reviewed xAI API model".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         30,
     );
@@ -5394,6 +5404,8 @@ fn a_child_line_refused_mid_turn_does_not_block_session_delete() {
         TreeRequest::LineRefused {
             line,
             reason: "the line's session store failed".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         120,
     );
@@ -5882,6 +5894,8 @@ fn a_child_whose_line_cannot_recover_says_why() {
             let refused = TreeRequest::LineRefused {
                 line: line_for_node(ID, "c1").unwrap(),
                 reason: reason.to_owned(),
+                reseed: false,
+                unrecoverable: false,
             };
             send(&tree, &child, 3, refused, 130);
         }
@@ -6170,6 +6184,8 @@ fn a_child_whose_line_stopped_mid_turn_says_why_and_is_not_reopened() {
         TreeRequest::LineRefused {
             line: line_for_node(ID, "c1").unwrap(),
             reason: "the line's session store failed".to_owned(),
+            reseed: false,
+            unrecoverable: false,
         },
         120,
     );

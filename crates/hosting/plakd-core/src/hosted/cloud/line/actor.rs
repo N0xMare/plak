@@ -1103,12 +1103,14 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Settles the line for an account move: everything it committed is
-    /// published and its session released before it answers, so the tree's
-    /// record of the session is complete at the head it names.
+    /// Settles the line for an account move or in-place build-upgrade
+    /// continuation: everything it committed is published and its session
+    /// released before it answers, so the tree's record of the session is
+    /// complete at the head it names.
     async fn hold(&self, state: &LineState, move_no: u64) -> Result<Step> {
         self.publish_feed().await?;
         let head = self.state()?.map_or(state.head, |state| state.head);
+        let upgrade = self.inspect(|protocol| super::is_upgrade_hold(protocol))?;
         let reply = super::ops::export_history(self, &head.to_string())
             .await
             .map_err(|error| failure(error.to_string()))?;
@@ -1121,12 +1123,28 @@ impl<H: LineHost> LineActor<H> {
                     history_digest: export.history_digest,
                 }
             }
+            ExportReply::Refused { processes, reason } if upgrade => {
+                let fallback = format!(
+                    "the session cannot be continued on this build: {reason}; start a new session"
+                );
+                let msg = self
+                    .unrecoverable_incompatible_reason(head, processes, &reason, &fallback)
+                    .await;
+                HoldOutcome::Refused {
+                    reason: msg,
+                    unrecoverable: true,
+                }
+            }
             ExportReply::Refused {
                 processes: true, ..
             } => HoldOutcome::Refused {
                 reason: "a background process of the session has no recorded end yet".to_owned(),
+                unrecoverable: false,
             },
-            ExportReply::Refused { reason, .. } => HoldOutcome::Refused { reason },
+            ExportReply::Refused { reason, .. } => HoldOutcome::Refused {
+                reason,
+                unrecoverable: false,
+            },
         };
         let now = self.host.now_ms();
         self.transaction(|protocol| super::answer_hold(protocol, move_no, outcome, now))?;
@@ -1181,6 +1199,7 @@ impl<H: LineHost> LineActor<H> {
                 .await
                 .map_err(failure)?
                 .is_some();
+        let mut seeded_now = false;
         let session = if created {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
@@ -1200,6 +1219,7 @@ impl<H: LineHost> LineActor<H> {
                     *self.sessions.borrow_mut() = Rc::new(sessions);
                     self.seed_failures.set(0);
                     self.transaction(|protocol| super::record_created(protocol))?;
+                    seeded_now = true;
                     session
                 }
                 Err(SeedFailure::Refused(reason)) => {
@@ -1234,6 +1254,11 @@ impl<H: LineHost> LineActor<H> {
         self.publish_feed().await?;
         let now = self.host.now_ms();
         self.transaction(|protocol| super::finish_recovery(protocol, now))?;
+        if seeded_now {
+            // Deliver the seeded genesis to the tree before starting any
+            // adopted turn so the root switches lines before live streaming.
+            self.flush().await;
+        }
         Ok(Ensured::Ready(agent, setup.summary()))
     }
 
@@ -1277,7 +1302,10 @@ impl<H: LineHost> LineActor<H> {
                 Err(error) => {
                     let runner = self.link_failure.take();
                     self.drop_unowned().await;
-                    return self.open_failed(&error, runner).map(Opened::Step);
+                    return self
+                        .open_failed(&error, runner, head, state)
+                        .await
+                        .map(Opened::Step);
                 }
             };
             match outcome {
@@ -1839,7 +1867,13 @@ impl<H: LineHost> LineActor<H> {
     /// the line: `runner`, the link failure the open met, tells it apart. A
     /// runner without a free channel is waited for as configure waits for
     /// it; any other runner failure backs off.
-    fn open_failed(&self, error: &AgentSessionsError, runner: Option<LinkError>) -> Result<Step> {
+    async fn open_failed(
+        &self,
+        error: &AgentSessionsError,
+        runner: Option<LinkError>,
+        head: SessionLocator,
+        state: &LineState,
+    ) -> Result<Step> {
         let runner = runner.filter(|_| error.kind() == AgentSessionsErrorKind::Internal);
         if let Some(LinkError::Busy(busy)) = &runner {
             return self.wait_for_channel("open", busy);
@@ -1861,9 +1895,84 @@ impl<H: LineHost> LineActor<H> {
         if runner.is_some() || !open_is_final(error) {
             return self.back_off(&reason);
         }
+        if error.kind() == AgentSessionsErrorKind::IncompatibleBuild {
+            return self.handle_incompatible_open(head, state, &reason).await;
+        }
         let now = self.host.now_ms();
         self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
         Ok(Step::Progress)
+    }
+
+    /// Handles an `IncompatibleBuild` reopen refusal: if the line is a
+    /// quiescent, exportable root line (no mid-turn working checkpoint and no
+    /// unsettled background processes), asks the tree to continue the session
+    /// in place on a fresh compatible line seeded from its portable history.
+    /// Otherwise fails closed as unrecoverable without offering `RecoverSession`.
+    async fn handle_incompatible_open(
+        &self,
+        head: SessionLocator,
+        state: &LineState,
+        reason: &str,
+    ) -> Result<Step> {
+        let now = self.host.now_ms();
+        if state.binding.spawned_child || !state.created {
+            self.transaction(|protocol| super::refuse_line_unrecoverable(protocol, reason, now))?;
+            return Ok(Step::Progress);
+        }
+        if state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.turn.is_some() || turn.fact.is_some())
+        {
+            let msg = "the session stopped mid-turn on an incompatible build and cannot be recovered in place; start a new session";
+            self.transaction(|protocol| super::refuse_line_unrecoverable(protocol, msg, now))?;
+            return Ok(Step::Progress);
+        }
+        self.publish_feed().await?;
+        let head = self.state()?.map_or(head, |state| state.head);
+        let reply = match super::ops::export_history(self, &head.to_string()).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.host
+                    .report(&format!("line incompatible-open export check: {error}"));
+                return self.back_off(reason);
+            }
+        };
+        let now = self.host.now_ms();
+        match serde_json::from_str::<ExportReply>(&reply)? {
+            ExportReply::Export(_) => {
+                self.drop_session().await;
+                self.transaction(|protocol| super::refuse_line_for_reseed(protocol, reason, now))?;
+            }
+            ExportReply::Refused {
+                processes,
+                reason: export_reason,
+            } => {
+                let msg = self
+                    .unrecoverable_incompatible_reason(head, processes, &export_reason, reason)
+                    .await;
+                self.transaction(|protocol| super::refuse_line_unrecoverable(protocol, &msg, now))?;
+            }
+        }
+        Ok(Step::Progress)
+    }
+
+    async fn unrecoverable_incompatible_reason(
+        &self,
+        head: SessionLocator,
+        processes: bool,
+        export_reason: &str,
+        fallback: &str,
+    ) -> String {
+        if processes {
+            return "the session cannot be reopened on this build while background processes are unsettled; start a new session".to_owned();
+        }
+        if matches!(self.sessions().head_is_quiescent(head).await, Ok(false))
+            || export_reason.contains("unfinished turn")
+        {
+            return "the session stopped mid-turn on an incompatible build and cannot be recovered in place; start a new session".to_owned();
+        }
+        fallback.to_owned()
     }
 
     /// Retries with exponential backoff, or at the bound records a typed

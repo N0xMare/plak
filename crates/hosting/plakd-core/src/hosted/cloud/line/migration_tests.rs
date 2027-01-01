@@ -682,6 +682,45 @@ fn internal_actor_rpc_payloads_tolerate_additive_unknown_fields_without_weakenin
         })))
         .is_ok()
     );
+    // Legacy `HeldInput::Turn`, `HoldOutcome::Refused`, `LineControl::Hold`,
+    // and `TreeRequest::LineRefused` JSON without additive upgrade-continuity
+    // fields decode cleanly with backward-compatible defaults.
+    let legacy_turn: HeldInput = serde_json::from_value(json!({
+        "kind": "turn", "command": "c1", "revision": 1, "text": "hi", "instruction": false
+    }))
+    .unwrap();
+    assert!(matches!(legacy_turn, HeldInput::Turn { held: true, .. }));
+    assert!(
+        serde_json::to_value(&legacy_turn)
+            .unwrap()
+            .get("held")
+            .is_none(),
+        "default held=true is omitted for wire compatibility"
+    );
+    let legacy_hold: LineControl =
+        serde_json::from_value(json!({"op": "hold", "move_no": 3})).unwrap();
+    assert!(matches!(
+        legacy_hold,
+        LineControl::Hold {
+            move_no: 3,
+            allow_refused: false,
+            discard_unstarted: false
+        }
+    ));
+    let legacy_refused: TreeRequest = serde_json::from_value(json!({
+        "kind": "line_refused",
+        "line": fixture_line_id(),
+        "reason": "boom"
+    }))
+    .unwrap();
+    assert!(matches!(
+        legacy_refused,
+        TreeRequest::LineRefused {
+            reseed: false,
+            unrecoverable: false,
+            ..
+        }
+    ));
     assert!(
         serde_json::from_value::<HoldOutcome>(with_extra(json!({
             "kind": "refused", "reason": "busy"
