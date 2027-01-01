@@ -166,7 +166,15 @@ files are absolute private paths, never inline. One line in `token_file` is
 the raw bearer for native relay admission; two lines supply the Access client
 ID and secret. Neither replaces the pinned carrier (chapter 04 §2.9).
 `plak-runner allow --edge-key [--name <edge>]` records that consent; changing
-or removing it invalidates only that edge's channel. Unknown keys refuse;
+or removing it invalidates only that edge's channel. Optional `[telemetry]`
+configures a direct read-only mTLS 1.3 listener (`listen`, `allow_lan` default
+`false`, dedicated `key_file` distinct in both path and SPKI from every edge
+key and protected runner file, non-empty `authorized_clients` Ed25519 public
+key allowlist, and `include_processes` default `true`); live policy
+revalidation against `runner.toml` terminates revoked streams and blocks
+re-authentication without restart. Native client configs (`config.toml`) accept
+optional `[machines.<name>]` entries (`addr`, `public_key`, `client_key_file`,
+`runner_id`, `allow_lan` default `false`). Unknown keys refuse;
 absence supplies no roots, so serve refuses. Roots and optional carried-copy
 storage must be absolute and cannot overlap the product home or each other
 (copies versus roots). VCS uses those same roots; absent `copies` refuses

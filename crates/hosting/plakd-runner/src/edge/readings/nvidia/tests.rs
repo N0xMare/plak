@@ -21,6 +21,8 @@ fn nvidia_rows_keep_decimals_and_report_missing_readings_as_none() {
                 memory_used: mib(114),
                 memory_total: mib(16_311),
                 temperature_c: Some(29.5),
+                core_count: None,
+                unified_memory: Some(false),
             },
             Gpu {
                 name: Some("NVIDIA T4, Rev A".into()),
@@ -28,6 +30,8 @@ fn nvidia_rows_keep_decimals_and_report_missing_readings_as_none() {
                 memory_used: mib(0),
                 memory_total: mib(15_360),
                 temperature_c: None,
+                core_count: None,
+                unified_memory: Some(false),
             },
         ]
     );

@@ -1635,15 +1635,19 @@ dependencies = [
 name = "plak-client"
 version = "0.0.8"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
  "plakd-wire-types",
+ "ring",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1652,6 +1656,7 @@ dependencies = [
  "toml",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1843,6 +1848,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "sysinfo",
  "tempfile",
  "tokio",

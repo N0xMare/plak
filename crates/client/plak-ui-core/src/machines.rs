@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use plak_client::{Body, Call};
-use plakd_wire_types::machines::{self as wire, Detail, LIVE_PERIOD_MS, Process, Readings};
+use plakd_wire_types::machines::{
+    self as wire, Detail, DirectSnapshot, LIVE_PERIOD_MS, Process, Readings,
+};
 use serde::Deserialize;
 
 use crate::fetched::UNREADABLE;
@@ -43,6 +45,12 @@ const LIVE: Duration = Duration::from_millis(LIVE_PERIOD_MS);
 const OLDER: Duration = Duration::from_secs(10);
 /// Seconds that readings count as current: a report a minute, and some more.
 const CURRENT: u64 = 90;
+/// Seconds without a live direct snapshot before direct suppression expires
+/// automatically and host polling resumes.
+const DIRECT_STALE: u64 = 10;
+/// Milliseconds within which a smaller `sampled_at` is treated as out-of-order
+/// rather than a deliberate system clock reset.
+const OUT_OF_ORDER_WINDOW_MS: u64 = 60_000;
 
 /// What a UI has in sight of the machines.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,6 +58,16 @@ pub enum Watch {
     All,
     /// The machine with this name, with its [`Last::detail`].
     One(String),
+}
+
+/// Where a machine's latest readings came from.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TelemetrySource {
+    /// Relayed via the configured Plak Host (`/api/machines*`).
+    #[default]
+    Host,
+    /// Direct authenticated Tailscale/LAN connection to the runner (`[telemetry]`).
+    Direct,
 }
 
 /// A machine and its last readings, which stay while it is offline.
@@ -61,6 +79,10 @@ pub struct Monitored {
     pub online: Option<bool>,
     /// `None` from an older host.
     pub(crate) working_sessions: Option<u32>,
+    /// Whether the current live feed is direct (Tailscale/LAN) or via the host.
+    pub source: TelemetrySource,
+    /// Client clock (Unix seconds) when the last live direct snapshot arrived.
+    pub(crate) direct_at: Option<u64>,
     pub last: Option<Last>,
 }
 
@@ -101,6 +123,8 @@ impl Monitored {
             runner_id: machine.runner_id,
             online: machine.online,
             working_sessions: Some(machine.working_sessions),
+            source: TelemetrySource::Host,
+            direct_at: None,
             last,
         }
     }
@@ -127,8 +151,18 @@ impl Monitored {
             runner_id: machine.runner_id,
             online: machine.online,
             working_sessions: None,
+            source: TelemetrySource::Host,
+            direct_at: None,
             last,
         }
+    }
+
+    /// Whether a live direct stream has delivered a fresh reading within [`DIRECT_STALE`].
+    fn direct_fresh(&self, now: u64) -> bool {
+        self.source == TelemetrySource::Direct
+            && self
+                .direct_at
+                .is_some_and(|at| now.saturating_sub(at) <= DIRECT_STALE)
     }
 
     /// Bytes, as of its last readings.
@@ -212,14 +246,40 @@ impl Monitor {
     }
 
     /// Asks for what is watched, when it is time to and nothing is asked.
-    pub(crate) fn ask(&mut self, out: &mut Out) {
+    /// Returns `true` if a stalled direct source expired back to [`TelemetrySource::Host`].
+    pub(crate) fn ask(&mut self, now: u64, out: &mut Out) -> bool {
+        let mut expired = false;
+        if let Some(held) = &mut self.machines {
+            for entry in held.iter_mut() {
+                if entry.source == TelemetrySource::Direct && !entry.direct_fresh(now) {
+                    entry.source = TelemetrySource::Host;
+                    entry.direct_at = None;
+                    expired = true;
+                }
+            }
+        }
         let watch = match &self.watch {
             Some(watch) => watch,
             None if self.once => &Watch::All,
-            None => return,
+            None => return expired,
         };
         if self.asked.is_some() || self.wait.is_some() {
-            return;
+            return expired;
+        }
+        // When a single watched machine has a fresh, live direct Tailscale/LAN
+        // detail stream, skip redundant host detail polling and only schedule a
+        // local timer so a silently stalled stream still expires cleanly.
+        if let Watch::One(name) = watch
+            && self.get(name).is_some_and(|machine| {
+                machine.direct_fresh(now)
+                    && machine
+                        .last
+                        .as_ref()
+                        .is_some_and(|last| last.live && last.detail.is_some())
+            })
+        {
+            self.wait = Some(out.wait(LIVE));
+            return expired;
         }
         let known = self.machines.is_some() && !self.recheck;
         let (route, call) = match watch {
@@ -229,6 +289,7 @@ impl Monitor {
         };
         self.asked = Some((out.call(call), route));
         self.wait = Some(out.wait(if self.older { OLDER } else { LIVE }));
+        expired
     }
 
     /// Takes the answer when `ticket` is for what was asked, and tells whether
@@ -257,19 +318,185 @@ impl Monitor {
         let mut changed = self.error != error;
         self.error = error;
         if let Ok(machines) = read {
-            changed |= self.take(route, machines);
+            changed |= self.take(route, machines, now);
         }
         changed
     }
 
-    fn take(&mut self, route: Route, mut machines: Vec<Monitored>) -> bool {
+    /// Merges one authenticated direct Tailscale/LAN telemetry snapshot.
+    ///
+    /// `snapshot.runner_id` is the authoritative identity: a direct snapshot
+    /// never overwrites a host-paired machine with a different `runner_id`,
+    /// never overrides host-reported `online` availability, enforces sample
+    /// ordering, and never mixes detail from a different sample timestamp.
+    pub(crate) fn apply_direct(
+        &mut self,
+        name: String,
+        snapshot: DirectSnapshot,
+        now: u64,
+    ) -> bool {
+        if snapshot.runner_id.trim().is_empty() {
+            return false;
+        }
+        let held = self.machines.get_or_insert_default();
+        let existing_idx = held.iter().position(|m| m.runner_id == snapshot.runner_id);
+        if existing_idx.is_none()
+            && held
+                .iter()
+                .any(|m| m.name == name && m.runner_id != snapshot.runner_id)
+        {
+            // Refuse name collision with a different host-paired runner identity.
+            return false;
+        }
+        if let Some(idx) = existing_idx {
+            let prev = held[idx].last.as_ref();
+            if let Some(prev) = prev {
+                let incoming_ts = snapshot.readings.sampled_at;
+                let prev_ts = prev.readings.sampled_at;
+                // Drop stale/out-of-order samples unless clock jumped back > 60s.
+                if incoming_ts < prev_ts
+                    && prev_ts.saturating_sub(incoming_ts) <= OUT_OF_ORDER_WINDOW_MS
+                {
+                    return false;
+                }
+                // Duplicate summary sample without new detail: keep receipt age intact.
+                if incoming_ts == prev_ts && snapshot.detail.is_none() {
+                    if snapshot.live {
+                        held[idx].direct_at = Some(now);
+                        if held[idx].source != TelemetrySource::Direct {
+                            held[idx].source = TelemetrySource::Direct;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+            let prev_at = prev.map(|p| p.at);
+            let prev_same_ts_detail = prev.and_then(|p| {
+                (p.readings.sampled_at == snapshot.readings.sampled_at)
+                    .then(|| p.detail.clone())
+                    .flatten()
+            });
+            let same_ts =
+                prev.is_some_and(|p| p.readings.sampled_at == snapshot.readings.sampled_at);
+            let detail = snapshot.detail.or(prev_same_ts_detail);
+            let at = if same_ts { prev_at.unwrap_or(now) } else { now };
+            let last = Last {
+                at,
+                live: snapshot.live,
+                load: snapshot.readings.load.map_or_default(Vec::from),
+                background_jobs: None,
+                readings: snapshot.readings,
+                detail,
+            };
+            let entry = &mut held[idx];
+            let mut changed = self.error.take().is_some();
+            let next_direct_at = if snapshot.live {
+                Some(now)
+            } else {
+                entry.direct_at
+            };
+            let updated = Monitored {
+                name: entry.name.clone(),
+                runner_id: entry.runner_id.clone(),
+                // Preserve host-reported online/offline availability strictly.
+                online: entry.online,
+                working_sessions: entry.working_sessions,
+                source: TelemetrySource::Direct,
+                direct_at: next_direct_at,
+                last: Some(last),
+            };
+            if *entry != updated {
+                *entry = updated;
+                changed = true;
+            }
+            return changed;
+        }
+        let last = Last {
+            at: now,
+            live: snapshot.live,
+            load: snapshot.readings.load.map_or_default(Vec::from),
+            background_jobs: None,
+            readings: snapshot.readings,
+            detail: snapshot.detail,
+        };
+        let _ = self.error.take();
+        held.push(Monitored {
+            name,
+            runner_id: snapshot.runner_id,
+            // Direct-only machine not reported by the host: host reachability is unknown.
+            online: None,
+            working_sessions: None,
+            source: TelemetrySource::Direct,
+            direct_at: snapshot.live.then_some(now),
+            last: Some(last),
+        });
+        held.sort_by(|a, b| a.name.cmp(&b.name));
+        true
+    }
+
+    /// Marks the direct Tailscale/LAN telemetry link down (matched by stable
+    /// `runner_id`, falling back to `name` only when `runner_id` is empty) so
+    /// the monitor cleanly falls back to host `/api/machines*` polling.
+    pub(crate) fn direct_disconnected(&mut self, runner_id: &str, name: &str) -> bool {
+        let Some(held) = &mut self.machines else {
+            return false;
+        };
+        let Some(entry) = held.iter_mut().find(|m| {
+            if runner_id.is_empty() {
+                m.name == name
+            } else {
+                m.runner_id == runner_id
+            }
+        }) else {
+            return false;
+        };
+        let matched_name = entry.name.clone();
+        if entry.source == TelemetrySource::Direct || entry.direct_at.is_some() {
+            entry.source = TelemetrySource::Host;
+            entry.direct_at = None;
+            // Scope ticket invalidation only when this machine is actively watched.
+            let affects_watch = match &self.watch {
+                Some(Watch::All) => true,
+                Some(Watch::One(watched)) => watched == &matched_name,
+                None => false,
+            };
+            if affects_watch {
+                self.asked = None;
+                self.wait = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn take(&mut self, route: Route, mut machines: Vec<Monitored>, now: u64) -> bool {
         let older = route == Route::Status;
         let was_older = std::mem::replace(&mut self.older, older);
         self.recheck = false;
         let held = self.machines.get_or_insert_default();
         for new in &mut machines {
             let old = held.iter_mut().find(|old| old.runner_id == new.runner_id);
-            let Some(old) = old.and_then(|old| old.last.as_ref()) else {
+            let Some(old_machine) = old else {
+                continue;
+            };
+            // Keep fresh live direct readings while ALWAYS adopting host-reported
+            // `online` availability and `working_sessions`.
+            if old_machine.direct_fresh(now)
+                && let Some(old_last) = &old_machine.last
+                && old_last.live
+            {
+                let host_newer = new.last.as_ref().is_some_and(|n| {
+                    n.live && n.readings.sampled_at > old_last.readings.sampled_at
+                });
+                if !host_newer {
+                    new.source = TelemetrySource::Direct;
+                    new.direct_at = old_machine.direct_at;
+                    new.last = Some(old_last.clone());
+                    continue;
+                }
+            }
+            let Some(old) = old_machine.last.as_ref() else {
                 continue;
             };
             match &mut new.last {
@@ -289,6 +516,17 @@ impl Monitor {
             }
         }
         if route != Route::One {
+            // Preserve active direct-only machines not paired on this host.
+            for old in held.iter() {
+                if old.direct_fresh(now)
+                    && !machines
+                        .iter()
+                        .any(|m| m.runner_id == old.runner_id || m.name == old.name)
+                {
+                    machines.push(old.clone());
+                }
+            }
+            machines.sort_by(|a, b| a.name.cmp(&b.name));
             let changed = *held != machines;
             *held = machines;
             return changed || was_older != older;

@@ -63,7 +63,9 @@ pub use limit::{
     AccountStep, Cause, Choice, Left, Problem, RootAccount, Seen, Standing, step_refusal,
 };
 pub use link::{Link, LinkEvent};
-pub use machines::{Last, Monitor, Monitored, ProcessOrder, Watch, listed_processes, tight};
+pub use machines::{
+    Last, Monitor, Monitored, ProcessOrder, TelemetrySource, Watch, listed_processes, tight,
+};
 pub use messages::{Message, SendState};
 pub use new_session::{
     Folders, FoundFolder, Gone, NewSession, Pick, Place, Plan, Requirement, Start, Suits,
@@ -189,6 +191,13 @@ pub enum Action {
     /// Keep [`Client::monitor`] up to date with what is in sight, or stop.
     /// Nothing is asked for otherwise.
     Watch(Option<Watch>),
+    /// One authenticated direct Tailscale/LAN telemetry snapshot from a runner.
+    DirectSnapshot {
+        name: String,
+        snapshot: Box<plakd_wire_types::machines::DirectSnapshot>,
+    },
+    /// A direct Tailscale/LAN telemetry stream disconnected; fall back to host polling.
+    DirectDisconnected { runner_id: String, name: String },
     /// Read, edit or save [`Client::settings`].
     Settings(SettingsAction),
     /// Call quiet sessions inactive after this many seconds, or never.
@@ -611,8 +620,8 @@ impl Client {
         }
         self.notices.seen(self.open.as_ref().map(Open::session));
         let connected = self.link == Link::Connected;
-        if connected {
-            self.monitor.ask(&mut self.out);
+        if connected && self.monitor.ask(now, &mut self.out) {
+            self.out.changes.push(Change::Monitor);
         }
         self.folder.ask(connected, &mut self.out);
         let mut changes = std::mem::take(&mut self.out.changes);
@@ -1054,6 +1063,14 @@ impl Client {
             Action::Watch(watch) => {
                 self.monitor.watch(watch);
                 None
+            }
+            Action::DirectSnapshot { name, snapshot } => {
+                let changed = self.monitor.apply_direct(name, *snapshot, now);
+                changed.then_some(Change::Monitor)
+            }
+            Action::DirectDisconnected { runner_id, name } => {
+                let changed = self.monitor.direct_disconnected(&runner_id, &name);
+                changed.then_some(Change::Monitor)
             }
             Action::LoadNewSession => {
                 self.new.load();

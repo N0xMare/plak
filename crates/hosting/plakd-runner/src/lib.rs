@@ -50,6 +50,7 @@ pub mod home;
 pub mod machine;
 pub mod remote_vcs;
 mod runner_reader;
+pub mod telemetry;
 mod workspace;
 
 pub use environment::{

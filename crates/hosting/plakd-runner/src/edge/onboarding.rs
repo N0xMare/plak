@@ -221,7 +221,7 @@ fn canonical_or_absolute(path: &Path) -> Result<PathBuf> {
     Ok(abs)
 }
 
-fn same_file_identity(a: &Path, b: &Path) -> Result<bool> {
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
     if a == b || canonical_or_absolute(a)? == canonical_or_absolute(b)? {
         return Ok(true);
@@ -274,6 +274,13 @@ fn other_edge_files(doc: &toml_edit::DocumentMut, target_edge: Option<&str>) -> 
                 record(table);
             }
         }
+    }
+    if let Some(telemetry) = doc
+        .get("telemetry")
+        .and_then(toml_edit::Item::as_table_like)
+        && let Some(path) = telemetry.get("key_file").and_then(toml_edit::Item::as_str)
+    {
+        files.keys.push(PathBuf::from(path));
     }
     files
 }
@@ -388,6 +395,15 @@ pub(super) fn init_edge_for(
             .map_err(|e| Failure::new(format!("runner edge key: {e}")))?;
             if public == args.host_key {
                 return Err(Failure::new("host and runner must use distinct keys"));
+            }
+            if let Ok(cfg) = home.config()
+                && let Some(telemetry) = cfg.telemetry
+                && let Ok(tel_pub) = keys::public(&telemetry.key_file)
+                && tel_pub == public
+            {
+                return Err(Failure::new(
+                    "runner edge key must differ from [telemetry] key",
+                ));
             }
             Ok(public)
         },

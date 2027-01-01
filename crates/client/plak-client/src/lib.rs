@@ -29,13 +29,15 @@ pub mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod telemetry;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
 pub mod view;
 pub mod wire;
 
 pub use call::{Body, Call, Reply};
 #[cfg(not(target_arch = "wasm32"))]
-pub use config::{Config, Host, NewHost};
+pub use config::{Config, DirectMachineConfig, Host, NewHost};
 #[cfg(not(target_arch = "wasm32"))]
 pub use connection::{Connection, Events, Pending, Requests};
 #[cfg(not(target_arch = "wasm32"))]

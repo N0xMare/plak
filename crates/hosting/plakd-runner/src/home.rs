@@ -44,6 +44,9 @@ pub struct RunnerToml {
     pub(crate) edge: Option<crate::edge::UplinkConfig>,
     #[serde(default)]
     pub(crate) edges: BTreeMap<String, crate::edge::UplinkConfig>,
+    /// Optional direct read-only telemetry listener (`[telemetry]`).
+    #[serde(default)]
+    pub telemetry: Option<crate::telemetry::TelemetryConfig>,
 }
 
 impl RunnerToml {
@@ -193,7 +196,7 @@ fn invalid_config(text: &str, span: Option<std::ops::Range<usize>>) -> Failure {
     ))
 }
 
-fn parse_config(text: &str) -> crate::Result<RunnerToml> {
+pub(crate) fn parse_config(text: &str) -> crate::Result<RunnerToml> {
     let config: RunnerToml =
         toml::from_str(text).map_err(|error| invalid_config(text, error.span()))?;
     for root in &config.roots {
@@ -238,7 +241,27 @@ fn parse_config(text: &str) -> crate::Result<RunnerToml> {
             }
         }
     }
+    if let Some(telemetry) = &config.telemetry {
+        telemetry.validate()?;
+        if config
+            .edge
+            .as_ref()
+            .is_some_and(|edge| edge.key_file() == telemetry.key_file)
+            || config
+                .edges
+                .values()
+                .any(|edge| edge.key_file() == telemetry.key_file)
+        {
+            return Err(Failure::new(
+                "runner.toml: [telemetry].key_file must differ from every [edge] key_file",
+            ));
+        }
+    }
     Ok(config)
+}
+
+pub(crate) fn validate_config_text(text: &str) -> crate::Result<()> {
+    parse_config(text).map(|_| ())
 }
 
 /// Validates a named edge key for `[edges.<name>]`: non-empty bounded safe

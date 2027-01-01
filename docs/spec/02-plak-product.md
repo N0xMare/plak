@@ -863,6 +863,12 @@ and dropped, so `<command> runner connect --stdio` is the same as
   atomically replaces an existing safe file. `edge-key public FILE` prints
   the public key of an existing pair. Neither follows links or prints
   private key bytes.
+- `telemetry init --listen IP:PORT --client-key KEY... [--allow-lan] [--key-file FILE] [--no-processes] [--replace-key] [--force] [--json]`
+  configures optional `[telemetry]` in `runner.toml` under the consent lock
+  with a dedicated `0600` Ed25519 keypair cryptographically distinct from
+  every `[edge]`/`[edges.*]` key and all protected runner files.
+  `telemetry serve` runs the direct read-only mTLS 1.3 listener standalone in
+  the foreground until SIGINT or SIGTERM.
 - `ps` lists the lines and jobs this machine's daemon holds, without job
   bodies. `status` prints the runner home, the build identity, the
   configuration path with its root and host counts, every configured edge
@@ -1388,7 +1394,14 @@ bindings; incomplete deployment configuration refuses requests with `503`.
   machine while an agent's turn or the session's clone runs there, which its
   directory row names; a turn on another machine does not count. Home adds
   these sessions to the reason of a free or bursting machine. The bodies are
-  `plakd-wire-types/src/machines.rs`.
+  `plakd-wire-types/src/machines.rs`. Native clients configured with
+  `[machines.<name>]` in `config.toml` may also stream read-only `DirectSnapshot`
+  frames directly from a runner's opt-in `[telemetry]` mTLS 1.3 listener over
+  Tailscale or private LAN (chapter 04 §2.9), keyed authoritatively by
+  `runner_id`, preserving host-reported `online` availability and
+  `working_sessions`, skipping redundant `/api/machines/<name>` polls only while
+  live direct detail is fresh, and falling back automatically to the host on
+  disconnect, stall expiry, or in a browser under `connect-src 'self'`.
 - **Runner directories.** `POST /api/runners/<name>/dirs` is the workspace
   picker's read. Home binds the paired runner as an instance of its own,
   sends one `workspace.directories` read (chapter 01 section 8.4) and

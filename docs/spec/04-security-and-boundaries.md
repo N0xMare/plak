@@ -326,7 +326,27 @@ program's name, never its arguments, which can hold secrets. Only a command
 that a line of the asking home runs adds that command's outline, made by the
 daemon as in section 5; another home's looks like any other process. Every
 principal of a home sees all of that. The minute report, which the relay can
-read, carries no process. Idle carrier probes
+read, carries no process.
+
+An operator may additionally opt into a direct read-only telemetry listener
+(`[telemetry]` in `runner.toml`) for native clients over loopback, Tailscale
+(`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), or explicitly opted-in private LAN
+(`allow_lan = true`, RFC 1918 / IPv6 ULA); wildcard, public, link-local, and
+IPv4-mapped IPv6 addresses are always refused on both config and bound sockets.
+The listener never runs HTTP, uses a dedicated Ed25519 keypair cryptographically
+distinct from every `[edge]`/`[edges.*]` key and all protected runner files,
+authenticates clients over TLS 1.3 with mutually pinned RFC 7250 raw public
+keys and `runner_id`-bound ALPN (`plak-telemetry/v1`), revalidates
+`runner.toml` live so removing a client from `authorized_clients` (or disabling
+`[telemetry]`) terminates active streams and blocks re-authentication, caps
+concurrent clients and frame sizes (`DIRECT_TELEMETRY_MAX_FRAME_BYTES`), and
+exposes strictly read-only machine metrics with all `Process::plak` outlines
+stripped and process rows re-sorted independent of Plak ownership. Client
+private keys enforce owned `0700` directories, single-link `0400`/`0600` files,
+`O_NOFOLLOW`, bounded reads, atomic publish, and `zeroize`. Direct telemetry
+confers zero job, shell, workspace, or host authority. Browser/WASM clients
+never dial runners directly; they stay under §2.10 (`connect-src 'self'`, no
+CORS) and read machine metrics via their Host. Idle carrier probes
 use hibernation auto-response and confer no application or owner
 liveness. The runner protocol separates active-link liveness from explicit
 owner renewal (chapter 01 §8.4). Link loss discards link queues and

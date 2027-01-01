@@ -424,3 +424,154 @@ fn memory_is_tight_below_a_quarter() {
     assert!(tight(76, 100) && tight(120, 100));
     assert!(!tight(75, 100) && !tight(0, 0));
 }
+
+#[test]
+fn direct_snapshots_merge_skip_host_detail_polls_and_fall_back_on_disconnect() {
+    use plakd_wire_types::machines::{Detail, DirectSnapshot, Readings};
+
+    let mut app = App::watching(Watch::All);
+    app.answer("/api/machines", all(&[machine("tars1", 10, 0)]));
+    assert_eq!(app.get("tars1").source, TelemetrySource::Host);
+    assert_eq!(app.get("tars1").working_sessions, Some(3));
+
+    // Focus tars1 and deliver a direct snapshot: merges runner_id/working_sessions
+    // and switches source to Direct.
+    app.act(Action::Watch(Some(Watch::One("tars1".into()))));
+    app.asked.clear();
+    let snap = DirectSnapshot {
+        runner_id: "id-tars1".into(),
+        live: true,
+        readings: Readings {
+            sampled_at: HOST + 5_000,
+            cpu_percent: Some(42.5),
+            memory_used: Some(40),
+            memory_total: Some(100),
+            swap_used: Some(2),
+            swap_total: Some(16),
+            ..Readings::default()
+        },
+        detail: Some(Detail {
+            process_count: Some(18),
+            ..Detail::default()
+        }),
+    };
+    let changed = app.act(Action::DirectSnapshot {
+        name: "tars1".into(),
+        snapshot: Box::new(snap),
+    });
+    assert!(changed);
+    let tars1 = app.get("tars1");
+    assert_eq!(tars1.source, TelemetrySource::Direct);
+    assert_eq!(tars1.online, Some(true));
+    assert_eq!(tars1.working_sessions, Some(3));
+    assert_eq!(app.cpu("tars1"), Some(42.5));
+    assert_eq!(
+        tars1
+            .last
+            .as_ref()
+            .and_then(|l| l.detail.as_ref())
+            .and_then(|d| d.process_count),
+        Some(18)
+    );
+
+    // While direct telemetry is live on the focused machine, host detail polling is suppressed.
+    app.wait(2);
+    assert!(
+        app.paths().is_empty(),
+        "expected zero host polls while direct is live, got {:?}",
+        app.paths()
+    );
+
+    // Disconnect direct link -> falls back to Host and immediately resumes `/api/machines/tars1`.
+    let changed = app.act(Action::DirectDisconnected {
+        runner_id: "id-tars1".into(),
+        name: "tars1".into(),
+    });
+    assert!(changed);
+    assert_eq!(app.get("tars1").source, TelemetrySource::Host);
+    assert_eq!(app.paths(), ["/api/machines/tars1"]);
+}
+
+#[test]
+fn direct_identity_stale_samples_host_offline_and_stall_expiry_behave_safely() {
+    use plakd_wire_types::machines::{Detail, DirectSnapshot, Readings};
+
+    let mut app = App::watching(Watch::All);
+    app.answer("/api/machines", all(&[machine("tars1", 10, 0)]));
+
+    // 1. Different runner_id claiming the same name MUST NOT hijack host-paired tars1.
+    let impostor = DirectSnapshot {
+        runner_id: "id-impostor".into(),
+        live: true,
+        readings: Readings {
+            sampled_at: HOST + 20_000,
+            cpu_percent: Some(99.0),
+            ..Readings::default()
+        },
+        detail: None,
+    };
+    assert!(!app.act(Action::DirectSnapshot {
+        name: "tars1".into(),
+        snapshot: Box::new(impostor),
+    }));
+    assert_eq!(app.get("tars1").runner_id, "id-tars1");
+    assert_eq!(app.get("tars1").source, TelemetrySource::Host);
+    assert_eq!(app.cpu("tars1"), Some(10.0));
+
+    // 2. Valid runner_id under a different local alias STILL merges and disconnects by runner_id!
+    app.act(Action::Watch(Some(Watch::One("tars1".into()))));
+    app.asked.clear();
+    let valid_detail = DirectSnapshot {
+        runner_id: "id-tars1".into(),
+        live: true,
+        readings: Readings {
+            sampled_at: HOST + 20_000,
+            cpu_percent: Some(55.0),
+            ..Readings::default()
+        },
+        detail: Some(Detail {
+            process_count: Some(12),
+            ..Detail::default()
+        }),
+    };
+    assert!(app.act(Action::DirectSnapshot {
+        name: "my-alias".into(),
+        snapshot: Box::new(valid_detail),
+    }));
+    assert_eq!(app.get("tars1").source, TelemetrySource::Direct);
+    assert_eq!(app.cpu("tars1"), Some(55.0));
+
+    // 3. Stale/older direct snapshot is dropped and does not regress CPU or mix detail.
+    let older = DirectSnapshot {
+        runner_id: "id-tars1".into(),
+        live: true,
+        readings: Readings {
+            sampled_at: HOST + 10_000,
+            cpu_percent: Some(1.0),
+            ..Readings::default()
+        },
+        detail: None,
+    };
+    assert!(!app.act(Action::DirectSnapshot {
+        name: "my-alias".into(),
+        snapshot: Box::new(older),
+    }));
+    assert_eq!(app.cpu("tars1"), Some(55.0));
+
+    // 4. Host reporting offline is NEVER overridden by direct reachability.
+    app.act(Action::Watch(Some(Watch::All)));
+    let mut offline = machine("tars1", 10, 0);
+    offline["online"] = json!(false);
+    app.answer("/api/machines", all(&[offline]));
+    assert_eq!(app.get("tars1").online, Some(false));
+
+    // 5. Silent stall expires after DIRECT_STALE (10s) and resumes `/api/machines/tars1`.
+    app.act(Action::Watch(Some(Watch::One("tars1".into()))));
+    app.asked.clear();
+    // Advance clock past DIRECT_STALE (10s) via 2s live ticks without calling DirectDisconnected.
+    for _ in 0..6 {
+        app.wait(2);
+    }
+    assert_eq!(app.get("tars1").source, TelemetrySource::Host);
+    assert_eq!(app.paths(), ["/api/machines/tars1"]);
+}

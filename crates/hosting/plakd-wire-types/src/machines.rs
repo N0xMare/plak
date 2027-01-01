@@ -20,8 +20,37 @@ pub const IDLE_PERIOD_MS: u64 = 60_000;
 pub const WATCH_MS: u64 = 10_000;
 /// Most minutes a report's history holds.
 pub const HISTORY_MINUTES: usize = 60;
+/// Seconds between short-history points (10 minutes at 10s resolution).
+pub const SHORT_PERIOD_MS: u64 = 10_000;
+/// Most short-history points a detail report holds (10 minutes).
+pub const SHORT_HISTORY_POINTS: usize = 60;
 /// Most processes one report lists.
 pub const PROCESS_LIMIT: usize = 100;
+/// ALPN label prefix for direct read-only client → runner telemetry over TLS 1.3.
+pub const DIRECT_TELEMETRY_ALPN_PREFIX: &[u8] = b"plak-telemetry/v1;client=client;runner=server;";
+/// Fixed TLS SNI name for direct telemetry (never sent on the wire).
+pub const DIRECT_TELEMETRY_SERVER_NAME: &str = "runner-telemetry.invalid";
+/// Client control byte requesting compact summary-only frames (`detail: None`).
+pub const DIRECT_MODE_SUMMARY: u8 = 1;
+/// Client control byte requesting full detail frames (`detail: Some(...)`).
+pub const DIRECT_MODE_DETAIL: u8 = 2;
+/// Maximum serialized frame size accepted or emitted on direct telemetry streams.
+pub const DIRECT_TELEMETRY_MAX_FRAME_BYTES: usize = 256 * 1024;
+
+/// One frame streamed from a runner over the direct read-only telemetry listener.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DirectSnapshot {
+    /// The runner's stable identity (verified against the pinned TLS ALPN).
+    pub runner_id: String,
+    /// Whether `readings` are live (sampled at `LIVE_PERIOD_MS`).
+    pub live: bool,
+    /// Summary readings every view shows.
+    pub readings: Readings,
+    /// Detailed readings when the client selected `DIRECT_MODE_DETAIL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
+}
 
 /// `GET /api/machines`: every paired machine, without [`Machine::detail`].
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -87,6 +116,12 @@ pub struct Readings {
     pub memory_used: Option<u64>,
     /// Memory in total.
     pub memory_total: Option<u64>,
+    /// Swap space in use, when the machine has swap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_used: Option<u64>,
+    /// Swap space in total, when the machine has swap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_total: Option<u64>,
     /// The hottest CPU sensor, in degrees Celsius.
     pub temperature_c: Option<f32>,
     /// The GPUs. An empty list is a machine without one, and `null` one
@@ -96,6 +131,22 @@ pub struct Readings {
     pub pressure: Option<Pressure>,
     /// macOS only: the system's own memory pressure level.
     pub memory_pressure: Option<MemoryPressure>,
+    /// Battery status on laptops when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
+}
+
+/// Battery telemetry on portable machines.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Battery {
+    /// State of charge in percent (`0.0..=100.0`).
+    pub percent: f32,
+    /// Whether external power is connected / charging.
+    pub charging: bool,
+    /// Estimated minutes remaining on battery, when reported by the OS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes_remaining: Option<u32>,
 }
 
 /// What a machine is.
@@ -114,6 +165,33 @@ pub struct System {
     pub cores: Option<u32>,
     /// Hardware threads.
     pub threads: Option<u32>,
+    /// Heterogeneous CPU core clusters (e.g., Apple Silicon P/E cores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_clusters: Option<Vec<CpuCluster>>,
+    /// Whether CPU and GPU share a unified memory pool (e.g., Apple Silicon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_memory: Option<bool>,
+}
+
+/// One cluster of homogeneous CPU cores.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CpuCluster {
+    /// Cluster role.
+    pub kind: CpuClusterKind,
+    /// Number of cores in this cluster.
+    pub count: u32,
+}
+
+/// Role of a CPU core cluster.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuClusterKind {
+    /// High-performance cores (e.g., Apple Silicon P-cores).
+    Performance,
+    /// Efficiency cores (e.g., Apple Silicon E-cores).
+    Efficiency,
+    /// Homogeneous general-purpose cores.
+    Standard,
 }
 
 /// How free a machine is, always with the reason.
@@ -153,6 +231,12 @@ pub struct Gpu {
     pub memory_total: Option<u64>,
     /// Its temperature in degrees Celsius.
     pub temperature_c: Option<f32>,
+    /// Hardware GPU core count when reported (e.g., Apple Silicon GPU cores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_count: Option<u32>,
+    /// Whether this GPU shares system unified memory rather than dedicated VRAM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_memory: Option<bool>,
 }
 
 /// Linux pressure readings per resource.
@@ -204,9 +288,35 @@ pub struct Detail {
     pub process_count: Option<u32>,
     /// Every process Plak started, then the others that use the most CPU or
     /// memory, at most [`PROCESS_LIMIT`] in all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processes: Option<Vec<Process>>,
     /// The last hour, oldest first, at most [`HISTORY_MINUTES`].
     pub history: Vec<Minute>,
+    /// Recent 10-minute high-resolution points (10s buckets), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub short_history: Vec<ShortPoint>,
+}
+
+/// One 10-second point of the last 10 minutes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ShortPoint {
+    /// When the bucket ended, in Unix milliseconds.
+    pub at: u64,
+    /// CPU utilization percent.
+    pub cpu_percent: Option<f32>,
+    /// Memory in use (bytes).
+    pub memory_used: Option<u64>,
+    /// Busiest GPU utilization percent.
+    pub gpu_percent: Option<f32>,
+    /// Aggregate non-loopback network receive rate (bytes/sec).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_receive_rate: Option<u64>,
+    /// Aggregate non-loopback network send rate (bytes/sec).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_send_rate: Option<u64>,
+    /// Hottest CPU sensor in degrees Celsius.
+    pub temperature_c: Option<f32>,
 }
 
 /// One mounted disk.
@@ -225,6 +335,9 @@ pub struct Disk {
     pub read_rate: Option<u64>,
     /// Bytes written per second.
     pub write_rate: Option<u64>,
+    /// Filesystem type (e.g., `apfs`, `ext4`, `zfs`), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs_type: Option<String>,
 }
 
 /// One network interface.

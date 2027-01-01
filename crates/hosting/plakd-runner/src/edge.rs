@@ -1,9 +1,9 @@
 mod carrier;
-mod keys;
-mod onboarding;
+pub(crate) mod keys;
+pub(crate) mod onboarding;
 pub use onboarding::{InitEdge, identity, init_edge};
-mod policy;
-mod readings;
+pub(crate) mod policy;
+pub(crate) mod readings;
 mod relay;
 
 use std::collections::BTreeMap;
@@ -158,6 +158,10 @@ impl UplinkConfig {
         &self.key_file
     }
 
+    pub(crate) fn token_file(&self) -> &Path {
+        &self.token_file
+    }
+
     pub(crate) fn host_key_values(&self) -> impl Iterator<Item = &str> {
         self.host_keys.values().map(String::as_str)
     }
@@ -197,7 +201,7 @@ impl UplinkConfig {
     }
 }
 
-fn private_path(path: &Path) -> bool {
+pub(crate) fn private_path(path: &Path) -> bool {
     path.is_absolute()
         && path.as_os_str().len() <= 4096
         && path.file_name().is_some()
@@ -547,7 +551,7 @@ fn preflight_edge(
     Ok(())
 }
 
-fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
+pub(crate) fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
     use tokio::signal::unix::{SignalKind, signal};
     let handler = |kind| {
         signal(kind).map_err(|error| Failure::new(format!("the runner signal handler: {error}")))
@@ -648,6 +652,25 @@ pub(crate) async fn uplink_supervised(
                 &runner, &home, &target, &socket, &machine, &monitor, shutdown,
             )
             .await;
+        });
+    }
+    if let Some(telemetry) = config.telemetry {
+        let home_for_telemetry = home.clone();
+        let runner_id = machine.to_owned();
+        let monitor = Arc::clone(&monitor);
+        let shutdown = shutdown.clone();
+        tasks.spawn(async move {
+            if let Err(error) = crate::telemetry::serve_configured(
+                &home_for_telemetry,
+                &telemetry,
+                runner_id,
+                monitor,
+                shutdown,
+            )
+            .await
+            {
+                eprintln!("runner telemetry: {error}");
+            }
         });
     }
     supervise_tasks(tasks, shutdown, monitor.run(runner)).await

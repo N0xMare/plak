@@ -42,6 +42,26 @@ pub struct Config {
     /// Hosts by name.
     #[serde(default)]
     pub hosts: BTreeMap<String, HostConfig>,
+    /// Optional direct Tailscale/LAN read-only telemetry endpoints by machine name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machines: BTreeMap<String, DirectMachineConfig>,
+}
+
+/// One configured direct read-only telemetry target (`[machines.<name>]`).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectMachineConfig {
+    /// Target `ip:port` or `host:port` (Tailscale/loopback, or private LAN with `allow_lan = true`).
+    pub addr: String,
+    /// Pinned runner telemetry Ed25519 public key (base64url SPKI, 59 chars).
+    pub public_key: String,
+    /// Private `0600` Ed25519 client telemetry key file authorized on that runner.
+    pub client_key_file: PathBuf,
+    /// Expected runner stable identity (`runner-id`), bound in the TLS 1.3 ALPN.
+    pub runner_id: String,
+    /// Permit RFC 1918 / IPv6 ULA private LAN peer IPs in addition to loopback & Tailscale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_lan: bool,
 }
 
 /// One configured host and its defaults for new sessions.

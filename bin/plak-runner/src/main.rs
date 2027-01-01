@@ -86,6 +86,11 @@ enum Command {
         #[command(subcommand)]
         action: EdgeKeyAction,
     },
+    /// Configure or serve the optional direct read-only telemetry listener (mTLS 1.3).
+    Telemetry {
+        #[command(subcommand)]
+        action: TelemetryAction,
+    },
     /// The lines and jobs this machine's daemon holds.
     Ps,
     /// Stop this machine's runner daemon of every protocol, with its jobs.
@@ -174,6 +179,38 @@ enum EdgeKeyAction {
     Public { file: PathBuf },
 }
 
+#[derive(Debug, Subcommand)]
+enum TelemetryAction {
+    /// Configure `[telemetry]` in `runner.toml` with a dedicated `0600` keypair.
+    Init {
+        /// Bind `ip:port` (loopback or Tailscale; RFC 1918/ULA with `--allow-lan`).
+        #[arg(long)]
+        listen: String,
+        /// Allow RFC 1918 / IPv6 ULA private LAN bind addresses.
+        #[arg(long)]
+        allow_lan: bool,
+        /// Dedicated telemetry private key path (defaults to `$PLAK_HOME/telemetry/runner.key`).
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Authorized read-only client Ed25519 public key (repeatable, required).
+        #[arg(long = "client-key", required = true)]
+        client_keys: Vec<String>,
+        /// Omit process lists from direct telemetry snapshots.
+        #[arg(long)]
+        no_processes: bool,
+        /// Rotate the telemetry key instead of reusing it.
+        #[arg(long)]
+        replace_key: bool,
+        /// Update an existing `[telemetry]` section in `runner.toml`.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve the configured `[telemetry]` direct read-only mTLS 1.3 listener in the foreground.
+    Serve,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse_from(arguments(std::env::args_os()));
     match run(cli.command) {
@@ -238,6 +275,45 @@ fn run(command: Command) -> plakd_runner::Result<()> {
             args.json,
             plakd_runner::edge::init_edge(&machine, &args.options()?)?,
         ),
+        Command::Telemetry {
+            action:
+                TelemetryAction::Init {
+                    listen,
+                    allow_lan,
+                    key_file,
+                    client_keys,
+                    no_processes,
+                    replace_key,
+                    force,
+                    json,
+                },
+        } => {
+            let result = plakd_runner::telemetry::init_telemetry(
+                &machine.runner_home(),
+                &plakd_runner::telemetry::InitTelemetry {
+                    listen,
+                    allow_lan,
+                    key_file,
+                    authorized_clients: client_keys,
+                    include_processes: !no_processes,
+                    replace_key,
+                    force,
+                },
+            )?;
+            let out = if json {
+                result.to_json_string()
+            } else {
+                format!(
+                    "runner_id {}\nlisten {}\nkey_file {}\npublic_key {}",
+                    result.runner_id,
+                    result.listen,
+                    result.key_file.display(),
+                    result.public_key
+                )
+            };
+            return writeln!(stdout, "{out}")
+                .map_err(|_| plakd_runner::Failure::new("stdout failed"));
+        }
         other => return run_daemon(&other, &machine, stdout),
     };
     let text = if json {
@@ -384,10 +460,18 @@ fn run_daemon(
         Command::Ps => runtime.block_on(machine::ps(machine, &mut stdout)),
         Command::Stop => machine::stop(machine, &mut stdout),
         Command::Status => runtime.block_on(status(machine, &mut stdout)),
+        Command::Telemetry {
+            action: TelemetryAction::Serve,
+        } => {
+            let result = runtime.block_on(plakd_runner::telemetry::serve_standalone(machine));
+            runtime.shutdown_background();
+            result
+        }
         Command::Allow { .. }
         | Command::EdgeKey { .. }
         | Command::Identity { .. }
-        | Command::InitEdge(_) => Ok(()),
+        | Command::InitEdge(_)
+        | Command::Telemetry { .. } => Ok(()),
     }
 }
 

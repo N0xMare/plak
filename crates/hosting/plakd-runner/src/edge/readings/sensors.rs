@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use plakd_wire_types::machines::{
-    Detail, Disk, Gpu, MemoryPressure, Network, PROCESS_LIMIT, PlakProcess, Pressure, Process,
-    Readings, System,
+    Battery, CpuCluster, CpuClusterKind, Detail, Disk, Gpu, MemoryPressure, Network, PROCESS_LIMIT,
+    PlakProcess, Pressure, Process, Readings, System,
 };
 use plakous::runner::protocol::HeldProcess;
 use sysinfo::{
@@ -114,6 +114,8 @@ impl Sensors {
             threads: system
                 .as_ref()
                 .and_then(|system| count(system.cpus().len())),
+            cpu_clusters: detect_cpu_clusters(),
+            unified_memory: cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(true),
         };
         let mut sensors = Self {
             system,
@@ -146,10 +148,13 @@ impl Sensors {
     /// and macOS's memory pressure level.
     fn readings(&mut self) -> Readings {
         self.refresh_cpu();
-        let memory = self.system.as_mut().and_then(|system| {
-            system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-            let total = system.total_memory();
-            (total > 0).then(|| (system.used_memory(), total))
+        let (memory, swap) = self.system.as_mut().map_or((None, None), |system| {
+            system.refresh_memory_specifics(MemoryRefreshKind::everything());
+            let mem_total = system.total_memory();
+            let mem = (mem_total > 0).then(|| (system.used_memory(), mem_total));
+            let swap_total = system.total_swap();
+            let swap = (swap_total > 0).then(|| (system.used_swap(), swap_total));
+            (mem, swap)
         });
         let temperature_c = self.components.as_mut().and_then(|components| {
             components.refresh(true);
@@ -159,15 +164,21 @@ impl Sensors {
                 .filter_map(|sensor| celsius(sensor.temperature()?))
                 .reduce(f32::max)
         });
+        let unified_gpu = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         let gpus = self.gpus.as_mut().map(|gpus| {
             gpus.refresh(true);
             gpus.iter()
-                .map(|gpu| Gpu {
-                    name: gpu.model().or_else(|| gpu.vendor()).map(str::to_owned),
-                    percent: gpu.usage().and_then(percent),
-                    memory_used: gpu.total_memory().and_then(|_| gpu.used_memory()),
-                    memory_total: gpu.total_memory().filter(|total| *total > 0),
-                    temperature_c: None,
+                .map(|gpu| {
+                    let memory_total = gpu.total_memory().filter(|total| *total > 0);
+                    Gpu {
+                        name: gpu.model().or_else(|| gpu.vendor()).map(str::to_owned),
+                        percent: gpu.usage().and_then(percent),
+                        memory_used: memory_total.and_then(|_| gpu.used_memory()),
+                        memory_total,
+                        temperature_c: None,
+                        core_count: None,
+                        unified_memory: (unified_gpu && memory_total.is_none()).then_some(true),
+                    }
                 })
                 .collect()
         });
@@ -180,9 +191,12 @@ impl Sensors {
                 .map(|load| [load.one, load.five, load.fifteen]),
             memory_used: memory.map(|(used, _)| used),
             memory_total: memory.map(|(_, total)| total),
+            swap_used: swap.map(|(used, _)| used),
+            swap_total: swap.map(|(_, total)| total),
             temperature_c,
             gpus,
             pressure: pressure(),
+            battery: battery(),
             ..Readings::default()
         }
     }
@@ -220,6 +234,7 @@ impl Sensors {
                 .filter(|disk| disk.total_space() > 0)
                 .map(|disk| {
                     let moved = moved(&disk.usage());
+                    let fs = disk.file_system().to_string_lossy().into_owned();
                     Disk {
                         name: disk.name().to_string_lossy().into_owned(),
                         mount: disk.mount_point().to_string_lossy().into_owned(),
@@ -227,6 +242,7 @@ impl Sensors {
                         available: Some(disk.available_space()),
                         read_rate: moved.and_then(|(read, _)| rate(read)),
                         write_rate: moved.and_then(|(_, written)| rate(written)),
+                        fs_type: (!fs.is_empty()).then_some(fs),
                     }
                 })
                 .collect();
@@ -492,6 +508,74 @@ fn pressure() -> Option<Pressure> {
 
 #[cfg(not(target_os = "linux"))]
 fn pressure() -> Option<Pressure> {
+    None
+}
+
+/// Detects Apple Silicon Performance / Efficiency core clusters once at startup.
+fn detect_cpu_clusters() -> Option<Vec<CpuCluster>> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let read_u32 = |key: &str| -> Option<u32> {
+        let out = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", key])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok())?
+    };
+    let levels = read_u32("hw.nperflevels")?;
+    if levels < 2 {
+        return None;
+    }
+    let perf = read_u32("hw.perflevel0.physicalcpu").filter(|&n| n > 0)?;
+    let eff = read_u32("hw.perflevel1.physicalcpu").filter(|&n| n > 0)?;
+    Some(vec![
+        CpuCluster {
+            kind: CpuClusterKind::Performance,
+            count: perf,
+        },
+        CpuCluster {
+            kind: CpuClusterKind::Efficiency,
+            count: eff,
+        },
+    ])
+}
+
+/// Reads Linux battery status from sysfs without spawning a subprocess.
+#[cfg(target_os = "linux")]
+fn battery() -> Option<Battery> {
+    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("BAT") {
+            continue;
+        }
+        let dir = entry.path();
+        let cap: f32 = std::fs::read_to_string(dir.join("capacity"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let status = std::fs::read_to_string(dir.join("status"))
+            .ok()
+            .unwrap_or_default();
+        let charging = matches!(status.trim(), "Charging" | "Full");
+        return Some(Battery {
+            percent: tenth(cap.clamp(0.0, 100.0)),
+            charging,
+            minutes_remaining: None,
+        });
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn battery() -> Option<Battery> {
     None
 }
 

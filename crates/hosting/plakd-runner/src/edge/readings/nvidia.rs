@@ -180,6 +180,8 @@ fn parse(text: &str) -> Option<Vec<Gpu>> {
             memory_used: used,
             memory_total: total,
             temperature_c: temperature.and_then(celsius),
+            core_count: None,
+            unified_memory: Some(false),
         })
     };
     let gpus: Vec<Gpu> = text.lines().map(row).collect::<Option<_>>()?;

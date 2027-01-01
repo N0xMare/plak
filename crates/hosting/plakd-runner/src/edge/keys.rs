@@ -61,7 +61,7 @@ fn walk(path: &Path, create: bool) -> io::Result<(File, &OsStr)> {
     Ok((dir, name))
 }
 
-pub(super) fn existing_file(path: &Path) -> io::Result<Option<Stat>> {
+pub(crate) fn existing_file(path: &Path) -> io::Result<Option<Stat>> {
     let stat = walk(path, false)
         .and_then(|(dir, name)| Ok(fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?));
     match stat {
@@ -115,7 +115,7 @@ pub(super) fn read(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
-pub(super) fn load(path: &Path) -> io::Result<Arc<CertifiedKey>> {
+pub(crate) fn load(path: &Path) -> io::Result<Arc<CertifiedKey>> {
     let bytes = read(path)?;
     certified(&bytes).map(Arc::new)
 }
@@ -124,7 +124,7 @@ fn certified(bytes: &[u8]) -> io::Result<CertifiedKey> {
     super::policy::certified_key(bytes).ok_or_else(invalid)
 }
 
-pub(super) fn public(path: &Path) -> io::Result<String> {
+pub(crate) fn public(path: &Path) -> io::Result<String> {
     let bytes = read(path)?;
     encoded_public(&certified(&bytes)?)
 }
@@ -133,11 +133,11 @@ pub(super) fn encoded_public(key: &CertifiedKey) -> io::Result<String> {
     super::policy::printed_public_key(key).ok_or_else(invalid)
 }
 
-pub(super) fn generate(path: &Path, replace: bool) -> io::Result<String> {
+pub(crate) fn generate(path: &Path, replace: bool) -> io::Result<String> {
     generate_with_lock(path, replace, None)
 }
 
-pub(super) fn generate_with_lock(
+pub(crate) fn generate_with_lock(
     path: &Path,
     replace: bool,
     locked: Option<&File>,

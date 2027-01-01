@@ -25,12 +25,16 @@ thiserror.workspace = true
 
 # Sockets, files and TLS: a browser has none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64.workspace = true
 bytes.workspace = true
 futures-util = { workspace = true, features = ["std", "sink"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+ring.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+subtle.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
@@ -39,6 +43,7 @@ tokio-tungstenite = { workspace = true, features = ["handshake"] }
 toml.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
